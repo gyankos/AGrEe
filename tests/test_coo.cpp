@@ -1962,3 +1962,36 @@ TEST_CASE("batched live-row products (own kernel, MKL on compact CSR; RowSparse 
     CHECK(batched::prefer_huge(1e6, 2.5e6, 16) == true);
     CHECK(batched::prefer_huge(1e3, 2.5e6, 16) == false);
 }
+
+#include "logds/AGREE/backends/star.hpp"
+TEST_CASE("factorised star (private sums first, galloping intersection; keys or dense mirror) equals the dense reference; other shapes are refused", "[coo][dispatch][star]") {
+    using namespace logds::AGREE::coo;
+    memory::set_budget_for_test(0);
+    struct C { const char* eq; std::vector<std::vector<std::int64_t>> d; double dens; };
+    const std::vector<C> cases = {
+        {"sbx,sby,sbz->s", {{7, 6, 9}, {7, 6, 5}, {7, 6, 8}}, 0.3},
+        {"sbx,sby,sbz->s", {{9, 8, 20}, {9, 8, 30}, {9, 8, 25}}, 0.7},   // long groups: counting path
+        {"sbx,sby->s", {{6, 5, 4}, {6, 5, 7}}, 0.1},
+        {"sbx,sby,sbz->sb", {{4, 5, 3}, {4, 5, 3}, {4, 5, 3}}, 0.4},
+        {"sbx,sby,sbz->s", {{5, 4, 6}, {5, 4, 6}, {5, 4, 6}}, 0.0},
+    };
+    for (const auto& c : cases) {
+        std::vector<Coo> S; std::vector<std::vector<float>> Dn;
+        for (std::size_t i = 0; i < c.d.size(); ++i) {
+            const Triplets T = make_triplets(c.d[i], c.dens, 0.0, 0.0, 300 + static_cast<unsigned>(i));
+            S.push_back(Coo::from_triplets(c.d[i], T.coords.data(), T.vals.data(), T.vals.size()));
+        }
+        std::vector<Arg> a(S.size()); for (std::size_t i = 0; i < S.size(); ++i) a[i].sparse = &S[i];
+        // dense reference: densify and run the dense engine
+        std::vector<Arg> ad(S.size());
+        for (std::size_t i = 0; i < S.size(); ++i) { Dn.emplace_back(S[i].numel(), 0.f); S[i].to_dense(Dn.back().data()); ad[i].dense = Dn.back().data(); ad[i].dense_dims = c.d[i]; }
+        const NdVec ref = einsum_auto_dense(c.eq, ad);
+        for (int mir = 0; mir < 2; ++mir) {
+            std::vector<float> y; REQUIRE(star::run(c.eq, a, y, nullptr, nullptr, mir != 0));
+            REQUIRE(y.size() == ref.size());
+            for (std::size_t i = 0; i < y.size(); ++i) CHECK(std::fabs(y[i] - ref.values().data()[i]) <= 1e-4f * (1.f + std::fabs(ref.values().data()[i])));
+        }
+    }
+    std::vector<Arg> none(2); std::vector<float> y;
+    CHECK_FALSE(star::run("ab,bc->ac", none, y));   // not sparse operands
+}

@@ -1,0 +1,14 @@
+#pragma once
+// star.hpp - factorised star contractions  out[o..] = sum_{shared} prod_i ( sum_{private_i} T_i[shared.., private_i..] )  where every operand is sparse, its labels are
+// "shared labels (same order in all operands) then private labels" and the private labels appear nowhere else and not in the output (e.g. sbx,sby,sbz->s). The private sums are
+// taken FIRST, in one linear pass over each operand's sorted keys (the distinct nnz*... join of the generic planner disappears), leaving sorted (shared-key, partial sum)
+// lists that are intersected by galloping from the shortest list. Output labels must be a leading prefix of the shared labels. Reductions and the final sums accumulate in double.
+#include <string>
+#include <vector>
+#include "sparse_coo.hpp"
+namespace logds::AGREE::coo::star {
+struct Stats { double red_len_total = 0, red_len_min = 0, nnz_total = 0, matches = 0, reduce_ms = 0, merge_ms = 0; int k = 0; };
+// out: dense, prod(out extents) floats, written completely. false: equation / operands not of this shape (nothing written).
+bool run(const std::string& eq, const std::vector<Arg>& args, std::vector<float>& out, std::vector<std::int64_t>* out_dims = nullptr, Stats* st = nullptr, bool dense_mirror = false);
+// dense_mirror: the private sums read each operand's dense mirror (Coo::dense_mirror, built on first use and kept): contiguous float runs, 3x fewer bytes per cell than keys+values once density >~ 0.1.
+}  // namespace logds::AGREE::coo::star

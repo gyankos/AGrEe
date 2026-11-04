@@ -9,6 +9,7 @@
 #include <iostream>
 #include "logds/AGREE/backends/row_sparse.hpp"
 #include "logds/AGREE/backends/batched.hpp"
+#include "logds/AGREE/backends/star.hpp"
 #include "logds/AGREE/backends/spgemm.hpp"
 #include "logds/AGREE/backends/outer.hpp"
 #include <map>
@@ -65,7 +66,7 @@ int main(int argc, char** argv) {
     std::string line;
     std::getline(man, line);
     std::ofstream out(csv);
-    const char* names[] = {"auto", "auto_nomkl", "join", "dense", "mkl", "gemm", "dense_mirror", "auto_mirror", "auto_into", "chain", "rows", "spgemm", "spgemm1", "into_acc", "outer", "outer_stream", "outer_reuse", "bat_own_rs", "bat_mkl_rs", "bat_own_d", "bat_mkl_d"};
+    const char* names[] = {"auto", "auto_nomkl", "join", "dense", "mkl", "gemm", "dense_mirror", "auto_mirror", "auto_into", "chain", "rows", "spgemm", "spgemm1", "into_acc", "outer", "outer_stream", "outer_reuse", "bat_own_rs", "bat_mkl_rs", "bat_own_d", "bat_mkl_d", "star", "star_mirror"};
     out << "case,family,eq,rank,n,numel,density,nnz,R,f_steps,f_visits,f_leaf,f_inner,f_interm,f_out,f_elems,f_red_nnz,f_red_dense,f_scan,auto_cold_ms,auto_why";
     for (auto* n : names) out << ',' << n << "_status," << n << "_ms," << n << "_strategy," << n << "_err_u";
     out << "\n";
@@ -218,6 +219,23 @@ int main(int argc, char** argv) {
                         else { coo::RowSparse r2; coo::batched::run(eq, args, mk, &r2, nullptr, &z); R_.call_ms = ms_since(tc); e = err_coo(ref, r2.to_coo()); }
                         char b[120]; std::snprintf(b, sizeof b, "live=%.0f;rows=%.0f;nnz=%.0f;N=%.0f", z.live_rows, z.rows_total, z.nnz, z.N); R_.strategy = b;
                         return e;
+                    });
+                } catch (const std::exception& ex) { R_.status = "error"; }
+            }
+        }
+        if (fam == "star") {   // factorised star: private sums first (keys+values, or the dense mirror), then a galloping intersection of the reduced lists (dense vector out)
+            for (int mir = 0; mir < 2; ++mir) {
+                Route& R_ = rt[mir ? "star_mirror" : "star"];
+                try {
+                    std::vector<float> y; coo::star::Stats z;
+                    if (!coo::star::run(eq, args, y, nullptr, &z, mir != 0)) R_.status = "n/a";
+                    else time_route(R_, reps, [&]() {
+                        std::vector<float> y2; coo::star::Stats z2;
+                        const auto tc = clk::now();
+                        coo::star::run(eq, args, y2, nullptr, &z2, mir != 0);
+                        R_.call_ms = ms_since(tc);
+                        char b[160]; std::snprintf(b, sizeof b, "nnz=%.0f;red=%.0f;redmin=%.0f;m=%.0f;rd=%.4f;mg=%.4f", z2.nnz_total, z2.red_len_total, z2.red_len_min, z2.matches, z2.reduce_ms, z2.merge_ms); R_.strategy = b;
+                        return err_dense(ref, y2.data());
                     });
                 } catch (const std::exception& ex) { R_.status = "error"; }
             }

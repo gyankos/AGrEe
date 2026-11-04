@@ -480,3 +480,15 @@ Results (sweep `/tmp/wl_batched_G.csv`, one process per case, core 0, err_u max 
 - Losses: 24 cases, 10 at d=0.5, most under 3 ms (timer noise region); worst 3.9x at 0.01 ms.
 - Time equations (scripts/fit_batched.py, forward selection + NNLS, leave-one-rank-out CV mean |rel err|): own RowSparse 1.80*live*N+0.162*nnz*N+0.0007 (29%); MKL RowSparse 0.47*live*N+0.135*nnz*N+0.002 (37%); own dense 1.76*live*N+0.134*tot*N+0.154*nnz*N (37%); MKL dense 0.173*tot*N+0.74*live*N+0.137*nnz*N (41%); units ms per 1e6. Errors are dominated by sub-ms cases; the fit is adequate for the route choice, not for absolute prediction.
 - Open: not yet wired into auto (needs per-slice live-row count at ingest; delivery-format selector); batched GEMM for d>=0.1.
+
+## Star (sbx,sby,sbz->s): factorised reduce-then-intersect - 74 cases
+
+Trace: x, y, z each occur in ONE operand and not in the output, so out[s] = sum_b prod_i (sum_private T_i[s,b,private]). `coo::star::run` (src/backends/star.cpp) sums the private
+labels first in one linear pass per operand (keys+values, or the persistent dense mirror), leaving sorted (s,b) lists that are intersected by galloping from the shortest. Reductions
+accumulate in double (error 3-10x below auto's). It is exact for any such equation (shared labels in the same order, output a prefix of them); anything else is refused.
+Sweep `/tmp/wl_star_G.csv` (one process per case, core 0), best of ours vs best Python:
+- beats Python on 45/74 (previous routes alone 34): d1e-4 16/16, d1e-3 15/16, d1e-2 13/16, d0.1 1/16, d0.5 0/10. Totals per density (ms) py/old/best: 9.0/0.4/0.2, 11.6/1.9/1.4, 26.1/17.4/13.3, 43.5/153.9/74.3, 2.0/17.8/4.1.
+- Remaining losses are d>=0.1, where Python sums dense float rows (4 B/cell, cache-resident) and we read 12 B/nonzero or a dense mirror at about the single-core bandwidth (~10 GB/s measured);
+  tried and rejected: galloping vs 32-key counting for group ends (no gain), 8-lane dense row sums with lane tails (0.22 -> 0.14 ms at n46 d0.5, still 2.3x Python). Closing it needs multithreading or a pattern-bitmap + value-run format, not a better loop.
+- Time equations (leave-one-rank-out CV): star = 0.0012 + 1.48 ns*nnz + 15.3 ns*reduced_entries + 36.8 ns*matches (15%); star_mirror = 0.41 ns*cells + 9.95 ns*reduced_entries (30%).
+- Not wired into auto yet (planner must detect the private-label shape from the Equation; a header estimate is nnz-linear, so it needs no probing).
