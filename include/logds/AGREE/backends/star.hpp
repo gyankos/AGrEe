@@ -9,6 +9,7 @@
 namespace logds::AGREE::coo::star {
 struct Stats { double red_len_total = 0, red_len_min = 0, nnz_total = 0, matches = 0, reduce_ms = 0, merge_ms = 0; int k = 0; };
 // out: dense, prod(out extents) floats, written completely. false: equation / operands not of this shape (nothing written).
-bool run(const std::string& eq, const std::vector<Arg>& args, std::vector<float>& out, std::vector<std::int64_t>* out_dims = nullptr, Stats* st = nullptr, bool dense_mirror = false);
+bool run(const std::string& eq, const std::vector<Arg>& args, std::vector<float>& out, std::vector<std::int64_t>* out_dims = nullptr, Stats* st = nullptr, bool dense_mirror = false, bool bitmap = false);
+// bitmap: the private sums read a pattern bitmap (1 bit per cell, cached per pattern) and the packed values only: group boundaries come from popcounts, no key is read.
 // dense_mirror: the private sums read each operand's dense mirror (Coo::dense_mirror, built on first use and kept): contiguous float runs, 3x fewer bytes per cell than keys+values once density >~ 0.1.
 }  // namespace logds::AGREE::coo::star

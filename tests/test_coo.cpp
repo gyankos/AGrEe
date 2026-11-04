@@ -1986,8 +1986,8 @@ TEST_CASE("factorised star (private sums first, galloping intersection; keys or 
         std::vector<Arg> ad(S.size());
         for (std::size_t i = 0; i < S.size(); ++i) { Dn.emplace_back(S[i].numel(), 0.f); S[i].to_dense(Dn.back().data()); ad[i].dense = Dn.back().data(); ad[i].dense_dims = c.d[i]; }
         const NdVec ref = einsum_auto_dense(c.eq, ad);
-        for (int mir = 0; mir < 2; ++mir) {
-            std::vector<float> y; REQUIRE(star::run(c.eq, a, y, nullptr, nullptr, mir != 0));
+        for (int mir = 0; mir < 3; ++mir) {
+            std::vector<float> y; REQUIRE(star::run(c.eq, a, y, nullptr, nullptr, mir == 1, mir == 2));
             REQUIRE(y.size() == ref.size());
             for (std::size_t i = 0; i < y.size(); ++i) CHECK(std::fabs(y[i] - ref.values().data()[i]) <= 1e-4f * (1.f + std::fabs(ref.values().data()[i])));
         }

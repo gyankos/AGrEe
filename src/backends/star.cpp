@@ -2,8 +2,30 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <tuple>
+#include "logds/AGREE/backends/star_simd.hpp"
 namespace logds::AGREE::coo::star {
 namespace {
+}  // namespace
+namespace {
+struct Bits { std::vector<std::uint64_t> w; std::vector<std::uint32_t> pre; };   // pattern bitmap over the linear cell index; pre[i] = set bits in words [0,i)
+std::mutex g_bmu; std::map<std::tuple<std::uint64_t, std::size_t, std::uint64_t>, std::shared_ptr<Bits>> g_bits;
+std::shared_ptr<Bits> bits_of(const Coo& S) {
+    const auto key = std::make_tuple(S.pattern_hash(), S.nnz(), S.numel());
+    { std::lock_guard<std::mutex> lk(g_bmu); auto it = g_bits.find(key); if (it != g_bits.end()) return it->second; }
+    auto b = std::make_shared<Bits>();
+    const std::uint64_t nw = (S.numel() + 63) / 64;
+    b->w.assign(nw + 1, 0); b->pre.assign(nw + 2, 0);
+    for (std::size_t i = 0; i < S.nnz(); ++i) b->w[S.key[i] >> 6] |= std::uint64_t{1} << (S.key[i] & 63);
+    for (std::uint64_t i = 0; i <= nw; ++i) b->pre[i + 1] = b->pre[i] + static_cast<std::uint32_t>(__builtin_popcountll(b->w[i]));
+    std::lock_guard<std::mutex> lk(g_bmu);
+    if (g_bits.size() >= 16) g_bits.erase(g_bits.begin());
+    g_bits[key] = b; return b;
+}
+inline std::uint64_t rank_of(const Bits& b, std::uint64_t pos) { return b.pre[pos >> 6] + static_cast<std::uint64_t>(__builtin_popcountll(b.w[pos >> 6] & ((std::uint64_t{1} << (pos & 63)) - 1))); }   // set bits below pos
 using clk = std::chrono::steady_clock;
 struct Red { std::vector<std::uint64_t> key; std::vector<double> val; };
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
@@ -13,25 +35,9 @@ struct Red { std::vector<std::uint64_t> key; std::vector<double> val; };
 #endif
 inline std::size_t gallop(const std::uint64_t* a, std::size_t lo, std::size_t n, std::uint64_t t);
 // float sum of v[0..n) in 16 independent lanes (the lane partials are added in double): the interior of a long group is read as values only, no key is touched
-LOGDS_CLONES4 double sum_vals(const float* v, std::size_t n) {
-    float lane[16] = {};
-    std::size_t i = 0;
-    for (; i + 16 <= n; i += 16) for (int l = 0; l < 16; ++l) lane[l] += v[i + l];
-    double s = 0; for (int l = 0; l < 16; ++l) s += static_cast<double>(lane[l]);
-    for (; i < n; ++i) s += static_cast<double>(v[i]);
-    return s;
-}
+double sum_vals(const float* v, std::size_t n) { return star_simd::sum_run(v, n); }   // float lanes, double across blocks
 // out[g] = sum of the g-th contiguous run of `stride` floats, for all g; 8 float lanes per run, the lane partials and the tail are added in double
-LOGDS_CLONES4 void dense_reduce(const float* m, std::size_t ngroups, std::size_t stride, double* out) {
-    const std::size_t full = stride / 8 * 8;
-    for (std::size_t g = 0; g < ngroups; ++g) {
-        const float* __restrict__ v = m + g * stride;
-        float lane[8] = {};
-        for (std::size_t i = 0; i < full; i += 8) for (int l = 0; l < 8; ++l) lane[l] += v[i + l];
-        for (std::size_t i = full; i < stride; ++i) lane[i - full] += v[i];   // independent lanes: no serial chain through the tail
-        out[g] = (((double)lane[0] + lane[1]) + ((double)lane[2] + lane[3])) + (((double)lane[4] + lane[5]) + ((double)lane[6] + lane[7]));
-    }
-}
+void dense_reduce(const float* m, std::size_t ngroups, std::size_t stride, double* out) { star_simd::dense_reduce(m, ngroups, stride, out); }
 // sum each group of `stride` consecutive key values (private suffix) -> (group id, sum). Long groups (expected length >= 12): the group end is found by galloping on the keys and the
 // values are summed as one contiguous run; short groups: one linear scan.
 void reduce(const Coo& S, std::uint64_t stride, Red& r) {
@@ -69,7 +75,7 @@ inline std::size_t gallop(const std::uint64_t* a, std::size_t lo, std::size_t n,
     return static_cast<std::size_t>(std::lower_bound(a + lo, a + std::min(hi + 1, n), t) - a);
 }
 }  // namespace
-bool run(const std::string& eq, const std::vector<Arg>& args, std::vector<float>& out, std::vector<std::int64_t>* out_dims, Stats* st, bool dense_mirror) {
+bool run(const std::string& eq, const std::vector<Arg>& args, std::vector<float>& out, std::vector<std::int64_t>* out_dims, Stats* st, bool dense_mirror, bool bitmap) {
     const auto arrow = eq.find("->");
     if (arrow == std::string::npos || args.size() < 2 || args.size() > 8) return false;
     std::vector<std::string> ls; { std::size_t p = 0; const std::string lhs = eq.substr(0, arrow); while (true) { const auto c = lhs.find(',', p); ls.push_back(lhs.substr(p, c == std::string::npos ? c : c - p)); if (c == std::string::npos) break; p = c + 1; } }
@@ -102,6 +108,21 @@ bool run(const std::string& eq, const std::vector<Arg>& args, std::vector<float>
     const auto t0 = clk::now();
     const std::size_t k = ls.size();
     std::vector<Red> R(k);
+    if (bitmap) {   // dense reduced vectors over the shared space, values read as contiguous packed runs
+        const std::size_t nsh = static_cast<std::size_t>(outer * inner);
+        std::vector<std::vector<double>> D(k, std::vector<double>(nsh));
+        for (std::size_t i = 0; i < k; ++i) {
+            const auto B = bits_of(*args[i].sparse); const float* v = args[i].sparse->val.data();
+            std::uint64_t lo_r = 0;
+            for (std::size_t g = 0; g < nsh; ++g) { const std::uint64_t hi_r = rank_of(*B, (g + 1) * stride[i]); D[i][g] = hi_r > lo_r ? sum_vals(v + lo_r, hi_r - lo_r) : 0.0; lo_r = hi_r; }
+        }
+        const auto t1m = clk::now();
+        std::vector<double> acc(static_cast<std::size_t>(outer), 0.0);
+        for (std::size_t o = 0; o < acc.size(); ++o) { double a = 0; for (std::size_t r = 0; r < inner; ++r) { double pr = 1; for (std::size_t i = 0; i < k; ++i) pr *= D[i][o * inner + r]; a += pr; } acc[o] = a; }
+        for (std::size_t o = 0; o < acc.size(); ++o) out[o] = static_cast<float>(acc[o]);
+        if (st) { const auto t2 = clk::now(); st->k = static_cast<int>(k); st->reduce_ms = std::chrono::duration<double, std::milli>(t1m - t0).count(); st->merge_ms = std::chrono::duration<double, std::milli>(t2 - t1m).count(); st->nnz_total = 0; for (std::size_t i = 0; i < k; ++i) st->nnz_total += static_cast<double>(args[i].sparse->nnz()); st->red_len_total = static_cast<double>(nsh * k); st->red_len_min = static_cast<double>(nsh); st->matches = static_cast<double>(nsh); }
+        return true;
+    }
     if (dense_mirror) {   // dense reduced vectors over the whole shared space (keys implicit): reduce = contiguous run sums
         const std::size_t nsh = static_cast<std::size_t>(outer * inner);
         std::vector<std::vector<double>> D(k, std::vector<double>(nsh));

@@ -492,3 +492,12 @@ Sweep `/tmp/wl_star_G.csv` (one process per case, core 0), best of ours vs best 
   tried and rejected: galloping vs 32-key counting for group ends (no gain), 8-lane dense row sums with lane tails (0.22 -> 0.14 ms at n46 d0.5, still 2.3x Python). Closing it needs multithreading or a pattern-bitmap + value-run format, not a better loop.
 - Time equations (leave-one-rank-out CV): star = 0.0012 + 1.48 ns*nnz + 15.3 ns*reduced_entries + 36.8 ns*matches (15%); star_mirror = 0.41 ns*cells + 9.95 ns*reduced_entries (30%).
 - Not wired into auto yet (planner must detect the private-label shape from the Equation; a header estimate is nnz-linear, so it needs no probing).
+
+### Star, closing: bitmap variant, Highway reduction kernels (sweep `/tmp/wl_star_H.csv`)
+- Python's dense sum is not bandwidth-bound at 10 GB/s: torch reaches ~20 GB/s on a 4 MB operand (1 thread, core 0). The loop, not the bytes, was the gap: scalar-lane tails and a double-precision horizontal sum per run. A micro-benchmark
+  (`/tmp/rs.cpp`: current 0.18 / 4-accumulator + masked tail 0.16 ms per 4 MB, 22-25 GB/s) fixed the design; it is now a Highway kernel (`star_simd.cpp`, runtime dispatch, `LOGDS_SIMD` cap; same speed as the raw AVX2 version).
+- Third reducer, `bitmap`: pattern bitmap (1 bit/cell, cached per pattern) + packed values, group boundaries from popcounts, no key read. It wins where the dense mirror is huge (n3162 d0.1: 1.5 ms vs mirror 15, keys 6, Python 2.0).
+- Result, best of ours vs best Python: beats Python on 57/74 (previous routes 35; first star version 45). d1e-4 16/16, d1e-3 15/16, d1e-2 14/16, d0.1 8/16, d0.5 4/10. Winners: keys 32, bitmap 12, mirror 17, older routes 13.
+  Totals (ms) py/old/best: d0.1 43.5/152.1/66.3 (the loss is rank5 n25: 35 vs 18 ms), d0.5 2.0/18.5/1.8. Remaining 17 losses: worst 2.6x, nearly all < 0.2 ms absolute except rank5 n25 d0.1.
+- Run-to-run timing noise of this VM is ~2x on 1 ms cases (the same kernel gave 0.7-1.5 ms across VM restarts), so the d>=0.1 comparisons are within noise at the margin; the kernel micro-benchmarks are the reliable signal.
+- Max err_u of the star routes 2.02 (same scale as auto).
