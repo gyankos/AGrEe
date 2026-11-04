@@ -455,3 +455,14 @@ Best of the two phases beats the best Python in 19 of 34 cases (median ratio 0.7
 **Time equation (header inputs only: nnzA, nnzB).** Forward selection + NNLS on relative error, leave-one-RANK-out: `t = 0.6 us + 4.5 ns*(nnzA+nnzB)/2... [coefficients: out_ge_llc 1.73, nnz 4.52, far 8.56, fixed 0.60 us, out 0.34 ns]` with `out = nnzA*nnzB`: `t = 0.6us + 0.34*out + 1.73*max(0, out-2e5) + 8.56*max(0, out-5.3e6) + 4.52*(nnzA+nnzB)` ns; rms log error 0.115, worst 1.4x. No statistics needed: the output size is exact from the headers.
 
 **Relation to the graph-join literature** (Bergami et al., "On Joining Graphs", arXiv:1608.05594): their conjunctive join is the Kronecker (tensor) product of the two graphs restricted to theta-matched vertex pairs, evaluated by co-grouping vertices by a hash of the join key and pairing only inside equal-hash groups. With theta = true (our outer2) nothing is pruned and the output is inherently nnzA*nnzB, so the kernel is bandwidth-bound as above. The co-grouping idea matters for the *restricted* case (a shared key = our multiway join / Gustavson; skip neighbours not in the key intersection = our page prefilter).
+
+### outer2 delivery variants (2026-11-04): by value, reused block, pull-style stream, non-temporal stores
+
+| 45 cases, sum of ms | auto (join) | emit by value | emit into a reused block | pull-style stream (never materialised) | best Python |
+|---|---|---|---|---|---|
+| | 3592 | 769 | **212** | **52** | 493 |
+
+- *By value* pays the first-touch of a fresh result block (the 25-29M-entry cases: 340 MB at ~0.43 ns/B); 4 of 45 cases slower than the best Python (2 by > 1.5x).
+- *Reused block* (`einsum_outer` into an `out` of the right size/dims: same storage rewritten, no allocation, no first touch - the node-owned buffer of the tape): 212 ms, 1 case slower than Python (< 1.5x), median ratio 0.18. r3_n22_d0.5: 272 -> 79 ms; Python 182.
+- *Pull-style stream* (`outer::stream`, bounded blocks of 2^16 entries in one reused buffer, sink = checksum; memory 768 KB whatever nnzA*nnzB is): 17 ms for 28M entries (0.6 ns/entry, ~19 GB/s) - materialisation is 94% of the by-value time. Not comparable with Python (which materialises); it is the right delivery when the consumer reduces or feeds the next contraction. The 34 "slower" small cases were the block buffer allocated at 2^16 entries; fixed (block <= nnzA*nnzB).
+- *Non-temporal (streaming) stores* for the row bodies: **negative** (381 vs 284 ms, 318 vs 243 ms): the time is page first-touch (kernel zeroing + faults), which NT stores do not avoid and the lost write-combining in cache hurts; code removed.

@@ -64,7 +64,7 @@ int main(int argc, char** argv) {
     std::string line;
     std::getline(man, line);
     std::ofstream out(csv);
-    const char* names[] = {"auto", "auto_nomkl", "join", "dense", "mkl", "gemm", "dense_mirror", "auto_mirror", "auto_into", "chain", "rows", "spgemm", "spgemm1", "into_acc", "outer"};
+    const char* names[] = {"auto", "auto_nomkl", "join", "dense", "mkl", "gemm", "dense_mirror", "auto_mirror", "auto_into", "chain", "rows", "spgemm", "spgemm1", "into_acc", "outer", "outer_stream", "outer_reuse"};
     out << "case,family,eq,rank,n,numel,density,nnz,R,f_steps,f_visits,f_leaf,f_inner,f_interm,f_out,f_elems,f_red_nnz,f_red_dense,f_scan,auto_cold_ms,auto_why";
     for (auto* n : names) out << ',' << n << "_status," << n << "_ms," << n << "_strategy," << n << "_err_u";
     out << "\n";
@@ -181,6 +181,27 @@ int main(int argc, char** argv) {
                     return err_dense(ref, sc);
                 });
             } catch (const std::exception& ex) { R_.status = "error"; }
+        }
+        if (deliv != "dense") {   // the reused result block and the pull-style stream (bounded blocks, never materialised; sink = a checksum so the work cannot be elided)
+            const coo::Equation* Eq = coo::compile_equation(eq);
+            { Route& R_ = rt["outer_reuse"];   // the result block is allocated and touched once, then rewritten (a node-owned buffer)
+              try {
+                  coo::Coo keep;
+                  if (!Eq || !coo::einsum_outer(*Eq, args, keep)) R_.status = "n/a";
+                  else time_route(R_, reps, [&]() { const auto tc = clk::now(); coo::einsum_outer(*Eq, args, keep); R_.call_ms = ms_since(tc); R_.strategy = "outer_reuse"; return err_coo(ref, keep); });
+              } catch (const std::exception& ex) { R_.status = "error"; } }
+            { Route& R_ = rt["outer_stream"];
+              try {
+                  coo::Dims od; const int sh = Eq ? coo::outer_shape(*Eq, args, od) : 0;
+                  if (!sh) R_.status = "n/a";
+                  else time_route(R_, reps, [&]() {
+                      volatile double chk = 0; std::size_t cnt = 0;
+                      const auto tc = clk::now();
+                      cnt = coo::outer::stream(*args[sh == 1 ? 0 : 1].sparse, *args[sh == 1 ? 1 : 0].sparse, 1u << 16, [&](const std::uint64_t* k, const float* v, std::size_t n) { chk = chk + static_cast<double>(k[n - 1]) + static_cast<double>(v[n - 1]); });
+                      R_.call_ms = ms_since(tc); R_.strategy = "outer_stream " + std::to_string(cnt);
+                      return 0.0;
+                  });
+              } catch (const std::exception& ex) { R_.status = "error"; } }
         }
         if (deliv != "dense") {   // direct Kronecker emit (force-only experiment)
             Route& R_ = rt["outer"];

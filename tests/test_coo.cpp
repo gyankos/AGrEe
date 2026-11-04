@@ -1021,6 +1021,14 @@ TEST_CASE("sparse outer product (direct Kronecker emit) equals the dense referen
             CHECK(d[swap ? j * na + i : i * nb + j] == ref);
         }
         CHECK(out.nnz() == A.nnz() * B.nnz());
+        // reuse: the same block is rewritten in place (same storage), and the pull-style stream delivers the same entries in sorted order, in bounded blocks
+        const std::uint64_t* kp = out.key.data();
+        REQUIRE(einsum_outer(*E, a, out));
+        CHECK(out.key.data() == kp);
+        std::size_t seen = 0; std::uint64_t last = 0; bool sorted = true; double sum = 0, ref_sum = 0;
+        const std::size_t total = outer::stream(swap ? B : A, swap ? A : B, 7, [&](const std::uint64_t* k, const float* v, std::size_t n) { CHECK(n <= 7); for (std::size_t q = 0; q < n; ++q) { sorted = sorted && (seen == 0 || k[q] > last); last = k[q]; sum += v[q]; ++seen; } });
+        for (std::size_t i = 0; i < out.nnz(); ++i) ref_sum += out.val[i];
+        CHECK(total == out.nnz()); CHECK(seen == out.nnz()); CHECK(sorted); CHECK(std::fabs(sum - ref_sum) < 1e-3 * (1.0 + std::fabs(ref_sum)));
     }
 }
 
