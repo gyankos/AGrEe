@@ -9,6 +9,7 @@
 #include <iostream>
 #include "logds/AGREE/backends/row_sparse.hpp"
 #include "logds/AGREE/backends/spgemm.hpp"
+#include "logds/AGREE/backends/outer.hpp"
 #include <map>
 
 #include "logds/AGREE/backends/npy_io.hpp"
@@ -63,7 +64,7 @@ int main(int argc, char** argv) {
     std::string line;
     std::getline(man, line);
     std::ofstream out(csv);
-    const char* names[] = {"auto", "auto_nomkl", "join", "dense", "mkl", "gemm", "dense_mirror", "auto_mirror", "auto_into", "chain", "rows", "spgemm", "spgemm1"};
+    const char* names[] = {"auto", "auto_nomkl", "join", "dense", "mkl", "gemm", "dense_mirror", "auto_mirror", "auto_into", "chain", "rows", "spgemm", "spgemm1", "into_acc", "outer"};
     out << "case,family,eq,rank,n,numel,density,nnz,R,f_steps,f_visits,f_leaf,f_inner,f_interm,f_out,f_elems,f_red_nnz,f_red_dense,f_scan,auto_cold_ms,auto_why";
     for (auto* n : names) out << ',' << n << "_status," << n << "_ms," << n << "_strategy," << n << "_err_u";
     out << "\n";
@@ -163,6 +164,32 @@ int main(int argc, char** argv) {
                     });
                 } catch (const std::exception& ex) { R_.status = "error"; }
             }
+        }
+        if (deliv == "dense") {   // beta = 1 into a zeroed, reused buffer: does MKL skip the rows without a non-zero? (the zeroing is outside the timed region)
+            Route& R_ = rt["into_acc"];
+            try {
+                std::size_t on = 0;
+                { NdVec y0 = coo::einsum_auto_dense(eq, args, nullptr, coo::AutoOptions{}); on = y0.size(); }
+                float* sc = coo::scratch::acquire(on);
+                time_route(R_, reps, [&]() {
+                    std::fill(sc, sc + on, 0.f);
+                    coo::PlanInfo pi;
+                    const auto tc = clk::now();
+                    coo::einsum_auto_dense_into(eq, args, sc, on, true, &pi, coo::AutoOptions{});
+                    R_.call_ms = ms_since(tc);
+                    R_.strategy = coo::strategy_name(pi.strategy);
+                    return err_dense(ref, sc);
+                });
+            } catch (const std::exception& ex) { R_.status = "error"; }
+        }
+        if (deliv != "dense") {   // direct Kronecker emit (force-only experiment)
+            Route& R_ = rt["outer"];
+            try {
+                const coo::Equation* Eq = coo::compile_equation(eq);
+                coo::Coo probe;
+                if (!Eq || !coo::einsum_outer(*Eq, args, probe)) R_.status = "n/a";
+                else { probe = coo::Coo(); time_route(R_, reps, [&]() { coo::Coo o2; const auto tc = clk::now(); coo::einsum_outer(*Eq, args, o2); R_.call_ms = ms_since(tc); R_.strategy = "outer"; return err_coo(ref, o2); }); }
+            } catch (const std::exception& ex) { R_.status = "error"; }
         }
         out << name << ',' << fam << ",\"" << eq << "\"," << f[3] << ',' << f[4] << ',' << f[5] << ',' << f[6] << ',' << nnz << ',' << f[8] << ',' << jpa.steps << ',' << jpa.visits << ',' << jpa.leaf << ',' << jpa.inner << ',' << jpa.interm_cells << ',' << jpa.out_cells << ',' << jpa.out_elems << ',' << red_nnz << ',' << red_dense << ',' << jpa.scan << ',' << rt["auto"].cold_ms << ",\"" << why << "\"";
         for (auto* n : names) { const Route& r = rt[n]; out << ',' << r.status << ',' << r.ms << ',' << r.strategy << ',' << r.err_u; }

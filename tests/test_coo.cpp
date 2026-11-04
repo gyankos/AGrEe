@@ -15,6 +15,7 @@
 #include "logds/AGREE/backends/sparse_dispatch.hpp"
 #include "logds/AGREE/backends/row_sparse.hpp"
 #include "logds/AGREE/backends/spgemm.hpp"
+#include "logds/AGREE/backends/outer.hpp"
 #include "logds/AGREE/backends/scratch.hpp"
 #include "logds/AGREE/backends/mkl_route.hpp"
 #include "logds/AGREE/backends/profile.hpp"
@@ -984,6 +985,43 @@ TEST_CASE("Gustavson SpGEMM (both phases, list and bitmap rows) equals the dense
     }
     std::vector<Arg> one(1); Coo o;
     CHECK_FALSE(einsum_spgemm(*compile_equation("ij->i"), one, o));
+}
+
+TEST_CASE("sparse outer product (direct Kronecker emit) equals the dense reference; other shapes are refused", "[coo][dispatch][outer]") {
+    using namespace logds::AGREE::coo;
+    memory::set_budget_for_test(0);
+    struct C { const char* eq; std::vector<std::int64_t> da, db; double dena, denb; bool ok; };
+    const std::vector<C> cases = {
+        {"a,b->ab", {50}, {40}, 0.3, 0.3, true},
+        {"ab,cd->abcd", {6, 7}, {5, 4}, 0.3, 0.4, true},
+        {"ab,cd->cdab", {6, 7}, {5, 4}, 0.3, 0.4, true},       // B's labels first
+        {"a,b->ab", {20}, {30}, 0.0, 0.5, true},               // empty A
+        {"ab,cd->acbd", {6, 7}, {5, 4}, 0.3, 0.4, false},      // interleaved: the general planner's
+        {"ab,bd->abd", {6, 7}, {7, 4}, 0.3, 0.4, false},       // shared label (kept): not an outer product
+        {"ab,cd->ab", {6, 7}, {5, 4}, 0.3, 0.4, false},        // private sum
+    };
+    std::uint32_t seed = 1300;
+    for (const auto& c : cases) {
+        seed += 7;
+        const Triplets Ta = make_triplets(c.da, c.dena, 0.0, 0.0, seed), Tb = make_triplets(c.db, c.denb, 0.0, 0.0, seed + 1);
+        Coo A = Coo::from_triplets(c.da, Ta.coords.data(), Ta.vals.data(), Ta.vals.size()), B = Coo::from_triplets(c.db, Tb.coords.data(), Tb.vals.data(), Tb.vals.size());
+        std::vector<Arg> a(2); a[0].sparse = &A; a[1].sparse = &B;
+        const Equation* E = compile_equation(c.eq);
+        REQUIRE(E != nullptr);
+        Coo out;
+        INFO(c.eq);
+        REQUIRE(einsum_outer(*E, a, out) == c.ok);
+        if (!c.ok) continue;
+        for (std::size_t i = 1; i < out.nnz(); ++i) REQUIRE(out.key[i - 1] < out.key[i]);
+        const bool swap = std::string(c.eq).find("->cd") != std::string::npos;
+        const std::size_t na = Ta.dense.size(), nb = Tb.dense.size();
+        std::vector<float> d(na * nb, 0.f); out.to_dense(d.data());
+        for (std::size_t i = 0; i < na; ++i) for (std::size_t j = 0; j < nb; ++j) {
+            const float ref = Ta.dense[i] * Tb.dense[j];
+            CHECK(d[swap ? j * na + i : i * nb + j] == ref);
+        }
+        CHECK(out.nnz() == A.nnz() * B.nnz());
+    }
 }
 
 TEST_CASE("dispatcher: the pairwise chain route (S*D by MKL SpMM, then the dense engine) equals the dense reference", "[coo][dispatch][chain]") {
