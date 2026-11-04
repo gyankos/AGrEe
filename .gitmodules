@@ -1,0 +1,18 @@
+[submodule "submodules/lemon"]
+	path = submodules/lemon
+	url = https://github.com/The-OpenROAD-Project/lemon-graph
+[submodule "submodules/NumCpp"]
+	path = submodules/NumCpp
+	url = https://github.com/dpilger26/NumCpp/
+[submodule "submodules/yaml-cpp"]
+	path = submodules/yaml-cpp
+	url = https://github.com/jbeder/yaml-cpp
+[submodule "submodules/indicators"]
+	path = submodules/indicators
+	url = https://github.com/p-ranav/indicators
+[submodule "submodules/nanobind"]
+	path = submodules/nanobind
+	url = https://github.com/wjakob/nanobind
+[submodule "submodules/Catch2"]
+	path = submodules/Catch2
+	url = https://github.com/catchorg/Catch2

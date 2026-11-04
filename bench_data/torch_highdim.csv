@@ -1,0 +1,14 @@
+case,route,status,time_ms,input_bytes_analytic,output_bytes_analytic,rlimit_gb,detail
+hd5_ttm,dense_einsum,ok,3.767,31850496,42467328,3.0,
+hd5_ttm,sparse_mm,ok,6.957,31850496,42467328,3.0,
+hd5_ttm,einsum_sparse,unsupported,4.926,31850496,42467328,3.0,reshape is not implemented for sparse tensors
+hd6_nm24,dense_einsum,ok,2.371,15925248,31850496,3.0,
+hd6_nm24,sparse_mm,ok,24.762,15925248,31850496,3.0,
+hd7_ttm,dense_einsum,oom,0.406,655360000000,262144000000,3.0,[enforce fail at alloc_cpu.cpp:127] err == 0. DefaultCPUAllocator: can't allocate memory: you tried to allocate 655360000000 bytes. Error code 12 (Cannot alloca
+hd7_ttm,sparse_mm,oom,0.419,655360000000,262144000000,3.0,[enforce fail at alloc_cpu.cpp:127] err == 0. DefaultCPUAllocator: can't allocate memory: you tried to allocate 262144000000 bytes. Error code 12 (Cannot alloca
+hd9_ttm,dense_einsum,oom,0.373,4000000000000000000,320000000000000000,3.0,[enforce fail at alloc_cpu.cpp:127] err == 0. DefaultCPUAllocator: can't allocate memory: you tried to allocate 4000000000000000000 bytes. Error code 12 (Cannot
+hd9_ttm,sparse_mm,oom,0.323,4000000000000000000,320000000000000000,3.0,[enforce fail at alloc_cpu.cpp:127] err == 0. DefaultCPUAllocator: can't allocate memory: you tried to allocate 320000000000000000 bytes. Error code 12 (Cannot
+hd6_x_sparse,dense_einsum,oom,0.403,62500000000,3125000000000,3.0,[enforce fail at alloc_cpu.cpp:127] err == 0. DefaultCPUAllocator: can't allocate memory: you tried to allocate 62500000000 bytes. Error code 12 (Cannot allocat
+hd6_x_sparse,sparse_mm,unsupported,0.004,62500000000,3125000000000,3.0,torch.sparse.mm needs a dense right operand; second operand is sparse
+hd6_huge,dense_einsum,oom,0.366,62500000000,3125000000000,3.0,[enforce fail at alloc_cpu.cpp:127] err == 0. DefaultCPUAllocator: can't allocate memory: you tried to allocate 62500000000 bytes. Error code 12 (Cannot allocat
+hd6_huge,sparse_mm,unsupported,0.005,62500000000,3125000000000,3.0,torch.sparse.mm needs a dense right operand; second operand is sparse

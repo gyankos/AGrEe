@@ -1,0 +1,89 @@
+<title>AGREE Scalability Sweep</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* layout: a lab notebook. Narrative column on top, then one dense section per workload; rows = rank x size, columns = density */
+:root{--bg:#f6f7f5;--panel:#ffffff;--fg:#1d2321;--mute:#5d6863;--line:#d9dedb;--accent:#0f6b63;
+--g0:#e3f1e6;--g1:#fbf0cf;--g2:#f9dcc0;--g3:#f4c3bd;--s3:#cfe8d6;--s2:#e3f1e6;--s1:#f1f3ef;--b1:#fbf0cf;--b2:#f4c3bd;--head:#eef1ee}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121715;--panel:#1a211f;--fg:#e4e9e6;--mute:#9aa6a0;--line:#2c3733;--accent:#5fc4b8;
+--g0:#1f3a2a;--g1:#43391a;--g2:#4a3220;--g3:#552a27;--s3:#21472f;--s2:#1f3a2a;--s1:#222a27;--b1:#43391a;--b2:#552a27;--head:#202927;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#121715;--panel:#1a211f;--fg:#e4e9e6;--mute:#9aa6a0;--line:#2c3733;--accent:#5fc4b8;
+--g0:#1f3a2a;--g1:#43391a;--g2:#4a3220;--g3:#552a27;--s3:#21472f;--s2:#1f3a2a;--s1:#222a27;--b1:#43391a;--b2:#552a27;--head:#202927;color-scheme:dark}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--fg);font:15px/1.55 "IBM Plex Sans",system-ui,sans-serif;margin:0;padding-block:28px 56px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+main{max-width:1180px;margin:0 auto;display:flex;flex-direction:column;gap:28px;min-width:0}
+h1{font-size:30px;line-height:1.15;margin:0 0 6px;font-weight:600;text-wrap:balance}
+h2{font-size:21px;margin:0 0 2px;font-weight:600;font-family:"IBM Plex Mono",monospace}
+h3{font-size:16px;margin:0 0 6px}
+p{margin:0 0 10px;max-width:72ch}
+.lede{color:var(--mute);max-width:78ch}
+nav{display:flex;flex-wrap:wrap;gap:8px}
+nav a{font:500 13px "IBM Plex Mono",monospace;color:var(--accent);border:1px solid var(--line);padding:3px 10px;border-radius:4px;text-decoration:none;background:var(--panel)}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:16px 18px;min-width:0}
+.finds{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}
+.finds .panel p{margin:0 0 8px;font-size:14px}
+.tag{font:500 11px "IBM Plex Mono",monospace;letter-spacing:.06em;text-transform:uppercase;color:var(--mute)}
+table{border-collapse:collapse;font-variant-numeric:tabular-nums;width:100%}
+th,td{padding:3px 8px;text-align:right;font:400 12.5px "IBM Plex Mono",monospace;border-bottom:1px solid var(--line);white-space:nowrap}
+thead th{background:var(--head);position:sticky;top:0}
+tbody th{text-align:right;color:var(--mute);font-weight:500}
+caption{caption-side:top;text-align:left;font:600 13px "IBM Plex Sans",sans-serif;padding:0 0 6px}
+caption span{display:block;font-weight:400;color:var(--mute);font-size:12px}
+tr.first th,tr.first td{border-top:2px solid var(--line)}
+td b{color:var(--accent);font-weight:600}
+.tw{overflow-x:auto;min-width:0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(520px,1fr));gap:22px 26px;margin-top:10px}
+@media (max-width:620px){.grid{grid-template-columns:minmax(0,1fr)}}
+section{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:16px 18px;min-width:0}
+.eq{color:var(--mute);margin:0 0 6px;font-size:13px}
+.g0{background:var(--g0)}.g1{background:var(--g1)}.g2{background:var(--g2)}.g3{background:var(--g3)}
+.s3{background:var(--s3)}.s2{background:var(--s2)}.s1{background:var(--s1)}.b1{background:var(--b1)}.b2{background:var(--b2)}
+.est td,.est th{font-size:12.5px}
+.key{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:var(--mute)}
+.key i{display:inline-block;width:12px;height:12px;border:1px solid var(--line);vertical-align:-2px;margin-right:5px}
+a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+</style>
+<main>
+<header>
+<h1>AGREE scalability sweep</h1>
+<p class="lede">821 cases, 8 workloads, tensor rank 2 to 7, dimension sizes from 5 to 10,000 and density from 1e-4 to 0.5. Every tensor is generated once and read from the same .npy files in C++ and in Python. One thread, warm medians of 5 runs, with the profile fitted on this machine loaded. Python means the best of torch CSR, torch dense and scipy CSR.</p>
+</header>
+<nav>@@NAV@@</nav>
+
+<div class="panel">
+<h3>Summary per workload</h3>
+<div class="tw"><table>
+<thead><tr><th>workload</th><th>cases</th><th>regret, geo-mean</th><th>worst regret</th><th>regret ≤ 1.10</th><th>speed vs Python</th><th>faster than Python</th><th>speed vs Python, no MKL</th></tr></thead>
+<tbody>@@SUMMARY@@</tbody></table></div>
+<p class="lede" style="margin-top:10px">Regret is the time of <code>auto</code> divided by the fastest of our forced routes on the same case. Speed vs Python is the geometric mean of best-Python time divided by <code>auto</code> time; above 1 means ours is faster.</p>
+</div>
+
+<div class="finds">
+<div class="panel"><div class="tag">Where we are ahead</div><h3>Matrix-product shapes and joins over many tensors</h3>
+<p>ttm 1.09x, mttkrp 1.59x, star 1.45x and triangle 3.23x (geo-mean) against the best Python route. The MKL sparse route carries ttm: without it ttm falls to 0.52x.</p>
+<p>Calibration lowered ttm regret from 1.27 to 1.11. The smallest tensors now go to MKL SpMM (0.0018 to 0.0023 ms, previously 0.0044 to 0.0064 ms on the join).</p></div>
+<div class="panel"><div class="tag">Where we are behind</div><h3>chain3, batched, sparse by sparse, outer</h3>
+<p>chain3 is 0.36x and faster than Python in 5% of cases, batched 0.60x, sparse by sparse 0.62x, outer2 0.43x. These are the workloads to fix before anything else.</p></div>
+<div class="panel"><div class="tag">Largest auto failures</div><h3>Dense image of about 10^8 cells chosen wrongly</h3>
+<p>All of the worst regrets (39x, 8x, 7x) pick the dense route on a 400 MB dense image while a join is 4 to 58 times faster. The planner prices the join as one fused three-way loop (nnz·R²), but it executes pairwise (nnz·R). It also prices the dense image below its measured cost, most likely page faults and cache misses beyond the last-level cache. The same picks occur with the default constants, so calibration did not cause them.</p></div>
+<div class="panel"><div class="tag">Not yet solved</div><h3>Open points</h3>
+<p>The join cost model is the weakest fit (rms log error 0.96). Two join-heavy families ran about 6% slower under the calibrated profile on unchanged strategies; I have not yet separated jitter from a real change. The calibration was fitted on matrix-product shapes only, so the other workloads here are its first held-out test.</p></div>
+</div>
+
+<div class="panel"><h3>Estimates against measurements for the failing cases</h3>
+<div class="tw"><table class="est"><thead><tr><th>case</th><th>estimated join</th><th>measured join</th><th>estimated dense</th><th>measured dense</th></tr></thead><tbody>
+<tr><th>chain3 rank 2, n 10000, d 0.01</th><td>311 ms</td><td>5.3 ms</td><td>138 ms</td><td>225 ms</td></tr>
+<tr><th>chain3 rank 3, n 464, d 0.01</th><td>312 ms</td><td>72 ms</td><td>139 ms</td><td>235 ms</td></tr>
+<tr><th>batched rank 3, n 464, d 0.1</th><td>210 ms</td><td>32 ms</td><td>165 ms</td><td>273 ms</td></tr>
+<tr><th>chain3 rank 2, n 3162, d 0.01</th><td>31 ms</td><td>1.0 ms</td><td>14 ms</td><td>7.3 ms</td></tr>
+</tbody></table></div></div>
+
+<div class="key"><span><i style="background:var(--g0)"></i>regret ≤ 1.10</span><span><i style="background:var(--g1)"></i>≤ 1.5</span><span><i style="background:var(--g2)"></i>≤ 2.5</span><span><i style="background:var(--g3)"></i>above 2.5</span>
+<span><i style="background:var(--s3)"></i>ours ≥ 2x faster</span><span><i style="background:var(--s2)"></i>≥ 1.1x</span><span><i style="background:var(--b1)"></i>0.5x to 0.9x</span><span><i style="background:var(--b2)"></i>below 0.5x</span></div>
+
+@@SECTIONS@@
+
+<div class="panel"><h3>Conditions and limits</h3>
+<p>Host with 2 cores, one thread used, run-to-run jitter about 30%. Star at rank 3 to 5 was first run with an invalid equation (a generator bug: private labels collided with shared ones); it is fixed and re-run, and the Python side was never affected. CUDA and more than 2 threads are untested. Errors are sampled on 100 output cells against a double-precision reference. Empty cells are cases that were skipped for size.</p>
+</div>
+</main>

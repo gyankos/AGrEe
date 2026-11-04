@@ -1,0 +1,53 @@
+// ProductOrOp.hpp - ProductOr: Product t-conorm OR, f(x, y) = x + y - x*y.
+#pragma once
+#include "op_node.hpp"
+
+namespace logds::AGREE {
+
+/**
+ * Product t-conorm OR, f(x, y) = x + y - x*y.
+ */
+template <class A>
+class ProductOrOp final : public OpCRTP<ProductOrOp<A>, A> {
+public:
+    static constexpr std::string_view kName = "ProductOr";
+    static inline const OpParams kDefaults{};
+    using Base = OpCRTP<ProductOrOp<A>, A>;
+    using typename Base::BackendPtr;
+    using typename Base::TensorPtr;
+
+    ProductOrOp(std::string name, std::vector<TensorPtr> inputs, BackendPtr backend, const OpParams& p = {})
+        : Base(std::move(name), std::move(inputs), std::move(backend), p) {
+    }
+
+    static Shape static_shape_inference([[maybe_unused]] const std::vector<Shape>& s, [[maybe_unused]] const OpParams& P) {
+        detail::require_arity(s, 2, kName);
+        return s[0];
+    }
+
+    const TensorPtr& forward() override {
+        [[maybe_unused]] auto& b = this->b();
+        [[maybe_unused]] auto x = [this](std::size_t i) -> const A& { return this->data_of(i); };
+        [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
+        [[maybe_unused]] auto sp = [this](const A& v) { return this->safe_softplus(v); };
+        [[maybe_unused]] auto& out = this->output_->data;
+        out = b.sub(b.add(x(0), x(1)), b.mul(x(0), x(1)));
+        return this->output_;
+    }
+
+    void backward([[maybe_unused]] const A& up) override {
+        [[maybe_unused]] auto& b = this->b();
+        [[maybe_unused]] auto& in = this->inputs_;
+        [[maybe_unused]] auto val = [&](std::size_t i) -> const A& { return value_of(in[i]->data, "input"); };
+        [[maybe_unused]] auto yv = [this]() -> const A& { return value_of(this->output_->data, "output"); };
+        [[maybe_unused]] auto acc = [this](Tensor<A>& t, const A& g) { this->accumulate_grad(t, g); };
+        [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
+        [[maybe_unused]] auto spd = [this](const A& v) { return this->safe_softplus_derivative(v); };
+        if (in[0]->requires_grad) acc(*in[0], b.mul(up, b.rsubs(1.0, val(1))));
+        if (in[1]->requires_grad) acc(*in[1], b.mul(up, b.rsubs(1.0, val(0))));
+    }
+};
+
+inline const AutoRegisterOp<ProductOrOp> auto_register_productor{};
+
+}  // namespace logds::AGREE

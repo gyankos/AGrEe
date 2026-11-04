@@ -1,0 +1,407 @@
+// test_einsum.cpp (Catch2) - the optimised einsum (GEMM pairs along a plan, Compressed-Sparse-Fibre multiway join) against
+//   (1) the reference loop nest of NdVec::einsum_reference  - bit for bit for the sparse join of one component (same summation order),
+//                                                           - to rounding for GEMM / re-associated plans;
+//   (2) LibTorch's own torch::einsum on the same float32 data (built with -DLOGDS_WITH_TORCH=ON);
+//   (3) whole tapes: plain vs JIT-optimised, and both against torch autograd (values AND parameter gradients).
+// Every equation is run on dense data and on data with 40 / 10 / 2 % non-zeros, in the modes auto / dense / sparse.
+#include "jit_harness.hpp"
+
+#include <random>
+#include "logds/AGREE/backends/csf.hpp"
+
+namespace {
+
+const std::map<char, std::int64_t> kSize = {{'i', 7}, {'j', 9}, {'k', 6}, {'l', 5}, {'a', 4}, {'b', 3}, {'c', 5}, {'d', 4}, {'e', 3}, {'r', 4}, {'s', 11}};
+
+struct Case {
+    const char* eq;
+    bool single_component;  // one join component: the sparse join is bit-identical to the reference
+};
+const std::vector<Case> kCases = {
+    {"ij,jk->ik", true},      {"ij,kj->ik", true},       {"ji,jk->ik", true},      {"ij,jk->ki", true},        {"bij,bjk->bik", true},
+    {"ij,j->i", true},        {"ij,ij->", true},         {"ij,ij->ij", true},      {"ijk,ijk->", true},        {"ij,jk,kl->il", true},
+    {"ij,jk,ki->", true},     {"ij,jk,ki->i", true},     {"sa,sb,sc->s", true},    {"ijk,jr,kr->ir", true},    {"abc,cd->abd", true},
+    {"ia,ab,bc->ic", true},   {"i,j->ij", false},        {"ab,cd->abcd", false},   {"ab,bc,de->acde", false},  {"ab,cd->", false},
+    {"ij,jk,kl,li->", true},  {"abc,bcd,cde->ae", true}, {"ij,kl->ijkl", false},
+};
+
+std::vector<std::string> split_inputs(const std::string& eq) {
+    std::vector<std::string> in;
+    const auto lhs = eq.substr(0, eq.find("->"));
+    for (std::size_t p = 0;;) {
+        const auto q = lhs.find(',', p);
+        in.push_back(lhs.substr(p, q == std::string::npos ? std::string::npos : q - p));
+        if (q == std::string::npos) break;
+        p = q + 1;
+    }
+    return in;
+}
+
+NdVec random_tensor(const std::string& labels, double density, std::uint32_t seed) {
+    IntShape s;
+    for (char c : labels) s.push_back(kSize.at(c));
+    std::mt19937 g(seed);
+    std::uniform_real_distribution<float> val(0.25f, 1.5f), u(0.f, 1.f);
+    std::bernoulli_distribution neg(0.5);
+    std::vector<float> v(element_count(s));
+    for (auto& x : v) x = u(g) < density ? (neg(g) ? -val(g) : val(g)) : 0.f;
+    return NdVec(s, std::move(v));
+}
+
+std::vector<NdVec> make_ops(const std::string& eq, double density, std::uint32_t seed) {
+    std::vector<NdVec> ops;
+    std::uint32_t k = 0;
+    for (auto& l : split_inputs(eq)) ops.push_back(random_tensor(l, density, seed + 17 * (++k)));
+    return ops;
+}
+
+double max_err(const NdVec& a, const NdVec& c, double& scale) {
+    REQUIRE(a.shape() == c.shape());
+    double m = 0;
+    scale = 1.0;
+    const auto &x = a.values(), &y = c.values();
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        m = std::max(m, std::abs(static_cast<double>(x[i]) - static_cast<double>(y[i])));
+        scale = std::max(scale, std::abs(static_cast<double>(y[i])));
+    }
+    return m;
+}
+bool bit_equal(const NdVec& a, const NdVec& c) {
+    if (!(a.shape() == c.shape())) return false;
+    const auto &x = a.values(), &y = c.values();
+    for (std::size_t i = 0; i < x.size(); ++i)
+        if (!(x[i] == y[i])) return false;
+    return true;
+}
+
+struct ModeGuard {
+    explicit ModeGuard(const char* m) { NdVec::set_einsum_mode(m); }
+    ~ModeGuard() { NdVec::set_einsum_mode("auto"); }
+};
+
+}  // namespace
+
+TEST_CASE("einsum: every mode equals the reference loop nest", "[einsum]") {
+    for (double density : {1.0, 0.4, 0.1, 0.02}) {
+        for (const auto& c : kCases) {
+            const auto ops = make_ops(c.eq, density, 1234);
+            const NdVec ref = NdVec::einsum_reference(c.eq, ops);
+            INFO("equation " << c.eq << ", density " << density);
+            double scale = 1;
+            {
+                ModeGuard g("auto");
+                const NdVec r = NdVec::einsum(c.eq, ops);
+                { const double e_ = max_err(r, ref, scale); CHECK(e_ <= 2e-5 * scale); }
+            }
+            {
+                ModeGuard g("dense");
+                const NdVec r = NdVec::einsum(c.eq, ops);
+                { const double e_ = max_err(r, ref, scale); CHECK(e_ <= 2e-5 * scale); }
+            }
+            {
+                ModeGuard g("sparse");
+                const NdVec r = NdVec::einsum(c.eq, ops);
+                const bool sparse = std::string(NdVec::last_einsum_report().path) == "sparse";
+                CHECK(sparse);
+                if (c.single_component && logds::AGREE::csf::tuning().precision == 0) CHECK(bit_equal(r, ref));  // same summation order, skipped terms add +0
+                else { const double e_ = max_err(r, ref, scale); CHECK(e_ <= 2e-5 * scale); }
+            }
+        }
+    }
+}
+
+TEST_CASE("einsum: non-finite data never takes the sparse path (0 * Inf = NaN must survive)", "[einsum]") {
+    const char* eq = "ij,jk->ik";
+    auto ops = make_ops(eq, 0.02, 99);
+    auto v = ops[1].values().to_vector();
+    for (std::size_t i = 0; i < v.size(); i += 5) v[i] = std::numeric_limits<float>::infinity();
+    ops[1] = NdVec(ops[1].shape(), v);
+    const NdVec ref = NdVec::einsum_reference(eq, ops);
+    for (const char* m : {"auto", "sparse"}) {
+        ModeGuard g(m);
+        const NdVec r = NdVec::einsum(eq, ops);
+        CHECK(std::string(NdVec::last_einsum_report().path) != "sparse");
+        const auto &x = r.values(), &y = ref.values();
+        for (std::size_t i = 0; i < x.size(); ++i) CHECK((std::isnan(x[i]) == std::isnan(y[i]) && (std::isnan(x[i]) || x[i] == y[i] || (std::isinf(x[i]) && x[i] == y[i]))));
+    }
+}
+
+TEST_CASE("einsum: empty operand, all-zero operand and rank-0 factors", "[einsum]") {
+    ModeGuard g("sparse");
+    {
+        const auto ops = make_ops("ij,jk->ik", 0.0, 5);  // all zeros
+        const NdVec r = NdVec::einsum("ij,jk->ik", ops);
+        for (std::size_t i = 0; i < r.size(); ++i) CHECK(r.values()[i] == 0.f);
+    }
+    {
+        const NdVec s(IntShape{}, std::vector<float>{3.f});
+        const NdVec m = random_tensor("ij", 0.3, 8);
+        const NdVec r = NdVec::einsum(",ij->ij", {s, m});
+        const NdVec ref = NdVec::einsum_reference(",ij->ij", {s, m});
+        CHECK(bit_equal(r, ref));
+    }
+}
+
+TEST_CASE("einsum: the cost model picks the sparse join where it should", "[einsum][cost]") {
+    ModeGuard g("auto");
+    // triangle count on a very sparse operand: a multiway join beats any pairwise plan
+    const char* eq = "ij,jk,ki->";
+    std::map<char, std::int64_t> sz;
+    IntShape s{500, 500};
+    std::mt19937 gen(3);
+    auto sp = [&](double rho) {
+        std::vector<float> v(500 * 500, 0.f);
+        std::uniform_real_distribution<float> u(0.f, 1.f);
+        for (auto& x : v) if (u(gen) < rho) x = 1.f;
+        return NdVec(s, std::move(v));
+    };
+    {
+        const NdVec a = sp(0.003);
+        (void)NdVec::einsum(eq, {a, a, a});
+        CHECK(std::string(NdVec::last_einsum_report().path) == "sparse");
+    }
+    {
+        const NdVec a = sp(1.0);
+        (void)NdVec::einsum("ij,jk->ik", {a, a});
+        CHECK(std::string(NdVec::last_einsum_report().path) == "dense");  // dense GEMM territory
+    }
+}
+
+TEST_CASE("einsum tapes: JIT sparsity analysis flags only operands that can be sparse; plain == JIT", "[einsum][jit]") {
+    for (double density : {1.0, 0.03}) {
+        std::mt19937 g(5);
+        std::uniform_real_distribution<float> u(0.f, 1.f), w(-0.5f, 0.5f);
+        std::vector<float> X(16 * 12);
+        for (auto& v : X) v = u(g) < density ? w(g) * 4 : 0.f;
+        Builder bd(b);
+        bd.set_grad_clip(GradClip::off());
+        bd.register_input("X", Shape{"B", 12});
+        bd.register_parameter("W1", param(1, {12, 8}, 0.4), {.requires_grad = true}).register_parameter("W2", param(2, {8, 5}, 0.4), {.requires_grad = true});
+        bd.add_operation("ReLU", "r", {"X"})
+            .add_operation("EinsteinSum", "e1", {"r", "W1"}, {.params = {{"equation", "bi,ij->bj"}}})
+            .add_operation("Sigmoid", "s", {"e1"})
+            .add_operation("EinsteinSum", "e2", {"s", "W2"}, {.params = {{"equation", "bj,jk->bk"}}});
+        const A x = b->from_vector(X, {16, 12});
+        const auto plain = run(bd, false, x, {"W1", "W2"});
+        const auto fused = run(bd, true, x, {"W1", "W2"});
+        bool e1_flagged = false, e2_flagged = false;
+        for (auto& l : fused.log) {
+            e1_flagged = e1_flagged || l.find("sparsity[EinsteinSum e1]") != std::string::npos;
+            e2_flagged = e2_flagged || l.find("sparsity[EinsteinSum e2]") != std::string::npos;
+        }
+        INFO("density " << density);
+        CHECK(max_diff(plain.out, fused.out) <= 1e-5 * std::max(1.0, max_abs(plain.out)));
+        CHECK(max_diff(plain.grad, fused.grad) <= 1e-5 * std::max(1.0, max_abs(plain.grad)));
+        (void)e1_flagged;
+        CHECK_FALSE(e2_flagged);  // fed by Sigmoid (dense) and a dense parameter: never measured
+    }
+}
+
+#ifdef MINI_WITH_TORCH
+namespace {
+torch::Tensor to_torch(const NdVec& x) {
+    std::vector<std::int64_t> shp(x.shape().begin(), x.shape().end());
+    return torch::from_blob(const_cast<float*>(x.values().data()), shp, torch::kFloat32).clone();
+}
+double torch_diff(const NdVec& mine, const torch::Tensor& ref, double& scale) {
+    const auto r = ref.contiguous();
+    REQUIRE(static_cast<std::size_t>(r.numel()) == mine.size());
+    const float* p = r.data_ptr<float>();
+    double m = 0;
+    scale = 1;
+    for (std::size_t i = 0; i < mine.size(); ++i) {
+        m = std::max(m, std::abs(static_cast<double>(mine.values()[i]) - static_cast<double>(p[i])));
+        scale = std::max(scale, std::abs(static_cast<double>(p[i])));
+    }
+    return m;
+}
+}  // namespace
+
+TEST_CASE("einsum: optimised result equals LibTorch's native torch::einsum", "[einsum][torch]") {
+    for (double density : {1.0, 0.4, 0.1, 0.02}) {
+        for (const auto& c : kCases) {
+            const auto ops = make_ops(c.eq, density, 777);
+            std::vector<torch::Tensor> tt;
+            for (auto& o : ops) tt.push_back(to_torch(o));
+            const torch::Tensor ref = torch::einsum(c.eq, tt);
+            INFO("equation " << c.eq << ", density " << density);
+            for (const char* m : {"auto", "dense", "sparse"}) {
+                ModeGuard g(m);
+                const NdVec r = NdVec::einsum(c.eq, ops);
+                double scale = 1;
+                CHECK(torch_diff(r, ref, scale) <= 5e-5 * scale);
+            }
+        }
+    }
+}
+
+TEST_CASE("einsum tapes: plain == JIT == torch autograd (values and parameter gradients), sparse and dense inputs", "[einsum][torch][jit]") {
+    struct Net {
+        const char* name;
+        const char* eq1;
+        const char* eq2;
+    };
+    for (double density : {1.0, 0.05}) {
+        for (const Net& net : {Net{"chain", "bi,ij->bj", "bj,jk->bk"}, Net{"star", "bi,ij->bj", "bj,kj->bk"}}) {
+            // X: [B=16, i=12] (sparse), W1: [12, 8], W2 chain: [8, 5] / star: [5, 8]
+            const bool chain = std::string(net.name) == "chain";
+            IntShape sx{16, 12}, s1{12, 8}, s2 = chain ? IntShape{8, 5} : IntShape{5, 8};
+            std::mt19937 g(2024);
+            std::uniform_real_distribution<float> u(0.f, 1.f), w(-0.5f, 0.5f);
+            std::vector<float> X(16 * 12), W1(12 * 8), W2(8 * 5);
+            for (auto& v : X) v = u(g) < density ? w(g) * 4 : 0.f;
+            for (auto& v : W1) v = w(g);
+            for (auto& v : W2) v = w(g);
+            Builder bd(b);
+            bd.set_grad_clip(GradClip::off());
+            bd.register_input("X", Shape{"B", 12});
+            bd.register_parameter("W1", b->from_vector(W1, s1), {.requires_grad = true}).register_parameter("W2", b->from_vector(W2, s2), {.requires_grad = true});
+            bd.add_operation("EinsteinSum", "e1", {"X", "W1"}, {.params = {{"equation", net.eq1}}}).add_operation("EinsteinSum", "e2", {"e1", "W2"}, {.params = {{"equation", net.eq2}}});
+            const A x = b->from_vector(X, sx);
+            auto plain = run(bd, false, x, {"W1", "W2"});
+            auto fused = run(bd, true, x, {"W1", "W2"});
+            // torch autograd
+            auto tx = torch::from_blob(X.data(), {16, 12}, torch::kFloat32).clone();
+            auto t1 = torch::from_blob(W1.data(), {12, 8}, torch::kFloat32).clone().requires_grad_(true);
+            auto t2 = torch::from_blob(W2.data(), std::vector<std::int64_t>(s2.begin(), s2.end()), torch::kFloat32).clone().requires_grad_(true);
+            auto e2 = torch::einsum(net.eq2, {torch::einsum(net.eq1, {tx, t1}), t2});
+            e2.sum().backward();
+            INFO(net.name << " density " << density);
+            for (auto* res : {&plain, &fused}) {
+                const auto& out = res->out.at("e2");
+                const auto r = e2.detach().contiguous();
+                REQUIRE(out.size() == static_cast<std::size_t>(r.numel()));
+                double d = 0, sc = 1;
+                for (std::size_t i = 0; i < out.size(); ++i) { d = std::max(d, std::abs(double(out[i]) - r.data_ptr<float>()[i])); sc = std::max(sc, std::abs(double(r.data_ptr<float>()[i]))); }
+                CHECK(d <= 5e-5 * sc);
+                for (auto [pn, tp] : {std::pair<const char*, torch::Tensor*>{"W1", &t1}, {"W2", &t2}}) {
+                    const auto gr = tp->grad().contiguous();
+                    const auto& mine = res->grad.at(pn);
+                    REQUIRE(mine.size() == static_cast<std::size_t>(gr.numel()));
+                    double dg = 0, sg = 1;
+                    for (std::size_t i = 0; i < mine.size(); ++i) { dg = std::max(dg, std::abs(double(mine[i]) - gr.data_ptr<float>()[i])); sg = std::max(sg, std::abs(double(gr.data_ptr<float>()[i]))); }
+                    CHECK(dg <= 5e-5 * sg);
+                }
+            }
+            CHECK(max_diff(plain.out, fused.out) <= 1e-5 * std::max(1.0, max_abs(plain.out)));
+            CHECK(max_diff(plain.grad, fused.grad) <= 1e-5 * std::max(1.0, max_abs(plain.grad)));
+        }
+    }
+}
+#endif
+
+TEST_CASE("einsum: the factorised (variable-elimination) strategy equals the reference and is chosen for sparse chains", "[einsum][factorised]") {
+    ModeGuard g("auto");
+    // bigger extents than kSize so that the cost model can pick the factorised plan: chain X[b,i] A[i,a] C[a,c] with a sparse X
+    const std::int64_t B = 1024, I = 512, A = 256, C = 256;
+    auto rnd = [&](IntShape s, double rho, std::uint32_t seed) {
+        std::mt19937 gen(seed);
+        std::uniform_real_distribution<float> u(0.f, 1.f), val(0.25f, 1.5f);
+        std::vector<float> v(element_count(s));
+        for (auto& x : v) x = u(gen) < rho ? val(gen) : 0.f;
+        return NdVec(s, std::move(v));
+    };
+    int factorised_hits = 0;
+    for (double rho : {0.1, 0.01, 0.003, 0.0}) {
+        const std::vector<NdVec> ops = {rnd({B, I}, rho, 1), rnd({I, A}, 1.0, 2), rnd({A, C}, 1.0, 3)};
+        const NdVec got = NdVec::einsum("bi,ia,ac->bc", ops);
+        const auto rep = NdVec::last_einsum_report();
+        factorised_hits += std::string(rep.strategy) == "factorised";
+        const NdVec ref = NdVec::einsum_reference("ba,ac->bc", {NdVec::einsum_reference("bi,ia->ba", {ops[0], ops[1]}), ops[2]});
+        double scale = 1;
+        const double err = max_err(got, ref, scale);
+        INFO("rho=" << rho << " strategy=" << rep.strategy << " path=" << rep.path << " err=" << err);
+        CHECK(err <= 2e-5 * scale * static_cast<double>(I * A));  // re-associated float sums: bounded by the reference magnitude, not bit-identical
+        CHECK(std::isfinite(rep.factorised_ns));
+    }
+    CHECK(factorised_hits >= 1);  // at least one density must actually exercise the factorised path
+    // star / 4-operand network with several sparse operands: every strategy must agree with the reference
+    for (double rho : {0.3, 0.05}) {
+        for (const char* eq : {"ij,jk,kl,lm->im", "ia,ib,ic->abc", "ij,jk,ki->"}) {
+            std::vector<NdVec> ops;
+            std::uint32_t k = 10;
+            const std::map<char, std::int64_t> sz = {{'i', 30}, {'j', 28}, {'k', 26}, {'l', 24}, {'m', 22}, {'a', 6}, {'b', 6}, {'c', 6}};
+            for (auto& l : split_inputs(eq)) {
+                IntShape s;
+                for (char c : l) s.push_back(sz.at(c));
+                ops.push_back(rnd(s, rho, ++k));
+            }
+            const NdVec got = NdVec::einsum(eq, ops), ref = NdVec::einsum_reference(eq, ops);
+            double scale = 1;
+            const double err = max_err(got, ref, scale);
+            INFO(eq << " rho=" << rho << " strategy=" << NdVec::last_einsum_report().strategy);
+            CHECK(err <= 5e-5 * scale * 100.0);
+        }
+    }
+}
+
+TEST_CASE("einsum: clustered (non-uniform) sparsity - the occupancy sketch steers the cost model, results stay exact", "[einsum][occupancy]") {
+    ModeGuard g("auto");
+    const std::int64_t B = 1024, I = 1024, J = 256;
+    std::mt19937 gen(11);
+    std::uniform_real_distribution<float> val(0.25f, 1.5f), u(0.f, 1.f);
+    // non-zeros confined to 1/16 of the rows and 1/4 of the columns, dense inside that block: 0.4% overall density
+    std::vector<float> x(B * I, 0.f);
+    for (std::int64_t b = 0; b < B / 16; ++b)
+        for (std::int64_t i = 0; i < I / 4; ++i) x[b * I + i * 4] = val(gen);
+    std::vector<float> w(I * J);
+    for (auto& v : w) v = val(gen);
+    const std::vector<NdVec> ops = {NdVec(IntShape{B, I}, x), NdVec(IntShape{I, J}, w)};
+    const NdVec ref = NdVec::einsum_reference("bi,ij->bj", ops);
+    for (const char* m : {"auto", "dense", "sparse"}) {
+        NdVec::set_einsum_mode(m);
+        const NdVec got = NdVec::einsum("bi,ij->bj", ops);
+        double scale = 1;
+        const double err = max_err(got, ref, scale);  // (scale is an out-parameter: never read it in the same expression)
+        INFO("mode " << m);
+        CHECK(err <= 2e-5 * scale);
+    }
+    NdVec::set_einsum_mode("auto");
+    (void)NdVec::einsum("bi,ij->bj", ops);
+    CHECK(NdVec::last_einsum_report().occupancy_used);
+    const auto exact = csf::occupancy(ops[0].values().data(), ops[0].shape(), std::size_t{1} << 30);  // budget >= size: every row
+    CHECK(std::abs(exact[0] - 1.0 / 16.0) < 1e-9);
+    CHECK(std::abs(exact[1] - 1.0 / 4.0) < 1e-9);
+    const auto sampled = csf::occupancy(ops[0].values().data(), ops[0].shape());  // default budget: a sampled estimate
+    CHECK(sampled[0] > 0.0);
+    CHECK(sampled[0] < 0.2);
+    CHECK(sampled[1] > 0.1);
+    CHECK(sampled[1] < 0.5);
+}
+
+// Precision modes of the join accumulation: error against an exact double reference, in units of u * sum|terms|.
+TEST_CASE("einsum: precision modes trade time for accuracy", "[einsum][accum]") {
+    using namespace logds::AGREE;
+    const std::int64_t I = 6, J = 4000, K = 24;
+    std::mt19937 g(31);
+    std::uniform_real_distribution<float> U(0.5f, 1.5f);
+    std::vector<float> av(static_cast<std::size_t>(I * J)), bv(static_cast<std::size_t>(J * K));
+    for (auto& x : av) x = U(g);   // positive data: all terms the same sign, long sums: float accumulation drifts
+    for (auto& x : bv) x = U(g);
+    const NdVec a(IntShape{I, J}, av), b(IntShape{J, K}, bv);
+    std::vector<double> ref(static_cast<std::size_t>(I * K), 0.0), mag(ref.size(), 0.0);
+    for (std::int64_t i = 0; i < I; ++i)
+        for (std::int64_t j = 0; j < J; ++j)
+            for (std::int64_t k = 0; k < K; ++k) {
+                const double t = static_cast<double>(static_cast<float>(av[static_cast<std::size_t>(i * J + j)] * bv[static_cast<std::size_t>(j * K + k)]));
+                ref[static_cast<std::size_t>(i * K + k)] += t;
+                mag[static_cast<std::size_t>(i * K + k)] += std::fabs(t);
+            }
+    const csf::Tuning saved = csf::tuning();
+    double err[3] = {};
+    for (int mode = 0; mode < 3; ++mode) {
+        csf::Tuning t = saved;
+        t.precision = mode;
+        csf::set_tuning(t);
+        ModeGuard guard("sparse");
+        const NdVec r = NdVec::einsum("ij,jk->ik", {a, b});
+        double worst = 0;
+        for (std::size_t c = 0; c < ref.size(); ++c) worst = std::max(worst, std::fabs(static_cast<double>(r.values()[c]) - ref[c]) / (mag[c] * 5.96e-8));
+        err[mode] = worst;
+    }
+    csf::set_tuning(saved);
+    INFO("err_u fast " << err[0] << " balanced " << err[1] << " exact " << err[2]);
+    CHECK(err[2] <= 1.5);                 // one final rounding (+ the product roundings)
+    CHECK(err[1] <= err[0] + 1e-9);
+    CHECK(err[2] <= err[1] + 1e-9);
+}

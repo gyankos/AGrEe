@@ -1,0 +1,83 @@
+workload,eq,density,engine,variant,phase,threads,reps,median_ms,min_ms,out_nnz,check_err,err_u
+matmul,"bi,ij->bj",0.1,torch,dense_einsum,total,1,5,25.042077,24.476114,2097152,0.0,2.439872336918499
+matmul,"bi,ij->bj",0.1,torch,densify_einsum,total,1,5,27.957548,26.340565,2097152,0.0,
+matmul,"bi,ij->bj",0.1,torch,coo_ingest,ingest,1,5,37.485440,34.374317,419660,0.0,
+matmul,"bi,ij->bj",0.1,torch,sparse_coo_einsum,total,1,0,unsupported,unsupported,0,RuntimeError: reshape is not implemented for sparse tensors,
+matmul,"bi,ij->bj",0.1,torch,sparse_csr_einsum,total,1,0,unsupported,unsupported,0,RuntimeError: Sparse CSR tensors do not have strides,
+matmul,"bi,ij->bj",0.1,torch,sparse_mm,total,1,5,23.532362,23.169800,2097152,5.335572268450051e-07,4.723412736891546
+matmul,"bi,ij->bj",0.01,torch,dense_einsum,total,1,5,31.396979,28.047163,2097152,0.0,2.9499589851688404
+matmul,"bi,ij->bj",0.01,torch,densify_einsum,total,1,5,28.023963,27.323475,2097152,0.0,
+matmul,"bi,ij->bj",0.01,torch,coo_ingest,ingest,1,61,1.659382,1.507073,42076,0.0,
+matmul,"bi,ij->bj",0.01,torch,sparse_coo_einsum,total,1,0,unsupported,unsupported,0,RuntimeError: reshape is not implemented for sparse tensors,
+matmul,"bi,ij->bj",0.01,torch,sparse_csr_einsum,total,1,0,unsupported,unsupported,0,RuntimeError: Sparse CSR tensors do not have strides,
+matmul,"bi,ij->bj",0.01,torch,sparse_mm,total,1,35,2.890091,2.774760,2097152,2.3609814547853603e-07,3.8507299005359528
+batched,"bij,bjk->bik",0.1,torch,dense_einsum,total,1,300,0.266564,0.242869,262144,0.0,3.0973353573983236
+batched,"bij,bjk->bik",0.1,torch,densify_einsum,total,1,195,0.505336,0.351707,262144,0.0,
+batched,"bij,bjk->bik",0.1,torch,coo_ingest,ingest,1,55,1.775868,1.591199,26209,0.0,
+batched,"bij,bjk->bik",0.1,torch,sparse_coo_einsum,total,1,0,unsupported,unsupported,0,RuntimeError: reshape is not implemented for sparse tensors,
+batched,"bij,bjk->bik",0.1,torch,sparse_csr_einsum,total,1,0,unsupported,unsupported,0,RuntimeError: CSR needs rank 2,
+batched,"bij,bjk->bik",0.01,torch,dense_einsum,total,1,300,0.253230,0.228970,262144,0.0,1.9847262358074373
+batched,"bij,bjk->bik",0.01,torch,densify_einsum,total,1,300,0.313314,0.260900,262144,0.0,
+batched,"bij,bjk->bik",0.01,torch,coo_ingest,ingest,1,300,0.111871,0.105959,2699,0.0,
+batched,"bij,bjk->bik",0.01,torch,sparse_coo_einsum,total,1,0,unsupported,unsupported,0,RuntimeError: reshape is not implemented for sparse tensors,
+batched,"bij,bjk->bik",0.01,torch,sparse_csr_einsum,total,1,0,unsupported,unsupported,0,RuntimeError: CSR needs rank 2,
+chain3,"bi,ia,ac->bc",0.1,torch,dense_einsum,total,1,54,1.857981,1.681329,131072,0.0,0.5596166109493506
+chain3,"bi,ia,ac->bc",0.1,torch,densify_einsum,total,1,38,2.698122,2.613740,131072,0.0,
+chain3,"bi,ia,ac->bc",0.1,torch,coo_ingest,ingest,1,8,12.397138,10.229980,210241,0.0,
+chain3,"bi,ia,ac->bc",0.1,torch,sparse_coo_einsum,total,1,0,unsupported,unsupported,0,RuntimeError: reshape is not implemented for sparse tensors,
+chain3,"bi,ia,ac->bc",0.1,torch,sparse_csr_einsum,total,1,0,unsupported,unsupported,0,RuntimeError: Sparse CSR tensors do not have strides,
+chain3,"bi,ia,ac->bc",0.01,torch,dense_einsum,total,1,54,1.853341,1.772527,131072,0.0,1.8489450371525777
+chain3,"bi,ia,ac->bc",0.01,torch,densify_einsum,total,1,43,2.343389,2.280697,131072,0.0,
+chain3,"bi,ia,ac->bc",0.01,torch,coo_ingest,ingest,1,64,1.315880,1.185248,20922,0.0,
+chain3,"bi,ia,ac->bc",0.01,torch,sparse_coo_einsum,total,1,0,unsupported,unsupported,0,RuntimeError: reshape is not implemented for sparse tensors,
+chain3,"bi,ia,ac->bc",0.01,torch,sparse_csr_einsum,total,1,0,unsupported,unsupported,0,RuntimeError: Sparse CSR tensors do not have strides,
+star,"sa,sb,sc->s",0.1,torch,dense_einsum,total,1,246,0.371031,0.237126,8192,0.0,2.570891588520509
+star,"sa,sb,sc->s",0.1,torch,densify_einsum,total,1,85,1.023889,0.898925,8192,0.0,
+star,"sa,sb,sc->s",0.1,torch,coo_ingest,ingest,1,17,6.123957,5.930914,156939,0.0,
+star,"sa,sb,sc->s",0.1,torch,sparse_coo_einsum,total,1,0,unsupported,unsupported,0,NotImplementedError: Could not run 'aten::view' with arguments from the 'SparseCPU' backend. This could be because the o,
+star,"sa,sb,sc->s",0.1,torch,sparse_csr_einsum,total,1,0,unsupported,unsupported,0,RuntimeError: Sparse CSR tensors do not have strides,
+star,"sa,sb,sc->s",0.01,torch,dense_einsum,total,1,300,0.263512,0.246236,8192,0.0,1.5600012193398152
+star,"sa,sb,sc->s",0.01,torch,densify_einsum,total,1,168,0.599311,0.532948,8192,0.0,
+star,"sa,sb,sc->s",0.01,torch,coo_ingest,ingest,1,118,0.842664,0.788052,15637,0.0,
+star,"sa,sb,sc->s",0.01,torch,sparse_coo_einsum,total,1,0,unsupported,unsupported,0,NotImplementedError: Could not run 'aten::view' with arguments from the 'SparseCPU' backend. This could be because the o,
+star,"sa,sb,sc->s",0.01,torch,sparse_csr_einsum,total,1,0,unsupported,unsupported,0,RuntimeError: Sparse CSR tensors do not have strides,
+triangle,"ij,jk,ki->",0.1,torch,dense_einsum,total,1,8,12.824512,12.094817,1,0.0,0.005244271512765197
+triangle,"ij,jk,ki->",0.1,torch,densify_einsum,total,1,8,14.006023,13.134200,1,0.0,
+triangle,"ij,jk,ki->",0.1,torch,coo_ingest,ingest,1,7,14.714845,14.319930,299602,0.0,
+triangle,"ij,jk,ki->",0.1,torch,sparse_coo_einsum,total,1,0,unsupported,unsupported,0,RuntimeError: reshape is not implemented for sparse tensors,
+triangle,"ij,jk,ki->",0.1,torch,sparse_csr_einsum,total,1,0,unsupported,unsupported,0,RuntimeError: Sparse CSR tensors do not have strides,
+triangle,"ij,jk,ki->",0.01,torch,dense_einsum,total,1,8,12.653100,12.511325,1,0.0,0.007660608143043641
+triangle,"ij,jk,ki->",0.01,torch,densify_einsum,total,1,8,13.611935,13.412725,1,0.0,
+triangle,"ij,jk,ki->",0.01,torch,coo_ingest,ingest,1,57,1.767122,1.606170,29885,0.0,
+triangle,"ij,jk,ki->",0.01,torch,sparse_coo_einsum,total,1,0,unsupported,unsupported,0,RuntimeError: reshape is not implemented for sparse tensors,
+triangle,"ij,jk,ki->",0.01,torch,sparse_csr_einsum,total,1,0,unsupported,unsupported,0,RuntimeError: Sparse CSR tensors do not have strides,
+mttkrp,"ijk,jr,kr->ir",0.1,torch,dense_einsum,total,1,5,44.088478,44.009000,8192,0.0,0.19450336974356638
+mttkrp,"ijk,jr,kr->ir",0.1,torch,densify_einsum,total,1,5,99.393706,98.271891,8192,0.0,
+mttkrp,"ijk,jr,kr->ir",0.1,torch,coo_ingest,ingest,1,5,189.873549,179.080730,1675262,0.0,
+mttkrp,"ijk,jr,kr->ir",0.1,torch,sparse_coo_einsum,total,1,0,unsupported,unsupported,0,RuntimeError: reshape is not implemented for sparse tensors,
+mttkrp,"ijk,jr,kr->ir",0.1,torch,sparse_csr_einsum,total,1,0,unsupported,unsupported,0,RuntimeError: CSR needs rank 2,
+mttkrp,"ijk,jr,kr->ir",0.01,torch,dense_einsum,total,1,5,65.710723,65.208657,8192,0.0,0.6678067547728997
+mttkrp,"ijk,jr,kr->ir",0.01,torch,densify_einsum,total,1,5,96.263733,93.003711,8192,0.0,
+mttkrp,"ijk,jr,kr->ir",0.01,torch,coo_ingest,ingest,1,10,10.437246,10.126986,167737,0.0,
+mttkrp,"ijk,jr,kr->ir",0.01,torch,sparse_coo_einsum,total,1,0,unsupported,unsupported,0,RuntimeError: reshape is not implemented for sparse tensors,
+mttkrp,"ijk,jr,kr->ir",0.01,torch,sparse_csr_einsum,total,1,0,unsupported,unsupported,0,RuntimeError: CSR needs rank 2,
+ttm,"abc,cd->abd",0.1,torch,dense_einsum,total,1,28,3.064702,2.994915,1179648,0.0,4.005804173682684
+ttm,"abc,cd->abd",0.1,torch,densify_einsum,total,1,15,6.926094,6.799978,1179648,0.0,
+ttm,"abc,cd->abd",0.1,torch,coo_ingest,ingest,1,5,65.018865,64.696621,707375,0.0,
+ttm,"abc,cd->abd",0.1,torch,sparse_coo_einsum,total,1,0,unsupported,unsupported,0,RuntimeError: reshape is not implemented for sparse tensors,
+ttm,"abc,cd->abd",0.1,torch,sparse_csr_einsum,total,1,0,unsupported,unsupported,0,RuntimeError: CSR needs rank 2,
+ttm,"abc,cd->abd",0.01,torch,dense_einsum,total,1,33,2.982501,2.827007,1179648,0.0,2.5694605924732627
+ttm,"abc,cd->abd",0.01,torch,densify_einsum,total,1,23,4.480455,4.297124,1179648,0.0,
+ttm,"abc,cd->abd",0.01,torch,coo_ingest,ingest,1,26,3.778149,3.596437,70787,0.0,
+ttm,"abc,cd->abd",0.01,torch,sparse_coo_einsum,total,1,0,unsupported,unsupported,0,RuntimeError: reshape is not implemented for sparse tensors,
+ttm,"abc,cd->abd",0.01,torch,sparse_csr_einsum,total,1,0,unsupported,unsupported,0,RuntimeError: CSR needs rank 2,
+outer2,"ab,cd->abcd",0.1,torch,dense_einsum,total,1,5,120.662629,113.874494,84934656,0.0,0.999807573637052
+outer2,"ab,cd->abcd",0.1,torch,densify_einsum,total,1,5,115.173189,113.773785,84934656,0.0,
+outer2,"ab,cd->abcd",0.1,torch,coo_ingest,ingest,1,300,0.083045,0.060659,1894,0.0,
+outer2,"ab,cd->abcd",0.1,torch,sparse_coo_einsum,total,1,0,unsupported,unsupported,0,"RuntimeError: sparse_binary_op_intersection_cpu(): expects sparse inputs with equal dimensionality, number of sparse dim",
+outer2,"ab,cd->abcd",0.1,torch,sparse_csr_einsum,total,1,0,unsupported,unsupported,0,RuntimeError: Sparse CSR tensors do not have strides,
+outer2,"ab,cd->abcd",0.01,torch,dense_einsum,total,1,5,126.295632,125.096229,84934656,0.0,0.988790611151513
+outer2,"ab,cd->abcd",0.01,torch,densify_einsum,total,1,5,124.110945,122.016046,84934656,0.0,
+outer2,"ab,cd->abcd",0.01,torch,coo_ingest,ingest,1,300,0.016817,0.016337,174,0.0,
+outer2,"ab,cd->abcd",0.01,torch,sparse_coo_einsum,total,1,0,unsupported,unsupported,0,"RuntimeError: sparse_binary_op_intersection_cpu(): expects sparse inputs with equal dimensionality, number of sparse dim",
+outer2,"ab,cd->abcd",0.01,torch,sparse_csr_einsum,total,1,0,unsupported,unsupported,0,RuntimeError: Sparse CSR tensors do not have strides,

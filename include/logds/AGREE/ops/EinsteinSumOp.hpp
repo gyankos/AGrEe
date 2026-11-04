@@ -1,0 +1,88 @@
+// EinsteinSumOp.hpp - EinsteinSum: N-ary tensor contraction (einsum) on an arbitrary equation such as "ij,jk->ik".
+#pragma once
+#include "op_node.hpp"
+#include "einsum_equation.hpp"
+#include "../jit/einsum_path.hpp"
+
+namespace logds::AGREE {
+
+/**
+ * N-ary tensor contraction (einsum) on an arbitrary equation such as "ij,jk->ik".
+ * DISCREPANCY[D3] (three independent problems in the Python version):
+ * 1. Backend/NumPyBackend define no `einsum`, so forward() raised AttributeError. Every backend now has one.
+ * 2. static_shape_inference returned (shapes[0][0], shapes[-1][-1]) whatever the equation said; the output
+ * shape is now derived from the equation (symbolic dims such as "B" are propagated).
+ * 3. backward() was wrong for everything but one case: a unary op passed the upstream gradient through
+ * unchanged, and for n >= 2 it computed dot(up, other.T) for EVERY operand (correct only for operand 0 of a
+ * matmul). The gradient of operand i is now the einsum of the upstream gradient with the other operands,
+ * built by rewriting the equation: d/dX_i einsum(S_1,..,S_n->O) = einsum(O,S_j(j!=i)->S_i).
+ */
+template <class A>
+class EinsteinSumOp final : public OpCRTP<EinsteinSumOp<A>, A> {
+public:
+    static constexpr std::string_view kName = "EinsteinSum";
+    static inline const OpParams kDefaults{
+        {"equation", ""},
+    };
+    static constexpr std::array<std::string_view, 1> kRequired{"equation"};
+    using Base = OpCRTP<EinsteinSumOp<A>, A>;
+    using typename Base::BackendPtr;
+    using typename Base::TensorPtr;
+
+    EinsteinSumOp(std::string name, std::vector<TensorPtr> inputs, BackendPtr backend, const OpParams& p = {})
+        : Base(std::move(name), std::move(inputs), std::move(backend), p),
+          equation_(this->params_.get_string("equation", "")),
+          spec_(EinsumSpec::parse(this->params_.get_string("equation", ""), this->inputs_.size())) {
+    }
+
+    static Shape static_shape_inference([[maybe_unused]] const std::vector<Shape>& s, [[maybe_unused]] const OpParams& P) {
+        const auto spec = EinsumSpec::parse(P.get_string("equation", ""), s.size());
+        return spec.infer_shape(s);
+    }
+
+    const TensorPtr& forward() override {
+        [[maybe_unused]] auto& b = this->b();
+        [[maybe_unused]] auto x = [this](std::size_t i) -> const A& { return this->data_of(i); };
+        [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
+        [[maybe_unused]] auto sp = [this](const A& v) { return this->safe_softplus(v); };
+        [[maybe_unused]] auto& out = this->output_->data;
+        std::vector<A> operands;
+        for (std::size_t i = 0; i < this->inputs_.size(); ++i) operands.push_back(x(i));
+        out = b.einsum_hinted(equation_, operands, sparse_mask_);
+        return this->output_;
+    }
+
+    void backward([[maybe_unused]] const A& up) override {
+        [[maybe_unused]] auto& b = this->b();
+        [[maybe_unused]] auto& in = this->inputs_;
+        [[maybe_unused]] auto val = [&](std::size_t i) -> const A& { return value_of(in[i]->data, "input"); };
+        [[maybe_unused]] auto yv = [this]() -> const A& { return value_of(this->output_->data, "output"); };
+        [[maybe_unused]] auto acc = [this](Tensor<A>& t, const A& g) { this->accumulate_grad(t, g); };
+        [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
+        [[maybe_unused]] auto spd = [this](const A& v) { return this->safe_softplus_derivative(v); };
+        for (std::size_t i = 0; i < in.size(); ++i) {
+            if (!in[i]->requires_grad) continue;
+            const auto plan = spec_.grad_plan(i);
+            std::vector<A> operands{up};
+            for (std::size_t j = 0; j < in.size(); ++j)
+                if (j != i) operands.push_back(val(j));
+            const IntShape target_shape = b.shape(val(i));
+            for (char label : plan.ones_labels)  // summed-out index: gradient is the upstream value broadcast along it
+                operands.push_back(b.adds(b.zeros({target_shape[spec_.inputs[i].find(label)]}), 1.0));
+            acc(*in[i], b.einsum_hinted(plan.equation, operands, einsum_grad_mask(sparse_mask_, i, in.size())));
+        }
+    }
+
+    // bit k = operand k may be sparse (set by the JIT's sparsity analysis); only decides which operands the einsum engine measures
+    void set_sparse_candidates(std::uint32_t m) { sparse_mask_ = m; }
+    const std::string& equation() const { return equation_; }
+
+private:
+    std::uint32_t sparse_mask_ = ~0u;
+    std::string equation_;
+    EinsumSpec spec_;
+};
+
+inline const AutoRegisterOp<EinsteinSumOp> auto_register_einsteinsum{};
+
+}  // namespace logds::AGREE

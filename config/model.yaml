@@ -1,0 +1,52 @@
+# Graph + optimiser + training, loaded by GraphLoader and wired through the IoC container.
+# The loader calls exactly the methods used by hand in main.cpp:
+#   register_input / register_parameter / add_operation / create_optimizer / add_loss
+backend: numcpp            # numcpp | std | torch   (only compiled-in backends are accepted)
+
+inputs:
+  - {name: X_Input, shape: [B, 2]}          # "B" is a symbolic (batch) dimension
+
+parameters:                                  # init: randn (numpy-compatible seed) * scale | zeros
+  - {name: K_Conv_Hidden,  shape: [2, 3], init: {type: randn, seed: 42, scale: 0.5}}
+  - {name: W_Shared,       shape: [3, 4], init: {type: randn, seed: 42, scale: 0.5}}
+  - {name: B_Shared,       shape: [1, 4], init: {type: zeros}}
+  - {name: W_Branch1_AND,  shape: [4, 2], init: {type: randn, seed: 42, scale: 0.5}}
+  - {name: W_Branch1_OR,   shape: [4, 2], init: {type: randn, seed: 42, scale: 0.5}}
+  - {name: W_Sigmoid,      shape: [4, 2], init: {type: randn, seed: 42, scale: 0.5}}
+  - {name: W_Leaky,        shape: [4, 2], init: {type: randn, seed: 42, scale: 0.5}}
+  - {name: Zero_Bias_2D,   shape: [1, 2], init: {type: zeros}, requires_grad: false}
+
+operations:                                  # type names come from the self-registered classes
+  - {type: Conv1D,         name: Conv_Hidden,      inputs: [X_Input, K_Conv_Hidden]}
+  - {type: Linear,         name: Shared_Linear,    inputs: [Conv_Hidden, W_Shared, B_Shared],           parents: [Conv_Hidden]}
+  - {type: Linear,         name: Linear_B1_AND,    inputs: [Shared_Linear, W_Branch1_AND, Zero_Bias_2D], parents: [Shared_Linear]}
+  - {type: Linear,         name: Linear_B1_OR,     inputs: [Shared_Linear, W_Branch1_OR, Zero_Bias_2D],  parents: [Shared_Linear]}
+  - {type: LukasiewiczAnd, name: Lukasiewicz_AND,  inputs: [Linear_B1_AND, Linear_B1_AND],              parents: [Linear_B1_AND]}
+  - {type: LukasiewiczOr,  name: Lukasiewicz_OR,   inputs: [Linear_B1_OR, Linear_B1_OR],                parents: [Linear_B1_OR]}
+  - {type: Linear,         name: Linear_Branch2,   inputs: [Shared_Linear, W_Sigmoid, Zero_Bias_2D],     parents: [Shared_Linear]}
+  - {type: Sigmoid,        name: Sigmoid_Output,   inputs: [Linear_Branch2],                             parents: [Linear_Branch2]}
+  - {type: Linear,         name: Linear_Branch3,   inputs: [Shared_Linear, W_Leaky, Zero_Bias_2D],       parents: [Shared_Linear]}
+  - {type: LeakyReLU,      name: LeakyReLU_Output, inputs: [Linear_Branch3],                             parents: [Linear_Branch3], params: {alpha: 0.01}}   # any operator parameter goes in `params`
+
+optimizer:
+  name: AdamW
+  params: {lr: 0.005, weight_decay: 0.1}
+
+losses:                                      # mae | cross_entropy | focal | huber | kl_divergence_logits | semantic_consistency | fuzzy_hinge | dice_f1
+                                             # `target` is optional (semantic_consistency / fuzzy_hinge need none); `params` is optional
+  - {node: Lukasiewicz_AND,  type: kl_divergence_logits, target: Y_and_kl_target}
+  - {node: Lukasiewicz_OR,   type: kl_divergence_logits, target: Y_or_kl_target}
+  - {node: Sigmoid_Output,   type: mae,                  target: Y_sigmoid_mae}
+  - {node: LeakyReLU_Output, type: mae,                  target: Y_leaky_mae}
+
+training: {steps: 2000, max_norm: 0.5, log_every: 500, watch: K_Conv_Hidden, progress: true}   # progress: indicators bar (TTY only)
+
+data:
+  X_Input:          [[1.2, -0.5], [0.5, 0.8], [-0.1, 0.4]]
+  Y_and_kl_target:  [[0.8, 0.2], [0.3, 0.7], [0.5, 0.5]]
+  Y_or_kl_target:   [[0.6, 0.4], [0.2, 0.8], [0.9, 0.1]]
+  Y_sigmoid_mae:    [[0.7, 0.2], [0.9, 0.1], [0.3, 0.6]]
+  Y_leaky_mae:      [[0.1, 0.9], [0.4, 0.4], [0.8, 0.2]]
+
+checkpoint: {save: out/model.ckpt.yaml}      # add `resume: out/model.ckpt.yaml` (or --resume) to continue
+dot: out/model.dot

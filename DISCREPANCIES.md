@@ -1,0 +1,408 @@
+# Python ↔ C++ discrepancies and proposals
+
+Every item below is also written as a comment next to the code it concerns (`DISCREPANCY[Dn]`, `PROPOSAL[Pn]`, `KEPT`).
+
+* **DISCREPANCY** – the Python behaviour is a defect; the C++ port contains the **fix** (the comment explains both).
+* **PROPOSAL** – a probable defect/weak point that is **left as in Python**; the comment describes the proposed change.
+* **KEPT** – deliberate stabiliser or surrogate gradient, ported unchanged.
+
+## Applied corrections (DISCREPANCY)
+
+| Id | Where | Python behaviour | C++ |
+|---|---|---|---|
+| D1 | Permute, Reshape, Squeeze, Slice, OneHot | `static_shape_inference` reads `input_shapes[1]` (IndexError); Slice/Stack were special-cased in `TapeBuilder` | shape rules take the operator parameters |
+| D2 | Logical | `Backend.array(..., dtype=float)` → TypeError in backward | fixed |
+| D3 | EinsteinSum | no backend `einsum`; shape rule `(s[0][0], s[-1][-1])`; wrong backward | general einsum, shape + gradient derived from the equation |
+| D4 | Aggregate | shape ignores `retained_axes`; SUM backward mis-broadcasts; PRODUCT has no backward; `Backend.min`/`ones_like` missing | all four modes, correct shape and gradient |
+| D5 | LogicalQuantifier | `input_shapes[1]` IndexError; AllCount over several axes re-binarises the running count; STE broadcast problem | fixed (surrogate STE kept) |
+| D6–D12 | Permute/Squeeze/Reshape/GatherNd/OneHot/Stack | wrong shape rules; GatherNd backward drops duplicate indices (`=` instead of `np.add.at`); Stack assumed axis 0 | fixed, duplicates accumulate |
+| D22 | `accumulate_grad` | in-place `+=` raises on a non-broadcastable shape | explicit shape check, same error |
+| D23 | graph backward | `inter_node_grads[pred] += pred.output.grad` adds the **running total** once per consumer (1,2,…,k times with fan-out k) and once per matching input slot (`And(A,A)` counts twice) | the accumulated output gradient is read once; verified against a Python copy with only this fix |
+| D24 | `TapeBuilder` | DAG edges only from `parent_op_names`; forgetting one gives a wrong topological order | edges inferred from the inputs, declared parents still honoured |
+| D33–D35 | ScalarAlgebra, Filter, AlternativeFuzzy, FuzzyImplication, LukasiewiczOrLogit, Logical | unknown modes silently give `None`; arity not checked | rejected when the node is built |
+| D36 | dry run | shapes stored under the op name, parents looked up under another key | both keys populated |
+| **D37** | `transform()` | never zeroes the gradients (only `forward()` does): in a training loop the parameter gradients of **all previous epochs accumulate** and stale intermediate gradients leak into the next backward | `transform()` zeroes like `forward()` |
+| **D38** | `save_checkpoint` / `load_checkpoint` | pickle (code execution on load); `AdamW.get_state()` omits the step counter `t`, so a resumed AdamW run is not the original one; optimiser type not checked | YAML, bit-exact floats, scalars saved, optimiser name checked, shape checked, unknown parameters warned |
+| **D39** | `save_learned_model` | stores only `{type, name}` + a whitelist of attributes: the DAG cannot be rebuilt | every operator with all parameters, input slots and parametric shapes: `load_learned_model` really rebuilds the model |
+| **D40** | `benchmark_nesy.py` verification | `builder_nesy.build()` returns the *same* parameter tensors, so the "isolated" check can never fail | a brand-new builder loads the file; the check compares outputs bit for bit |
+| D-L1 | focal loss | the derivative is not the derivative of the loss | corrected |
+| D-O1 | RMSprop, Lion, NSLion | do not inherit `Optimizer` (duplicated norm/clipping, no `requires_grad` filter) | single base class, same update rules |
+
+Also noted: the metrics dict in the Python benchmark is called `C1_mean…` but stores whole arrays; the C++ stores real means (`Backend::mean_all`/`mean`).
+
+## Left as in Python (PROPOSAL)
+
+| Id | Where | Proposal |
+|---|---|---|
+| P1 | Log, Log2, Log10 | backward divides by X with only exact zeros replaced, forward clips: use the same floor in both |
+| P2 | FuzzyImplication (Łukasiewicz) | the mask `(1-A+B) < 1` lets gradient through at the lower saturation point |
+| P3 | MAE | at `pred == target` returns `-1/N` instead of the sub-gradient 0 |
+| P4 | cross-entropy | divided by `pred.size` (batch × classes) instead of the batch |
+| P5 | KL divergence | not normalised by the batch, unlike the other losses |
+| P6 | Dice/F1 | `/N` and the eps in the numerator are not the exact derivative |
+| P7 | GradMax | the push is added along `+sign(g)` (ascent direction) |
+
+## Kept on purpose (KEPT)
+
+Anti-NaN / anti-vanishing protections: each gradient contribution clipped to ±2 (`accumulate_grad`), per-node clip ±5, `safe_sigmoid` clip ±15, softplus gates, epsilon floors, global-norm clipping in `clip_grad_and_step`.
+Surrogate gradients that keep back-propagation alive through fuzzy/boolean operators: Filter sigmoid surrogate, Logical product relaxation, Where→cond, Quantifier STE, Gödel −0.1 push, Łukasiewicz mask.
+
+## Numbers
+
+* `main`, step 0: Python (as shipped) reports norm 2.2259 because of D23 on the shared layer (fan-out 3); C++ and a Python copy with only D23 fixed agree to ~1e-7 until the chaotic dynamics amplify float32 noise (≈ step 300–1000).
+* `benchmark_nesy` / `multiclause`: with D23 + D37 fixed in Python the numbers equal the C++ ones (classic 0.0001, NeSy 1.0460; multiclause last epoch C1 0.758, C2 0.279, C3 0.610, norm 0.962). The unmodified Python gives 61.1 / 1005.1.
+
+## Applied proposals P1–P9 (all applied; two are switchable)
+Regression test: `tests/test_proposals.cpp` (Catch2; independent double-precision references and finite differences; it also pins the old Python behaviour of the
+switchable ones). Mutation-checked: re-introducing the Python behaviour of P1, P3, P4, P6, P8 and P9 makes it fail.
+| id | change | switch |
+|----|--------|--------|
+| P1 | Log/Log2/Log10 backward clips the argument to [1e-6, 1e12] | – |
+| P2 | FuzzyImplication (Łukasiewicz) mask also requires `1-A+B > 0` | param `exact_mask` (default true; false = Python) |
+| P3 | MaeLoss sign is 0 at equality | – |
+| P4/P5 | CrossEntropy / KL-logits divide by rows (`size/shape.back()`) | – |
+| P6 | DiceF1 backward is the exact derivative (quotient rule) of `L = 1 - (2I+eps)/(S+eps)`: eps in numerator AND denominator, `(S+eps)` in the product term, no `/N`. Verified against finite differences (error ~1e-10; the eps-in-denominator-only form is off by ~2e-5 when probabilities are near 0). Gradient is N times larger than Python's. | – |
+| P7 | GradMax push direction is descent-consistent | optimiser param `push_sign`. MEASURED on the dormant-ReLU experiment of main.cpp: -1 does NOT revive the unit (mean output stays 0.0000), +1 (Python) does (mean output ≈ 4). Default therefore kept at +1 = Python; -1 is opt-in. |
+| P8 | GELU uses the full-precision sqrt(2/pi) | – |
+| P9 | Aggregate MAX/MIN share the gradient among ties | – |
+
+D41: the v5 "JIT-safe" None-skipping in sums and the relaxed Hadamard/sum shape checks are NOT ported.
+
+## JIT (`TapeBuilder::build(true)`, `include/logds/AGREE/jit/`)
+Correctness criterion: the optimised graph must return the same forward values and parameter gradients as the plain one (`test_jit`).
+* Chain fusion (Linear→activation, Sigmoid→Slice→And/Or→Logit): runs the original operators, bit-identical (0.0 difference in tests).
+* Affine fusion (`[CellWiseSum]→ScalarAlgebra…`): scalars folded algebraically (adds summed, multiplications multiplied); forward equal up to float rounding (~1 ulp relative), backward reproduces the per-step clipping (0.0 difference).
+* A node is absorbed only if all its data consumers are in the cluster; absorbed names raise an explicit error in `add_loss`/external grads; the exit keeps its name; checkpoints are saved un-fused.
+* Why the Python JIT failed: missing parent edges (D24) made a shared Logits look single-consumer; clusters keyed by tensor name instead of node; different logit epsilon than the Logit op; sigmoid derivative applied twice; `.grad` overwritten instead of accumulated; hard-coded fallback 0.00493 (the observed 1.00493 diff).
+* Limit: savings are mostly scheduling/allocation; intermediates of affine runs are not computed.
+
+## Strided views in NdVec
+Tried and REVERTED at the user's request: NdVec is a dense, copying tensor again (permute/slice/reshape copy).
+
+## Pointwise + Linear-epilogue fusion (std backend)
+`FusedPointwiseOp`: `[Linear] -> Sigmoid|Tanh|ReLU|LeakyReLU|SiLU|GELU|Square|Exp|Exp2|Sqrt|Log|Log2|Log10|Abs|Clip|ScalarAlgebra(ADD/SUB/MUL) ...` in ONE forward loop and
+ONE backward loop; no intermediate tensors (bias add and the activations run in the matmul epilogue; the only saved value is the
+pre-activation, the rest is recomputed per element). Every scalar expression mirrors the float arithmetic of the original
+operators and the clipping (+-2 per contribution, +-5 per node) is reproduced stage by stage: `test_jit` requires difference 0.0.
+Pure ScalarAlgebra runs are left to the algebraic (affine) fusion, which runs first.
+Heads: `Linear` gets the real matmul-epilogue treatment (bias + stages inside the matmul loop); `EinsteinSum` and `Conv1D` run as the original
+operator (own kernel, own backward) and only the stages behind them are fused (one loop, no intermediate tensors) - the gradient fed
+to the head is exactly the one the un-fused tape would feed (`test_jit`: difference 0.0).
+
+Not fused (honest list): reductions and normalisations (by decision: their backward couples elements), mixes of a unary stage with a binary
+operator such as Hadamard(Sigmoid(z), y) (explicitly excluded by the user), and any pointwise kernel on the NumCpp / torch backends (chain, affine and
+merge fusion are backend independent).
+
+## Merge pass: n-ary operators of one family collapsed into one (`jit/FusedMergedOp.hpp`, tests `tests/test_merge.cpp`)
+| family | members | forward | backward |
+|---|---|---|---|
+| Sum | CellWiseSum | bit-identical | bit-identical (clip2(clip5(clip2(g))) == clip2(g)) |
+| Min / Max | GoedelAnd / GoedelOr / AlternativeFuzzy(Goedel, AND/OR) | bit-identical | bit-identical; the first extremum gets the gradient, which is where the nested binary operators send it |
+| Prod | HadamardProduct / ProductAnd / AlternativeFuzzy(Product, AND) | bit-identical (left fold order kept) | rounding; **only merged with clipping OFF** |
+| ProdOr | ProductOr / AlternativeFuzzy(Product, OR) | bit-identical (fold x+y-xy kept) | rounding; closed form up * prod(1 - x_j); **only merged with clipping OFF** |
+| Einsum | EinsteinSum trees | rounding (re-association) | rounding; **only merged with clipping OFF** |
+| Identity / Not | not(not(x)) / odd runs of `Logical not` | exact on 0/1 masks, <= 1 ulp otherwise (1-(1-x)) | bit-identical |
+Rules: an inner operator is absorbed only if it is used once, by its only consumer, and the float association order is preserved (first operand, or
+either operand of a binary root because x*y == y*x bitwise); Min/Max/Einsum have no order restriction. Absorbed names raise the usual error.
+Gradient clipping policy (`include/logds/AGREE/grad_clip.hpp`, was hard-coded): `GradClip{contribution = 2, node = 5}` (Python values, default; bit-identical to the old
+literals), `GradClip::off()` disables both. `TapeBuilder::set_grad_clip` / Python `set_grad_clip(contribution, node)` (None = off), to be called before `build`.
+The chain / affine / pointwise kernels follow the policy stage by stage (tests `[clip]`, 5 policies, tolerance 0.0 for chain and pointwise).
+Why the lossy merges need clipping OFF: the nested graph clips the gradient of every INNER node (+-2 per contribution, +-5 per node); a merged operator has no inner node,
+so whenever such a clip fires the gradient differs (this is a non-linear step, not a rounding effect): measured 1155 on a saturating Hadamard test and 3.18 on an einsum
+test with the default clip, versus 0.0 with clipping off (same graphs). JitCompiler therefore merges Prod / ProdOr / Einsum only for `GradClip::off()`; Sum / Min / Max / Not
+(sums and 0/1 masks) are exact whenever node >= contribution (clip_c(clip_n(clip_c(g))) == clip_c(g)) and are skipped otherwise. Checkpoints do not store the policy
+(it is a tape setting, not architecture): set it again on the builder that loads a checkpoint. Not merged: Logical and/or (the surrogate
+gradient uses the raw operand values, so the product form is not equivalent), Lukasiewicz And/Or (logit-space, not associative).
+Why merging einsums pays only with a planner: `NdVec::einsum` loops over the product of ALL label ranges, so `ij,jk,kl->il` costs i*j*k*l instead of i*j*k + i*k*l.
+`einsum_path.hpp` plans the evaluation like a relational optimiser plans a multi-way join: operands are "tables", labels are columns, shared labels are join
+columns; labels private to one operand are aggregated before any join (projection push-down); the join order (bushy) comes from dynamic programming over subsets
+(<= 10 operands, greedy beyond) with cost = multiply-adds from the label sizes. The advantage of the merge is therefore memory first (the intermediates and their
+gradients are not kept: 67% fewer kept elements in the 3-matrix test; the backward recomputes partial contractions, a time-for-space trade as in gradient
+checkpointing) and, when the dimensions are skewed, speed (the planner may re-associate, which the nested graph cannot: about 40x fewer multiply-adds in the m=512, a=4, b=96, c=4 test).
+
+## Performance layer: GEMM dispatch, OpenMP, in-place buffers (`backends/kernels.hpp`, `Backend` "in-place layer")
+* **Numerics.** The std / NumCpp matmul used a textbook triple loop with a sequential float accumulator; OpenBLAS / MKL / the blocked kernel sum in a different
+  order, so results differ from the old ones by a few ulps (same order of magnitude as the backend-to-backend differences already tolerated). Plain tape vs JIT tape
+  stay equal because every path calls the same `sgemm` with the same transpose flags (`Backend::matmul_t`, also inside `FusedPointwiseOp`); tests that used absolute
+  gradient tolerances now scale them by the gradient magnitude (with clipping OFF the gradients are large).
+* **In-place mode is part of the JIT** (not an option): it never changes a value (same float operations, in place), except for the order in which the loss / external
+  / accumulated terms of a node gradient are summed when more than one is present (`grad + loss + ext` instead of `(0 + loss) + ext + grad`), a 1-ulp effect.
+  It is a property of the backend INSTANCE, i.e. of the builder: a plain tape built from the same builder after a JIT build also runs in place.
+* **Fused activations / `fast_exp`.** Sigmoid, Tanh and GELU (forward and gradient) go through `Backend::act_*` (std / NumCpp: one vectorised loop with a Cephes
+  `fast_exp`, relative error <= 3e-7; torch: ATen kernels). Results differ from the old libm chains by <= 2e-6 (tests). The anti-NaN clips are kept (+-15 sigmoid, +-7.5 tanh, +-20 GELU exponent).
+* **Topological order.** Execution order is the node-id order of the Lemon `SmartDigraph` (valid by construction; one O(E) check, flat-array Kahn fallback, cached). It differs from
+  networkx' generations; only the float summation order of gradients with >= 3 consumers changes. No cycle test on the execution path; `acyclic()` after JIT contraction.
+* **Layer schedule (opt-in).** `GraphState::layers()` gives the DAG layers; `set_layer_parallel` / `LOGDS_LAYERS=1` runs independent nodes concurrently (backward only for layers whose
+  nodes share no input tensor). Same results up to summation order. Measured gain on 2 cores: none to +-6 % (layers 2 nodes wide), hence off by default.
+* **Pointwise fusion is OFF by default** (`LOGDS_POINTWISE=1`): even block-wise it is slower than the un-fused graph with fused activations, GEMM into persistent buffers and in-place
+  accumulation (L4 H128 B2048: 115 ms vs 50 ms). It stays correct and tested (`test_jit`, `test_grad_clip`).
+* **Optimisers / Conv1D / losses.** All seven optimisers update their state in place in JIT mode; Conv1D uses the same GEMM-into-buffer / GEMM-accumulate paths as Linear; the loss gradients reuse their temporaries through the rvalue layer (tests: `[optim]`, `[conv]`, `[loss]`). Not implemented: persistent buffers for the remaining ops and liveness-based overwrite of stored tensors (see the allocation measurement below for why they were not pursued). CUDA is untested.
+* **Allocation is not the bottleneck (measured).** `bench_scalability` with `LOGDS_ALLOC_STATS=1` (L4 H128 B2048, numcpp/jit): ~700 `operator new` per step, 70-140 MB, **0 page faults** (glibc recycles the blocks); malloc itself costs < 0.1 ms of a ~80 ms step. What mattered were redundant passes: the bias-gradient column sum (1.1 ms x 12 per step, now 0.04 ms), scalar libm / baseline-ISA loops (sigmoid 2.4 ms -> 0.3 ms, log 1.5 -> 0.29 ms), whole-tensor copies in the merged-product / scalar-affine fusions and the clip pass that did nothing with clipping off. Pre-allocating across steps can even hurt: a persistent buffer written one step ago is cold in cache once the step's working set (tens of MB) exceeds the cache, while a recycled malloc block is hot.
+* **Single-pass element-wise kernels.** The n-ary sum / product and the activation forward / gradient now touch each operand once per block and allocate nothing (allocated bytes per step 139 MB -> 14 MB, merged-product backward 1.56 -> ~1.0 ms/call). End-to-end gain was small (~5 %), confirming that the cost is not allocation.
+* **Lazy gradient reset (the 15 ms).** `--probe` showed the torch backend allocating LESS than libtorch-eager (98 allocations / 60 MB vs 143 / 91 MB per step) but issuing `aten::zero_` 144 times (~12 ms of 72): `zero_graph_grads` cleared every tensor once per consumer, and Linear / activations then accumulated into the cleared buffers. Fix: dedupe + stale marking (`Tensor::grad_stale`, first contribution overwrites). Effect at B2048 L4 H128, 1 thread: numcpp/jit 70 -> 56 ms, torch/jit 67 -> 52 ms (libtorch-eager ~52-55 ms). Behavioural note: between `forward` and the end of `backward` the stored gradients of a tensor may contain stale numbers; they are zero again (or real) as soon as `backward` returns, after `zero_graph_grads()` and whenever the Python `tensor_grad` is read.
+* **String names are not a cost.** A whole forward+backward of a 4-layer width-16 net takes 40 us on numcpp/jit (~60 node executions, < 1 us each, including the arithmetic), against ~56 ms per step at B2048: pre-compiling names to indices could save at most a few microseconds per step, so it was measured, not built.
+* **Matrix multiplication.** OpenBLAS (scipy wheel) selects its SkylakeX kernels on this CPU. For the skinny forward shape 2048x128 . 128x128 it reaches ~68 GFLOP/s vs ~87 for MKL (dW 77 vs 77, dX 88 vs 102 GFLOP/s); the single-core AVX-512 peak is ~90-180. `-DLOGDS_BLAS=MKL` removes that part of the gap.
+* **Evidence that the rest was structural, not kernel quality:** our `torch` backend runs the SAME ATen kernels and MKL GEMM as libtorch-eager, yet is ~15 ms (B2048, 4x128) slower: that difference is the tape (separate clip / accumulate / zero-fill passes and op-by-op execution), not a kernel.
+* **Remaining gap to LibTorch (B2048, 1 thread):** numcpp/jit is ~1.4x libtorch-eager after the fixes (was ~1.9x). About half of the remaining time is GEMM (OpenBLAS ~25 % slower than MKL here, which LibTorch uses); the rest are memory passes of the element-wise ops of a graph executed op by op.
+* **Threads.** libgomp and a pthread OpenBLAS both spin; with 2 threads numcpp/std slowed 4x until `OMP_WAIT_POLICY=passive` (the benchmark driver sets it) and then gain nothing over 1 thread
+  for small layers. The test machine has 2 cores, so scaling beyond 2 threads could not be measured.
+
+## Python binding (nanobind)
+`src/python/bindings.cpp` exports TapeBuilder / GradientTape (including `build(optimize)` and `jit_report`), losses and optimisers for every
+compiled-in C++ backend. Python-implemented backends (numpy / pytorch) were deliberately NOT done (decision of the user): they would need
+a `Backend<nb::object>` calling back into Python for every primitive, and would not benefit from the single-loop kernels.
+
+## Performance round 4 (epilogue fusion, unary kernels, tape order)
+* **D40 (tape)**: `forward()` / `transform()` reset the gradients BEFORE running the forward sweep, so the zero buffers were sized from the previous step's
+  tensors; feeding a different batch size made the next backward raise "broadcast: forme incompatibili". The reset now runs after the sweep (same observable
+  result: gradients are cleared before any backward). Python has the same ordering; its numpy broadcasting hid it only when the old shape happened to broadcast.
+* **PROPOSAL[P10] (not applied to the semantics, only to the schedule)**: bias+activation epilogue, shared scratch for the pre-activation of Sigmoid/Tanh chains,
+  single-pass ReLU / LeakyReLU / Square / Exp / SiLU. All are bit-identical (or <= 1e-5 relative where the composite path used a different exp/log) to the
+  un-fused graph, verified by `[epilogue]` and `[unary]` in `tests/test_inplace.cpp`.
+* **Evaluated and NOT done** (measured / reasoned, see README "Performance layer"): fusing an activation with the following ScalarAlgebra affine (the
+  backward must stay the chain of original operators to keep the clipping contract; forward-only fusion saves ~2 ms of ~60 ms), a bias+activation epilogue
+  for the torch backend (ATen exposes no fused op and eager mode has no fusion; TorchScript/inductor are the tools for that), CUDA (no device here).
+
+## Zero-copy tensors (`backends/float_buf.hpp`)
+* **PROPOSAL[P11]**: std (`NdVec`) and NumCpp (`NcArray`) tensors now hold a `FloatBuf`, a shared copy-on-write handle with `torch::Tensor`-like
+  semantics. Copying a tensor, `reshape`/`squeeze`/`expand_dims`, and the tape's inputs/outputs share the storage; the first mutable access to a
+  shared or foreign buffer makes a private copy, so a caller's array can never be corrupted. Kernels that overwrite everything (`gemm` with beta = 0,
+  every `*_into`) use `data_for_overwrite()` and never copy the old content.
+* `Backend::from_buffer(ptr, shape, owner)` wraps foreign memory without copying (default: a copy). The Python binding uses it for NumPy inputs.
+  The torch backend uses `torch::from_blob`: like `torch.from_numpy` it has NO copy on write, so in-place writes (optimiser updates on a parameter)
+  are visible to the caller. Outputs returned to NumPy are still copied (`to_vector`).
+* Verified: all suites pass (OpenBLAS cfg at 1 and 2 threads, second CPU cfg, torch cfg); new test `[zerocopy]`. CUDA remains untested.
+
+## Einstein sums: CSF multiway join, factorised plans, cost model (`backends/einsum_exec.cpp`, `backends/csf.*`, `jit/einsum_path.hpp`)
+- DISCREPANCY vs Python: none in results; Python's `einsum` is a single dense `np.einsum`/`torch.einsum` call. The C++ port evaluates the same
+  equation along an optimised plan; outputs agree with the reference loop nest bit for bit (single-component multiway join) or to float rounding
+  (GEMM, re-associated or factorised plans), and with `torch::einsum` / torch autograd within 5e-5 relative (tests `[einsum]`).
+- PROPOSAL (implemented, switchable by `LOGDS_EINSUM=dense|reference`): cost-based dense / CSF choice. Assumptions: **finite data** (non-finite
+  operands force the dense path), **uniform-random sparsity** in the cost model (structured sparsity changes performance, not results), 1 thread
+  calibrated; > 2 threads not measured. CUDA not built or tested here (the attached `csf_einsum.cu` inspired the sort-merge/galloping design).
+- Literature check (see report): LFTJ/Generic Join (worst-case optimal joins) = the multiway strategy; FAQ/InsideOut (variable elimination) = the
+  factorised strategy; Insum (indirect einsum, GPU) = gather/scatter formulation of the inner loop, relevant to a future CUDA backend; SySTeC
+  (symmetry) is not implemented. Not implemented: sparse intermediates between graph nodes, symmetric-operand savings, non-sum reductions.
+
+## Sparse COO einsum (`backends/sparse_coo.*`)
+- DISCREPANCY vs Python: none in results (Python has no sparse einsum; `torch.einsum` rejects sparse COO/CSR operands - measured). New, additive API.
+- PROPOSAL: gradients of a sparse operand are the dense gradient restricted to the stored pattern (the stored values are the parameters, every other cell a
+  constant 0); verified against dense autograd masked to the pattern and against `torch.sparse.mm`'s gradient. Pattern growth is a separate dense-gradient mode, not implemented.
+- Layout: one allocation per tensor (keys | vals | CSF slack); values are stored in the order of the chosen loop nest and move with their keys (one in-place sort per tensor, only when
+  the plan disagrees with the stored order); the backward uses derived views (permutation + index) and never re-stores a forward tensor. Not thread-safe (the CSF cache is mutated).
+- Known limits: break-even density is ~1-3 % (dense GEMM wins above ~10 %); chain3 never won; two plans that need opposite orders of one tensor would re-sort it (not hit in the tests);
+  the in-place radix is unstable (duplicates summed in an unspecified order; the default ingest sort is the stable LSD); the NumCpp-only storage rebuilds its CSF per call; the NumCpp
+  CSF construction has one scalar loop (duplicate segment sum); single-thread numbers only (> 2 threads not measurable here); CUDA not built or tested.
+- Not done: specialised kernels / SIMD for the join (roadmap step 5 stays open), symmetric-operand savings, sparse intermediates between graph nodes of the tape (only inside one einsum).
+
+## Dispatcher, free loop order, precision modes, persistence (`backends/sparse_dispatch.*`, `csf.*`, `profile.*`)
+- DISCREPANCY vs Python: none in results. Strategies agree within the rounding bound of (operands + 1) roundings, not bitwise; free-order joins sum duplicate leaves in an unspecified order.
+- PROPOSAL (implemented): precision modes fast/balanced/exact for the join accumulation (default fast = the reference's float order; balanced/exact differ from the reference loop nest by
+  design and the bit-equality test applies to fast only). Not implemented: bf16/fp16 storage, deterministic plan pinning.
+- PROPOSAL (implemented): persisted machine profile and plan hints; they refine and never decide validity (missing/corrupt/foreign files change nothing).
+- Measured limits: uniform, block, power-law and 2:4 sparsity only; one host (Sapphire Rapids container, 2 cores, 1 thread measured, +-30% jitter); the cost model still mispredicts sparse
+  time by a geo-mean 0.78x (rms-log 2.1x) because conversion and iteration costs are not separately identifiable; PyTorch comparison at rank >= 7 is impossible (dense or dense-result).
+  On the dense-representable rank-5 case PyTorch is faster for sparse-result-size problems (dense einsum 6.5 ms, sparse.mm 9.9 ms vs our dense-target join 7.9 ms, our COO-result join 66 ms).
+- Streaming (`einsum_auto_stream`): additive API, results identical to `einsum_auto` (tests `[stream]`: join, dense, tiled dense, pairwise plan, partial sums). Torch rows of `scripts/torch_highdim.py` are
+  measured in subprocesses under an address-space limit: rank 7 / 9 and the 50^6 case fail with a real `DefaultCPUAllocator` error (`oom`) for dense einsum and `sparse.mm`; `torch.einsum` on sparse
+  operands fails (`reshape is not implemented for sparse tensors`); `sparse.mm` needs a dense right operand. On the dense-representable cases PyTorch from DENSE input is faster (rank 5: 3.8 ms vs our dense-target
+  join 7.4 ms; 2:4 sparsity, 50% density: 2.4 ms vs 27 ms), PyTorch from SPARSE input (`sparse.mm`) is 7.0 / 24.8 ms against our 7.4 / 27 ms.
+
+## Sorted-unique stream via output slabs (item 1A)
+`einsum_stream` may now pick the free loop order even when the consumer wants sorted unique cells. The join then runs one pass per slab of the leading output label (fibres clipped by binary search to `[lo,hi)`), the slab's leaves go into a bounded buffer (`slab_leaves`, default 2^20), are radix-sorted, duplicates are summed in double and rounded once, and sorted unique batches are emitted. A pass that reaches 2x the buffer is discarded and re-run with half the slab width; small slabs widen again. No spill, no heap.
+Measured (hd6_x_sparse, 1 thread, ±30% jitter): sorted-unique stream 6.4 s -> 0.34 s (materialised 0.41 s, partial-sum stream 0.14 s), sampled err_u 0, stream RSS growth ~0. hd6_huge is unchanged (the planner keeps the class order there: 21.3 s vs 21.1 s partial). Test: `[slab]` (3 equations x 3 buffer sizes, all exact, sorted, unique). Full suite: 265,335 assertions in 78 test cases pass.
+
+## Lazy sorted runs + min-heap merge (item 1B)
+For an equation with exactly ONE contracted label, `einsum_stream` can run the order "contracted label, then the output labels in output order": every value of the contracted label is then a sorted unique run. The runs are the depth-0 snapshots of the join; each keeps only its snapshot queue and a small buffer (`slab_leaves / k`, clamped to 16..4096 cells), is refilled lazily with the shared `Join`, and a binary min-heap merges them (equal keys summed in double, rounded once). Memory = k small buffers; no spill, no big sort.
+Planner rule (`join_once`, streams only): runs are taken when `1.5 * (work(runs order) + 0.5*leaves + reorder) < min(w_class, w_free)`. The constant 0.5 (heap merge, visit-equivalents per leaf) is fitted on two cases only; the visit-count model itself matched measurement exactly (hd6_huge: 786M class / 286M runs predicted = measured).
+Measured (1 thread, ±30%): hd6_huge 21.3 s -> 6.06 s (275M cells sorted unique, sampled err_u 0.94); hd6_x_sparse 6.4 s -> 0.28 s. On the dense-operand cases (hd5_ttm 26 ms, block 8 ms, powerlaw 23 ms, nm24 128 ms, hd7 44 ms, hd9 33 ms) the auto stream keeps the class order; a forced runs plan is 4-8x slower there (133, 64, 122, 1027, 147, 73 ms), so the rule has to stay a cost decision. Data: `bench_data/highdim_stream_runs.csv`. Not done: merge tree for several contracted labels; merging parallel morsel streams in order (the heap utility is in place, the morsel producers are not).
+
+## Items 2-5 of the user's priority list (this session)
+
+**2. Cheaper result format - `coo::BlockCoo` / `einsum_blocks` (first phase).** One key per non-empty ROW (flat index of its first cell) + the dense row, produced by the join itself (`csf::join_blocks`; the compact row block was already built per outer prefix, it is just no longer expanded into 12-byte cells). Needs trailing output labels owned by dense operands only (TTM, mode products, x dense factor); otherwise `block == 1` (plain cells). Measured (`bench_data/highdim_blocks.csv`): 2.3-3.0x fewer bytes (hd5_ttm 20.4 vs 57.7 MB, hd9_ttm 8 vs 19.2 MB), 3-6x faster than the cold cell-sparse join + sort (hd5_ttm 11.4 ms vs 65 ms). Tests `[blocks]`.
+NOT done: carrying the format through the tape. Plan, by operator class, so the format can flow between JIT nodes: (a) zero-preserving unary ops (ReLU, LeakyReLU, Tanh, SiLU, GELU, Square, Abs, Sqrt, Scalar mul) map over `val[]` only - same loop as the dense kernel on a shorter array; (b) Hadamard / ProductAnd with a dense factor: gather the factor's rows at `key[]` (row-compressed mask), with a sparse factor: merge on keys; (c) CellWiseSum: sorted merge of two key lists (union), dense partner: scatter-add of rows; (d) reductions over the row axis: per-row reduce, over other axes: key-grouped; (e) Einsum with the block tensor as OPERAND: a CSF whose leaf level is a dense row (the leaf already is a dense block in the join); (f) everything else (softmax, gather, slice, reshape across the block axis, conv): `to_dense()` at the node boundary - the same conversion that exists today. The JIT's `may_sparse_` analysis already marks which tensors can be sparse; the next step is a `SparseValue` variant (dense | Coo | BlockCoo) in the tape's value slot, with (a)-(c) and (f) first.
+
+**3. Skip the sparse-to-dense conversion - `Coo::dense_mirror()`.** Persistent original-layout float32 mirror, shared with the dense engine as a copy-on-write `FloatBuf` (zero copy, zero fill, zero scatter on a repeat dense route). Explicit `refresh_dense_mirror()` after in-place value edits, `drop_dense_mirror()` to release; a copy of the Coo starts without; `invalidate_csf()` drops it; counted against the memory budget (OutOfBudget). `AutoOptions::mirror` builds it on the first dense route; the dense-route cost drops the mirrored operands' zero+scatter; the plan-cache key includes the mirror state. Measured (`bench_data/dense_mirror.csv`, forced DenseFull): 1.4-3.1x per repeat call (n=96, r=4, density 0.5: 0.84 -> 0.39 ms), break-even after 1-2 calls. Test `[mirror]`.
+
+**4. Block-hybrid row kernel.** For sparse x dense -> row joins with one contracted label whose last level is the sparse operand's leaf fibre, the fibre is consumed 4 non-zeros at a time and the output row is loaded/stored once per group (`csf::simd::axpy_group`, Highway, AVX2/AVX-512 dispatch). Same arithmetic order and rounding as 4 single axpy calls (no FMA; bit-identical, tests unchanged). `LOGDS_GROUP=0` disables it; `LOGDS_FMA=1` fuses the multiply-add (about 10% more, more accurate, NOT bit-equal to the reference order; off by default). Measured vs the one-entry kernel on 8 matricised SpMM shapes (bench_mkl, 1 thread): 2.0-4.0x faster; on the hd5-hd9 joins end to end 1.09-1.39x (best of two, +-30% jitter).
+
+**5. MKL sparse BLAS (optional, `-DLOGDS_MKL_ROOT=<prefix>`).** `coo::mkl::spmm` for two-operand equations that matricise to S[M,K] * D[K,N] -> dense C (S in identity level order; CSR indices cached per pattern hash, values read LIVE from the Coo, no optimize step needed), used by `einsum_auto_dense` when `AutoOptions::mkl` (default true) and nnz*N >= 4096. Measured on 8 shapes (`bench_data/mkl_spmm.csv`, 1 thread): MKL 0.015-0.62 ms vs our join 0.108-1.66 ms: 3.7-8.6x faster than the join even after the group kernel (and 1.1-6x faster than the previous `auto`); err_u against a double reference 1.4-2.5 for both (equal accuracy). Not covered: sparse x sparse (mkl_sparse_spmm), batch labels, transposed layouts, threads (MKL runs with its own thread setting; the numbers are 1 thread), CUDA. The cost model has no MKL constants yet (the route is taken by rule where applicable); calibrating them per machine belongs with the cost-model refit below. Tests `[mkl]`. Kernel gap after the group kernel: our join is still 2-8x behind MKL on these shapes (at N=4: 3.4 ns vs 0.4 ns per non-zero). FMA gave only ~10%, so the multiply-add is not the bottleneck; where the rest goes (per-row iterate/dispatch, output zero-fill, row write-back) has NOT been profiled yet - that profile (callgrind on bench_overhead --profile) is the next kernel step.
+
+## Python comparison of the SpMM / sparse x sparse cases (PyTorch 2.15 CPU, SciPy 1.18, NumPy; 1 thread)
+`scripts/python_spmm.py` (data: `bench_data/python_spmm.csv`), `scripts/python_spmm_ss.py`. Same shapes and densities as `bench_mkl`, but each side draws its own random matrix (same nnz to within sampling, not the same entries). Warm medians, ms.
+| M x K x N, density | our join | our auto (MKL route) | torch CSR mm | torch dense mm | scipy CSR @ dense |
+|---|---|---|---|---|---|
+| 4096x256x32, 0.01 | 0.108 | 0.022 | 0.067 | 0.505 | 0.077 |
+| 4096x256x32, 0.1 | 0.399 | 0.101 | 0.283 | 0.498 | 0.440 |
+| 4096x256x32, 0.5 | 1.662 | 0.603 | 1.020 | **0.492** | 2.065 |
+| 16384x512x8, 0.02 | 1.639 | 0.187 | 0.344 | 2.412 | 0.451 |
+| 16384x512x64, 0.02 | 1.491 | 0.617 | 1.264 | 7.373 | 1.643 |
+| 1024x1024x128, 0.05 | 0.565 | 0.369 | 0.387 | 1.494 | 0.789 |
+| 65536x64x16, 0.1 | 2.480 | 0.727 | 1.504 | 1.219 | 1.756 |
+| 2048x2048x4, 0.01 | 0.148 | 0.019 | 0.028 | 1.223 | 0.074 |
+Reading: (1) our pure join (no MKL) is 1.2-5x SLOWER than torch's CSR mm (which is MKL-backed) in every case - the kernel gap is real against Python, not only against raw MKL. (2) With the MKL route `auto` is 1.05-3.1x faster than the best Python route in 7 of 8 cases (torch's CSR path adds its own dispatch cost). (3) At density 0.5 torch's DENSE matmul (0.49 ms) beats everything we have (MKL sparse 0.60, our dense_full ~1.2): our dense engine is ~2.4x behind a BLAS GEMM, so a GEMM route (torch/MKL sgemm) inside `auto` would pay at the dense end - larger than the ~30% guessed earlier. (4) Sparse x sparse (hd6_x_sparse flattened, nnz 200000 x 2000, 8.0M output cells): SciPy CSR@CSR 0.93-1.18 s vs our 0.25-0.28 s sorted unique stream (0.41 s materialised); torch.sparse.mm on COO@COO did not finish within 200 s.
+
+## Cost model, reworded: t = α + Σ β·work (not big-O)
+
+Big-O says every route is "O(nnz·N)" or "O(M·K·N)" and hides exactly where the measured gaps live. Each route is therefore modelled as
+one **additive** term (α: parse/plan/allocate/library call, independent of size) plus **multiplicative** terms (β_j × a work count w_j):
+
+| route | t = |
+|---|---|
+| SparseJoin | α_J + β_leaf·(nnz·R) + β_out·(M·R) (zero-fill + write-back of the dense target) + β_visit·V (trie visits) |
+| MKL SpMM | α_M + β_M·(nnz·R) |
+| GEMM route | α_G + β_G·(M·K·R) + c_scatter·nnz + c_zero·(M·K)  (the last two vanish when the dense mirror is current) |
+| Dense full/tiled | α_D + zero·numel + scatter·nnz + Σ_pairs (α_gemm + β_mac·MKN) + extraction |
+
+Consequences: (1) crossover SpMM↔GEMM is at density ≈ β_G/β_M, not where the flop counts cross; (2) for tiny problems α dominates and the
+cheapest route is the one with the smallest α, whatever its β; (3) conversion (scatter/zero) is a *multiplicative* cost on nnz and numel, so it
+can outweigh the GEMM itself at low density — the mirror removes it.
+
+Fit (`scripts/fit_matprod.py`, weighted NNLS on 1/t, forced-route timings of the ttm family, 1 thread, ±30% jitter):
+
+| fit on ranks | held-out | route picked = fastest | regret geo / worst |
+|---|---|---|---|
+| 2,3,4 | 5,6,7 | 60/69 | 1.017 / 1.60 |
+| 5,6,7 | 2,3,4 | 63/72 | 1.122 / 3.26 |
+
+Fitted constants (ns): GEMM β≈0.034–0.044 /MAC, scatter≈2.5 /nnz; join β≈0.2–0.56 /(nnz·R), α≈4.5 µs; MKL α≈2.4–6.5 µs, β≈0.07–0.12 /(nnz·R).
+Honest caveat: the MKL *absolute* prediction extrapolates badly from the small ranks (held-out geo-mean pred/meas 0.06 when fitted on ranks 2–4),
+because those rows are α-dominated; the routing decision is nevertheless mostly right. The worst regret (3.26×) comes from the tiny cases where
+α_J≈4.5 µs vs α_M≈2.4 µs — the planner currently skips the matrix-product block when nnz·N<4096 and pays uncached parse/matricise cost.
+Next: cache parse_eq/matricise per equation, drop the nnz·N<4096 skip in favour of the α-aware comparison, persist the new constants.
+
+## Calibration from C++, GEMM route, npy interop, full sweep (2026-11-03)
+
+* `calibrate()` (calibrate.hpp): times OUR forced MKL / GEMM / join routes on synthetic products, fits t = α + Σβ·work by weighted NNLS, validates leave-one-size-group-out, applies only a sane fit.
+  Features beyond the first model: MKL and join per-row and per-output-cell terms; the GEMM route split into bare GEMM (C0 + c·M·K·max(N, N*) + pack·K·N + scale·M·N, N* by variable projection: 20 on this machine) and conversion (scatter·nnz, zero·M·K). Bare-GEMM rms log error 1.01 → 0.18; c_compute 0.0128 ns/MAC (AVX-512 peak at 2.3 GHz is 0.0136).
+* All dispatcher constants are persisted and reloaded BY NAME (`dispatch_params()`, `param <name> <value>` lines in the profile; unknown names ignored, missing keep defaults). `LOGDS_PROFILE=<path>` loads on the first einsum_auto call; `LOGDS_CALIBRATE=1` calibrates and writes it when the load fails. CLI: `calibrate --out p.txt [--budget s] [--dump pts.csv]`, `--load p.txt`.
+* Matrix-product route: parse once per equation (thread_local), no `nnz*N<4096` skip: tiny ttm now picks MKL (0.0018–0.0023 ms vs 0.0044–0.0064 ms).
+* Sweep (821 cases, 8 workloads; scripts gen_workloads / bench_scale / bench_workloads / scale_python*.py / scale_report.py / scale_html.py): see the report. Geo-mean speed vs best Python: ttm 1.09, mttkrp 1.59, star 1.45, triangle 3.23; behind on ss 0.62, batched 0.60, outer2 0.43, chain3 0.36.
+* OPEN (measured, not fixed): worst regrets (up to 39x) come from `auto` choosing dense on ~1e8-cell images. Estimated join 311 ms vs measured 5.3 ms (planner prices a fused 3-way loop nnz·R², execution is pairwise nnz·R); estimated dense 138 ms vs measured 225 ms (image cost beyond the last-level cache). Same picks with the default constants.
+* The join model is the weakest fit (rms log 0.96). The calibration was fitted on matrix-product shapes only.
+* Bug fixed in the generator: star equations at rank 3–5 reused label letters (private labels now x,y,z); the Python side was never affected.
+
+## Ingest statistics and calibrate update (2026-11-03)
+
+* `Coo::prefix_counts()` = distinct prefixes per level of the stored order (the CSF node counts), `Coo::axis_distinct()` = per-axis distinct estimate. Cached, dropped with the keys / on reorder (prefix counts only).
+  n <= 16384: exact single pass (a division only where a node boundary is crossed). Larger: levels with < n/32 nodes counted EXACTLY by galloping from boundary to boundary; finer levels estimated from 4096 stratified adjacent pairs.
+  Per-axis: exact up to 4096 entries, GEE estimate from a 4096-entry strided sample above.
+* Measured (`bench_stats`, ranks 2-7, density ~2% random): sampled counts within 1-2.2% of brute force (up to 1e6 entries). Cost of prefix_counts as % of from_keys: nnz 1e7: 0.1-2.3%, 1e6: 0.8-6.1%, 1e5: 4-11.5% (ranks 6-7 just over 10%), 1e4: 84-147% (0.05-0.09 ms absolute).
+  My first single-pass version (no sampling) cost 4-7 ns/nnz at rank >= 4 (35-50% of the load at 1e5-1e6) against my estimate of 1-2 ns: the estimate was wrong, hence the hybrid.
+* Planner use: the tuple count T(L) of the free-order chooser now uses the measured prefix count when the bound labels of an operand are a prefix of its stored order, min(prod distinct, nnz) otherwise; only for operands with >= `stats_min_nnz` non-zeros
+  (LOGDS_STATS_MIN overrides, huge = off). Effect on the high-dimensional suite: none measurable (A/B on hd9_ttm 30-31 ms vs 30-34 ms, strategies unchanged). A BENEFIT is not demonstrated: it needs skewed / correlated data where independence is wrong.
+* calibrate(): measures the statistics cost against from_keys (stats_min_nnz = smallest size with cost <= 10%: 200000 here, 0.59 ns/nnz vs 21 ns/nnz load), adds very large dense images (up to 5e7 cells) and fits the beyond-cache conversion surcharge
+  (`zero_far` 0.285 ns/cell beyond `llc_cells` = 2.5e5 cells on this machine). New persisted parameters: zero_far, llc_cells, stats_min_nnz (+ gemm_ridge_n, gemm_kn_ns, gemm_mn_ns, mkl_row_ns, mkl_cell_ns from before). Held-out routing 261/278, regret geo 1.020.
+* NOT fixed by this: chain3 / batched still pick dense on ~1e8-cell images. The dense estimate moved from 138 to 162 ms (measured 225-243 ms) but the join estimate is unchanged (311 ms vs measured 5.8 ms): the planner prices a fused 3-way loop, the executor runs pairwise. That needs the sparse-aware contraction planner (extend jit/einsum_path.hpp).
+
+## Planner fixes: data-driven join estimate, header-only plan key, extraction model (2026-11-04)
+
+**Join estimate from the operands' own statistics.** `coo::plan_einsum(eq, args)` returns the loop order and the predicted visits, leaves, dense-inner elements and output cells of the
+join the executor would run, without building views or executing anything. A single multiway join is predicted from the tuple counts T(L) (independence model, measured prefix counts and
+per-axis distinct counts for operands above `stats_min_nnz`); a pairwise plan is predicted step by step on virtual intermediates, mirroring the executor's greedy pair loop. The dispatcher prices
+`join_fixed_us*steps + join_visit_ns*visits + join_mac_ns*inner + join_cell_ns*intermediate_cells` (+ the output terms it already had), instead of the density model.
+Two bugs found while validating the predictor, both in the predictor and not in the model: (1) the dry run planned the streaming path's lazy-runs order while the eager executor runs the class
+order (visits then 3.6x low); (2) the distinct output cells were not capped by the number of terms. After both, predicted visits are within 2x on all 110 sparse x sparse cases (bias +13%,
+rms 0.18 in log), output cells within 2x on 99%.
+
+**Effect on `auto` (448 workload cases, one thread, regret = auto / best of our forced routes):** worst regret 39x -> 3.0x, geo 1.071 -> 1.047, cases above 1.5: 29 -> 24.
+chain3 at 1e8 cells: 219 -> 5.5 ms; batched: 275 -> 33 ms. The tiny cases that remain are microsecond-scale (fixed costs), plus outer2 at density 0.5 (n = 5..10).
+
+**Dense -> COO extraction needed a branch-misprediction term.** Measured beyond the last-level cache: 1.4 ns/cell at density 0.001, 2.8 at 0.1, 4.6 at 0.25, 6.8 at 0.5, 5.6 at 0.9. Model per element:
+`scan + nnz_term*p + mis*2p(1-p)`. Fitted per machine by `calibrate` (new "extraction" fit; rms log 0.12 here). Before this, the dense route's estimate for a 25%-dense 1e8-cell result was 4x low.
+
+**Negative results (kept so they are not repeated).**
+- A least-squares fit of the join cost (features: steps, node, leaf, inner, intermediate, output, dense-output elements, pre-reduction nnz), also weighted toward the crossover, routes WORSE than the
+  hand-set constants out of sample (leave-one-family-out regret geo 1.083 vs 1.053; chain3 cases above 1.5 went 11 -> 26). Fitting time is not fitting decisions. The adopted change comes from a
+  direct grid search on routing regret over three parameters: `join_visit_ns` 9 -> 6 (in-sample geo 1.037, worst 2.3x; held-out it ties, 1.055 vs 1.053, outer2 being the family that pulls elsewhere).
+- A density-only rule for small problems is worse than the cost model on the same yardstick (geo 1.19-1.21 vs 1.09-1.11 for images up to 1e4..1e5 cells). Dense is NOT always better when tiny:
+  with a dense time under 0.01 ms, dense is within 10% of the best route in 0 of 14 cases (MKL wins 10, join 4). Tiny cases are also where the loss is smallest: cases whose best route takes < 0.2 ms are
+  0.4% of the time `auto` loses; 90% of it is in cases above 10 ms.
+- Join accuracy vs the best Python route (units of u*sum|terms|): mttkrp 1.2-2.3 u vs 0.6-0.9 u, chain3 1.6x on geo-mean. `LOGDS_PRECISION` has no effect on mttkrp (identical to 7 digits): that path
+  already accumulates in double, the residual is per-term float product rounding. Not fixed; a double-precision leaf product should reach the 0.5 u floor (open).
+
+**Header-only plan key.** Everything the cost model reads below `stats_min_nnz` is in the tensors' headers (dims, nnz, stored order, mirror flag). For small problems the plan is looked up by a key built
+from those alone, without the O(nnz) pattern hash; a plan is stored under it only when it carries nothing pattern-specific (no pruned pages). A fresh tensor object with the same header then costs 14 us
+instead of 60 us on a 9 us call (header hit on 290 of 305 small cases). `plan_cache_size()` counts distinct plans. Test: "plan cache: the header-only key never shares a pattern-specific plan".
+
+**Target design (not built).** Statistics belong to the materialised tensor, are produced by the node that builds it (nnz, level node counts and fibre-length histogram fall out of the CSF build pass),
+and the next node plans from them; static look-ahead over a graph uses the predictor and is re-planned when the real statistics exist. Per-depth, per-strategy pricing of the join (run, bitmap AND,
+probe, SIMD merge, linear merge, leapfrog) with branch-and-bound pruning on cheap bounds is the next model step; scanned non-matches are not in `visits`.
+
+### Multi-factor inner row (`join_mac_multi_ns`), auto precision, profile checksum (2026-11-04)
+- Join cost gained `β_multi·inner·nd` for joins with >=2 dense factors (MTTKRP). mttkrp routing vs best route, 117 cases, valid derived profiles: before 15 bad (>1.5x), worst 7.2x; with 0.44: 2 bad, worst 1.93x, geo 1.024; with the calibrate-fitted 0.27: 5 bad, worst 2.84x. The calibrate fit (18 points, rms log ~0.5) is therefore reported but NOT applied; 0.44 comes from the regression on the 117 cases.
+- `calibrate` currently rejects the whole fit on this machine (poor generic sparse_join fit, rms log 1.14), so profiles are produced with `calibrate --derive base --out new --set name=value --precision N`. Hand-edited profiles are rejected by the checksum and silently fall back to defaults; this invalidated wl_full6 and the first "precision has no effect" finding.
+- Precision default is now `auto` (balanced accumulation iff predicted terms per output cell >= 64): mttkrp error below Python at no time cost; a global balanced default slowed chain3/batched join by 63-71%.
+- Full suite after the change: 86 test cases / 336361 assertions pass.
+- Not yet re-run: workload-family regression sweep with `join_mac_multi_ns=0.44` (chain3/batched/star/triangle/outer2).
+
+### Header-only fast path, per-depth scan term, workload sweep (2026-11-04)
+- **Header fast path in the decision.** On a plan miss with all operands below the statistics threshold, `run_auto` now tries to decide from headers (dims, nnz) before calling `plan_einsum`: (a) dense estimate below the join's fixed-cost floor (exact lower bound; fires on 3/210 small cases, all star), (b) one sparse x one dense operand: join leaves = nnz and inner work = nnz * (extent of the dense-only labels) exactly, visits within [nnz, rank*nnz], so the join cost is an interval; decided when the dense estimate clears it by 1.5x (dense model held-out rms log ~0.25). Fires on 33/210 small cases (30 batched -> join, 3 star -> dense), 0 decision changes against the full planner, planner time on those cases 36 -> 22 us. `PlanInfo::header_decided`. Weak: the interval is only tight for 2-operand sparse x dense; everything else still plans. The first-call total on all small cases moved 149 -> 119 us median in one run but that is not attributable to this (exec time dominates and is noisy).
+- **Per-depth scan term (negative result).** `JoinPlan::scan` = sum over depths where >= 2 sparse operands own the label of N_d * min_k f_k - T_{d+1} (candidates scanned by the shortest-fibre intersection minus matches). Fitted free on 389 workload cases the coefficient is 1-3 ns and rms log does not improve for star/triangle (1.17 -> 1.19) and only slightly overall (1.45 -> 1.41). It is reported (bench_workloads `f_scan`) but NOT priced in the dispatcher. The dominant error of the join time model on star/triangle is the independence visit/output prediction and a ~9 us fixed cost vs the 2 us hand-set (the hand-set value is what routing regret preferred), not the unscanned non-matches. Per-strategy (merge/probe/bitmap) pricing is therefore not implemented: no evidence it would change a decision.
+- **Workload sweep, profile = lg_profile_v2 + join_visit_ns=6, join_mac_multi_ns=0.44, precision auto** (448 cases, auto vs best of join/dense/mkl/gemm): cases more than 1.5x slower than the best route 50 -> 38, worst 9.75x -> 2.38x, geo 1.123 -> 1.089. Per family (geo / worst / bad): batched 1.231/5.83/21 -> 1.201/2.38/21, chain3 1.182/9.75/25 -> 1.108/2.29/15, outer2 1.115/1.84/2 -> 1.048/1.23/0, star 1.106/1.40/0 -> 1.114/1.64/1, triangle 0.891/1.93/2 -> 0.895/1.53/1. (The earlier run's profile differed in more than this one constant, so the table is a before/after of the whole planner state, not of the mac constant alone.)
+- **CORRECTION (same day): the "13 us vs 7 us warm call" was a benchmark artifact, not dispatcher overhead.** The timed lambda of `bench_workloads` also ran the error check against the reference on every rep and, for `auto` only, built the `why` string and copied the join plan. Measured in one process (`probe_warm_loop`, 9 x 2000 calls, steady state): auto 5.07 us vs bare `coo::einsum` 3.98 us (batched_r4_n10_d0.001), 9.97 vs 9.71 (r3_n22_d0.01), 10.56 vs 9.13 (r3_n100_d0.0001); auto equals forced join. Callgrind (steady state, 61.5k instr/call): executor 84%, dispatcher ~16% (budget_bytes getenv 3.4%, ~110 mallocs/call ~25% of all instructions, run_auto self 3.6%). So the warm-path shortcut can win at most ~0.3-1.4 us per call; it is not implemented. A first-call exploration run of the alternative route (explore_after = 8) is in the loop too and is a one-off ~10k instr per run.
+- **Sweep with the harness fixed (call alone timed; wl_full10):** more than 1.5x slower than best 38 -> 24, geo 1.089 -> 1.033, worst 2.39x. batched 21 -> 4 bad (geo 1.033), chain3 15 -> 17 (geo 1.096, noise), outer2 0, star 0, triangle 3. 21 of the 24 are REAL routing misses: auto picks the join, dense is 1.7-2.4x faster (mostly chain3, tiny cases and chain3_r3_n100_d0.01 2.39x). That is the next planner target.
+- Tests: 87 test cases / 340826 assertions pass (new: header fast path matches the forced join).
+
+### Dense route: two performance bugs, the node cost model, and the Python gap (2026-11-04, evening)
+**Host change.** Between 02:24 and 02:43 the sandbox moved to another host (Xeon 2.30 GHz -> 2.10 GHz, kernel fc-v230 -> fc-v233). Every saved profile is then rejected ("profile of another machine") and the run silently uses the built-in defaults; `all_python.csv` (22:01 on 11-03) and `wl_full10.csv` (02:24) are old-host numbers, `wl_chain11/12.csv` and the dense fits are new-host. The "new dense formula is worse on chain3" comparison (wl_chain11 vs wl_full10) mixed hosts AND ignored the profile: WITHDRAWN. `calibrate --derive` now loads a foreign-host profile and saves it with this host's fingerprint. Everything below the line "re-baseline" was re-run on the new host.
+
+**Finding 1 (routing is not the Python gap).** On the old-host data: auto/best-of-our-routes geo 1.03 (batched), 1.10 (chain3), 1.01 (outer2), 1.09 (star), 0.88 (triangle); but best-of-ours/best-of-Python geo 1.40, 2.27, 2.08, 0.74, 0.39 (Python faster in 81/117, 128/141, 30/45, 34/74, 13/71). The deficit is in the kernels/around them, not in the choice between them.
+
+**Finding 2 (what Python runs).** `torch.linalg.multi_dot([A,P1,P2])` = DP over the chain, then `aten::mm(P1,P2)` (tiny) and `aten::mm(A, P12)`, both MKL 2024.2 `sgemm`; order A(P1P2) is 2.3x faster than (AP1)P2 on the large case (240 vs 545 ms). Our `EinsumPlanner` picks the same order and `kernels::sgemm` is the same MKL (libmkl_rt from the same environment). NdVec::einsum alone on the large shape = 253 ms vs torch 240 ms.
+
+**Finding 3 (two bugs in `DenseRun`, both fixed).**
+ (a) `densify()` allocated and zero-filled a full dense tensor BEFORE taking the zero-copy mirror shortcut and then discarded it: 476 -> 262 ms on chain3_r7_n14_d0.01 (1e8 cells; torch_dense 241 ms). 
+ (b) the scatter loop at the end of `step()` did `kept.at(l)` (std::map) + `old_of` per output element per label, i.e. thousands of instructions per cell when the page prefilter had pruned: 1919 -> 135 us on chain3_r4_n18_d0.0001 (forced dense; the remaining difference to 51 us is the full-output zero fill). Replaced by per-label precomputed offsets and a gather-add inner loop. 
+ These inflated every forced-dense measurement of the earlier sweeps (not the join), so the dense baselines of wl_full3..10 are pessimistic.
+
+**Finding 4 (allocation is a first-order dense cost).** A bare sgemm into a reused buffer on the large shape: 81 ms; the same with a fresh 421 MB output each call: 273 ms (first touch of fresh pages). PyTorch pays it too. The old `moved*copy` constant was hiding this.
+
+**Dense node model.** Per pairwise sgemm node: nb*(call + mac*m*k*max(n,ridge) + kn*k*n + mn*m*n) (+ naive loop for tiny batches) + perm*permuted elements + alloc*produced elements + alloc_far*(produced elements beyond llc_cells, per tensor). Fitted by NNLS (weights 1/t) on 448 timed NdVec::einsum runs of the workload shapes (probe_dense_fit): call 79 ns, mac 0.0145, kn 0.40, mn 0, naive 0.30, perm 0.28, alloc 0.194, alloc_far 0.419 ns/element; rms log 0.54 (batched 0.40, chain3 0.56, outer2 0.71, star 0.64, triangle 0.49), worst x5.2. The legacy shape (flops*mac + moved*copy) refit on the same data: rms log 1.97. Switch: `dense_node_model` (1 = node model, 0 = legacy). No pack-A column was offered to the fit (not exported by the work counters): open.
+
+**Like-for-like (Priority 5), status.** Python times its own pre-built CSR / dense operands (conversion in `conv_*_ms`, not timed); our bench now has `dense_mirror` / `auto_mirror` routes (persistent dense image, same scope) and times the einsum call alone. Python numbers are being re-measured on this host.
+
+## Batched products, first-touch and the measurement method (2026-11-04)
+
+**Method.** Benchmarks that run all routes of all cases in one process are not reliable on this VM: a fresh 330 MB output costs 2-5x more after other routes have left large mirrors behind
+(`batched_r6_n22_d0.0001`: 350 ms in a 117-case sweep, 144 ms in its own process). All figures below come from ONE PROCESS PER CASE on core 0 with nothing else running, for the C++ side
+(`/tmp/sweep1.sh`) and for Python (`/tmp/pysweep.sh` -> `scripts/scale_python2.py --only`). The stored `py_new.csv` was off by -60%..+140% against the clean re-run (e.g. `torch.bmm`
+`r3_n215_d0.5`: 3.08 ms stored, 7.9 ms clean), so every ratio built on it was withdrawn.
+
+**Batched matrix products.** `mkl::matricise_batched` folds shared-and-kept labels into a block-diagonal CSR (row = b*M+m, col = b*K+k) over contiguous dense blocks; `mkl::spmm(..., batch, beta)`;
+per-block `sgemm` for the dense image. Tests: batched equations on every route, empty operands, dirty output buffers (MKL with beta = 0 overwrites every cell, also empty rows).
+Fixed on the way: `DenseRun::densify` read out of bounds when pruning left an empty extent.
+
+**What the MKL cost really is.** `probe_mkl_shape`/`probe_mkl_batched`: thread count is irrelevant (default and MKL_NUM_THREADS=1 agree within 3%); row count and gather width barely matter;
+the time is the write of C: 0.2 ns/cell while C fits in cache, 0.5 ns/cell beyond ~17 MB, plus the FIRST TOUCH of a fresh output (0.43-0.45 ns/B, i.e. 100 of 144 ms for 330 MB). An earlier
+explanation in terms of gather misses and per-row overhead was wrong for the hyper-sparse cases (11k non-zeros cannot cost 350 ms of misses) and was withdrawn.
+
+**Removing the first touch.** `coo::scratch` (grow-only, thread-local, touched once, obeys the memory budget) and `einsum_auto_dense_into(eq, args, out, n, accumulate)` write into a buffer the
+caller owns; `accumulate` is MKL/GEMM beta = 1 (gradient accumulation across consumers). `r6_n22`: 137-150 ms by value, 46-48 ms `_into`. Saved forward values and gradients belong to their node
+(allocated once); the scratch is for transients only. Transparent huge pages (`MADV_HUGEPAGE`, 2 MB aligned) cut a by-value 330 MB result to ~75 ms (SciPy: 77.6 ms; NumPy does this) but
+stalled for 1.5-5 s in about one run in ten on this Firecracker VM, so they are OPT-IN (`LOGDS_HUGEPAGES=1`).
+
+**Planner.** Always choosing MKL SpMM for batched products gives 4 regrets of 67 (densities 0.01-0.5); a refit batched constant set gives 3 (leave-one-out): not significant, constants unchanged.
+The dispatcher's own per-call overhead on tiny matrix products is ~0.5 us above a bare `mkl::spmm` (best of 200), so a decision/handle cache cannot help; the 26 us gaps seen in sweeps were cache
+warmth. Against clean Python (117 batched cases): `auto_into` slower in 13, worst 1.36x (half-dense cases where `torch.bmm` wins), median ratio 0.56.
+
+## Pairwise chain route, compiled equations and the dense-output term (2026-11-04)
+
+**Route.** For three operands with one sparse factor (chain `S*D1*D2`, star with a sparse centre) auto now has a candidate `pairwise_chain`: MKL SpMM `S*D1 -> I` (a dense intermediate, batch|M|N), then the dense engine on `I,D2`. Candidate B (a fused row-workspace kernel, `fused_chain.cpp`, TACO's workspace idea) is correct but latency-bound: in a 42-shape probe it beat the pairwise route in 9 (the smallest) and needs hand-vectorised intrinsics to compete. It stays reachable by force only (`Strategy::ChainFused`); its constants are guesses, not calibrated.
+
+**Compiled equation (`equation.hpp/.cpp`).** The einsum text is compiled once into label ids, per-operand axis tables and 64-bit label masks (constexpr: `"ab,by,yz->az"_eq`; runtime: `compile_equation` interns it, so a hit is one hash + memcmp). The matrix-product and chain routes classify a pair as batch / M / K / N with three mask operations (`classify_pair`, `pair_out_matches`) and cache their decision in an integer-keyed per-thread table (equation id, constants generation, nnz, mirror flag, force, all shapes) that also stores the intermediate shape and the second-step equation. A warm call does no string work and no cost estimate; memory is checked at execution, never cached. `einsum_auto_dense(_into)` have `const Equation&` overloads; the string versions intern and forward. `clear_plan_cache()` bumps the generation. The general planner (`run_auto`) still takes strings.
+
+**Cost-model deficiency found by the sweep.** The join's dense-output price was `dense_target * out_elems` = 0.15 ns/cell. Measured on tiny-nnz cases (work negligible): ~0.5 ns/cell up to 6M cells, ~1.1-1.4 at 12-16M, **3.5-3.7 ns/cell at 40-120M cells** (the join zero-fills a fresh DRAM-resident output after the pages are faulted; a GEMM overwrites it). The estimate was 5-22x too low for rank 5-7 chains whose dense output is 160-480 MB, so auto picked the join where `dense_mirror` / `pairwise_chain` were 30% faster. Added `dense_target_far = 1.2 ns` per output element beyond `llc_cells` (join only; not yet in the profile file format, default applies).
+
+**chain3 (141 cases, one process per case, core 0, vs clean Python re-timed the same way)**
+
+| | before route A | A + decision cache + Equation | + `dense_target_far` |
+|---|---|---|---|
+| auto slower than best Python | 105 | 61 | **52** |
+| >1.5x slower | 50 | 23 | **11** |
+| >3x slower | 18 | 3 | **1** |
+| median ratio auto/Python | 1.25 | 0.95 | **0.84** |
+| material regrets (>1.1x and >0.05 ms vs best forced route) | - | 29 | **12** |
+| sum of auto times | - | 2813 ms | **2202 ms** (oracle of forced routes 2304) |
+
+Remaining slower-than-Python cases are rank-2..4 micro-problems (tens of microseconds, fixed overhead) and the 3162/10000 rank-2 cases at density 0.5. Strategies chosen: 38 pairwise_chain, 13 sparse_join, 90 dense_full. All 98 test cases pass (342019 assertions).
