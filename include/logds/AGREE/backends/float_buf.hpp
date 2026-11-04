@@ -64,6 +64,29 @@ public:
         }
         return b;
     }
+    // owned storage of n zeros from calloc: large blocks come straight from mmap, so the pages are zero WITHOUT being touched - only the pages a kernel writes are ever faulted in
+    static FloatBuf zeroed(std::size_t n, bool huge = false) {
+        FloatBuf b;
+        b.n_ = n;
+        if (n) {
+#if defined(__linux__)
+            constexpr std::size_t kHuge = std::size_t{2} << 20;
+            const std::size_t bytes = n * sizeof(float);
+            if (huge && bytes >= (std::size_t{4} << 20)) {   // like numpy: zero pages from mmap, advised to be huge (fewer faults per touched byte)
+                const std::size_t rounded = (bytes + kHuge - 1) / kHuge * kHuge, span = rounded + kHuge;
+                void* raw = mmap(nullptr, span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);   // zero pages, none touched yet
+                if (raw != MAP_FAILED) {
+                    char* al = reinterpret_cast<char*>((reinterpret_cast<std::uintptr_t>(raw) + kHuge - 1) & ~(static_cast<std::uintptr_t>(kHuge) - 1));
+                    madvise(al, rounded, MADV_HUGEPAGE);
+                    b.p_ = reinterpret_cast<float*>(al);
+                    b.mem_ = std::shared_ptr<float>(b.p_, [raw, span](float*) { munmap(raw, span); });
+                    return b;
+                }
+            }
+#endif
+            void* q = std::calloc(n, sizeof(float)); if (!q) throw std::bad_alloc(); b.p_ = static_cast<float*>(q); b.mem_ = std::shared_ptr<float>(b.p_, [](float* x) { std::free(x); }); }
+        return b;
+    }
     static FloatBuf filled(std::size_t n, float v) {
         FloatBuf b = uninitialised(n);
         std::fill(b.p_, b.p_ + n, v);

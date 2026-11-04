@@ -466,3 +466,17 @@ Best of the two phases beats the best Python in 19 of 34 cases (median ratio 0.7
 - *Reused block* (`einsum_outer` into an `out` of the right size/dims: same storage rewritten, no allocation, no first touch - the node-owned buffer of the tape): 212 ms, 1 case slower than Python (< 1.5x), median ratio 0.18. r3_n22_d0.5: 272 -> 79 ms; Python 182.
 - *Pull-style stream* (`outer::stream`, bounded blocks of 2^16 entries in one reused buffer, sink = checksum; memory 768 KB whatever nnzA*nnzB is): 17 ms for 28M entries (0.6 ns/entry, ~19 GB/s) - materialisation is 94% of the by-value time. Not comparable with Python (which materialises); it is the right delivery when the consumer reduces or feeds the next contraction. The 34 "slower" small cases were the block buffer allocated at 2^16 entries; fixed (block <= nnzA*nnzB).
 - *Non-temporal (streaming) stores* for the row bodies: **negative** (381 vs 284 ms, 318 vs 243 ms): the time is page first-touch (kernel zeroing + faults), which NT stores do not avoid and the lost write-combining in cache hurts; code removed.
+
+## Batched live-row products (A3a MKL on compact CSR, A3b own kernel) - 117 cases
+
+Query: `apq,aqz->apz` (and rank 4-7 variants): a block-diagonal sparse matrix times contiguous dense blocks. A whole-matrix SpMM (MKL, scipy, torch) writes every cell of the
+Bt*M*N output; when most (b,p) rows are empty that output pass is the whole cost. `coo::batched::run` (src/backends/batched.cpp) touches only the live rows:
+- A3a: compact CSR over live rows (cached per pattern) + one MKL SpMM into a compact block; A3b: own register-accumulator row kernel (N=16 specialised, target_clones).
+- Delivery: RowSparse (live rows only) or dense into a lazily zeroed buffer (`FloatBuf::zeroed`: untouched zero pages are never faulted). Huge-page advice is chosen per case by
+  `batched::prefer_huge` (page model: expected touched 4K pages x 2.2 us vs touched 2M pages x 500 us). Huge pages cost 100 -> 50 ms at d=1e-3 (rank5 n40) and would cost 2x at d=1e-4.
+Results (sweep `/tmp/wl_batched_G.csv`, one process per case, core 0, err_u max 2.06 - same scale as auto):
+- Dense by value, best of ours (old routes U new) vs best Python: 93/117 faster (old routes alone 89); total 791 ms vs 1360 ms. New routes win 38 cases, all at d<=1e-2; by density: d1e-4 236->108 ms, d1e-3 406->200, d1e-2 471->286, d0.1 173->113, d0.5 74->84 (0/20 beaten there: torch_dense batched GEMM wins; a cblas batched-GEMM route is missing).
+- RowSparse delivery: 411 ms total, 0.02-6 ms where Python takes 7-1000 ms (not like-for-like with Python's dense output).
+- Losses: 24 cases, 10 at d=0.5, most under 3 ms (timer noise region); worst 3.9x at 0.01 ms.
+- Time equations (scripts/fit_batched.py, forward selection + NNLS, leave-one-rank-out CV mean |rel err|): own RowSparse 1.80*live*N+0.162*nnz*N+0.0007 (29%); MKL RowSparse 0.47*live*N+0.135*nnz*N+0.002 (37%); own dense 1.76*live*N+0.134*tot*N+0.154*nnz*N (37%); MKL dense 0.173*tot*N+0.74*live*N+0.137*nnz*N (41%); units ms per 1e6. Errors are dominated by sub-ms cases; the fit is adequate for the route choice, not for absolute prediction.
+- Open: not yet wired into auto (needs per-slice live-row count at ingest; delivery-format selector); batched GEMM for d>=0.1.

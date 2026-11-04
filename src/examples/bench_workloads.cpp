@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iostream>
 #include "logds/AGREE/backends/row_sparse.hpp"
+#include "logds/AGREE/backends/batched.hpp"
 #include "logds/AGREE/backends/spgemm.hpp"
 #include "logds/AGREE/backends/outer.hpp"
 #include <map>
@@ -64,7 +65,7 @@ int main(int argc, char** argv) {
     std::string line;
     std::getline(man, line);
     std::ofstream out(csv);
-    const char* names[] = {"auto", "auto_nomkl", "join", "dense", "mkl", "gemm", "dense_mirror", "auto_mirror", "auto_into", "chain", "rows", "spgemm", "spgemm1", "into_acc", "outer", "outer_stream", "outer_reuse"};
+    const char* names[] = {"auto", "auto_nomkl", "join", "dense", "mkl", "gemm", "dense_mirror", "auto_mirror", "auto_into", "chain", "rows", "spgemm", "spgemm1", "into_acc", "outer", "outer_stream", "outer_reuse", "bat_own_rs", "bat_mkl_rs", "bat_own_d", "bat_mkl_d"};
     out << "case,family,eq,rank,n,numel,density,nnz,R,f_steps,f_visits,f_leaf,f_inner,f_interm,f_out,f_elems,f_red_nnz,f_red_dense,f_scan,auto_cold_ms,auto_why";
     for (auto* n : names) out << ',' << n << "_status," << n << "_ms," << n << "_strategy," << n << "_err_u";
     out << "\n";
@@ -202,6 +203,24 @@ int main(int argc, char** argv) {
                       return 0.0;
                   });
               } catch (const std::exception& ex) { R_.status = "error"; } }
+        }
+        if (fam == "batched") {   // A3a / A3b: live rows only; RowSparse delivery and dense delivery into a calloc'd (lazily zeroed) buffer
+            double live0 = 0, rows0 = 0, N0 = 0;
+            for (int variant = 0; variant < 4; ++variant) {
+                const bool mk = variant & 1, dn = variant & 2;
+                Route& R_ = rt[variant == 0 ? "bat_own_rs" : variant == 1 ? "bat_mkl_rs" : variant == 2 ? "bat_own_d" : "bat_mkl_d"];
+                try {
+                    std::size_t on = 1; { coo::batched::Stats z; coo::RowSparse p0; if (!coo::batched::run(eq, args, mk, &p0, nullptr, &z)) { R_.status = "n/a"; continue; } on = static_cast<std::size_t>(std::llround(z.rows_total * z.N)); live0 = z.live_rows; rows0 = z.rows_total; N0 = z.N; }
+                    time_route(R_, reps, [&]() {
+                        coo::batched::Stats z; double e;
+                        const auto tc = clk::now();
+                        if (dn) { FloatBuf y = FloatBuf::zeroed(on, coo::batched::prefer_huge(live0, rows0, N0)); coo::batched::run(eq, args, mk, nullptr, y.data(), &z); R_.call_ms = ms_since(tc); e = err_dense(ref, y.data()); }
+                        else { coo::RowSparse r2; coo::batched::run(eq, args, mk, &r2, nullptr, &z); R_.call_ms = ms_since(tc); e = err_coo(ref, r2.to_coo()); }
+                        char b[120]; std::snprintf(b, sizeof b, "live=%.0f;rows=%.0f;nnz=%.0f;N=%.0f", z.live_rows, z.rows_total, z.nnz, z.N); R_.strategy = b;
+                        return e;
+                    });
+                } catch (const std::exception& ex) { R_.status = "error"; }
+            }
         }
         if (deliv != "dense") {   // direct Kronecker emit (force-only experiment)
             Route& R_ = rt["outer"];

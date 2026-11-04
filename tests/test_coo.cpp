@@ -1927,3 +1927,38 @@ TEST_CASE("header fast path: a decision read from the headers matches the forced
     INFO("header-decided cases: " << decided);
     SUCCEED();
 }
+
+#include "logds/AGREE/backends/batched.hpp"
+TEST_CASE("batched live-row products (own kernel, MKL on compact CSR; RowSparse and dense delivery) equal the dense reference", "[coo][dispatch][batched]") {
+    using namespace logds::AGREE::coo;
+    memory::set_budget_for_test(0);
+    struct C { const char* eq; std::vector<std::int64_t> sd, dd; double dens; };
+    const std::vector<C> cases = {
+        {"apq,aqz->apz", {6, 9, 7}, {6, 7, 16}, 0.05},
+        {"apq,aqz->apz", {4, 8, 5}, {4, 5, 3}, 0.3},
+        {"abpq,abqz->abpz", {3, 2, 6, 5}, {3, 2, 5, 16}, 0.02},
+        {"apq,aqz->apz", {5, 7, 6}, {5, 6, 16}, 0.0},
+    };
+    for (const auto& c : cases) {
+        const Triplets T = make_triplets(c.sd, c.dens, 0.0, 0.0, 91);
+        Coo S = Coo::from_triplets(c.sd, T.coords.data(), T.vals.data(), T.vals.size());
+        std::size_t n = 1; for (auto x : c.dd) n *= x;
+        std::vector<float> D(n); for (std::size_t i = 0; i < n; ++i) D[i] = 0.03f * static_cast<float>((i * 7) % 13) - 0.1f;
+        std::vector<Arg> a(2); a[0].sparse = &S; a[1].dense = D.data(); a[1].dense_dims = c.dd;
+        const NdVec ref = einsum_auto_dense(c.eq, a);
+        for (int mk = 0; mk < 2; ++mk) {
+            RowSparse rs; batched::Stats st;
+            if (!batched::run(c.eq, a, mk != 0, &rs, nullptr, &st)) { CHECK(mk == 1); continue; }   // only the MKL variant may be unavailable
+            std::vector<float> dn(ref.size(), 9.f); rs.to_dense(dn.data());
+            FloatBuf y = FloatBuf::zeroed(ref.size());
+            REQUIRE(batched::run(c.eq, a, mk != 0, nullptr, y.data()));
+            for (std::size_t i = 0; i < ref.size(); ++i) {
+                const float r = ref.values().data()[i];
+                CHECK(std::fabs(dn[i] - r) <= 1e-4f * (1.f + std::fabs(r)));
+                CHECK(std::fabs(y.data()[i] - r) <= 1e-4f * (1.f + std::fabs(r)));
+            }
+        }
+    }
+    CHECK(batched::prefer_huge(1e6, 2.5e6, 16) == true);
+    CHECK(batched::prefer_huge(1e3, 2.5e6, 16) == false);
+}
