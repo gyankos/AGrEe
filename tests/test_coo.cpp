@@ -14,6 +14,7 @@
 #include "logds/AGREE/backends/sparse_coo.hpp"
 #include "logds/AGREE/backends/sparse_dispatch.hpp"
 #include "logds/AGREE/backends/row_sparse.hpp"
+#include "logds/AGREE/backends/spgemm.hpp"
 #include "logds/AGREE/backends/scratch.hpp"
 #include "logds/AGREE/backends/mkl_route.hpp"
 #include "logds/AGREE/backends/profile.hpp"
@@ -942,6 +943,47 @@ TEST_CASE("RowSparse chain (touched rows only) equals the dense reference; to_co
     // not this shape: two operands, or two sparse ones
     std::vector<Arg> two(2); RowSparse rs;
     CHECK_FALSE(einsum_rows(*compile_equation("ab,bc->ac"), two, rs));
+}
+
+TEST_CASE("Gustavson SpGEMM (both phases, list and bitmap rows) equals the dense reference", "[coo][dispatch][spgemm]") {
+    using namespace logds::AGREE::coo;
+    memory::set_budget_for_test(0);
+    struct C { const char* eq; std::vector<std::int64_t> da, db; double dena, denb; };
+    const std::vector<C> cases = {
+        {"ik,kj->ij", {20, 30}, {30, 25}, 0.2, 0.2},          // dense-ish rows: bitmap path
+        {"ik,kj->ij", {40, 50}, {50, 4000}, 0.02, 0.01},      // wide N, few products per row: list path
+        {"ik,kj->ij", {30, 30}, {30, 30}, 0.0, 0.3},          // empty A
+        {"ik,kj->ij", {30, 30}, {30, 30}, 0.3, 0.0},          // empty B
+        {"abk,kj->abj", {3, 4, 6}, {6, 7}, 0.4, 0.4},         // two M labels
+        {"ik,kj->ij", {1, 1}, {1, 1}, 1.0, 1.0},              // 1x1
+    };
+    std::uint32_t seed = 900;
+    for (const auto& c : cases) {
+        seed += 13;
+        const Triplets Ta = make_triplets(c.da, c.dena, 0.0, 0.0, seed), Tb = make_triplets(c.db, c.denb, 0.0, 0.0, seed + 1);
+        Coo A = Coo::from_triplets(c.da, Ta.coords.data(), Ta.vals.data(), Ta.vals.size()), B = Coo::from_triplets(c.db, Tb.coords.data(), Tb.vals.data(), Tb.vals.size());
+        const std::int64_t K = c.db[0], N = c.db[1];
+        std::int64_t M = 1; for (std::size_t q = 0; q + 1 < c.da.size(); ++q) M *= c.da[q];
+        std::vector<double> ref(static_cast<std::size_t>(M * N), 0.0);
+        for (std::int64_t i = 0; i < M; ++i) for (std::int64_t k = 0; k < K; ++k) for (std::int64_t j = 0; j < N; ++j) ref[static_cast<std::size_t>(i * N + j)] += static_cast<double>(Ta.dense[static_cast<std::size_t>(i * K + k)]) * static_cast<double>(Tb.dense[static_cast<std::size_t>(k * N + j)]);
+        std::vector<Arg> a(2); a[0].sparse = &A; a[1].sparse = &B;
+        const Equation* E = compile_equation(c.eq);
+        REQUIRE(E != nullptr);
+        for (int tp = 0; tp < 2; ++tp) {
+            if (tp == 1 && c.da.size() == 2 && c.da[0] == 20) A.reorder({1, 0});   // an operand left in another loop order by an earlier query is restored (one in-place sort)
+            Coo out; spgemm::Stats ana, mult;
+            REQUIRE(einsum_spgemm(*E, a, out, tp == 0, &mult, &ana));
+            CHECK(out.numel() == static_cast<std::uint64_t>(M * N));
+            for (std::size_t i = 1; i < out.nnz(); ++i) REQUIRE(out.key[i - 1] < out.key[i]);   // canonical: sorted, unique
+            std::vector<float> d(static_cast<std::size_t>(M * N), 0.f); out.to_dense(d.data());
+            for (std::size_t i = 0; i < d.size(); ++i) CHECK(std::fabs(static_cast<double>(d[i]) - ref[i]) <= 1e-4 * (1.0 + std::fabs(ref[i])));
+            CHECK(mult.out_nnz == static_cast<double>(out.nnz()));
+            double fl = 0; for (std::int64_t i = 0; i < M; ++i) for (std::int64_t k = 0; k < K; ++k) if (Ta.dense[static_cast<std::size_t>(i * K + k)] != 0.f) for (std::int64_t j = 0; j < N; ++j) fl += Tb.dense[static_cast<std::size_t>(k * N + j)] != 0.f;
+            CHECK(ana.flops == fl);   // the row-length walk counts the multiplications exactly
+        }
+    }
+    std::vector<Arg> one(1); Coo o;
+    CHECK_FALSE(einsum_spgemm(*compile_equation("ij->i"), one, o));
 }
 
 TEST_CASE("dispatcher: the pairwise chain route (S*D by MKL SpMM, then the dense engine) equals the dense reference", "[coo][dispatch][chain]") {

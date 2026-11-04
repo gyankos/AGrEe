@@ -72,6 +72,7 @@ struct Coo {
     static Coo from_keys(Dims dims, const std::vector<std::uint64_t>& keys, const std::vector<float>& vals, SortAlgo algo = SortAlgo::Radix);
     static Coo from_keys(Dims dims, const std::uint64_t* keys, const float* vals, std::size_t n, SortAlgo algo = SortAlgo::Radix);
     static Coo from_sorted_unique(Dims dims, const std::vector<std::uint64_t>& keys, const std::vector<float>& vals);  // keys already sorted + unique: copy only
+    static Coo uninitialised(Dims dims, std::size_t nnz);        // a result block of nnz entries (keys and values NOT initialised: the caller writes sorted, unique keys)
     static Coo from_dense(const float* data, const Dims& dims);   // non-zeros only
     void to_dense(float* out) const;                              // original axis layout; `out` is zero-filled first
     // Persistent dense MIRROR (original axis layout, float32): built once (zero-fill + scatter) and then shared with the dense engine as a copy-on-write FloatBuf, so a

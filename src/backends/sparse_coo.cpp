@@ -329,6 +329,8 @@ Coo Coo::from_sorted_unique(Dims dims, const std::vector<std::uint64_t>& keys, c
     return c;
 }
 
+Coo Coo::uninitialised(Dims dims, std::size_t nnz) { return blank(std::move(dims), nnz, false); }
+
 Coo Coo::from_dense(const float* data, const Dims& dims) {
     const std::uint64_t N = numel_of(dims);
     std::size_t n = 0;

@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iostream>
 #include "logds/AGREE/backends/row_sparse.hpp"
+#include "logds/AGREE/backends/spgemm.hpp"
 #include <map>
 
 #include "logds/AGREE/backends/npy_io.hpp"
@@ -62,7 +63,7 @@ int main(int argc, char** argv) {
     std::string line;
     std::getline(man, line);
     std::ofstream out(csv);
-    const char* names[] = {"auto", "auto_nomkl", "join", "dense", "mkl", "gemm", "dense_mirror", "auto_mirror", "auto_into", "chain", "rows"};
+    const char* names[] = {"auto", "auto_nomkl", "join", "dense", "mkl", "gemm", "dense_mirror", "auto_mirror", "auto_into", "chain", "rows", "spgemm", "spgemm1"};
     out << "case,family,eq,rank,n,numel,density,nnz,R,f_steps,f_visits,f_leaf,f_inner,f_interm,f_out,f_elems,f_red_nnz,f_red_dense,f_scan,auto_cold_ms,auto_why";
     for (auto* n : names) out << ',' << n << "_status," << n << "_ms," << n << "_strategy," << n << "_err_u";
     out << "\n";
@@ -144,6 +145,24 @@ int main(int argc, char** argv) {
                     return err_coo(ref, o2.to_coo());
                 });
             } catch (const std::exception& ex) { R_.status = "error"; }
+        }
+        if (deliv != "dense") {   // Gustavson sparse x sparse (force-only experiment): two-phase and one-phase; the strategy column carries the analysis (flops, expected out) and the phase times
+            const coo::Equation* Eq = coo::compile_equation(eq);
+            for (int tp = 1; tp >= 0; --tp) {
+                Route& R_ = rt[tp ? "spgemm" : "spgemm1"];
+                try {
+                    coo::Coo probe; coo::spgemm::Stats an;
+                    if (!Eq || !coo::einsum_spgemm(*Eq, args, probe, tp != 0, nullptr, &an)) { R_.status = "n/a"; continue; }
+                    time_route(R_, reps, [&]() {
+                        coo::Coo o2; coo::spgemm::Stats ms;
+                        const auto tc = clk::now();
+                        coo::einsum_spgemm(*Eq, args, o2, tp != 0, &ms, nullptr);
+                        R_.call_ms = ms_since(tc);
+                        char b[200]; std::snprintf(b, sizeof b, "f=%.0f;eo=%.0f;o=%.0f;r=%.0f;sym=%.4f;num=%.4f", an.flops, an.out_nnz, ms.out_nnz, an.rows_nonempty, ms.symbolic_ms, ms.numeric_ms); R_.strategy = b;
+                        return err_coo(ref, o2);
+                    });
+                } catch (const std::exception& ex) { R_.status = "error"; }
+            }
         }
         out << name << ',' << fam << ",\"" << eq << "\"," << f[3] << ',' << f[4] << ',' << f[5] << ',' << f[6] << ',' << nnz << ',' << f[8] << ',' << jpa.steps << ',' << jpa.visits << ',' << jpa.leaf << ',' << jpa.inner << ',' << jpa.interm_cells << ',' << jpa.out_cells << ',' << jpa.out_elems << ',' << red_nnz << ',' << red_dense << ',' << jpa.scan << ',' << rt["auto"].cold_ms << ",\"" << why << "\"";
         for (auto* n : names) { const Route& r = rt[n]; out << ',' << r.status << ',' << r.ms << ',' << r.strategy << ',' << r.err_u; }

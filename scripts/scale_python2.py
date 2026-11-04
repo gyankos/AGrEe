@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Python routes (PyTorch CPU, SciPy; 1 thread, warm medians) for the workloads of manifest2.csv (batched, chain3, star, triangle, outer2) on the SAME files as bench_workloads.
+"""Python routes (PyTorch CPU, SciPy; 1 thread, warm medians) for the workloads of manifest2.csv (batched, chain3, star, triangle, outer2, spgemm) on the SAME files as bench_workloads.
 Route columns (same CSV schema as scale_python.py):  torch_csr = torch sparse route, torch_dense = torch on the densified operands, scipy_csr = SciPy sparse route.
   batched : torch.bmm(sparse COO, dense) | torch.bmm(dense, dense)          | block-diagonal CSR @ dense
   chain3  : (torch.sparse.mm(CSR, P1)) @ P2 | multi_dot(dense A, P1, P2)  | (CSR @ P1) @ P2
@@ -95,6 +95,20 @@ for r in rows:
             if numel <= 1e6:
                 Dd = [torch.from_numpy(m.toarray()) for m in M]
                 route(res, 'torch_dense', lambda: float(((Dd[0] @ Dd[1]) * Dd[2]).sum()), a.reps, err_scalar)
+        elif fam == 'spgemm':   # C = A @ B, both sparse (rank-2); SciPy CSR@CSR | torch.sparse.mm(CSR, CSR) | dense matmul (n <= 3162); error read at the sampled cells of the result
+            _, ka, va = load_s(pre + '.o0'); _, kb, vb = load_s(pre + '.o1')
+            t0 = time.perf_counter(); A = sp.csr_matrix((va, (ka // n, ka % n)), shape=(n, n)); Bm = sp.csr_matrix((vb, (kb // n, kb % n)), shape=(n, n)); conv_csr = (time.perf_counter() - t0) * 1e3
+            def err_m(Y):
+                Y = Y.tocsr(); return float(np.max([abs(float(Y[c // n, c % n]) - v) / (m * 5.96e-8 + 1e-30) for c, v, m in zip(cells, rv, rm)]))
+            route(res, 'scipy_csr', lambda: A @ Bm, a.reps, err_m)
+            tA = torch.sparse_csr_tensor(torch.from_numpy(A.indptr.astype(np.int64)), torch.from_numpy(A.indices.astype(np.int64)), torch.from_numpy(A.data), size=(n, n))
+            tB = torch.sparse_csr_tensor(torch.from_numpy(Bm.indptr.astype(np.int64)), torch.from_numpy(Bm.indices.astype(np.int64)), torch.from_numpy(Bm.data), size=(n, n))
+            def t_err(Y):
+                Y = Y.to_sparse_coo().coalesce(); i = Y.indices().numpy(); return err_m(sp.csr_matrix((Y.values().numpy(), (i[0], i[1])), shape=(n, n)))
+            route(res, 'torch_csr', lambda: torch.sparse.mm(tA, tB), a.reps, t_err)
+            if n * n <= 1e7:
+                t0 = time.perf_counter(); dA = torch.from_numpy(A.toarray()); dB = torch.from_numpy(Bm.toarray()); conv_dense = (time.perf_counter() - t0) * 1e3
+                route(res, 'torch_dense', lambda: dA @ dB, a.reps, lambda Y: err_flat(Y.numpy()))
         else:   # outer2
             q = rk; nu = n ** q; _, ka, va = load_s(pre + '.o0'); _, kb, vb = load_s(pre + '.o1')
             A = sp.csr_matrix((va, (np.zeros(len(ka), dtype=np.int64), ka)), shape=(1, nu)); Bm = sp.csr_matrix((vb, (np.zeros(len(kb), dtype=np.int64), kb)), shape=(1, nu))

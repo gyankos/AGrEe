@@ -425,3 +425,23 @@ NNLS on relative error over the 141 chain3 cases: fixed 0.0145 us, c1 0.377 ns, 
 RowSparse beats COO-auto in 128/141 cases and dense-auto in 54/141; the oracle over the three formats is 3.5x faster than dense delivery alone and 4.2x faster than the best Python (2623 ms, dense delivery). Precision identical to auto (same `err_u`, e.g. 34.96 u on r7_n14_d0.0001). Test: `[rows]` (813 assertions, includes an empty sparse operand); full suite 99 cases pass.
 
 **Not merged into auto yet.** Gate not met: it needs the format selector (A4) and evidence on star / MTTKRP-like families. Auto restructuring implied: candidates are (route, output format) pairs, each with `applicable / estimate / run`; the planner picks the cheapest delivery for callers that accept RowSparse/COO.
+
+## A2: Gustavson sparse x sparse product, skew and the estimator tiers (2026-11-04)
+
+**New family `spgemm`** (`scripts/gen_spgemm.py`, Python baseline branch in `scripts/scale_python2.py`): `C = A @ B`, both sparse, `n in {100..10000}`, density `{1e-3,1e-2,1e-1}`, skew alpha `{0, 0.8, 1.3}` (index probability ~ (i+1)^-alpha on the contracted label, hub columns of A meet hub rows of B), 34 cases. Skew raises the flops of the same nnz by 10-100x (n1000_d1e-3: 1e3 -> 8.8e4).
+
+**What the existing auto does here (sparse delivery):** the multiway join is 5-85x slower than SciPy's CSR@CSR (n3162_d0.01_s0: 2988 ms vs 37.5 ms), sum over the 34 cases 13726 ms vs best Python 681 ms. The join is the wrong kernel for a plain sparse x sparse product with accumulation.
+
+**Kernel (`spgemm.hpp/.cpp`).** Gustavson row-by-row with a dense accumulator, CSR indices (32 bit) cached per pattern. Two accumulator bookkeepings chosen per row by its flop count against `N/64`: short rows keep a list of touched columns (stamp array, sort), long rows set one bit per product in a touched-column BITMAP (no branch) and emit by scanning the words with ctz. The first version scanned the stamp array per column: at 10-50% fill the test mispredicts about every other column - 57 ms -> 22 ms on n3162_d0.01_s0 after the bitmap. Two variants: two-phase (symbolic count, exact allocation, in-place fill) and one-phase (growing buffers + one copy); neither dominates (one-phase wins for small outputs, two-phase for large). Operands left in another loop order by an earlier query are restored with one in-place sort.
+
+**Results (34 cases, one process each, core 0, sparse delivery, results canonical sorted COO; SciPy's result is an unsorted CSR):**
+
+| auto (join / dense) | Gustavson 2-phase | Gustavson 1-phase | best Python |
+|---|---|---|---|
+| 13726 ms | **987 ms** | 1084 ms | 681 ms |
+
+Best of the two phases beats the best Python in 19 of 34 cases (median ratio 0.72). It loses where d=0.1 (torch dense GEMM wins at n<=1000: 17.7 ms vs 34-127 ms) and at the heaviest skew (n3162_d0.01_s1.3: 442 vs 318 ms, n3162_d0.001_s1.3: 62 vs 37 ms). Precision: max 1.7 u over all cases, same as auto and SciPy.
+
+**Estimator tiers (the point of the family).** `scripts/fit_spgemm.py`: forward selection over structural terms, NNLS on relative error, leave-one-n-out CV.
+- *stats tier* (exact flops from the row-length walk `sum_k colcount_A(k) * rowcount_B(k)`, expected output `N(1-exp(-f_row/N))`, non-empty rows): two-phase terms `{flops, rows, 1, rowscan, outlogs}`, **LOFO rms log error 0.23, worst 2.0x**.
+- *header tier* (uniform `nnzA*nnzB/K`): **rms log 1.32, worst 79x** - skew breaks the header estimate by up to two orders of magnitude, as predicted; the stats tier removes it at O(nnz(A)) once per pattern pair (cached).

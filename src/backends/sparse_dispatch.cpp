@@ -8,6 +8,7 @@
 #include "logds/AGREE/backends/mkl_route.hpp"
 #include "logds/AGREE/backends/fused_chain.hpp"
 #include "logds/AGREE/backends/row_sparse.hpp"
+#include "logds/AGREE/backends/spgemm.hpp"
 #include "logds/AGREE/backends/kernels.hpp"
 
 #include <array>
@@ -684,6 +685,20 @@ bool einsum_rows(const Equation& E, const std::vector<Arg>& args, RowSparse& out
         return fused::chain_rows_sparse(S, R.K, D.dense, R.N, T.dense, Zn, out);
     }
     return false;
+}
+
+bool einsum_spgemm(const Equation& E, const std::vector<Arg>& args, Coo& out, bool two_phase, spgemm::Stats* mult, spgemm::Stats* ana) {
+    if (!E.valid || E.nin != 2 || args.size() != 2) return false;
+    for (const Arg& a : args) if (!a.sparse || a.derived || a.ones || a.nc_sparse) return false;
+    const Coo& A = *args[0].sparse; const Coo& B = *args[1].sparse;
+    PairCls R;
+    if (!classify_pair(E, 0, 1, -1, A.dims, B.dims, R) || R.nb != 0 || !pair_out_matches(E, R)) return false;
+    if (ana && !spgemm::analyse(A, R.M, R.K, B, R.N, *ana)) return false;
+    if (!spgemm::multiply(A, R.M, R.K, B, R.N, out, two_phase, mult)) return false;
+    Dims od;
+    for (int i = 0; i < E.nout; ++i) { const int l = E.out[static_cast<std::size_t>(i)]; const int pa = axis_of(E, 0, l); od.push_back(pa >= 0 ? A.dims[static_cast<std::size_t>(pa)] : B.dims[static_cast<std::size_t>(axis_of(E, 1, l))]); }
+    out.dims = std::move(od);
+    return true;
 }
 
 NdVec einsum_auto_dense(const Equation& E, const std::vector<Arg>& args, PlanInfo* info, const AutoOptions& opt) {
