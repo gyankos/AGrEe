@@ -7,6 +7,7 @@
 #include <cmath>
 #include <fstream>
 #include <iostream>
+#include "logds/AGREE/backends/row_sparse.hpp"
 #include <map>
 
 #include "logds/AGREE/backends/npy_io.hpp"
@@ -61,7 +62,7 @@ int main(int argc, char** argv) {
     std::string line;
     std::getline(man, line);
     std::ofstream out(csv);
-    const char* names[] = {"auto", "auto_nomkl", "join", "dense", "mkl", "gemm", "dense_mirror", "auto_mirror", "auto_into", "chain"};
+    const char* names[] = {"auto", "auto_nomkl", "join", "dense", "mkl", "gemm", "dense_mirror", "auto_mirror", "auto_into", "chain", "rows"};
     out << "case,family,eq,rank,n,numel,density,nnz,R,f_steps,f_visits,f_leaf,f_inner,f_interm,f_out,f_elems,f_red_nnz,f_red_dense,f_scan,auto_cold_ms,auto_why";
     for (auto* n : names) out << ',' << n << "_status," << n << "_ms," << n << "_strategy," << n << "_err_u";
     out << "\n";
@@ -125,6 +126,22 @@ int main(int argc, char** argv) {
                     R_.call_ms = ms_since(tc);
                     R_.strategy = coo::strategy_name(pi.strategy);
                     return err_dense(ref, sc);
+                });
+            } catch (const std::exception& ex) { R_.status = "error"; }
+        }
+        if (deliv != "dense") {   // RowSparse chain: touched rows only, dense tail (force-only experiment); the strategy column carries the model's predicted ms
+            Route& R_ = rt["rows"];
+            try {
+                const coo::Equation* Eq = coo::compile_equation(eq);
+                coo::RowSparse rs; double est = 0;
+                if (!Eq || !coo::einsum_rows(*Eq, args, rs, &est)) R_.status = "n/a";
+                else time_route(R_, reps, [&]() {
+                    coo::RowSparse o2; double e2 = 0;
+                    const auto tc = clk::now();
+                    coo::einsum_rows(*Eq, args, o2, &e2);
+                    R_.call_ms = ms_since(tc);
+                    R_.strategy = "rows est=" + std::to_string(e2);
+                    return err_coo(ref, o2.to_coo());
                 });
             } catch (const std::exception& ex) { R_.status = "error"; }
         }

@@ -406,3 +406,22 @@ warmth. Against clean Python (117 batched cases): `auto_into` slower in 13, wors
 | sum of auto times | - | 2813 ms | **2202 ms** (oracle of forced routes 2304) |
 
 Remaining slower-than-Python cases are rank-2..4 micro-problems (tens of microseconds, fixed overhead) and the 3162/10000 rank-2 cases at density 0.5. Strategies chosen: 38 pairwise_chain, 13 sparse_join, 90 dense_full. All 98 test cases pass (342019 assertions).
+
+## A1: RowSparse output (sparse prefix, dense rows) for S*D1*D2 chains (2026-11-04)
+
+**Why.** Dense delivery of a rank-5..7 chain writes 160-480 MB of mostly zeros (zero-fill 3.6 ns/cell); COO delivery emits every cell of the support (3.8 ns/cell) and loses by up to 400x when the support is large. The support of `S[M..,K] * D1[K,N] * D2[N,Z..]` is whole rows of Z cells, so `RowSparse` (`row_sparse.hpp`) stores one sorted linear key per touched row plus `tail = prod(Z)` dense cells: index and emit cost are paid per row, empty rows are never allocated or filled. COO is the interchange (`to_coo`), `to_dense` the dense image; CSF views for a later join are built from the COO on demand.
+
+**Kernel.** `fused::chain_rows_sparse`: one pass over the sorted keys of S, a dense workspace `w[N] = sum_k S[m,k] D1[k,:]` per row, then `out[row,:] = w * D2` into a compact buffer (two passes: count rows, then fill; the data buffer is allocated uninitialised - `std::vector::resize` zero-filled it and doubled the first-touch cost: far term 4.19 -> 1.03 ns/cell, total 2061 -> 1812 ms). Entry: `einsum_rows(const Equation&, args, RowSparse&, double* est_ms)` (force-only, experimental; returns false for equations that are not this shape).
+
+**Time equation (header inputs only).** `rows = M(1 - exp(-nnz/M))`;  `t = fixed + c1*nnz*N + c2*rows*N*Z + c3*rows + c4*max(0, rows*Z - llc_cells)`.
+NNLS on relative error over the 141 chain3 cases: fixed 0.0145 us, c1 0.377 ns, c2 0.428 ns, c3 0, c4 1.03 ns; rms log error 0.172, worst 1.8x, identical on a 2-fold split (before the fit the guessed constants were 3x low, rms log 1.15). Needs the nnz and M only; with ingest statistics `rows` can be the exact count.
+
+**chain3, sparse delivery, 141 cases, one process per case on core 0 (sum of times)**
+
+| COO auto | RowSparse | dense auto | best of the three per case |
+|---|---|---|---|
+| 10063 ms | **1812 ms** | 2202 ms | **628 ms** |
+
+RowSparse beats COO-auto in 128/141 cases and dense-auto in 54/141; the oracle over the three formats is 3.5x faster than dense delivery alone and 4.2x faster than the best Python (2623 ms, dense delivery). Precision identical to auto (same `err_u`, e.g. 34.96 u on r7_n14_d0.0001). Test: `[rows]` (813 assertions, includes an empty sparse operand); full suite 99 cases pass.
+
+**Not merged into auto yet.** Gate not met: it needs the format selector (A4) and evidence on star / MTTKRP-like families. Auto restructuring implied: candidates are (route, output format) pairs, each with `applicable / estimate / run`; the planner picks the cheapest delivery for callers that accept RowSparse/COO.

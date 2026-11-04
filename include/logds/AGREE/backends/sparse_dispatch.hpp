@@ -37,6 +37,7 @@ const char* strategy_name(Strategy s);
 
 struct DispatchConstants {   // ns; zero / scatter / out_cell fitted, extract_* measured (cost_probe --measure-extract)
     double fused_fixed_us = 0.3, fused_mac_ns = 0.12, fused_row_ns = 0.10, fused_cell_ns = 0.25;   // ChainFused (to be calibrated): t = fixed + mac*nnz*N + row*min(M,nnz)*N*Z + cell*M*Z
+    double rows_fixed_us = 0.0145, rows_nnzN_ns = 0.377, rows_rowNZ_ns = 0.428, rows_row_ns = 0.0, rows_far_ns = 1.03;   // RowSparse chain (einsum_rows): t = fixed + nnzN*nnz*N + rowNZ*rows*N*Z + row*rows + far*max(0, rows*Z - llc_cells). NNLS fit on the 141 chain3 cases, relative error: rms log 0.17, worst 1.8x, same on a 2-fold split
     double zero = 0.0;           // zero-fill of the densified tensor, per element
     double scatter = 0.7068;         // scatter of one non-zero into it
     double dense_target = 0.15;     // join accumulating into a dense output: zero-fill + row write-back, per output element (to be calibrated)

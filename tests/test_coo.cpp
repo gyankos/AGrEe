@@ -13,6 +13,7 @@
 #include <random>
 #include "logds/AGREE/backends/sparse_coo.hpp"
 #include "logds/AGREE/backends/sparse_dispatch.hpp"
+#include "logds/AGREE/backends/row_sparse.hpp"
 #include "logds/AGREE/backends/scratch.hpp"
 #include "logds/AGREE/backends/mkl_route.hpp"
 #include "logds/AGREE/backends/profile.hpp"
@@ -903,6 +904,44 @@ TEST_CASE("compiled-equation overloads give the string API's result; the decisio
         einsum_auto_dense_into(kChain, a3, o.data(), o.size(), true);
         for (std::size_t i = 0; i < o.size(); ++i) CHECK(std::fabs(o[i] - (3.f + c1.values().data()[i])) < 1e-4f);
     }
+}
+
+TEST_CASE("RowSparse chain (touched rows only) equals the dense reference; to_coo / to_dense agree", "[coo][dispatch][rows]") {
+    using namespace logds::AGREE::coo;
+    memory::set_budget_for_test(0);
+    struct C { const char* eq; std::vector<std::int64_t> sd, d1, d2; double dens; };
+    const std::vector<C> cases = {
+        {"ab,by,yz->az", {20, 24}, {24, 6}, {6, 5}, 0.1},
+        {"abc,cy,yz->abz", {5, 6, 8}, {8, 4}, {4, 3}, 0.2},
+        {"abc,cy,yzw->abzw", {5, 6, 8}, {8, 4}, {4, 3, 2}, 0.05},
+        {"ab,by,yz->az", {7, 9}, {9, 3}, {3, 4}, 0.0},   // empty sparse operand
+    };
+    for (const auto& c : cases) {
+        const Triplets T = make_triplets(c.sd, c.dens, 0.0, 0.0, 77);
+        Coo S = Coo::from_triplets(c.sd, T.coords.data(), T.vals.data(), T.vals.size());
+        auto fill = [](std::vector<float>& v, int m) { for (std::size_t i = 0; i < v.size(); ++i) v[i] = 0.03f * static_cast<float>((i * 7 + m) % 13) - 0.1f; };
+        std::size_t n1 = 1, n2 = 1; for (auto x : c.d1) n1 *= x; for (auto x : c.d2) n2 *= x;
+        std::vector<float> D1(n1), D2(n2); fill(D1, 1); fill(D2, 2);
+        std::vector<Arg> a(3);
+        a[0].sparse = &S; a[1].dense = D1.data(); a[1].dense_dims = c.d1; a[2].dense = D2.data(); a[2].dense_dims = c.d2;
+        const Equation* E = compile_equation(c.eq);
+        REQUIRE(E != nullptr);
+        RowSparse rs; double est = -1;
+        REQUIRE(einsum_rows(*E, a, rs, &est));
+        CHECK(est >= 0);
+        const NdVec ref = einsum_auto_dense(*E, a);
+        std::vector<float> dn(ref.size(), 9.f);
+        std::size_t total = 1; for (auto x : rs.dims) total *= static_cast<std::size_t>(x);
+        REQUIRE(total == ref.size());
+        rs.to_dense(dn.data());
+        for (std::size_t i = 0; i < dn.size(); ++i) CHECK(std::fabs(dn[i] - ref.values().data()[i]) <= 1e-4f * (1.f + std::fabs(ref.values().data()[i])));
+        const Coo cc = rs.to_coo();
+        std::vector<float> dc(ref.size(), 0.f); cc.to_dense(dc.data());
+        for (std::size_t i = 0; i < dc.size(); ++i) CHECK(std::fabs(dc[i] - dn[i]) == 0.f);
+    }
+    // not this shape: two operands, or two sparse ones
+    std::vector<Arg> two(2); RowSparse rs;
+    CHECK_FALSE(einsum_rows(*compile_equation("ab,bc->ac"), two, rs));
 }
 
 TEST_CASE("dispatcher: the pairwise chain route (S*D by MKL SpMM, then the dense engine) equals the dense reference", "[coo][dispatch][chain]") {

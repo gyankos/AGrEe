@@ -7,6 +7,7 @@
 #include "logds/AGREE/backends/profile.hpp"
 #include "logds/AGREE/backends/mkl_route.hpp"
 #include "logds/AGREE/backends/fused_chain.hpp"
+#include "logds/AGREE/backends/row_sparse.hpp"
 #include "logds/AGREE/backends/kernels.hpp"
 
 #include <array>
@@ -321,7 +322,7 @@ const char* strategy_name(Strategy s) { return s == Strategy::SparseJoin ? "spar
 DispatchConstants& dispatch_constants() { static DispatchConstants c; return c; }
 const std::vector<NamedParam>& dispatch_params() {
 #define LOGDS_P(f) {#f, &DispatchConstants::f}
-    static const std::vector<NamedParam> t = {LOGDS_P(fused_fixed_us), LOGDS_P(fused_mac_ns), LOGDS_P(fused_row_ns), LOGDS_P(fused_cell_ns), LOGDS_P(zero), LOGDS_P(scatter), LOGDS_P(dense_target), LOGDS_P(dense_target_far), LOGDS_P(out_cell), LOGDS_P(extract_scan), LOGDS_P(extract_nnz), LOGDS_P(extract_mis), LOGDS_P(tile_overhead),
+    static const std::vector<NamedParam> t = {LOGDS_P(rows_fixed_us), LOGDS_P(rows_nnzN_ns), LOGDS_P(rows_rowNZ_ns), LOGDS_P(rows_row_ns), LOGDS_P(rows_far_ns), LOGDS_P(fused_fixed_us), LOGDS_P(fused_mac_ns), LOGDS_P(fused_row_ns), LOGDS_P(fused_cell_ns), LOGDS_P(zero), LOGDS_P(scatter), LOGDS_P(dense_target), LOGDS_P(dense_target_far), LOGDS_P(out_cell), LOGDS_P(extract_scan), LOGDS_P(extract_nnz), LOGDS_P(extract_mis), LOGDS_P(tile_overhead),
         LOGDS_P(reduce_dense_ns), LOGDS_P(reduce_sparse_ns), LOGDS_P(inner_visit_ns), LOGDS_P(mkl_fixed_us), LOGDS_P(mkl_mac_ns), LOGDS_P(mkl_row_ns), LOGDS_P(mkl_cell_ns), LOGDS_P(gemm_fixed_us), LOGDS_P(gemm_mac_ns), LOGDS_P(gemm_kn_ns), LOGDS_P(gemm_ridge_n), LOGDS_P(gemm_mn_ns), LOGDS_P(gemm_call_ns), LOGDS_P(gemm_naive_ns), LOGDS_P(dense_perm_ns), LOGDS_P(dense_node_model), LOGDS_P(dense_kn_ns), LOGDS_P(dense_alloc_ns), LOGDS_P(dense_alloc_far_ns),
         LOGDS_P(zero_far), LOGDS_P(llc_cells), LOGDS_P(stats_min_nnz), LOGDS_P(join_fixed_us), LOGDS_P(join_visit_ns), LOGDS_P(join_cell_ns), LOGDS_P(join_mac_ns), LOGDS_P(join_mac_multi_ns), LOGDS_P(merge_sorted), LOGDS_P(heap_visit), LOGDS_P(dense_gate)};
 #undef LOGDS_P
@@ -646,6 +647,43 @@ static bool chain_route(const Equation& E, const std::vector<Arg>& args, PlanInf
     } else ret = std::move(y);
     if (info) { *info = PlanInfo{}; info->strategy = Strategy::PairwiseChain; info->equation = std::string(eq_text(E)); info->exec_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count(); info->why = "pairwise: MKL SpMM into " + dec->li + ", then dense " + dec->eq2 + "; predicted " + std::to_string(dec->t_pair * 1e-6) + " ms"; }
     return true;
+}
+
+// ---- RowSparse chain (experimental, force-only): S[M..,K] * D1[K,N] * D2[N,Z..] -> RowSparse [M.. | Z..], touched rows only ---------------------------------------------------
+// Time model (header inputs only): rows ~ expected distinct non-empty rows of S for nnz uniformly placed in M rows;  t = fixed + nnzN*nnz*N + rowNZ*rows*N*Z + row*rows.
+bool einsum_rows(const Equation& E, const std::vector<Arg>& args, RowSparse& out, double* est_ms) {
+    if (!E.valid || E.nin != 3 || args.size() != 3) return false;
+    int s = -1;
+    for (int k = 0; k < 3; ++k) {
+        const Arg& a = args[static_cast<std::size_t>(k)];
+        if (a.sparse) { if (s >= 0 || a.derived || a.ones || a.nc_sparse) return false; s = k; }
+        else if (!a.dense || a.derived || a.ones) return false;
+    }
+    if (s < 0) return false;
+    const Coo& S = *args[static_cast<std::size_t>(s)].sparse;
+    for (int d = 0; d < 3; ++d) {
+        if (d == s) continue;
+        const int t = 3 - s - d;
+        const Arg& D = args[static_cast<std::size_t>(d)];
+        const Arg& T = args[static_cast<std::size_t>(t)];
+        PairCls R;
+        if (!classify_pair(E, s, d, t, S.dims, D.dense_dims, R) || R.nn == 0 || R.nb != 0 || E.rank[static_cast<std::size_t>(t)] <= R.nn) continue;
+        bool ok = true;
+        for (int i = 0; i < R.nn; ++i) ok = ok && E.lab[static_cast<std::size_t>(t)][static_cast<std::size_t>(i)] == R.n[static_cast<std::size_t>(i)];
+        int o = 0; std::int64_t Zn = 1;
+        for (int i = 0; ok && i < R.nm; ++i) ok = E.out[static_cast<std::size_t>(o++)] == R.m[static_cast<std::size_t>(i)];
+        for (int q = R.nn; ok && q < E.rank[static_cast<std::size_t>(t)]; ++q) { ok = o < E.nout && E.out[static_cast<std::size_t>(o++)] == E.lab[static_cast<std::size_t>(t)][static_cast<std::size_t>(q)]; Zn *= T.dense_dims[static_cast<std::size_t>(q)]; }
+        if (!ok || o != E.nout) continue;
+        const DispatchConstants& Kc = dispatch_constants();
+        const double M = static_cast<double>(R.M), nnz = static_cast<double>(S.nnz());
+        const double rows = M > 0 ? M * (1.0 - std::exp(-nnz / M)) : 0.0;
+        if (est_ms) *est_ms = (Kc.rows_fixed_us * 1e3 + Kc.rows_nnzN_ns * nnz * static_cast<double>(R.N) + Kc.rows_rowNZ_ns * rows * static_cast<double>(R.N) * static_cast<double>(Zn) + Kc.rows_row_ns * rows + Kc.rows_far_ns * std::max(0.0, rows * static_cast<double>(Zn) - Kc.llc_cells)) * 1e-6;
+        out = RowSparse{};
+        for (int i = 0; i < E.nout; ++i) { const int l = E.out[static_cast<std::size_t>(i)]; const int ps = axis_of(E, s, l); out.dims.push_back(ps >= 0 ? S.dims[static_cast<std::size_t>(ps)] : T.dense_dims[static_cast<std::size_t>(axis_of(E, t, l))]); }
+        out.nprefix = R.nm;
+        return fused::chain_rows_sparse(S, R.K, D.dense, R.N, T.dense, Zn, out);
+    }
+    return false;
 }
 
 NdVec einsum_auto_dense(const Equation& E, const std::vector<Arg>& args, PlanInfo* info, const AutoOptions& opt) {
