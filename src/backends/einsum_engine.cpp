@@ -108,8 +108,8 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
         }
         std::lock_guard<std::mutex> lk(g_smu);
         if (P.meta_gate && gate_meta::tree_loaded() && !(c.dense_ns < P.min_dense_work_ns && sparse_ns < P.min_dense_work_ns)) {
-            gate_meta::Inputs in; in.rho = 0; in.rho_max = 0; int nf = 0;
-            for (std::size_t k = 0; k < ops.size(); ++k) if (cand[k]) { in.rho += rho[k]; in.rho_max = std::max(in.rho_max, rho[k]); in.numel_flag += static_cast<double>(ops[k].size()); ++nf; }
+            gate_meta::Inputs in; in.rho = 0; in.rho_max = 0; in.rho_min = 1; int nf = 0;
+            for (std::size_t k = 0; k < ops.size(); ++k) if (cand[k]) { in.rho += rho[k]; in.rho_max = std::max(in.rho_max, rho[k]); in.rho_min = std::min(in.rho_min, rho[k]); in.numel_flag += static_cast<double>(ops[k].size()); ++nf; }
             in.rho /= std::max(nf, 1); in.dense_ns = std::min(c.dense_ns, 1e299); in.sparse_ns = std::min(c.sparse_ns, 1e299); in.fact_ns = std::min(c.factorised_ns, 1e299); in.out_elems = c.out_elems;
             { std::vector<std::vector<std::int64_t>> sh; for (const auto& s2 : shapes) sh.emplace_back(s2.begin(), s2.end()); dense_fused::StarShape ss; in.star = dense_fused::parse_star(std::string(equation), sh, ss); }
             const gate_meta::C d = gate_meta::decide(in);

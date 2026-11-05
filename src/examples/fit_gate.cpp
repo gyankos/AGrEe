@@ -36,7 +36,7 @@ static std::vector<Pt> grid(const std::string& g) {
     const std::size_t nf = v.size();   // the gradient einsums of the parameters (what the backward pass of the tape runs): same shapes, the equation of EinsumSpec::grad_plan
     for (std::size_t i = 0; i < nf; ++i) {
         const Pt q = v[i]; const bool star = q.wl.rfind("star", 0) == 0;
-        if (!star && q.B != Bs[0]) continue;
+        (void)star;   // every batch size: the failing end-to-end case was a B=1024 chain3 gradient at low density
         const std::vector<int> which = (q.wl == "spmm" || q.wl == "batched") ? std::vector<int>{1} : std::vector<int>{1, 2};
         for (int w : which) { Pt b = q; b.bwd = w; b.seed += 5000; v.push_back(b); }
     }
@@ -76,11 +76,11 @@ static int measure(const std::string& g, int index, const std::string& csv, doub
         for (char label : plan.ones_labels) { const std::size_t ax = EinsumSpec::parse(eq, ops.size()).inputs[static_cast<std::size_t>(p.bwd)].find(label); { const std::int64_t len = ops[static_cast<std::size_t>(p.bwd)].shape()[ax]; gops.push_back(NdVec(IntShape{len}, FloatBuf::filled(static_cast<std::size_t>(len), 1.f))); } }
         mask = einsum_grad_mask(mask, static_cast<std::size_t>(p.bwd), ops.size()); eq = plan.equation; ops = std::move(gops); wlname = p.wl + "_bwd";
     }
-    std::vector<IntShape> shapes; std::vector<double> rho; std::vector<bool> cand; double numel_flag = 0, rho_flag = 0, rho_max = 0; int nflag = 0;
+    std::vector<IntShape> shapes; std::vector<double> rho; std::vector<bool> cand; double numel_flag = 0, rho_flag = 0, rho_max = 0, rho_min = 1; int nflag = 0;
     for (std::size_t k = 0; k < ops.size(); ++k) {
         shapes.push_back(ops[k].shape()); std::size_t nz = 0; const float* d = ops[k].values().data(); for (std::size_t i = 0; i < ops[k].size(); ++i) nz += d[i] != 0.f;
-        const bool f = (mask >> k) & 1u; rho.push_back(f ? double(nz) / double(ops[k].size()) : 1.0); cand.push_back(f);
-        if (f) { numel_flag += double(ops[k].size()); rho_flag += rho.back(); rho_max = std::max(rho_max, rho.back()); ++nflag; }
+        const bool f = (mask >> k) & 1u; rho.push_back(f ? double(nz) / double(ops[k].size()) : 1.0); cand.push_back(f && rho.back() <= einsum_engine_params().sparse_max_density);   // exactly the engine's candidate rule: a flagged operand denser than sparse_max_density stays dense and is not a feature
+        if (f && rho.back() <= einsum_engine_params().sparse_max_density) { numel_flag += double(ops[k].size()); rho_flag += rho.back(); rho_max = std::max(rho_max, rho.back()); rho_min = std::min(rho_min, rho.back()); ++nflag; }
     }
     const NdVec::EinsumCost c = NdVec::estimate_einsum_cost(eq, shapes, rho, cand, false);
     auto& P = einsum_engine_params(); P.memo_revalidate = 0; P.meta_gate = false;   // the routes are measured with the gate OFF (and the hand-set gate cleared below), never through the tree under training
@@ -91,8 +91,8 @@ static int measure(const std::string& g, int index, const std::string& csv, doub
     const double ml = med_ms(t_legacy, min_time), md = med_ms(t_dense, min_time), mr = med_ms(t_routes, min_time);
     std::ofstream fo; std::ostream* os = &std::cout; bool fresh = false;
     if (!csv.empty()) { fresh = !std::ifstream(csv).good() || std::ifstream(csv).peek() == std::ifstream::traits_type::eof(); fo.open(csv, std::ios::app); os = &fo; }
-    if (fresh) *os << "grid,wl,n,B,rho,rho_max,nops,numel_flag,dense_ns,sparse_ns,fact_ns,out_elems,t_legacy,t_dense,t_routes,err_dense,err_routes\n";
-    *os << g << ',' << wlname << ',' << p.n << ',' << p.B << ',' << rho_flag / std::max(nflag, 1) << ',' << rho_max << ',' << ops.size() << ',' << numel_flag << ',' << std::min(c.dense_ns, 1e299) << ',' << std::min(c.sparse_ns, 1e299) << ',' << std::min(c.factorised_ns, 1e299) << ',' << c.out_elems << ','
+    if (fresh) *os << "grid,wl,n,B,rho,rho_max,rho_min,nops,numel_flag,dense_ns,sparse_ns,fact_ns,out_elems,t_legacy,t_dense,t_routes,err_dense,err_routes\n";
+    *os << g << ',' << wlname << ',' << p.n << ',' << p.B << ',' << rho_flag / std::max(nflag, 1) << ',' << rho_max << ',' << rho_min << ',' << ops.size() << ',' << numel_flag << ',' << std::min(c.dense_ns, 1e299) << ',' << std::min(c.sparse_ns, 1e299) << ',' << std::min(c.factorised_ns, 1e299) << ',' << c.out_elems << ','
         << ml << ',' << md << ',' << mr << ',' << maxrel(y1, ref) << ',' << maxrel(y2, ref) << '\n';
     return 0;
 }
@@ -106,9 +106,9 @@ static std::vector<Row> read(const std::string& path) {
     std::ifstream f(path); std::string line; std::vector<Row> v; std::getline(f, line);
     while (std::getline(f, line)) {
         std::stringstream ss(line); std::string c; std::vector<std::string> x; while (std::getline(ss, c, ',')) x.push_back(c);
-        if (x.size() < 17) continue;
-        Row r; r.wl = x[1]; r.in.rho = std::stod(x[4]); r.in.rho_max = std::stod(x[5]); r.in.numel_flag = std::stod(x[7]); r.in.dense_ns = std::stod(x[8]); r.in.sparse_ns = std::stod(x[9]); r.in.fact_ns = std::stod(x[10]); r.in.out_elems = std::stod(x[11]);
-        r.in.star = r.wl == "star" || r.wl == "star_mixed"; r.t[0] = std::stod(x[12]); r.t[1] = std::stod(x[13]); r.t[2] = std::stod(x[14]); v.push_back(r);
+        if (x.size() < 18) continue;
+        Row r; r.wl = x[1]; r.in.rho = std::stod(x[4]); r.in.rho_max = std::stod(x[5]); r.in.rho_min = std::stod(x[6]); r.in.numel_flag = std::stod(x[8]); r.in.dense_ns = std::stod(x[9]); r.in.sparse_ns = std::stod(x[10]); r.in.fact_ns = std::stod(x[11]); r.in.out_elems = std::stod(x[12]);
+        r.in.star = r.wl == "star" || r.wl == "star_mixed"; r.t[0] = std::stod(x[13]); r.t[1] = std::stod(x[14]); r.t[2] = std::stod(x[15]); v.push_back(r);
     }
     return v;
 }

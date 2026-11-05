@@ -10,10 +10,10 @@
 
 namespace logds::AGREE::gate_meta {
 
-enum class F { Rho, RhoMax, LogNumel, DenseMs, SparseMs, FactMs, OutElems, ModelLegacy, ModelDense, ModelRoutes };   // first enumerator = cell 0; add a feature = add an enumerator and fill it in features()
+enum class F { Rho, RhoMax, RhoMin, LogNumel, DenseMs, SparseMs, FactMs, OutElems, ModelLegacy, ModelDense, ModelRoutes };   // first enumerator = cell 0; add a feature = add an enumerator and fill it in features()
 enum class C { Legacy, Dense, Routes };
 
-struct Inputs { double rho = 1, rho_max = 1, numel_flag = 0, dense_ns = 0, sparse_ns = 1e300, fact_ns = 1e300, out_elems = 0; bool star = false; };
+struct Inputs { double rho = 1, rho_max = 1, rho_min = 1, numel_flag = 0, dense_ns = 0, sparse_ns = 1e300, fact_ns = 1e300, out_elems = 0; bool star = false; };
 // legacy: l[0]*min_est_ms + l[1];  dense: d[0]*dense_est_ms (non-star) + d[1]*numel[M] (star: bytes streamed by the fused kernel) + d[2];  routes: r[0]*rho*dense_est_ms + r[1]*numel[M] + r[2]
 struct Model { double l[2] = {1.2, 0.012}, d[3] = {1.06, 0.45, 0.0}, r[3] = {3.76, 0.64, 0.024}; };
 
@@ -22,7 +22,7 @@ inline double pred_dense(const Model& m, const Inputs& x) { return m.d[0] * (x.s
 inline double pred_routes(const Model& m, const Inputs& x) { return m.r[0] * x.rho * x.dense_ns * 1e-6 + m.r[1] * x.numel_flag * 1e-6 + m.r[2]; }
 inline meta::Row<F> features(const Model& m, const Inputs& x) {
     meta::Row<F> r{}; auto set = [&](F f, double v) { r[meta::idx(f)] = v; };
-    set(F::Rho, x.rho); set(F::RhoMax, x.rho_max); set(F::LogNumel, std::log10(x.numel_flag + 1)); set(F::DenseMs, x.dense_ns * 1e-6);
+    set(F::Rho, x.rho); set(F::RhoMax, x.rho_max); set(F::RhoMin, x.rho_min); set(F::LogNumel, std::log10(x.numel_flag + 1)); set(F::DenseMs, x.dense_ns * 1e-6);
     set(F::SparseMs, std::min(x.sparse_ns, 1e12) * 1e-6); set(F::FactMs, std::min(x.fact_ns, 1e12) * 1e-6); set(F::OutElems, x.out_elems);
     set(F::ModelLegacy, pred_legacy(m, x)); set(F::ModelDense, pred_dense(m, x)); set(F::ModelRoutes, pred_routes(m, x));
     return r;
