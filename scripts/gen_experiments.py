@@ -132,6 +132,10 @@ def gen_einsum(root, quick):
                 if os.path.lexists(link): os.remove(link)
                 os.symlink(os.path.relpath(f, tdir), link)
             else: np.save(os.path.join(tdir, k + ".npy"), arr)
+        for k, arr in T.items():   # the sparse INPUT also as COO files (<name>.dims/.keys/.vals.npy, the npy_io.hpp format): bench_yaml --sparse-inputs binds them as the primary representation
+            if k == "X":
+                keys = np.flatnonzero(arr.reshape(-1)).astype(np.int64)
+                for suf, val in (("dims", np.array(arr.shape, np.int64)), ("keys", keys), ("vals", arr.reshape(-1)[keys].astype(np.float32))): np.save(os.path.join(tdir, f"X.{suf}.npy"), val)
         m = Model(mpath, tdir, dtype=torch.float64)
         out = m.forward(); out.backward(m.external_grad(out))
         rd = os.path.join(tdir, "ref"); os.makedirs(rd, exist_ok=True)

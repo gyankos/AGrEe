@@ -20,6 +20,8 @@
 #include <vector>
 
 #include <cstdlib>
+#include <new>
+#include "../aligned.hpp"
 #if defined(__linux__)
 #include <sys/mman.h>
 #include <new>
@@ -47,8 +49,27 @@ inline float* alloc_floats(std::size_t n, std::shared_ptr<float>& owner) {
         }
     }
 #endif
-    owner = std::shared_ptr<float>(new float[n], std::default_delete<float[]>());
+    // 64-byte aligned (one cache line = one AVX-512 register) and padded to a whole number of cache lines: SIMD kernels may LoadAligned / Store full vectors
+    // up to the padded end without a scalar tail. The padding is never part of the tensor (size() stays n) and its content is unspecified.
+    const std::size_t bytes_a = (n * sizeof(float) + kSimdAlign - 1) / kSimdAlign * kSimdAlign;
+    void* q = std::aligned_alloc(kSimdAlign, bytes_a);
+    if (!q) throw std::bad_alloc();
+    owner = std::shared_ptr<float>(static_cast<float*>(q), [](float* x) { std::free(x); });
     return owner.get();
+}
+// zero-filled, 64-byte aligned: big blocks come from mmap (zero pages, untouched until written, page aligned), small ones are cleared in place
+inline float* alloc_zeroed_floats(std::size_t n, std::shared_ptr<float>& owner) {
+#if defined(__linux__)
+    const std::size_t bytes = n * sizeof(float);
+    if (bytes >= (std::size_t{1} << 20)) {
+        const std::size_t span = (bytes + 4095) / 4096 * 4096;
+        void* raw = mmap(nullptr, span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (raw != MAP_FAILED) { owner = std::shared_ptr<float>(static_cast<float*>(raw), [span](float* x) { munmap(x, span); }); return owner.get(); }
+    }
+#endif
+    float* p = alloc_floats(n, owner);
+    std::memset(p, 0, (n * sizeof(float) + kSimdAlign - 1) / kSimdAlign * kSimdAlign);
+    return p;
 }
 }  // namespace detail
 
@@ -84,7 +105,7 @@ public:
                 }
             }
 #endif
-            void* q = std::calloc(n, sizeof(float)); if (!q) throw std::bad_alloc(); b.p_ = static_cast<float*>(q); b.mem_ = std::shared_ptr<float>(b.p_, [](float* x) { std::free(x); }); }
+            b.p_ = detail::alloc_zeroed_floats(n, b.mem_); }
         return b;
     }
     static FloatBuf filled(std::size_t n, float v) {
@@ -93,7 +114,9 @@ public:
         return b;
     }
     // takes over a vector without copying it
+    // (a vector whose storage is not 64-byte aligned is copied into aligned storage instead: every FloatBuf the library allocates is aligned)
     static FloatBuf adopt(std::vector<float>&& v) {
+        if (!v.empty() && !is_aligned(v.data())) return copy_of(v.data(), v.size());
         FloatBuf b;
         b.n_ = v.size();
         if (b.n_) {
@@ -138,6 +161,7 @@ public:
     // does writing require a copy right now?
     bool shared() const { return foreign_ || (mem_ && mem_.use_count() > 1); }
     bool is_view() const { return foreign_; }
+    bool aligned() const { return !p_ || is_aligned(p_); }   // true for everything the library allocates; a view() of foreign memory may be unaligned
     // true if the two handles address the very same bytes
     bool same_storage(const FloatBuf& o) const { return p_ == o.p_ && n_ == o.n_ && n_ != 0; }
 

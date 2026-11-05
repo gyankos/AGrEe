@@ -40,7 +40,7 @@ struct EinsumEngineParams {
 EinsumEngineParams& einsum_engine_params();
 
 struct EinsumEngineStats {                            // counters since the last reset (benchmarks, tests)
-    std::uint64_t calls = 0, auto_used = 0, fallback_dense = 0, fallback_other = 0, gated_dense = 0, gated_tiny = 0, count_hits = 0, view_hits = 0, memo_hits = 0;   // gated_*: declined before converting (dense plan clearly cheaper / query too small)
+    std::uint64_t calls = 0, auto_used = 0, fallback_dense = 0, fallback_other = 0, gated_dense = 0, gated_tiny = 0, count_hits = 0, view_hits = 0, memo_hits = 0, pinned_hits = 0;   // gated_*: declined before converting (dense plan clearly cheaper / query too small)
     double convert_ms = 0, auto_ms = 0;               // dense -> COO conversion (incl. density scan) and the einsum_auto_dense call
 };
 EinsumEngineStats einsum_engine_stats();

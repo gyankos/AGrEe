@@ -19,5 +19,6 @@ struct OperandCache {
     std::size_t n = 0, nz = 0;
     std::uint64_t coo_epoch = 0;       // epoch of `coo`
     std::shared_ptr<coo::Coo> coo;
+    std::shared_ptr<coo::Coo> pinned;   // a SPARSE INPUT bound by the caller (GradientTape::forward(dense, sparse)): the primary representation, valid until the tensor is rebound - no scan, no conversion, any epoch
 };
 }  // namespace logds::AGREE

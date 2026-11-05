@@ -23,6 +23,7 @@
 #include <yaml-cpp/yaml.h>
 
 #include "logds/AGREE/config.hpp"
+#include "logds/AGREE/backends/npy_io.hpp"
 #include "logds/AGREE/npy.hpp"
 #include "logds/AGREE/yaml_util.hpp"
 #include "logds/AGREE/backends/einsum_engine.hpp"
@@ -33,7 +34,7 @@ using clk = std::chrono::steady_clock;
 
 namespace {
 
-struct Args { std::string model, tensors, reference, config, case_id, impl = "std", engine = "legacy", variant = "jit", csv, dump, phases = "fwd,fwd_bwd"; double min_time = -1; bool list = false; int threads = -1; };
+struct Args { bool sparse_inputs = false; std::string model, tensors, reference, config, case_id, impl = "std", engine = "legacy", variant = "jit", csv, dump, phases = "fwd,fwd_bwd"; double min_time = -1; bool list = false; int threads = -1; };
 
 std::vector<std::string> split(const std::string& s, char c) { std::vector<std::string> o; std::stringstream ss(s); std::string t; while (std::getline(ss, t, c)) if (!t.empty()) o.push_back(t); return o; }
 
@@ -97,7 +98,12 @@ int run_case(const Args& A, const YAML::Node& cfg, const YAML::Node& cs, const f
     TapeBuilder<Tp> bd(bk);
     bd.set_grad_clip(GradClip::off());
     std::map<std::string, Tp> inputs; std::vector<std::string> params;
-    for (auto&& n : model["inputs"]) { const auto name = n["name"].as<std::string>(); const auto a = load_tensor(tdir / (name + ".npy")); bind(n["shape"], a, name); bd.register_input(name, yaml::shape_from_yaml(n["shape"])); inputs.emplace(name, to_tp(a)); }
+    std::map<std::string, std::shared_ptr<coo::Coo>> sparse;   // --sparse-inputs: inputs that have <name>.keys/.vals/.dims.npy files are bound as COO (primary representation, see GradientTape::forward(dense, sparse))
+    for (auto&& n : model["inputs"]) {
+        const auto name = n["name"].as<std::string>(); const auto a = load_tensor(tdir / (name + ".npy")); bind(n["shape"], a, name); bd.register_input(name, yaml::shape_from_yaml(n["shape"]));
+        if (A.sparse_inputs && fs::exists(tdir / (name + ".keys.npy"))) sparse.emplace(name, std::make_shared<coo::Coo>(coo::load_coo((tdir / name).string())));
+        else inputs.emplace(name, to_tp(a));
+    }
     std::vector<YAML::Node> init_params;
     for (auto&& n : model["parameters"]) {
         const auto name = n["name"].as<std::string>(); const bool rg = n["requires_grad"].as<bool>(true);
@@ -119,14 +125,14 @@ int run_case(const Args& A, const YAML::Node& cfg, const YAML::Node& cs, const f
     const std::string out_node = model["output"].as<std::string>();
     Tp ext = bk->zeros({1});
     {   // all-ones gradient of the output's shape, or a file
-        tape->forward(inputs);
+        tape->forward(inputs, sparse);
         const auto shp = bk->shape(*tape->tensor(out_node).data);
         const fs::path egf = tdir / "_external_grad.npy";
         if (fs::exists(egf)) ext = to_tp(load_tensor(egf)); else ext = bk->from_vector(std::vector<float>(element_count(shp), 1.f), shp);
     }
     // ---- precision first: output and parameter gradients against the float64 reference ----
     double err_out = std::nan(""), err_grad = std::nan("");
-    tape->forward(inputs); tape->backward_with_external_grad(out_node, ext);
+    tape->forward(inputs, sparse); tape->backward_with_external_grad(out_node, ext);
     if (!rdir.empty() && fs::exists(rdir / "out.npy")) {
         err_out = rel_err(bk->to_vector(*tape->tensor(out_node).data), npy::read((rdir / "out.npy").string()));
         err_grad = 0;
@@ -150,11 +156,12 @@ int run_case(const Args& A, const YAML::Node& cfg, const YAML::Node& cs, const f
     for (const auto& ph : split(A.phases, ',')) {
         reset_einsum_engine_stats();
         Stat st{};
-        if (ph == "fwd") st = measure([&] { tape->forward(inputs); }, min_time);
-        else if (ph == "fwd_bwd") st = measure([&] { tape->forward(inputs); tape->backward_with_external_grad(out_node, ext); }, min_time);
+        if (ph == "fwd") st = measure([&] { tape->forward(inputs, sparse); }, min_time);
+        else if (ph == "bind") { st = measure([&] { for (auto& [nm, c] : sparse) { auto cp = std::make_shared<coo::Coo>(*c); tape->bind_sparse({{nm, cp}}); } }, min_time); tape->bind_sparse(sparse); }   // the cost of binding the sparse inputs alone
+        else if (ph == "fwd_bwd") st = measure([&] { tape->forward(inputs, sparse); tape->backward_with_external_grad(out_node, ext); }, min_time);
         else { std::cerr << "unknown phase " << ph << "\n"; return 2; }
         const auto s = einsum_engine_stats();
-        std::ostringstream extra; extra << "auto_used=" << s.auto_used << "|gated_dense=" << s.gated_dense << "|memo_hits=" << s.memo_hits << "|convert_ms=" << s.convert_ms << "|calls=" << s.calls;
+        std::ostringstream extra; extra << "auto_used=" << s.auto_used << "|gated_dense=" << s.gated_dense << "|memo_hits=" << s.memo_hits << "|convert_ms=" << s.convert_ms << "|pinned_hits=" << s.pinned_hits << "|sparse_inputs=" << sparse.size() << "|calls=" << s.calls;
         *os << suite << ',' << case_name << ',' << attrs_string(!cs.IsNull() ? cs["attrs"] : YAML::Node()) << ',' << "logds-" << Bk::kName << ',' << (jit ? "jit" : "plain") << ',' << A.engine << ',' << ph << ',' << threads << ','
             << st.reps << ',' << st.median_ms << ',' << st.min_ms << ',' << err_out << ',' << err_grad << ',' << extra.str() << '\n';
     }
@@ -169,7 +176,7 @@ int main(int argc, char** argv) {
         const std::string k = argv[i]; auto v = [&]() { if (i + 1 >= argc) { std::cerr << "missing value for " << k << "\n"; std::exit(2); } return std::string(argv[++i]); };
         if (k == "--config") A.config = v(); else if (k == "--case") A.case_id = v(); else if (k == "--model") A.model = v(); else if (k == "--tensors") A.tensors = v(); else if (k == "--reference") A.reference = v(); else if (k == "--impl") A.impl = v(); else if (k == "--engine") A.engine = v();
         else if (k == "--variant") A.variant = v(); else if (k == "--csv") A.csv = v(); else if (k == "--dump") A.dump = v(); else if (k == "--phases") A.phases = v();
-        else if (k == "--min-time") A.min_time = std::stod(v()); else if (k == "--tensors") A.tensors = v(); else if (k == "--reference") A.reference = v(); else if (k == "--threads") A.threads = std::stoi(v()); else if (k == "--list") A.list = true;
+        else if (k == "--min-time") A.min_time = std::stod(v()); else if (k == "--tensors") A.tensors = v(); else if (k == "--reference") A.reference = v(); else if (k == "--threads") A.threads = std::stoi(v()); else if (k == "--list") A.list = true; else if (k == "--sparse-inputs") A.sparse_inputs = true;
         else { std::cerr << "unknown option " << k << "\n"; return 2; }
     }
     if (A.config.empty() && (A.model.empty() || A.tensors.empty())) { std::cerr << "usage: bench_yaml (--config file.yaml (--list | --case id) | --model m.yaml --tensors dir) [--impl std|numcpp] [--engine legacy|auto] [--variant plain|jit] [--phases fwd,fwd_bwd] [--min-time s] [--csv f] [--dump dir] [--reference subdir]\n"; return 2; }

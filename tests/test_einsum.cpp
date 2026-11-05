@@ -497,3 +497,49 @@ TEST_CASE("einsum engine: tapes give the same values and parameter gradients und
     }
     set_einsum_engine(EinsumEngine::Legacy);
 }
+
+TEST_CASE("sparse inputs: a COO tensor bound as the primary representation gives the same values and gradients, and the engine neither counts nor converts it", "[einsum][engine][jit][sparse-input]") {
+    for (double density : {0.2, 0.02}) for (bool jit : {false, true}) {
+        std::mt19937 g(5);
+        std::uniform_real_distribution<float> u(0.f, 1.f), w(-0.5f, 0.5f);
+        std::vector<float> X(64 * 40);
+        for (auto& v : X) v = u(g) < density ? w(g) * 4 : 0.f;
+        const A x = b->from_vector(X, {64, 40});
+        auto make = [&](const char* engine) {
+            Builder bd(b);
+            bd.set_grad_clip(GradClip::off());
+            bd.register_input("X", Shape{"B", 40});
+            bd.register_parameter("W", param(1, {40, 8}, 0.4), {.requires_grad = true});
+            bd.add_operation("EinsteinSum", "e", {"X", "W"}, {.params = {{"equation", "bi,ih->bh"}, {"engine", engine}}});
+            return bd.build(jit);
+        };
+        auto legacy = make("legacy"); legacy->set_verbose(false);
+        legacy->forward({{"X", x}});
+        const std::vector<float> ref_out = b->to_vector(*legacy->tensor("e").data);
+        legacy->backward_with_external_grad("e", b->from_vector(std::vector<float>(64 * 8, 1.f), {64, 8}));
+        const std::vector<float> ref_grad = b->to_vector(*legacy->tensor("W").grad);
+
+        const EinsumEngineParams saved = einsum_engine_params();
+        einsum_engine_params().min_dense_work_ns = 0; einsum_engine_params().gate_ratio = 0; einsum_engine_params().memo_revalidate = 0;
+        reset_einsum_engine_stats();
+        auto tape = make("auto"); tape->set_verbose(false);
+        std::map<std::string, std::shared_ptr<coo::Coo>> sp;
+        sp.emplace("X", std::make_shared<coo::Coo>(coo::Coo::from_dense(X.data(), {64, 40})));
+        for (int step = 0; step < 3; ++step) {   // rebinding the same COO every step: still no scan, no conversion
+            tape->forward({}, sp);
+            tape->backward_with_external_grad("e", b->from_vector(std::vector<float>(64 * 8, 1.f), {64, 8}));
+        }
+        const std::vector<float> out = b->to_vector(*tape->tensor("e").data), grad = b->to_vector(*tape->tensor("W").grad);
+        INFO("density " << density << (jit ? " jit" : " plain"));
+        REQUIRE(out.size() == ref_out.size());
+        for (std::size_t i = 0; i < out.size(); ++i) CHECK(std::abs(out[i] - ref_out[i]) <= 1e-4f * std::max(1.f, std::abs(ref_out[i])));
+        for (std::size_t i = 0; i < grad.size(); ++i) CHECK(std::abs(grad[i] - ref_grad[i]) <= 1e-4f * std::max(1.f, std::abs(ref_grad[i])));
+        const auto s = einsum_engine_stats();
+        CHECK(s.pinned_hits >= 3);
+        CHECK(s.view_hits == 0);   // the pinned COO is not a cached conversion
+        // a dense rebind ends the sparse binding
+        tape->forward({{"X", x}});
+        CHECK(!tape->tensor("X").cache->pinned);
+        einsum_engine_params() = saved;
+    }
+}

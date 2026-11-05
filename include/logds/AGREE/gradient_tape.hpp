@@ -13,6 +13,7 @@
 #include <sstream>
 
 #include "backends/kernels.hpp"
+#include "backends/sparse_coo.hpp"
 #include "graph_state.hpp"
 #include "losses.hpp"
 #include "optim.hpp"
@@ -25,6 +26,7 @@ public:
     using TensorPtr = std::shared_ptr<Tensor<A>>;
     using BackendPtr = std::shared_ptr<const Backend<A>>;
     using InputMap = std::map<std::string, A>;
+    using SparseInputMap = std::map<std::string, std::shared_ptr<coo::Coo>>;   // sparse inputs: the COO tensor is the primary representation (see forward(dense, sparse))
 
     GradientTape(std::shared_ptr<GraphState<A>> g, BackendPtr b, std::shared_ptr<const OptimizerRegistry<A>> opt_registry)
         : g_(std::move(g)), b_(std::move(b)), opt_registry_(std::move(opt_registry)) {}
@@ -111,10 +113,26 @@ public:
 
     // The gradients are reset AFTER the forward sweep (same observable result: they are cleared before any backward pass), so their buffers are sized
     // from the values of THIS step. Resetting first used the previous step's shapes and broke a tape fed with a different batch size.
+    // Forward with SPARSE inputs. Each COO tensor is bound as the primary representation of its input: the einsums read it as it is (OperandCache::pinned: no nnz scan, no
+    // conversion, no re-sorting between steps) and every other consumer sees the dense buffer, a zero-copy view of the COO's persistent dense mirror (built once, shared
+    // copy-on-write: its memory is the price of the dual representation). Rebinding the name with forward(dense) drops the sparse binding.
+    void forward(const InputMap& dense, const SparseInputMap& sparse) { bind_sparse(sparse); forward(dense); }
+    void bind_sparse(const SparseInputMap& sparse) {
+        for (auto& [name, c] : sparse) {
+            if (!g_->tensors.contains(name)) throw std::invalid_argument(std::format("L'input '{}' non esiste nel registro del grafo.", name));
+            auto& t = *g_->tensors.at(name);
+            { std::lock_guard<std::mutex> lk(t.cache->mu); if (t.cache->pinned == c) continue; }   // already bound to this very COO: nothing to rebuild (the dense mirror is the expensive part)
+            auto mirror = std::make_shared<FloatBuf>(c->dense_mirror());
+            IntShape shp(c->dims.begin(), c->dims.end());
+            t.data = b_->from_buffer(mirror->data(), shp, mirror);
+            std::lock_guard<std::mutex> lk(t.cache->mu);
+            t.cache->pinned = c;
+        }
+    }
     void forward(const InputMap& inputs_mapping) {
         bump_step_epoch();   // everything cached about the previous step's tensors (operand_cache.hpp) is stale
         for (auto& [name, batch] : inputs_mapping)
-            if (g_->tensors.contains(name)) g_->tensors.at(name)->data = batch;
+            if (g_->tensors.contains(name)) { auto& t = *g_->tensors.at(name); t.data = batch; std::lock_guard<std::mutex> lk(t.cache->mu); t.cache->pinned.reset(); }   // a dense rebind ends a sparse binding
         if (layer_parallel_) {
             const auto& L = g_->layers();
             for (const auto& layer : L.nodes) run_layer(layer, [&](Digraph::Node n) { g_->op_of[n]->forward(); });

@@ -84,7 +84,8 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
         const std::size_t n = x.size();
         if (!may || n == 0 || n < P.min_numel) continue;
         std::size_t nz;
-        if (OperandCache* c = cache_of(k); c && c->stats_epoch == epoch && c->n == n) { nz = c->nz; std::lock_guard<std::mutex> lk(g_smu); g_stats.count_hits++; }
+        if (OperandCache* c = cache_of(k); c && c->pinned && c->pinned->numel() == n) { nz = c->pinned->nnz(); std::lock_guard<std::mutex> lk(g_smu); g_stats.pinned_hits++; }   // bound sparse input: its nnz is known
+        else if (c && c->stats_epoch == epoch && c->n == n) { nz = c->nz; std::lock_guard<std::mutex> lk(g_smu); g_stats.count_hits++; }
         else { nz = coo::dense_simd::count_nonzero(x.values().data(), n); if (c) { c->stats_epoch = epoch; c->n = n; c->nz = nz; } }
         rho[k] = static_cast<double>(nz) / static_cast<double>(n);
         if (rho[k] > P.sparse_max_density) continue;
@@ -117,7 +118,8 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
         if (!cand[k]) continue;
         const float* v = x.values().data();
         const coo::Coo* view = nullptr;
-        if (OperandCache* c = cache_of(k); c && c->coo && c->coo_epoch == epoch && c->coo->numel() == x.size()) { view = c->coo.get(); std::lock_guard<std::mutex> lk(g_smu); g_stats.view_hits++; }
+        if (OperandCache* c = cache_of(k); c && c->pinned && c->pinned->numel() == x.size()) view = c->pinned.get();   // bound sparse input: used as it is
+        else if (OperandCache* c = cache_of(k); c && c->coo && c->coo_epoch == epoch && c->coo->numel() == x.size()) { view = c->coo.get(); std::lock_guard<std::mutex> lk(g_smu); g_stats.view_hits++; }
         else {
             const std::size_t nz = static_cast<std::size_t>(rho[k] * static_cast<double>(x.size()) + 0.5);
             if (c) { c->coo = std::make_shared<coo::Coo>(coo::Coo::from_dense_counted(v, dims, nz)); c->coo_epoch = epoch; view = c->coo.get(); }

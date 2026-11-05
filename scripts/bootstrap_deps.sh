@@ -9,6 +9,7 @@ mkdir -p "$TP/build" && cd "$TP"
 [ -d lemon-graph ] || git clone --depth 1 https://github.com/The-OpenROAD-Project/lemon-graph.git
 [ -d yaml-cpp ]    || git clone --depth 1 https://github.com/jbeder/yaml-cpp.git
 [ -d indicators ]  || git clone --depth 1 https://github.com/p-ranav/indicators.git   # header only
+[ -d magic_enum ] || git clone --depth 1 https://github.com/Neargye/magic_enum.git   # header only: enum reflection (meta-model)
 [ -d highway ]     || git clone --depth 1 --branch 1.2.0 https://github.com/google/highway.git   # portable SIMD (run-time dispatch)
 [ -d Catch2 ]      || git clone --depth 1 --branch v3.8.1 https://github.com/catchorg/Catch2.git   # unit tests (tests/)
 [ -d nanobind ]    || git clone --depth 1 --recursive https://github.com/wjakob/nanobind.git   # only for -DLOGDS_BUILD_PYTHON=ON

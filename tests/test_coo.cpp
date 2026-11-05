@@ -2228,3 +2228,18 @@ TEST_CASE("dense_simd (Highway): count / capped count / compaction equal the sca
         }
     }
 }
+
+TEST_CASE("every buffer the library allocates is 64-byte aligned (FloatBuf, NdVec, Coo) and padded to whole cache lines", "[simd][aligned]") {
+    for (std::size_t n : {1u, 3u, 15u, 16u, 17u, 1000u, 65537u, 300000u}) {
+        CHECK(is_aligned(FloatBuf::uninitialised(n).data()));
+        CHECK(is_aligned(FloatBuf::zeroed(n).data()));
+        CHECK(is_aligned(FloatBuf::filled(n, 1.f).data()));
+        const std::vector<float> v(n, 2.f);
+        FloatBuf a = FloatBuf::adopt(std::vector<float>(v));   // a plain std::vector is generally NOT aligned: adopt() must copy then
+        CHECK(a.aligned()); CHECK(a.size() == n); CHECK(a.data()[n - 1] == 2.f);
+        FloatBuf z = FloatBuf::zeroed(n); CHECK(std::all_of(z.data(), z.data() + n, [](float x) { return x == 0.f; }));
+    }
+    NdVec x({7, 5}, std::vector<float>(35, 1.f)); CHECK(x.values().aligned());
+    std::vector<float> d(64 * 40, 0.f); for (std::size_t i = 0; i < d.size(); i += 7) d[i] = 1.f;
+    Coo c = Coo::from_dense(d.data(), {64, 40}); CHECK(is_aligned(c.key.data())); CHECK(is_aligned(c.val.data()));
+}
