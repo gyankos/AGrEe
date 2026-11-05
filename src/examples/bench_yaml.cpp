@@ -162,7 +162,7 @@ int run_case(const Args& A, const YAML::Node& cfg, const YAML::Node& cs, const f
         else { std::cerr << "unknown phase " << ph << "\n"; return 2; }
         const auto s = einsum_engine_stats();
         std::ostringstream extra; extra << "auto_used=" << s.auto_used << "|gated_dense=" << s.gated_dense << "|memo_hits=" << s.memo_hits << "|convert_ms=" << s.convert_ms << "|pinned_hits=" << s.pinned_hits << "|sparse_inputs=" << sparse.size() << "|gated_legacy=" << s.gated_legacy << "|dense_fused=" << s.dense_fused << "|calls=" << s.calls;
-        *os << suite << ',' << case_name << ',' << attrs_string(!cs.IsNull() ? cs["attrs"] : YAML::Node()) << ',' << "logds-" << Bk::kName << ',' << (jit ? "jit" : "plain") << ',' << A.engine << ',' << ph << ',' << threads << ','
+        *os << suite << ',' << case_name << ',' << attrs_string(!cs.IsNull() ? cs["attrs"] : YAML::Node()) << ',' << "logds-" << Bk::kName << ',' << (jit ? "jit" : "plain") << ',' << (A.engine + (einsum_engine_params().meta_gate || A.engine != "auto" ? "" : "-prev")) << ',' << ph << ',' << threads << ','
             << st.reps << ',' << st.median_ms << ',' << st.min_ms << ',' << err_out << ',' << err_grad << ',' << extra.str() << '\n';
     }
     return 0;

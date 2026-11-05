@@ -72,6 +72,19 @@ void StarPresum(int k, std::size_t S, std::size_t B, const std::size_t* n, const
     DotRows(k, S, B, r, out);
 }
 
+// gradient of a star input: out[s,b,y] = g[s] * prod_j r_j[s,b] * v[y]   (r_j = row sums of the m other star operands; v = the ones-vector operand of the gradient einsum, used as given)
+void StarBwd(int m, std::size_t S, std::size_t B, std::size_t ny, const std::size_t* n, const float* const* op, const float* g, const float* v, float* out, float* work) {
+    const std::size_t rows = S * B; const float* r[4];
+    for (int j = 0; j < m; ++j) { RowSums(op[j], rows, n[j], work + j * rows); r[j] = work + j * rows; }
+    const hn::ScalableTag<float> d; const std::size_t L = hn::Lanes(d);
+    for (std::size_t s = 0; s < S; ++s) for (std::size_t b = 0; b < B; ++b) {
+        float c = g[s]; for (int j = 0; j < m; ++j) c *= r[j][s * B + b];
+        float* o = out + (s * B + b) * ny; const auto cv = hn::Set(d, c); std::size_t y = 0;
+        for (; y + L <= ny; y += L) hn::StoreU(hn::Mul(cv, hn::LoadU(d, v + y)), d, o + y);
+        for (; y < ny; ++y) o[y] = c * v[y];
+    }
+}
+
 // ---- chain3 register tile ----------------------------------------------------------------------------------------------------------------------
 // Y[r,:] (r < R <= 4 rows) = sum_c ( sum_b X[r,b] W1[b,c] ) W2[c,:]. The intermediate is produced NV vectors of C at a time (R x NV accumulators), folded into Y (in memory, L1) with W2's rows.
 constexpr int NV = 2;
@@ -128,9 +141,11 @@ namespace logds::AGREE::dense_fused::simd {
 HWY_EXPORT(StarFused);
 HWY_EXPORT(StarPresum);
 HWY_EXPORT(ChainTile);
+HWY_EXPORT(StarBwd);
 HWY_EXPORT(TargetId);
 void star_fused(int k, std::size_t S, std::size_t B, const std::size_t* n, const float* const* op, float* out) { HWY_DYNAMIC_DISPATCH(StarFused)(k, S, B, n, op, out); }
 void star_presum(int k, std::size_t S, std::size_t B, const std::size_t* n, const float* const* op, float* out, float* work) { HWY_DYNAMIC_DISPATCH(StarPresum)(k, S, B, n, op, out, work); }
+void star_bwd(int m, std::size_t S, std::size_t B, std::size_t ny, const std::size_t* n, const float* const* op, const float* g, const float* v, float* out, float* work) { HWY_DYNAMIC_DISPATCH(StarBwd)(m, S, B, ny, n, op, g, v, out, work); }
 void chain_tile(std::size_t A, std::size_t B, std::size_t C, std::size_t D, const float* X, const float* W1, const float* W2, float* Y) { HWY_DYNAMIC_DISPATCH(ChainTile)(A, B, C, D, X, W1, W2, Y); }
 }  // namespace logds::AGREE::dense_fused::simd
 #endif

@@ -12,6 +12,7 @@
 // The objective is TOTAL REGRET: a leaf takes the choice with the smallest summed cost of its samples (a choice with an infinite cost on any sample is unavailable there), and a split is
 // kept when the children's summed costs beat the parent's by `min_gain` (relative). Picking a route that is 3% slower therefore costs 3%, not "one error" as in a classifier's accuracy.
 // Names (magic_enum) are what is stored on disk, so reordering or extending the enums does not invalidate a saved tree: unknown names fail loudly on load.
+// Provenance (ALGORITHMS.md): CART (Breiman et al. 1984) with a total-cost (regret) split criterion as in cost-sensitive learning (Elkan 2001); the enum-indexed rows and relations are our design; enum names via magic_enum (library).
 #pragma once
 #include <algorithm>
 #include <array>

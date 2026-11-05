@@ -151,8 +151,8 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
 }
 namespace {
 bool dense_fused_run(std::string_view equation, const std::vector<NdVec>& ops, NdVec& out) {
-    if (!einsum_engine_params().dense_fused || ops.size() < 2 || ops.size() > 4) return false;
-    std::vector<std::vector<std::int64_t>> shapes; const float* p[4];
+    if (!einsum_engine_params().dense_fused || ops.size() < 2 || ops.size() > 5) return false;
+    std::vector<std::vector<std::int64_t>> shapes; const float* p[5];
     for (std::size_t i = 0; i < ops.size(); ++i) { shapes.emplace_back(ops[i].shape().begin(), ops[i].shape().end()); p[i] = ops[i].values().data(); }
     const std::string eq(equation); dense_fused::Kernel k = dense_fused::Kernel::None; std::vector<std::int64_t> os;
     if (!dense_fused::plan(eq, shapes, k, os) || k == dense_fused::Kernel::None) return false;

@@ -8,7 +8,7 @@
 #     --exp-dir DIR        generated experiments                     (default experiments)
 #     --out DIR            results                                   (default results/<timestamp>)
 #     --suites LIST        comma list of jit,jit_einsum,einsum       (default jit,jit_einsum,einsum)
-#     --engines LIST       C++ einsum engines                        (default legacy,auto)
+#     --engines LIST       C++ einsum engines: legacy, auto (meta gate), auto_prev (auto with the previous hand-set gate; engine column auto-prev)   (default legacy,auto)
 #     --impls LIST         C++ backends                              (default std,numcpp)
 #     --reps N             repetitions of every case, one process each (default 3)
 #     --quick              small grid (smoke test)
@@ -42,7 +42,8 @@ for s in ${SUITES//,/ }; do
   for case in $("$BUILD/bench_yaml" --config "$cfg" --list); do
     for rep in $(seq 1 "$REPS"); do
       if [ $DO_CPP = 1 ]; then for impl in ${IMPLS//,/ }; do for eng in ${engines_s//,/ }; do
-        taskset -c "$RCORE" "$BUILD/bench_yaml" --config "$cfg" --case "$case" --impl "$impl" --engine "$eng" --variant jit --csv "$CSV_CPP"
+        flag=""; e=$eng; if [ "$eng" = auto_prev ]; then e=auto; flag=--no-meta-gate; fi
+        taskset -c "$RCORE" "$BUILD/bench_yaml" --config "$cfg" --case "$case" --impl "$impl" --engine "$e" $flag --variant jit --csv "$CSV_CPP"
       done; done; fi
       if [ $DO_PY = 1 ]; then
         hand=""; [ "$s" = einsum ] && hand=--hand

@@ -4,6 +4,8 @@
 //   Routes : the registry's COO routes (convert, then spmm / star / batched / ... routes)
 // Inputs are known after the (cached, vectorised) non-zero count, never after a conversion. A small cost model with fitted constants predicts the three times; a regret CART (meta/cart.hpp,
 // enumerated features) corrects it where the model is wrong. Constants and tree are produced by `fit_gate train` and embedded as text (gate_meta_default.inc); LOGDS_GATE_META=<file> replaces them.
+// Provenance (ALGORITHMS.md): algorithm selection / cost-sensitive decision trees are established (Rice 1976; Breiman et al. 1984; Elkan 2001); its use as the pre-conversion dense-vs-sparse gate of an einsum engine is ours
+// (not known from a paper or library; no exhaustive search done).
 #pragma once
 #include <string>
 #include "../meta/cart.hpp"

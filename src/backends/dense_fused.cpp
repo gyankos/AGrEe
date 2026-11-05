@@ -57,6 +57,30 @@ bool parse_chain3(const std::string& eq, const std::vector<std::vector<std::int6
     return true;
 }
 
+bool parse_star_bwd(const std::string& eq, const std::vector<std::vector<std::int64_t>>& shapes, StarBwdShape& sh) {
+    std::vector<std::string> in; std::string out;
+    if (!split_eq(eq, in, out) || in.size() < 3 || in.size() > 5 || shapes.size() != in.size() || out.size() != 3) return false;
+    const char s = out[0], b = out[1], y = out[2];
+    if (in[0].size() != 1 || in[0][0] != s || in.back().size() != 1 || in.back()[0] != y || s == b || s == y || b == y) return false;
+    const int m = static_cast<int>(in.size()) - 2;
+    std::string priv;
+    for (int j = 0; j < m; ++j) {
+        const std::string& l = in[static_cast<std::size_t>(j) + 1]; const auto& d = shapes[static_cast<std::size_t>(j) + 1];
+        if (l.size() != 3 || l[0] != s || l[1] != b || l[2] == s || l[2] == b || l[2] == y || priv.find(l[2]) != std::string::npos || d.size() != 3 || d[0] != shapes[0][0] || d[1] != shapes[1][1]) return false;
+        priv += l[2];
+    }
+    if (shapes[0].size() != 1 || shapes.back().size() != 1) return false;
+    sh.m = m; sh.S = ext(shapes[0][0]); sh.B = ext(shapes[1][1]); sh.ny = ext(shapes.back()[0]);
+    for (int j = 0; j < m; ++j) sh.n[j] = ext(shapes[static_cast<std::size_t>(j) + 1][2]);
+    return true;
+}
+void star_bwd(const StarBwdShape& sh, const float* g, const float* const* op, const float* v, float* out) {
+    if (sh.S == 0 || sh.B == 0 || sh.ny == 0) return;
+    thread_local AlignedVec<float> work;
+    const std::size_t need = static_cast<std::size_t>(sh.m) * sh.S * sh.B;
+    if (work.size() < need) work.resize(need);
+    simd::star_bwd(sh.m, sh.S, sh.B, sh.ny, sh.n, op, g, v, out, work.data());
+}
 void star_fused(const StarShape& sh, const float* const* op, float* out) { simd::star_fused(sh.k, sh.S, sh.B, sh.n, op, out); }
 void star_presum(const StarShape& sh, const float* const* op, float* out) {
     thread_local AlignedVec<float> work;
@@ -93,7 +117,7 @@ void chain3_tile(const ChainShape& sh, const float* X, const float* W1, const fl
 }
 
 const char* kernel_name(Kernel k) {
-    switch (k) { case Kernel::StarFused: return "dense.star.fused"; case Kernel::StarPresum: return "dense.star.presum"; case Kernel::ChainRowblock: return "dense.chain3.rowblock";
+    switch (k) { case Kernel::StarFused: return "dense.star.fused"; case Kernel::StarPresum: return "dense.star.presum"; case Kernel::StarBwd: return "dense.star.bwd"; case Kernel::ChainRowblock: return "dense.chain3.rowblock";
                  case Kernel::ChainAssoc: return "dense.chain3.assoc"; case Kernel::ChainTile: return "dense.chain3.tile"; default: return "none"; }
 }
 
@@ -143,11 +167,14 @@ bool run_kernel(Kernel k, const std::string& eq, const std::vector<std::vector<s
 bool plan(const std::string& eq, const std::vector<std::vector<std::int64_t>>& shapes, Kernel& k, std::vector<std::int64_t>& out_shape) {
     StarShape ss; ChainShape cs;
     if (parse_star(eq, shapes, ss)) { k = choose_star(ss); out_shape = {static_cast<std::int64_t>(ss.S)}; return true; }
+    StarBwdShape bs;
+    if (parse_star_bwd(eq, shapes, bs)) { k = Kernel::StarBwd; out_shape = {static_cast<std::int64_t>(bs.S), static_cast<std::int64_t>(bs.B), static_cast<std::int64_t>(bs.ny)}; return true; }
     if (parse_chain3(eq, shapes, cs)) { k = choose_chain(cs); out_shape = {static_cast<std::int64_t>(cs.A), static_cast<std::int64_t>(cs.D)}; return true; }
     return false;
 }
 void run_into(Kernel k, const std::string& eq, const std::vector<std::vector<std::int64_t>>& shapes, const float* const* op, float* out) {
-    StarShape ss; ChainShape cs;
+    StarShape ss; ChainShape cs; StarBwdShape bs;
+    if (k == Kernel::StarBwd) { if (parse_star_bwd(eq, shapes, bs)) star_bwd(bs, op[0], op + 1, op[bs.m + 1], out); return; }
     if (k == Kernel::StarFused || k == Kernel::StarPresum) { if (parse_star(eq, shapes, ss) && ss.S) (k == Kernel::StarFused ? star_fused : star_presum)(ss, op, out); return; }
     if (parse_chain3(eq, shapes, cs)) (k == Kernel::ChainRowblock ? chain3_rowblock : k == Kernel::ChainAssoc ? chain3_assoc : chain3_tile)(cs, op[0], op[1], op[2], out);
 }

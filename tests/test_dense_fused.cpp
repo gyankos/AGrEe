@@ -4,6 +4,7 @@
 #include "logds/AGREE/backends/dense_fused.hpp"
 #include "logds/AGREE/backends/nd_vec.hpp"
 #include "logds/AGREE/backends/einsum_engine.hpp"
+#include "logds/AGREE/ops/einsum_equation.hpp"
 using namespace logds::AGREE;
 namespace df = logds::AGREE::dense_fused;
 namespace {
@@ -76,4 +77,31 @@ TEST_CASE("dense_fused: the auto engine runs dense star through the fused kernel
     (void)einsum_engine_run("sbx,sby,sbz->s", ops, 0, nullptr);
     REQUIRE(einsum_engine_stats().dense_fused == 0);
     einsum_engine_params().dense_fused = true;
+}
+
+TEST_CASE("dense_fused: the gradient einsum of a star input (up, other star operands, ones) matches the library path", "[dense_fused][star_bwd]") {
+    for (int k : {2, 3, 4}) for (std::int64_t S : {5, 64, 301}) {
+        const std::int64_t B = 7; const char* pv = "xyzw"; std::string eq; for (int j = 0; j < k; ++j) { if (j) eq += ','; eq += std::string("sb") + pv[j]; } eq += "->s";
+        const auto spec = EinsumSpec::parse(eq, static_cast<std::size_t>(k));
+        std::vector<NdVec> in; for (int j = 0; j < k; ++j) { const std::int64_t n = 5 + 11 * j; auto v = rnd(S * B * n, 40 + j); in.emplace_back(IntShape{S, B, n}, FloatBuf::copy_of(v.data(), v.size())); }
+        auto up = rnd(S, 99);
+        for (int i = 0; i < k; ++i) {
+            const auto plan = spec.grad_plan(static_cast<std::size_t>(i));
+            std::vector<NdVec> ops; ops.emplace_back(IntShape{S}, FloatBuf::copy_of(up.data(), up.size()));
+            for (int j = 0; j < k; ++j) if (j != i) ops.push_back(in[static_cast<std::size_t>(j)]);
+            const std::int64_t ny = in[static_cast<std::size_t>(i)].shape()[2];
+            ops.emplace_back(IntShape{ny}, FloatBuf::filled(static_cast<std::size_t>(ny), 1.f));
+            const NdVec ref = NdVec::einsum(plan.equation, ops);
+            std::vector<std::vector<std::int64_t>> shapes; std::vector<const float*> p;
+            for (const auto& o : ops) { shapes.emplace_back(o.shape().begin(), o.shape().end()); p.push_back(o.values().data()); }
+            df::Kernel kk; std::vector<std::int64_t> os;
+            INFO("equation " << plan.equation);
+            REQUIRE(df::plan(plan.equation, shapes, kk, os)); REQUIRE(kk == df::Kernel::StarBwd);
+            REQUIRE(os == std::vector<std::int64_t>{S, B, ny});
+            std::vector<float> out(static_cast<std::size_t>(S * B * ny));
+            df::run_into(kk, plan.equation, shapes, p.data(), out.data());
+            double m = 0, e = 0; for (std::size_t q = 0; q < out.size(); ++q) { m = std::max(m, (double)std::abs(ref.values().data()[q])); e = std::max(e, (double)std::abs(out[q] - ref.values().data()[q])); }
+            REQUIRE(e / std::max(m, 1e-6) < 1e-5);
+        }
+    }
 }

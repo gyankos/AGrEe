@@ -8,6 +8,8 @@
 //     chain3_assoc     (W1 W2) first, then X (W1 W2): fewer flops when D < C and A is large (a re-association, same value up to rounding)
 //     chain3_tile      own Highway kernel: 4 rows x vector-wide column chunks of the intermediate in registers, the second product folded in, all-zero x groups skipped
 // Every kernel is checked against a float64 reference in tests/test_dense_fused.cpp; the selection between them is made by the cost rules in `dense_fused::choose` (and registered as routes).
+// Provenance (details in ALGORITHMS.md): the techniques are standard - factorised/aggregate push-down and loop fusion (star), back-to-back GEMM fusion (rowblock; cf. Bolt, MLSys 2022), matrix-chain ordering (assoc),
+// register-blocked GEMM micro-kernels (tile). Only the Highway implementations are ours; we claim no novelty. Measured: star kernels win (2-3x vs NdVec::einsum), the chain3 kernels do not beat one large MKL GEMM.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +19,11 @@
 namespace logds::AGREE::dense_fused {
 
 struct StarShape { int k = 0; std::size_t S = 0, B = 0; std::size_t n[4] = {}; };
+// gradient einsum of one star input, as the tape builds it (EinsumSpec::grad_plan): operands = [up (s), the other m star operands (sb?), the ones-vector of the differentiated input's private label (y)], output = s b y.
+// out[s,b,y] = up[s] * prod_j ( sum_p T_j[s,b,p] ) * v[y]
+struct StarBwdShape { int m = 0; std::size_t S = 0, B = 0, ny = 0; std::size_t n[3] = {}; };
+bool parse_star_bwd(const std::string& eq, const std::vector<std::vector<std::int64_t>>& shapes, StarBwdShape& out);
+void star_bwd(const StarBwdShape& sh, const float* g, const float* const* op, const float* v, float* out);
 struct ChainShape { std::size_t A = 0, B = 0, C = 0, D = 0; };
 
 // recognise the equation (letters are arbitrary; labels must be in canonical order, no transposes) and read the extents from the operand shapes
@@ -31,7 +38,7 @@ void chain3_assoc(const ChainShape& sh, const float* X, const float* W1, const f
 void chain3_tile(const ChainShape& sh, const float* X, const float* W1, const float* W2, float* Y);
 
 // ---- run-time selection ---------------------------------------------------------------------------------------------------------------------------
-enum class Kernel { None, StarFused, StarPresum, ChainRowblock, ChainAssoc, ChainTile };
+enum class Kernel { None, StarFused, StarPresum, StarBwd, ChainRowblock, ChainAssoc, ChainTile };
 const char* kernel_name(Kernel k);
 // Predicted ms of one kernel (header-only: shapes only). Constants are named parameters, set by calibrate_constants() or by hand; `0` = the kernel does not apply.
 double predict_star(Kernel k, const StarShape& sh);
