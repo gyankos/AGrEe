@@ -115,6 +115,8 @@ double gate_work(const Equation& E, const std::vector<Arg>& args);
 std::uint64_t query_key(const Equation& E, const std::vector<Arg>& args, Format want);
 void record(std::uint64_t qkey, const std::string& route, double ms);   // for runs the registry did not execute itself (the planner run by the caller)
 void clear_feedback();
+void set_cold(bool on);   // cold start: no feedback is read or recorded and no route is explored; only the compiled-in models decide
+bool cold();
 std::size_t feedback_size();
 // ---- plan memory: unseen equations are assimilated to the measured cases they resemble -------------------------------------------------------------
 // plan_signature: the equation with indices renamed by first appearance + the sparse/dense role of every operand ("ab,bc->ac|SD"), so two strings with the same plan have the same signature.

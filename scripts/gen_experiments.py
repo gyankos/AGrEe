@@ -1,22 +1,23 @@
 #!/usr/bin/env python3
-"""Writes the benchmark experiments: experiments/jit.yaml and experiments/jit_einsum.yaml, one model file per case, every tensor as .npy, and the float64
+"""Writes the benchmark experiments: experiments/jit.yaml, experiments/jit_memory.yaml and experiments/einsum.yaml, one model file per case, every tensor as .npy, and the float64
 reference (output and parameter gradients) of each case. Both runners (src/examples/bench_yaml.cpp, python/examples/bench_yaml.py) read these files.
 
 Layout: models/*.yaml (graph + SYMBOLIC shapes, no data), tensors/<case>/<name>.npy (+ ref/<kind>/out.npy, grad_<p>.npy), jit*.yaml (cases = model + tensors dir + attrs).
 Model and tensors are independent arguments (torch.jit style): a model loads without data and the symbols are bound when the tensors are.
 
-  Layout: experiments/{jit,jit_einsum}.yaml (config: suite, defaults, cases[{id, attrs, model, tensors, reference}]), experiments/jit/<id>.yaml and
-  experiments/jit_einsum/<id>.yaml (model STRUCTURE only), experiments/tensors/<id>/<name>.npy (inputs and parameters, shared by both models),
+  Layout: experiments/{jit,jit_memory}.yaml (config: suite, defaults, cases[{id, attrs, model, tensors, reference}]), experiments/jit/<id>.yaml and
+  experiments/jit_memory/<id>.yaml (model STRUCTURE only), experiments/tensors/<id>/<name>.npy (inputs and parameters, shared by both models; P.npy only for jit_memory),
   experiments/ref/<id>/{out,grad_<parameter>}.npy (float64 truth, valid for both models: they compute the same function).
 
   jit.yaml         the ORIGINAL scalability benchmark (python/examples/bench_scalability.py, bench_scalability.cpp): 18 sweep points x {fwd, fwd_bwd} = 36 rows.
                    gated MLP: x0 = Linear(X); layer l: a = GELU(Linear(x)) * 0.5 + 0.1; x = x + Sigmoid(Linear(a)) * Tanh(Linear(a)) * a; out = Linear(x)
-  jit_einsum.yaml  its EXACT extension: same points, same weights, same input; every Linear(x, W, b) becomes three EinsteinSum-based nodes
-                   EinsteinSum("bi,ih->bh", x, W)  +  EinsteinSum("b,ih->bh", ones, b[1,H])  +  CellWiseSum   (the function is identical, bias included).
-                   --density D prunes the weight matrices (random mask, keep fraction D) in BOTH the model and its reference, producing jit_einsum_dD.yaml
-                   (the sparse operand of the einsum is then a parameter; pass --input-density to also sparsify X).
+  jit_memory.yaml the SAME 36 points, the same weights and input, plus ONE einsum block that does real work with another operand (Nesy style: wide, sparse):
+                   prototype memory + gate on the last hidden state h:  s = einsum('bh,kh->bk', h, P);  m = einsum('bk,kh->bh', s, P);  x = h + h * Sigmoid(m)
+                   P [K,H] is a learned parameter, MEM_DENSITY of it non-zero (random mask; the gradient is dense, as in the dense float64 reference).
+                   K = largest power of two with B*K <= 2^24, clamped to [256, 16384] (the code-book is as wide as the 7 GB budget allows). P.npy is the only new tensor.
+  einsum.yaml      the single-node sparse suite (experiment 3), compared only with the hand-written Python variants of those nodes.
 
-    python scripts/gen_experiments.py [--out experiments] [--quick] [--density 0.1] [--input-density 0.1]
+    python scripts/gen_experiments.py [--out experiments] [--quick] [--suite all|jit|memory|einsum] [--mem-density 0.02]
 """
 import argparse, os, sys, zlib
 import numpy as np
@@ -53,7 +54,20 @@ def weights(depth, width):
     return L
 
 
-def gated_ops(depth, linear):
+MEM_DENSITY = 0.02
+
+
+def mem_k(batch): return int(min(16384, max(256, 2 ** int(np.floor(np.log2((1 << 24) / batch))))))
+
+
+def memory_P(width, batch, density):
+    """Prototype matrix P [K,H]: density-sparse, scaled so that P^T P has a unit diagonal."""
+    k = mem_k(batch); r = np.random.RandomState(4242)
+    scale = (k * density) ** -0.5   # diag(P^T P) ~ 1, so m = P^T P h stays O(h) and the sigmoid gate is not saturated
+    return ((r.randn(k, width) * scale) * (r.rand(k, width) < density)).astype(np.float32)
+
+
+def gated_ops(depth, linear, memory=False):
     """Operation list of the gated MLP; `linear(name, x, W, b)` returns the operations of one affine map."""
     ops = linear("x0", "X", "Win", "bin"); x = "x0"
     for l in range(depth):
@@ -66,6 +80,12 @@ def gated_ops(depth, linear):
         ops += [dict(type="HadamardProduct", name="h1_" + s, inputs=["su" + s, "sv" + s]), dict(type="HadamardProduct", name="h2_" + s, inputs=["h1_" + s, "a" + s]),
                 dict(type="CellWiseSum", name=f"x{l + 1}", inputs=[x, "h2_" + s])]
         x = f"x{l + 1}"
+    if memory:
+        ops += [dict(type="EinsteinSum", name="mem_s", inputs=[x, "P"], params=dict(equation="bh,kh->bk")),
+                dict(type="EinsteinSum", name="mem_m", inputs=["mem_s", "P"], params=dict(equation="bk,kh->bh")),
+                dict(type="Sigmoid", name="mem_g", inputs=["mem_m"]), dict(type="HadamardProduct", name="mem_o", inputs=[x, "mem_g"]),
+                dict(type="CellWiseSum", name="mem_x", inputs=[x, "mem_o"])]
+        x = "mem_x"
     ops += linear("out", x, "Wout", "bout")
     return ops
 
@@ -73,21 +93,15 @@ def gated_ops(depth, linear):
 def lin_plain(name, x, W, b): return [dict(type="Linear", name=name, inputs=[x, W, b])]
 
 
-def lin_einsum(name, x, W, b):   # ones_B is [B,1]: the bias is an outer product over a size-1 index, so the biases keep their [1,H] files
-    return [dict(type="EinsteinSum", name=name + "_mm", inputs=[x, W], params=dict(equation="bi,ih->bh")),
-            dict(type="EinsteinSum", name=name + "_bias", inputs=["ones_B", b], params=dict(equation="bo,oh->bh")),
-            dict(type="CellWiseSum", name=name, inputs=[name + "_mm", name + "_bias"])]
-
-
-def model_spec(depth, einsum):
+def model_spec(depth, memory):
     """Graph with SYMBOLIC shapes only (B = batch, H = width): no tensor, no file; the same model file serves every batch / width."""
     ps = [dict(name="Win", shape=[K_IN, "H"]), dict(name="bin", shape=[1, "H"])]
     for l in range(depth):
         ps += [dict(name=f"{k}{l}", shape=["H", "H"]) for k in ("W", "Wu", "Wv")] + [dict(name=f"{k}{l}", shape=[1, "H"]) for k in ("b", "bu", "bv")]
     ps += [dict(name="Wout", shape=["H", K_OUT]), dict(name="bout", shape=[1, K_OUT])]
-    if einsum: ps.append(dict(name="ones_B", shape=["B", 1], init="ones", requires_grad=False))
+    if memory: ps.append(dict(name="P", shape=["K", "H"]))
     for p in ps: p.setdefault("requires_grad", True)
-    return dict(inputs=[dict(name="X", shape=["B", K_IN])], parameters=ps, operations=gated_ops(depth, lin_einsum if einsum else lin_plain), output="out", external_grad="ones")
+    return dict(inputs=[dict(name="X", shape=["B", K_IN])], parameters=ps, operations=gated_ops(depth, lin_plain, memory), output="out", external_grad="ones")
 
 
 EINSUM_MODELS = {
@@ -149,42 +163,37 @@ def gen_einsum(root, quick):
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--out", default="experiments"); ap.add_argument("--quick", action="store_true")
-    ap.add_argument("--density", type=float, default=1.0, help="keep fraction of the weight matrices (einsum extension)"); ap.add_argument("--input-density", type=float, default=1.0)
-    ap.add_argument("--suite", default="all", choices=["all", "jit", "einsum"], help="jit = jit.yaml + jit_einsum.yaml (the original MLP and its einsum extension); einsum = einsum.yaml (single-node sparse workloads)")
+    ap.add_argument("--mem-density", type=float, default=MEM_DENSITY, help="non-zero fraction of the prototype matrix P")
+    ap.add_argument("--suite", default="all", choices=["all", "jit", "memory", "einsum"], help="jit = jit.yaml (36 points); memory = jit_memory.yaml (same points + prototype memory); einsum = einsum.yaml")
     a = ap.parse_args(); root = a.out; os.makedirs(root, exist_ok=True)
     if a.suite == "einsum": gen_einsum(root, a.quick); return
-    dens = a.density < 1.0 or a.input_density < 1.0
-    sfx = f"_d{a.density:g}_i{a.input_density:g}" if dens else ""
-    seen, cases = {}, {"jit": [], "jit_einsum": []}
+    kinds = ["jit", "jit_memory"] if a.suite == "all" else (["jit"] if a.suite == "jit" else ["jit_memory"])
+    seen, cases = {}, {k: [] for k in kinds}
     for sweep, d, w, b in sweeps(a.quick):
-        cid = f"L{d}_H{w}_B{b}" + sfx
+        cid = f"L{d}_H{w}_B{b}"
         if cid in seen: seen[cid].append(sweep); continue
         seen[cid] = [sweep]
         tdir = os.path.join(root, "tensors", cid); os.makedirs(tdir, exist_ok=True)
-        X = randn(b * K_IN, 99, 1.0).reshape(b, K_IN)
-        if a.input_density < 1.0: X = X * (np.random.RandomState(7).rand(*X.shape) < a.input_density)
-        np.save(os.path.join(tdir, "X.npy"), X.astype(np.float32))
-        for n, sh, v in weights(d, w):
-            arr = v.reshape(sh)
-            if a.density < 1.0 and n.startswith("W"): arr = arr * (np.random.RandomState(zlib.crc32(n.encode())).rand(*sh) < a.density)
-            np.save(os.path.join(tdir, f"{n}.npy"), arr.astype(np.float32))
-        for kind in ("jit", "jit_einsum"):
-            if dens and kind == "jit": continue
+        np.save(os.path.join(tdir, "X.npy"), randn(b * K_IN, 99, 1.0).reshape(b, K_IN).astype(np.float32))
+        for n, sh, v in weights(d, w): np.save(os.path.join(tdir, f"{n}.npy"), v.reshape(sh).astype(np.float32))
+        if "jit_memory" in kinds: np.save(os.path.join(tdir, "P.npy"), memory_P(w, b, a.mem_density))
+        for kind in kinds:
             mpath = os.path.join(root, "models", f"{kind}_L{d}.yaml"); os.makedirs(os.path.dirname(mpath), exist_ok=True)
-            with open(mpath, "w") as fh: yaml.safe_dump(model_spec(d, kind == "jit_einsum"), fh, sort_keys=False, default_flow_style=None, width=200)
+            with open(mpath, "w") as fh: yaml.safe_dump(model_spec(d, kind == "jit_memory"), fh, sort_keys=False, default_flow_style=None, width=200)
             m = Model(mpath, tdir, dtype=torch.float64)    # float32 files promoted: the reference sees exactly the data both runners load
             out = m.forward(); out.backward(m.external_grad(out))
-            rd = os.path.join(tdir, "ref", kind); os.makedirs(rd, exist_ok=True)   # reference per model kind: gradients differ in structure only for ones_B (not a param)
+            rd = os.path.join(tdir, "ref", kind); os.makedirs(rd, exist_ok=True)
             np.save(os.path.join(rd, "out.npy"), out.detach().numpy())
             for n, t in m.params.items(): np.save(os.path.join(rd, f"grad_{n}.npy"), t.grad.numpy())
-            cases[kind].append(dict(id=cid, attrs=dict(sweep="+".join(seen[cid]), depth=d, width=w, batch=b, wdensity=a.density, idensity=a.input_density),
-                                    model=os.path.relpath(mpath, root), tensors=os.path.relpath(tdir, root), reference=os.path.relpath(rd, root)))
+            at = dict(sweep="+".join(seen[cid]), depth=d, width=w, batch=b)
+            if kind == "jit_memory": at.update(K=mem_k(b), pdensity=a.mem_density)
+            cases[kind].append(dict(id=cid, attrs=at, model=os.path.relpath(mpath, root), tensors=os.path.relpath(tdir, root), reference=os.path.relpath(rd, root)))
         print("wrote", cid, file=sys.stderr)
-    for kind, suite in (("jit", "jit_gated_mlp"), ("jit_einsum", "jit_gated_mlp_einsum")):
-        if not cases[kind]: continue
-        with open(os.path.join(root, kind + sfx + ".yaml"), "w") as fh:
-            yaml.safe_dump(dict(suite=suite + sfx, defaults=dict(min_time=0.3, threads=1), cases=cases[kind]), fh, sort_keys=False, default_flow_style=None, width=200)
-    if a.suite == "all" and not dens: gen_einsum(root, a.quick)
+    for kind, suite in (("jit", "jit_gated_mlp"), ("jit_memory", "jit_gated_mlp_memory")):
+        if not cases.get(kind): continue
+        with open(os.path.join(root, kind + ".yaml"), "w") as fh:
+            yaml.safe_dump(dict(suite=suite, defaults=dict(min_time=0.3, threads=1, **({"sparse_params": ["P"]} if kind == "jit_memory" else {})), cases=cases[kind]), fh, sort_keys=False, default_flow_style=None, width=200)
+    if a.suite == "all": gen_einsum(root, a.quick)
 
 
 main()

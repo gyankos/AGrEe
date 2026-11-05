@@ -1,3 +1,4 @@
+#include <atomic>
 #include "logds/AGREE/backends/routes.hpp"
 #include <algorithm>
 #include <chrono>
@@ -225,9 +226,10 @@ namespace {
 struct Fb { double ms = 0; int n = 0; };
 struct FbState { std::mutex mu; std::unordered_map<std::uint64_t, Fb> m; std::unordered_map<std::uint64_t, int> calls; };
 FbState& fb() { static FbState s; return s; }
+std::atomic<bool> g_cold{false};
 std::uint64_t mix(std::uint64_t h, std::uint64_t v) { h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2); return h; }
 std::uint64_t route_hash(const std::string& n) { std::uint64_t h = 1469598103934665603ull; for (unsigned char c : n) { h ^= c; h *= 1099511628211ull; } return h; }
-bool fb_get(std::uint64_t q, const std::string& route, double& ms) { FbState& s = fb(); std::lock_guard<std::mutex> lk(s.mu); const auto it = s.m.find(mix(q, route_hash(route))); if (it == s.m.end() || it->second.n < 2) return false; ms = it->second.ms; return true; }
+bool fb_get(std::uint64_t q, const std::string& route, double& ms) { if (g_cold.load()) return false; FbState& s = fb(); std::lock_guard<std::mutex> lk(s.mu); const auto it = s.m.find(mix(q, route_hash(route))); if (it == s.m.end() || it->second.n < 2) return false; ms = it->second.ms; return true; }
 }  // namespace
 std::uint64_t query_key(const Equation& E, const std::vector<Arg>& args, Format want) {
     std::uint64_t h = mix(0x1234, E.id ? E.id : route_hash(std::string(E.text.data(), E.text_len)));
@@ -238,12 +240,15 @@ std::uint64_t query_key(const Equation& E, const std::vector<Arg>& args, Format 
     return mix(h, static_cast<std::uint64_t>(want));
 }
 void record(std::uint64_t q, const std::string& route, double ms) {
+    if (g_cold.load()) return;
     FbState& s = fb(); std::lock_guard<std::mutex> lk(s.mu);
     Fb& f = s.m[mix(q, route_hash(route))];
     if (f.n == 0) { f.ms = ms; f.n = 1; }                 // the first run is cold (statistics, page faults): kept only as a placeholder
     else if (f.n == 1) { f.ms = ms; f.n = 2; }            // the second run replaces it
     else { f.ms = 0.5 * f.ms + 0.5 * ms; ++f.n; }         // EMA of warm runs
 }
+void set_cold(bool on) { g_cold.store(on); }
+bool cold() { return g_cold.load(); }
 void clear_feedback() { FbState& s = fb(); std::lock_guard<std::mutex> lk(s.mu); s.m.clear(); s.calls.clear(); }
 std::size_t feedback_size() { FbState& s = fb(); std::lock_guard<std::mutex> lk(s.mu); return s.m.size(); }
 
@@ -401,7 +406,7 @@ bool run_routed(const Equation& E, const std::vector<Arg>& args, const Request& 
     if (c.empty()) return false;
     const std::uint64_t qk = query_key(E, args, req.want);
     std::size_t pick = 0; bool explored = false;
-    if (req.force.empty() && req.explore_after > 0 && c.size() > 1) {
+    if (req.force.empty() && req.explore_after > 0 && !g_cold.load() && c.size() > 1) {
         // the candidate to try: an extrapolated (unreliable) one early, otherwise the runner-up when it is within 3x of the best
         std::size_t ex = 0;
         for (std::size_t i = 1; i < c.size() && !ex; ++i) if (!c[i].measured && !c[i].reliable) ex = i;

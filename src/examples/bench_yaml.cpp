@@ -2,7 +2,7 @@
 // so the Python twin (python/examples/bench_yaml.py) reads exactly the same bytes. One process runs one case (cases are listed with --list).
 //
 //   bench_yaml --config experiments/jit.yaml --list
-//   bench_yaml --config experiments/jit_einsum.yaml --case L4_H128_B128 --impl std --engine auto --variant jit --csv out.csv [--min-time 0.3] [--dump dir]
+//   bench_yaml --config experiments/jit_memory.yaml --case L4_H128_B128 --impl std --engine auto --variant jit --csv out.csv [--min-time 0.3] [--dump dir]
 //
 // Config file : suite, defaults{min_time, threads}, cases[{id, attrs{...}, model: path, tensors: dir, reference: dir}]   (paths relative to the config file)
 // Model file  : STRUCTURE only - inputs[{name, shape}], parameters[{name, shape, requires_grad}], operations[{type, name, inputs, params}], output: node,
@@ -27,6 +27,7 @@
 #include "logds/AGREE/npy.hpp"
 #include "logds/AGREE/yaml_util.hpp"
 #include "logds/AGREE/backends/einsum_engine.hpp"
+#include "logds/AGREE/backends/routes.hpp"
 
 using namespace logds::AGREE;
 namespace fs = std::filesystem;
@@ -162,7 +163,7 @@ int run_case(const Args& A, const YAML::Node& cfg, const YAML::Node& cs, const f
         else { std::cerr << "unknown phase " << ph << "\n"; return 2; }
         const auto s = einsum_engine_stats();
         std::ostringstream extra; extra << "auto_used=" << s.auto_used << "|gated_dense=" << s.gated_dense << "|memo_hits=" << s.memo_hits << "|convert_ms=" << s.convert_ms << "|pinned_hits=" << s.pinned_hits << "|sparse_inputs=" << sparse.size() << "|gated_legacy=" << s.gated_legacy << "|dense_fused=" << s.dense_fused << "|calls=" << s.calls;
-        *os << suite << ',' << case_name << ',' << attrs_string(!cs.IsNull() ? cs["attrs"] : YAML::Node()) << ',' << "logds-" << Bk::kName << ',' << (jit ? "jit" : "plain") << ',' << (A.engine + (einsum_engine_params().meta_gate || A.engine != "auto" ? "" : "-prev")) << ',' << ph << ',' << threads << ','
+        *os << suite << ',' << case_name << ',' << attrs_string(!cs.IsNull() ? cs["attrs"] : YAML::Node()) << ',' << "logds-" << Bk::kName << ',' << (jit ? "jit" : "plain") << ',' << (A.engine + (A.engine != "auto" ? "" : coo::routes::cold() ? "-cold" : einsum_engine_params().meta_gate ? "" : "-prev")) << ',' << ph << ',' << threads << ','
             << st.reps << ',' << st.median_ms << ',' << st.min_ms << ',' << err_out << ',' << err_grad << ',' << extra.str() << '\n';
     }
     return 0;
@@ -177,7 +178,7 @@ int main(int argc, char** argv) {
         if (k == "--config") A.config = v(); else if (k == "--case") A.case_id = v(); else if (k == "--model") A.model = v(); else if (k == "--tensors") A.tensors = v(); else if (k == "--reference") A.reference = v(); else if (k == "--impl") A.impl = v(); else if (k == "--engine") A.engine = v();
         else if (k == "--variant") A.variant = v(); else if (k == "--csv") A.csv = v(); else if (k == "--dump") A.dump = v(); else if (k == "--phases") A.phases = v();
         else if (k == "--min-time") A.min_time = std::stod(v()); else if (k == "--tensors") A.tensors = v(); else if (k == "--reference") A.reference = v(); else if (k == "--threads") A.threads = std::stoi(v()); else if (k == "--list") A.list = true; else if (k == "--sparse-inputs") A.sparse_inputs = true;
-        else if (k == "--no-meta-gate") einsum_engine_params().meta_gate = false;
+        else if (k == "--cold") coo::routes::set_cold(true); else if (k == "--no-meta-gate") einsum_engine_params().meta_gate = false;
         else { std::cerr << "unknown option " << k << "\n"; return 2; }
     }
     if (A.config.empty() && (A.model.empty() || A.tensors.empty())) { std::cerr << "usage: bench_yaml (--config file.yaml (--list | --case id) | --model m.yaml --tensors dir) [--impl std|numcpp] [--engine legacy|auto] [--variant plain|jit] [--phases fwd,fwd_bwd] [--min-time s] [--csv f] [--dump dir] [--reference subdir]\n"; return 2; }

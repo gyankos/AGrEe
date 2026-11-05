@@ -3,7 +3,7 @@
 suite,case,attrs,impl,variant,engine,phase,threads,reps,median_ms,min_ms,err_out,err_grad,extra
 
     bench_yaml.py --config experiments/jit.yaml --list
-    bench_yaml.py --config experiments/jit_einsum.yaml --case L4_H128_B128 --variants eager,script,script_fused --csv out.csv
+    bench_yaml.py --config experiments/jit_memory.yaml --case L4_H128_B128 --variants eager,script,script_fused --csv out.csv
     bench_yaml.py --model experiments/models/jit_L4.yaml --tensors experiments/tensors/L4_H128_B128 [--reference DIR | none]
 
 Variants: eager (the model interpreted op by op), script (torch.jit.trace of the same function, profiling executor warmed up), script_fused (the same with the CPU fuser).
@@ -58,7 +58,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config"); ap.add_argument("--case"); ap.add_argument("--list", action="store_true"); ap.add_argument("--model"); ap.add_argument("--tensors"); ap.add_argument("--reference")
     ap.add_argument("--variants", default="eager,script,script_fused"); ap.add_argument("--hand", action="store_true", help="also time the hand-written / torch.sparse variants of single-node einsum models"); ap.add_argument("--phases", default="fwd,fwd_bwd"); ap.add_argument("--min-time", type=float, default=-1)
-    ap.add_argument("--threads", type=int, default=-1); ap.add_argument("--csv", default=""); ap.add_argument("--dump", default="")
+    ap.add_argument("--sparse-params", default="", help="comma list: parameters also kept as torch sparse tensors; adds the variant eager_sparse_pre (config defaults.sparse_params is the default)"); ap.add_argument("--threads", type=int, default=-1); ap.add_argument("--csv", default=""); ap.add_argument("--dump", default="")
     a = ap.parse_args()
     cfg, case, base = None, None, "."
     if a.config:
@@ -97,9 +97,27 @@ def main():
     w = csv.writer(out)
     if fresh: w.writerow(COLS)
     hv = hand_variants(m)
-    names = a.variants.split(",") + (list(hv) if a.hand else [])
+    names = [v for v in a.variants.split(",") if v and v != "none"] + (list(hv) if a.hand else [])
     ref_out = m.forward().detach()
+    spn = [x for x in (a.sparse_params or ",".join(d.get("sparse_params", []))).split(",") if x]
+    if spn: names.append("eager_sparse_pre")
     for var in names:
+        if var == "eager_sparse_pre":
+            m.use_sparse(spn)
+            def f_fwd(): return m.forward()
+            def f_fb():
+                for p in plist: p.grad = None
+                m.forward().backward(ext)
+            o = m.forward().detach()
+            if not torch.allclose(o, ref_out, rtol=1e-3, atol=1e-3 * float(ref_out.abs().max()) + 1e-6): print(f"MISMATCH {cname} {var} (not timed)", file=sys.stderr); m.sparse = {}; continue
+            f_fb()
+            eo = eg = float("nan")
+            if rdir and os.path.exists(os.path.join(rdir, "out.npy")):
+                eo = rel_err(o.numpy(), np.load(os.path.join(rdir, "out.npy"))); eg = max(rel_err(p.grad.numpy(), np.load(os.path.join(rdir, f"grad_{n}.npy"))) for n, p in m.params.items())
+            for ph in a.phases.split(","):
+                med, mn, reps = measure(f_fwd if ph == "fwd" else f_fb, min_time)
+                w.writerow([suite, cname, attrs, "pytorch", var, "-", ph, threads, reps, f"{med:.6g}", f"{mn:.6g}", f"{eo:.6g}", f"{eg:.6g}", ""])
+            m.sparse = {}; continue
         if var in hv:
             f = hv[var]; o = f().detach()
             if not torch.allclose(o, ref_out, rtol=1e-3, atol=1e-3 * float(ref_out.abs().max()) + 1e-6):

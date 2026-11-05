@@ -39,6 +39,28 @@ def apply_op(op, args):
     raise ValueError(f"operator {t} is not in the Python vocabulary of yaml_model.py")
 
 
+class _SparseEin(torch.autograd.Function):
+    """einsum with ONE parameter P held as a pre-built torch sparse tensor (the best hand-written Python for a sparse prototype matrix). The gradient of P is DENSE
+    (as in the dense reference and the C++ tape: zero entries receive gradient too); the gradient of the other operand uses the sparse P."""
+    @staticmethod
+    def forward(ctx, eq, x, P, Ps):
+        ctx.eq = eq; ctx.save_for_backward(x, P); ctx.Ps = Ps
+        if eq == "bh,kh->bk": return torch.sparse.mm(Ps, x.t()).t()          # (P x^T)^T
+        return torch.sparse.mm(Ps.t(), x.t()).t()                             # bk,kh->bh : (P^T s^T)^T = s P
+    @staticmethod
+    def backward(ctx, g):
+        x, P = ctx.saved_tensors; Ps = ctx.Ps
+        if ctx.eq == "bh,kh->bk": return None, torch.sparse.mm(Ps.t(), g.t()).t(), g.t() @ x, None   # dx = g P ; dP = g^T x
+        return None, torch.sparse.mm(Ps, g.t()).t(), x.t() @ g, None                                  # ds = g P^T ; dP = s^T g
+
+
+def apply_op_sparse(op, args, sparse):
+    """apply_op with the parameters named in `sparse` ({name: torch sparse COO}) used through _SparseEin when the equation is one of the two prototype-memory shapes."""
+    if op["type"] == "EinsteinSum" and len(args) == 2 and op["inputs"][1] in sparse and op["params"]["equation"] in ("bh,kh->bk", "bk,kh->bh"):
+        return _SparseEin.apply(op["params"]["equation"], args[0], args[1], sparse[op["inputs"][1]])
+    return apply_op(op, args)
+
+
 def bind_symbols(declared, actual, syms):
     """Checks a declared shape (numbers or symbolic names such as B, H) against the real one and records / verifies each symbol's value."""
     if len(declared) != len(actual): raise ValueError(f"rank mismatch: declared {declared}, tensor {list(actual)}")
@@ -74,9 +96,13 @@ class Model:
     def load(self, name):
         return torch.from_numpy(np.ascontiguousarray(np.load(os.path.join(self.dir, name + ".npy")))).to(self.dtype).contiguous()
 
+    def use_sparse(self, names):
+        """Pre-builds torch sparse copies of the named parameters (values frozen: the benchmark never updates them); forward() then routes the matching einsums through them."""
+        self.sparse = {n: self.params[n].detach().to_sparse() for n in names}
+
     def forward(self, keep=False):
-        v = {**self.inputs, **self.params, **self.const}
-        for op in self.spec["operations"]: v[op["name"]] = apply_op(op, [v[i] for i in op["inputs"]])
+        v = {**self.inputs, **self.params, **self.const}; sp = getattr(self, "sparse", None)
+        for op in self.spec["operations"]: v[op["name"]] = (apply_op_sparse(op, [v[i] for i in op["inputs"]], sp) if sp else apply_op(op, [v[i] for i in op["inputs"]]))
         return v if keep else v[self.output]
 
     def external_grad(self, out):

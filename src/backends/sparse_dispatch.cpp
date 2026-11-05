@@ -1184,7 +1184,7 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
     // ---- which strategy runs this time: the plan's, or its alternative while the plan is still measuring ----
     Strategy run = pl.strat;
     bool explored = false;
-    if (opt.force < 0 && pl.has_alt && opt.explore_after > 0) {
+    if (opt.force < 0 && pl.has_alt && opt.explore_after > 0 && !routes::cold()) {
         const int s = static_cast<int>(pl.strat), a = static_cast<int>(pl.alt);
         if (pl.runs[a] < 2 && pl.runs[s] >= opt.explore_after) { run = pl.alt; explored = true; }
     }

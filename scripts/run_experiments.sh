@@ -7,9 +7,9 @@
 #     --python PY          python with torch + numpy + pyyaml        (default /tmp/pt_env/bin/python)
 #     --exp-dir DIR        generated experiments                     (default experiments)
 #     --out DIR            results                                   (default results/<timestamp>)
-#     --suites LIST        comma list of jit,jit_einsum,einsum       (default jit,jit_einsum,einsum)
-#     --engines LIST       C++ einsum engines: legacy, auto (meta gate), auto_prev (auto with the previous hand-set gate; engine column auto-prev)   (default legacy,auto)
-#     --impls LIST         C++ backends                              (default std,numcpp)
+#     --suites LIST        comma list of jit (exp 1: the 36 original points, no einsum node), jit_memory (exp 2: same points + prototype memory/gate einsum block with a sparse P), einsum (exp 3: single-node suite vs the hand-written Python variants only)   (default all three)
+#     --engines LIST       C++ einsum engines: legacy, cold (Auto engine from a cold start: fresh process, compiled-in models + tree, no feedback, no exploration; engine column auto-cold), auto (warm: feedback + exploration on), auto_prev (hand-set gate)   (default legacy,cold)
+#     --impls LIST         C++ backends                              (default std)
 #     --reps N             repetitions of every case, one process each (default 3)
 #     --quick              small grid (smoke test)
 #     --no-build | --no-gen | --no-cpp | --no-python
@@ -18,7 +18,7 @@
 # tests and examples on. Every case runs in its OWN process (cold caches, no state shared between cases) pinned to the timing core.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-BUILD=/tmp/cfg_avx2; MKL=/tmp/pt_env; PY=/tmp/pt_env/bin/python; EXP=experiments; OUT=""; SUITES=jit,jit_einsum,einsum; ENGINES=legacy,auto; IMPLS=std,numcpp; REPS=3
+BUILD=/tmp/cfg_avx2; MKL=/tmp/pt_env; PY=/tmp/pt_env/bin/python; EXP=experiments; OUT=""; SUITES=jit,jit_memory,einsum; ENGINES=legacy,cold; IMPLS=std; REPS=3
 QUICK=""; DO_BUILD=1; DO_GEN=1; DO_CPP=1; DO_PY=1; BCORE=1; RCORE=0
 while [ $# -gt 0 ]; do case "$1" in
   --build-dir) BUILD=$2; shift 2;; --mkl-root) MKL=$2; shift 2;; --python) PY=$2; shift 2;; --exp-dir) EXP=$2; shift 2;; --out) OUT=$2; shift 2;;
@@ -38,15 +38,15 @@ export LD_LIBRARY_PATH="$MKL/lib:${LD_LIBRARY_PATH:-}"
 CSV_CPP="$OUT/cpp.csv"; CSV_PY="$OUT/python.csv"
 for s in ${SUITES//,/ }; do
   cfg="$EXP/$s.yaml"; [ -f "$cfg" ] || { echo "missing $cfg" >&2; continue; }
-  engines_s=$ENGINES; [ "$s" = jit ] && engines_s=legacy     # no EinsteinSum node in the original network: the engine switch is a no-op there
+  engines_s=$ENGINES; [ "$s" = jit ] && engines_s=legacy     # experiment 1 has no EinsteinSum node: the engine switch is a no-op there
   for case in $("$BUILD/bench_yaml" --config "$cfg" --list); do
     for rep in $(seq 1 "$REPS"); do
       if [ $DO_CPP = 1 ]; then for impl in ${IMPLS//,/ }; do for eng in ${engines_s//,/ }; do
-        flag=""; e=$eng; if [ "$eng" = auto_prev ]; then e=auto; flag=--no-meta-gate; fi
+        flag=""; e=$eng; if [ "$eng" = auto_prev ]; then e=auto; flag=--no-meta-gate; elif [ "$eng" = cold ]; then e=auto; flag=--cold; fi
         taskset -c "$RCORE" "$BUILD/bench_yaml" --config "$cfg" --case "$case" --impl "$impl" --engine "$e" $flag --variant jit --csv "$CSV_CPP"
       done; done; fi
       if [ $DO_PY = 1 ]; then
-        hand=""; [ "$s" = einsum ] && hand=--hand
+        hand=""; [ "$s" = einsum ] && hand="--hand --variants none"   # experiment 3: only the hand-written Python variants of the single node
         taskset -c "$RCORE" "$PY" python/examples/bench_yaml.py --config "$cfg" --case "$case" $hand --csv "$CSV_PY" 2> >(grep -v -i warn >&2) || true
       fi
     done
