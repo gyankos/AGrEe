@@ -1,0 +1,148 @@
+#include "logds/AGREE/backends/einsum_engine.hpp"
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <chrono>
+#include <cstdlib>
+#include <exception>
+#include <mutex>
+#include <string_view>
+#include <unordered_map>
+#include "logds/AGREE/backends/dense_simd.hpp"
+#include "logds/AGREE/backends/sparse_dispatch.hpp"
+namespace logds::AGREE {
+namespace {
+std::atomic<int> g_default{-1};                       // -1: not read yet
+thread_local int t_override = -1;
+std::mutex g_smu; EinsumEngineStats g_stats;
+int default_engine() {
+    int d = g_default.load();
+    if (d >= 0) return d;
+    int v = 0;
+    if (const char* e = std::getenv("LOGDS_EINSUM")) { EinsumEngine x; if (parse_einsum_engine(e, x)) v = static_cast<int>(x); }
+    int exp = -1; g_default.compare_exchange_strong(exp, v);
+    return g_default.load();
+}
+// Pre-decision memo (the meta-model that runs BEFORE any scan): the verdict "legacy" reached by the gate for a (equation, shapes, flagged mask) is remembered; the next calls of the same signature go straight to the
+// legacy engine - no density count, no cost estimate - and every `memo_revalidate`-th call is judged afresh (density drifts: ReLU activations, pruning). It only ever changes speed, never the result.
+std::mutex g_mmu; std::unordered_map<std::uint64_t, int> g_memo;   // signature -> calls since the verdict
+std::uint64_t memo_key(std::string_view eq, const std::vector<NdVec>& ops, std::uint32_t mask) {
+    std::uint64_t h = std::hash<std::string_view>{}(eq) ^ (0x9e3779b97f4a7c15ull * (mask + 1));
+    for (const NdVec& x : ops) { for (auto d : x.shape()) h = (h ^ static_cast<std::uint64_t>(d)) * 1099511628211ull; h = (h ^ 0xff) * 1099511628211ull; }
+    return h;
+}
+bool memo_skip(std::uint64_t key, int every) {
+    if (every <= 0) return false;
+    std::lock_guard<std::mutex> lk(g_mmu);
+    auto it = g_memo.find(key); if (it == g_memo.end()) return false;
+    if (++it->second >= every) { g_memo.erase(it); return false; }   // due: judge again
+    return true;
+}
+void memo_put(std::uint64_t key) { std::lock_guard<std::mutex> lk(g_mmu); if (g_memo.size() > 4096) g_memo.clear(); g_memo[key] = 0; }
+using clk = std::chrono::steady_clock;
+double ms_since(clk::time_point t) { return std::chrono::duration<double, std::milli>(clk::now() - t).count(); }
+}  // namespace
+
+EinsumEngine einsum_engine() { return static_cast<EinsumEngine>(t_override >= 0 ? t_override : default_engine()); }
+void set_einsum_engine(EinsumEngine e) { g_default.store(static_cast<int>(e)); }
+const char* einsum_engine_name(EinsumEngine e) { return e == EinsumEngine::Auto ? "auto" : "legacy"; }
+bool parse_einsum_engine(std::string_view s, EinsumEngine& e) {
+    std::string t(s); std::transform(t.begin(), t.end(), t.begin(), [](unsigned char c) { return std::tolower(c); });
+    if (t == "auto") { e = EinsumEngine::Auto; return true; }
+    if (t == "legacy") { e = EinsumEngine::Legacy; return true; }
+    return false;
+}
+EinsumEngineScope::EinsumEngineScope(EinsumEngine e) : prev_(t_override) { t_override = static_cast<int>(e); }
+EinsumEngineScope::~EinsumEngineScope() { t_override = prev_; }
+EinsumEngineParams& einsum_engine_params() { static EinsumEngineParams p; return p; }
+EinsumEngineStats einsum_engine_stats() { std::lock_guard<std::mutex> lk(g_smu); return g_stats; }
+void reset_einsum_engine_stats() { { std::lock_guard<std::mutex> lk(g_smu); g_stats = {}; } std::lock_guard<std::mutex> lm(g_mmu); g_memo.clear(); }   // also forgets the pre-decision memo
+
+bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, std::uint32_t mask, NdVec& out, std::uint32_t* legacy_mask, const std::vector<OperandCache*>* caches) {
+    const auto& P = einsum_engine_params();
+    if (legacy_mask) *legacy_mask = mask;
+    if (ops.empty() || ops.size() > 8) return false;
+    const std::uint64_t mkey = memo_key(equation, ops, mask);
+    if (memo_skip(mkey, P.memo_revalidate)) { if (legacy_mask) *legacy_mask = 0; std::lock_guard<std::mutex> lk(g_smu); g_stats.memo_hits++; return false; }
+    const auto t0 = clk::now();
+    const std::uint64_t epoch = step_epoch();
+    auto cache_of = [&](std::size_t k) -> OperandCache* { return caches && k < caches->size() ? (*caches)[k] : nullptr; };
+    // the einsums sharing an operand run one after the other (the routes may re-sort a shared COO view in place); locks taken in address order
+    std::vector<OperandCache*> locked;
+    for (std::size_t k = 0; k < ops.size(); ++k) if (OperandCache* c = cache_of(k)) if (std::find(locked.begin(), locked.end(), c) == locked.end()) locked.push_back(c);
+    std::sort(locked.begin(), locked.end());
+    struct Unlock { std::vector<OperandCache*>& v; ~Unlock() { for (auto it = v.rbegin(); it != v.rend(); ++it) (*it)->mu.unlock(); } };
+    for (OperandCache* c : locked) c->mu.lock();
+    Unlock unlock{locked};
+    // pass 1 (Highway count): which flagged operands are sparse enough to be worth a COO view
+    std::vector<IntShape> shapes; std::vector<double> rho(ops.size(), 1.0); std::vector<bool> cand(ops.size(), false);
+    std::size_t ncand = 0;
+    for (std::size_t k = 0; k < ops.size(); ++k) {
+        const NdVec& x = ops[k];
+        shapes.push_back(x.shape());
+        const bool may = k >= 32 || ((mask >> k) & 1u);
+        const std::size_t n = x.size();
+        if (!may || n == 0 || n < P.min_numel) continue;
+        std::size_t nz;
+        if (OperandCache* c = cache_of(k); c && c->stats_epoch == epoch && c->n == n) { nz = c->nz; std::lock_guard<std::mutex> lk(g_smu); g_stats.count_hits++; }
+        else { nz = coo::dense_simd::count_nonzero(x.values().data(), n); if (c) { c->stats_epoch = epoch; c->n = n; c->nz = nz; } }
+        rho[k] = static_cast<double>(nz) / static_cast<double>(n);
+        if (rho[k] > P.sparse_max_density) continue;
+        cand[k] = true; ++ncand;
+    }
+    if (legacy_mask) { std::uint32_t m = 0; for (std::size_t k = 0; k < ops.size() && k < 32; ++k) if (cand[k]) m |= 1u << k; *legacy_mask = m; }
+    if (ncand == 0) { memo_put(mkey); std::lock_guard<std::mutex> lk(g_smu); g_stats.fallback_dense++; g_stats.convert_ms += ms_since(t0); return false; }
+    // economics, from the legacy cost model (header-only): too small to route, or the dense plan clearly beats every sparse plan -> do not convert
+    try {
+        const NdVec::EinsumCost c = NdVec::estimate_einsum_cost(equation, shapes, rho, cand, false);
+        double sparse_ns = std::min(c.sparse_ns, c.factorised_ns);
+        // the planner's building block for a pairwise sparse x dense contraction is MKL spmm (or a GEMM on the twin): it costs ~spmm_over_gemm x the dense GEMM work scaled by the density, plus the
+        // conversion of the sparse operand (the legacy join estimate knows neither, so it declined sparse plans that are 10x faster than the dense GEMM)
+        double ratio = P.gate_ratio;
+        if (ops.size() == 2 && ncand == 1 && P.spmm_over_gemm > 0) for (std::size_t k = 0; k < ops.size(); ++k) if (cand[k]) {
+            const double sp = P.spmm_over_gemm * rho[k] * c.dense_ns + P.convert_ns_per_elem * static_cast<double>(ops[k].size());
+            if (sp < sparse_ns) { sparse_ns = sp; ratio = std::max(ratio, 1.0); }   // a calibrated estimate (not the join model's guess): no extra margin in favour of the sparse plan
+        }
+        std::lock_guard<std::mutex> lk(g_smu);
+        if (c.dense_ns < P.min_dense_work_ns && sparse_ns < P.min_dense_work_ns) { g_stats.gated_tiny++; if (legacy_mask) *legacy_mask = 0; memo_put(mkey); return false; }
+        if (c.dense_ns <= ratio * sparse_ns) { g_stats.gated_dense++; g_stats.convert_ms += ms_since(t0); if (legacy_mask) *legacy_mask = 0; memo_put(mkey); return false; }
+    } catch (const std::exception&) {}
+    // pass 2: convert the candidates (the counted nnz is reused: two passes over a dense operand in all)
+    std::vector<coo::Coo> store; store.reserve(ops.size());
+    std::vector<coo::Arg> args(ops.size());
+    for (std::size_t k = 0; k < ops.size(); ++k) {
+        const NdVec& x = ops[k];
+        coo::Dims dims(x.shape().begin(), x.shape().end());
+        args[k].dense = x.values().data(); args[k].dense_dims = dims;
+        if (!cand[k]) continue;
+        const float* v = x.values().data();
+        const coo::Coo* view = nullptr;
+        if (OperandCache* c = cache_of(k); c && c->coo && c->coo_epoch == epoch && c->coo->numel() == x.size()) { view = c->coo.get(); std::lock_guard<std::mutex> lk(g_smu); g_stats.view_hits++; }
+        else {
+            const std::size_t nz = static_cast<std::size_t>(rho[k] * static_cast<double>(x.size()) + 0.5);
+            if (c) { c->coo = std::make_shared<coo::Coo>(coo::Coo::from_dense_counted(v, dims, nz)); c->coo_epoch = epoch; view = c->coo.get(); }
+            else { store.push_back(coo::Coo::from_dense_counted(v, dims, nz)); view = &store.back(); }
+        }
+        args[k].dense = nullptr; args[k].dense_dims.clear(); args[k].sparse = view; args[k].twin = v;   // the tape's dense buffer doubles as the twin: routes that want dense operands use it for free
+    }
+    const double conv = ms_since(t0);
+    const auto t1 = clk::now();
+    try {
+        out = coo::einsum_auto_dense(equation, args);
+    } catch (const std::exception&) {
+        std::lock_guard<std::mutex> lk(g_smu); g_stats.fallback_other++; g_stats.convert_ms += conv; return false;
+    }
+    const double run = ms_since(t1);
+    std::lock_guard<std::mutex> lk(g_smu); g_stats.auto_used++; g_stats.convert_ms += conv; g_stats.auto_ms += run;
+    return true;
+}
+NdVec einsum_engine_run(std::string_view equation, const std::vector<NdVec>& operands, std::uint32_t mask, const std::vector<OperandCache*>* caches) {
+    if (einsum_engine() == EinsumEngine::Auto) {
+        { std::lock_guard<std::mutex> lk(g_smu); g_stats.calls++; }
+        NdVec out; std::uint32_t lm = mask;
+        if (einsum_auto_nd(equation, operands, mask, out, &lm, caches)) return out;
+        return NdVec::einsum(equation, operands, lm);   // declined: the legacy engine, without re-scanning the operands the gate already judged
+    }
+    return NdVec::einsum(equation, operands, mask);
+}
+}  // namespace logds::AGREE

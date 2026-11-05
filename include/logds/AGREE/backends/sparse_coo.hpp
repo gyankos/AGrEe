@@ -73,7 +73,8 @@ struct Coo {
     static Coo from_keys(Dims dims, const std::uint64_t* keys, const float* vals, std::size_t n, SortAlgo algo = SortAlgo::Radix);
     static Coo from_sorted_unique(Dims dims, const std::vector<std::uint64_t>& keys, const std::vector<float>& vals);  // keys already sorted + unique: copy only
     static Coo uninitialised(Dims dims, std::size_t nnz);        // a result block of nnz entries (keys and values NOT initialised: the caller writes sorted, unique keys)
-    static Coo from_dense(const float* data, const Dims& dims);   // non-zeros only
+    static Coo from_dense(const float* data, const Dims& dims);   // non-zeros only (Highway count + compaction, dense_simd.hpp)
+    static Coo from_dense_counted(const float* data, const Dims& dims, std::size_t nnz);   // the caller already counted the non-zeros (dense_simd::count_nonzero_capped): one pass fewer
     void to_dense(float* out) const;                              // original axis layout; `out` is zero-filled first
     // Persistent dense MIRROR (original axis layout, float32): built once (zero-fill + scatter) and then shared with the dense engine as a copy-on-write FloatBuf, so a
     // dense route over this operand pays NO conversion (no zero-fill, no scatter, no copy). It costs numel*4 bytes of extra memory (checked against the budget:
@@ -181,6 +182,7 @@ struct Arg {
     const NcCoo* nc_sparse = nullptr;
     const float* dense = nullptr;
     Dims dense_dims;
+    const float* twin = nullptr;   // sparse operands only: the same tensor as a dense row-major buffer (dims = sparse->dims), when the caller already holds it (the tape does). Only routes that want dense operands read it (ndvec.einsum); it never changes the meaning of `sparse`.
     bool derived = false;  // sparse: read through derived_view() (never reorders the tensor, values read live) - used by the backward pass
     bool ones = false;     // sparse: use only the PATTERN, every value is 1 (the indicator of Omega in the sparse backward)
 };

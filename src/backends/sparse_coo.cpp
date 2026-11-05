@@ -1,5 +1,6 @@
 // sparse_coo.cpp - std storage COO (single block, see sparse_coo.hpp) and the COO einsum driver (shared by the std and NumCpp storage).
 #include "logds/AGREE/backends/sparse_coo.hpp"
+#include "logds/AGREE/backends/dense_simd.hpp"
 #include "logds/AGREE/memory_budget.hpp"
 #include "logds/AGREE/backends/sparse_dispatch.hpp"
 
@@ -333,12 +334,13 @@ Coo Coo::uninitialised(Dims dims, std::size_t nnz) { return blank(std::move(dims
 
 Coo Coo::from_dense(const float* data, const Dims& dims) {
     const std::uint64_t N = numel_of(dims);
-    std::size_t n = 0;
-    for (std::uint64_t i = 0; i < N; ++i) n += data[i] != 0.f;
-    Coo c = blank(dims, n, false);
-    std::size_t w = 0;
-    for (std::uint64_t i = 0; i < N; ++i)
-        if (data[i] != 0.f) { c.key[w] = i; c.val[w++] = data[i]; }
+    return from_dense_counted(data, dims, dense_simd::count_nonzero(data, N));
+}
+Coo Coo::from_dense_counted(const float* data, const Dims& dims, std::size_t nnz) {
+    const std::uint64_t N = numel_of(dims);
+    Coo c = blank(dims, nnz, false);
+    const std::size_t w = dense_simd::compact(data, N, c.key.data(), c.val.data());
+    if (w != nnz) throw std::invalid_argument("Coo::from_dense_counted: nnz does not match the buffer");
     return c;
 }
 

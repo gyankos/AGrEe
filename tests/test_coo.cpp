@@ -12,6 +12,7 @@
 #include <map>
 #include <random>
 #include "logds/AGREE/backends/sparse_coo.hpp"
+#include "logds/AGREE/backends/dense_simd.hpp"
 #include "logds/AGREE/backends/sparse_dispatch.hpp"
 #include "logds/AGREE/backends/row_sparse.hpp"
 #include "logds/AGREE/backends/spgemm.hpp"
@@ -900,8 +901,10 @@ TEST_CASE("compiled-equation overloads give the string API's result; the decisio
         const NdVec r1 = einsum_auto_dense(kMat, a2), r2 = einsum_auto_dense("ij,jk->ik", a2);
         const NdVec c1 = einsum_auto_dense(kChain, a3), c2 = einsum_auto_dense("ab,by,yz->az", a3);
         REQUIRE(r1.size() == r2.size()); REQUIRE(c1.size() == c2.size());
-        for (std::size_t i = 0; i < r1.size(); ++i) CHECK(r1.values().data()[i] == r2.values().data()[i]);
-        for (std::size_t i = 0; i < c1.size(); ++i) CHECK(c1.values().data()[i] == c2.values().data()[i]);
+        // two calls of the same query may be served by different routes (the registry explores the runner-up): equal up to float summation order
+        auto close = [](float a, float b) { return std::fabs(a - b) <= 1e-5f * (1.f + std::fabs(a) + std::fabs(b)); };
+        for (std::size_t i = 0; i < r1.size(); ++i) CHECK(close(r1.values().data()[i], r2.values().data()[i]));
+        for (std::size_t i = 0; i < c1.size(); ++i) CHECK(close(c1.values().data()[i], c2.values().data()[i]));
         std::vector<float> o(c1.size(), 3.f);
         einsum_auto_dense_into(kChain, a3, o.data(), o.size(), true);
         for (std::size_t i = 0; i < o.size(); ++i) CHECK(std::fabs(o[i] - (3.f + c1.values().data()[i])) < 1e-4f);
@@ -2200,5 +2203,28 @@ TEST_CASE("einsum_auto with the route registry equals the legacy planner (batche
         const Coo rc = einsum_auto(c.eq, a, nullptr, off), gc = einsum_auto(c.eq, a);
         std::vector<float> x(ref.size(), 0.f), y(ref.size(), 0.f); rc.to_dense(x.data()); gc.to_dense(y.data());
         for (std::size_t i = 0; i < x.size(); ++i) CHECK(std::fabs(x[i] - y[i]) <= 2e-4f * (1.f + std::fabs(x[i])));
+    }
+}
+
+TEST_CASE("dense_simd (Highway): count / capped count / compaction equal the scalar loop on every size, density and special value", "[coo][simd]") {
+    using namespace logds::AGREE::coo;
+    std::mt19937 g(5);
+    std::uniform_real_distribution<float> u(0.f, 1.f);
+    for (std::size_t n : {0u, 1u, 3u, 15u, 16u, 17u, 63u, 64u, 65u, 255u, 1000u, 4099u, 100003u}) {
+        for (double dens : {0.0, 0.001, 0.05, 0.5, 1.0}) {
+            std::vector<float> v(n);
+            for (auto& x : v) x = u(g) < dens ? (u(g) - 0.5f) * 8.f : 0.f;
+            if (n > 10) { v[3] = -0.f; v[7] = std::numeric_limits<float>::quiet_NaN(); v[n - 1] = std::numeric_limits<float>::denorm_min(); }
+            std::vector<std::uint64_t> rk; std::vector<float> rv;
+            for (std::size_t i = 0; i < n; ++i) if (v[i] != 0.f) { rk.push_back(i); rv.push_back(v[i]); }
+            INFO("n " << n << " density " << dens);
+            REQUIRE(dense_simd::count_nonzero(v.data(), n) == rk.size());
+            const std::size_t cap = rk.size() / 2;
+            const std::size_t c = dense_simd::count_nonzero_capped(v.data(), n, cap);
+            CHECK((rk.size() <= cap ? c == rk.size() : c > cap));
+            std::vector<std::uint64_t> key(rk.size() + 1); std::vector<float> val(rk.size() + 1);
+            REQUIRE(dense_simd::compact(v.data(), n, key.data(), val.data()) == rk.size());
+            for (std::size_t i = 0; i < rk.size(); ++i) { CHECK(key[i] == rk[i]); CHECK(std::memcmp(&val[i], &rv[i], sizeof(float)) == 0); }
+        }
     }
 }

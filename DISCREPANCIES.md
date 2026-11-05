@@ -605,3 +605,24 @@ Running time depends on the pair (route, delivered format), not on the route alo
 - Tables 2/3 were measured while builds ran on core 1. A re-check gave a clean/old ratio median 0.96 (p10-p90 0.68-1.17), with no systematic bias, but timing and building were not strictly separated.
 - Feedback and plan cache are not persisted across processes; no MKL SpGEMM baseline; no batched-GEMM route for d >= 0.1; no joint refit across families.
 - The reports above are in-sample (models fitted on the same table); the end-to-end sweeps are the independent check.
+
+## Sparse-tensor experiments: C++ (legacy / auto engine) against PyTorch (2026-11-05)
+
+Workloads as `src/examples/bench_engine.cpp` (spmm, chain3, star, batched; 36 points x fwd / fwd+bwd), one thread, core 0, 3 repetitions of each side (medians; spread in the CSV).
+PyTorch side: `python/examples/bench_sparse_pytorch.py` (dense `torch.einsum`, hand rewrites, `torch.sparse` mm/bmm/sum, with the conversion of the dense input INSIDE the timing for the `_conv`
+variants, because the tape receives X dense). Join: `python/examples/compare_sparse.py`. "Best Python" counts the variants that start from a dense X; `--all-variants` adds those fed a
+pre-converted sparse tensor (unfair to a tape that receives X dense, but the right comparison once COO inputs can be handed to the tape).
+
+| | python best | legacy | auto |
+|---|---|---|---|
+| fwd+bwd, sum of 36 points (ms) | 282.6 | 313.3 | 297.4 |
+| spmm fwd+bwd (9 points, ms) | 130.8 | 146.8 | 89.4 |
+| chain3 fwd+bwd | 140.9 | 144.6 | 178.1 |
+| star fwd+bwd | 3.1 | 13.6 | 21.6 |
+| batched fwd+bwd | 7.9 | 8.2 | 8.4 |
+
+C++ best-of-engines is faster than the best dense-input PyTorch variant at 23 of 36 points (fwd and fwd+bwd); against variants fed a pre-converted sparse tensor only at 9-10 of 36.
+So the claim "faster at all points" holds for the dense MLP sweep (cpp_vs_python.csv; 34/36 on a re-run, the two exceptions within noise) and NOT for sparse einsum workloads:
+star is 3-9x slower than a hand-factored torch `sum*sum*sum`, chain3 auto is slower than legacy, spmm at low density only wins if the conversion is counted in PyTorch too.
+Changes made this round: pre-decision memo (`memo_revalidate`), planner as a ranked candidate in the `ndvec` family, `rule.planner_density` (sparse x dense, d >= 0.05: the planner stays ahead of unmeasured fitted routes),
+gate knows the planner's spmm cost (`spmm_over_gemm`, `convert_ns_per_elem`). Not yet done: an automatic post-refit regret gate in `tune_routes` (today: `add-eq` on the cited shapes + `report`).

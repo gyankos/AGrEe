@@ -405,3 +405,95 @@ TEST_CASE("einsum: precision modes trade time for accuracy", "[einsum][accum]") 
     CHECK(err[1] <= err[0] + 1e-9);
     CHECK(err[2] <= err[1] + 1e-9);
 }
+
+// ---- the Auto engine inside the tape (EinsteinSum node: forward and the gradient einsums of the backward pass) -----------------------------------------
+#include "logds/AGREE/backends/einsum_engine.hpp"
+TEST_CASE("einsum engine: auto == reference on every equation and density (values and shapes)", "[einsum][engine]") {
+    EinsumEngineScope scope(EinsumEngine::Auto);
+    const EinsumEngineParams saved = einsum_engine_params();
+    einsum_engine_params().min_dense_work_ns = 0; einsum_engine_params().gate_ratio = 0; einsum_engine_params().memo_revalidate = 0;   // gate off: the tiny test tensors must still go through einsum_auto_dense
+    reset_einsum_engine_stats();
+    for (double density : {1.0, 0.3, 0.05, 0.01}) {
+        for (const auto& c : kCases) {
+            const auto ops = make_ops(c.eq, density, 4242);
+            INFO("equation " << c.eq << " density " << density);
+            const NdVec got = einsum_engine_run(c.eq, ops, ~0u);
+            const NdVec ref = NdVec::einsum_reference(c.eq, ops);
+            REQUIRE(got.shape() == ref.shape());
+            double scale = 1;
+            CHECK(max_err(got, ref, scale) <= 5e-5 * scale * 64);
+        }
+    }
+    CHECK(einsum_engine_stats().auto_used > 0);   // the sparse cases really went through einsum_auto_dense
+    einsum_engine_params() = saved;
+}
+
+TEST_CASE("einsum engine: the gate declines tiny and clearly-dense queries before converting, and the step cache serves forward and backward", "[einsum][engine]") {
+    EinsumEngineScope scope(EinsumEngine::Auto);
+    reset_einsum_engine_stats();
+    // tiny query: declined (legacy engine, same value)
+    const auto small = make_ops("ij,jk->ik", 0.05, 11);
+    const NdVec a = einsum_engine_run("ij,jk->ik", small, ~0u);
+    double sc = 1;
+    CHECK(max_err(a, NdVec::einsum_reference("ij,jk->ik", small), sc) <= 1e-3 * sc);
+    CHECK(einsum_engine_stats().gated_tiny >= 1);
+    // the step cache: a second einsum on the same tensor in the same step reuses the count and the COO view
+    const EinsumEngineParams saved = einsum_engine_params();
+    einsum_engine_params().min_dense_work_ns = 0; einsum_engine_params().gate_ratio = 0;
+    OperandCache c0, c1;
+    std::vector<OperandCache*> caches{&c0, &c1};
+    reset_einsum_engine_stats();
+    bump_step_epoch();
+    const auto ops = make_ops("ij,jk->ik", 0.05, 12);
+    (void)einsum_engine_run("ij,jk->ik", ops, ~0u, &caches);
+    (void)einsum_engine_run("ij,jk->ik", ops, ~0u, &caches);
+    CHECK(einsum_engine_stats().count_hits >= 1);
+    CHECK(einsum_engine_stats().view_hits >= 1);
+    bump_step_epoch();   // a new step: stale
+    reset_einsum_engine_stats();
+    (void)einsum_engine_run("ij,jk->ik", ops, ~0u, &caches);
+    CHECK(einsum_engine_stats().count_hits == 0);
+    einsum_engine_params() = saved;
+}
+
+TEST_CASE("einsum engine: tapes give the same values and parameter gradients under legacy and auto (node parameter and process default)", "[einsum][engine][jit]") {
+    struct Net { const char* name; const char* eq1; const char* eq2; IntShape s2; };
+    for (double density : {1.0, 0.05}) {
+        for (const Net& net : {Net{"chain", "bi,ij->bj", "bj,jk->bk", {8, 5}}, Net{"star", "bi,ij->bj", "bj,kj->bk", {5, 8}}}) {
+            std::mt19937 g(77);
+            std::uniform_real_distribution<float> u(0.f, 1.f), w(-0.5f, 0.5f);
+            std::vector<float> X(32 * 12);
+            for (auto& v : X) v = u(g) < density ? w(g) * 4 : 0.f;
+            const A x = b->from_vector(X, {32, 12});
+            std::map<std::string, Result> res;
+            for (const char* engine : {"legacy", "auto"}) {
+                Builder bd(b);
+                bd.set_grad_clip(GradClip::off());
+                bd.register_input("X", Shape{"B", 12});
+                bd.register_parameter("W1", param(1, {12, 8}, 0.4), {.requires_grad = true}).register_parameter("W2", param(2, net.s2, 0.4), {.requires_grad = true});
+                bd.add_operation("EinsteinSum", "e1", {"X", "W1"}, {.params = {{"equation", net.eq1}, {"engine", engine}}})
+                    .add_operation("EinsteinSum", "e2", {"e1", "W2"}, {.params = {{"equation", net.eq2}, {"engine", engine}}});
+                for (bool jit : {false, true}) res[std::string(engine) + (jit ? "/jit" : "/plain")] = run(bd, jit, x, {"W1", "W2"});
+            }
+            INFO(net.name << " density " << density);
+            for (const char* k : {"auto/plain", "auto/jit", "legacy/jit"}) {
+                CHECK(max_diff(res.at("legacy/plain").out, res.at(k).out) <= 1e-5 * std::max(1.0, max_abs(res.at("legacy/plain").out)));
+                CHECK(max_diff(res.at("legacy/plain").grad, res.at(k).grad) <= 1e-5 * std::max(1.0, max_abs(res.at("legacy/plain").grad)));
+            }
+        }
+    }
+    // the process default drives nodes that do not name an engine
+    set_einsum_engine(EinsumEngine::Auto);
+    reset_einsum_engine_stats();
+    {
+        Builder bd(b);
+        bd.set_grad_clip(GradClip::off());
+        bd.register_input("X", Shape{"B", 12});
+        bd.register_parameter("W1", param(1, {12, 8}, 0.4), {.requires_grad = true});
+        bd.add_operation("EinsteinSum", "e1", {"X", "W1"}, {.params = {{"equation", "bi,ij->bj"}}});
+        std::vector<float> X(32 * 12, 0.f); X[5] = 1.f; X[100] = -2.f;
+        (void)run(bd, true, b->from_vector(X, {32, 12}), {"W1"});
+        CHECK(einsum_engine_stats().calls >= 2);   // forward + at least one gradient einsum went through the engine
+    }
+    set_einsum_engine(EinsumEngine::Legacy);
+}

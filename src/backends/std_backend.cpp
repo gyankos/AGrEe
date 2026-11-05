@@ -1,4 +1,5 @@
 #include "logds/AGREE/backends/std_backend.hpp"
+#include "logds/AGREE/backends/einsum_engine.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -79,7 +80,8 @@ A StdBackend::one_hot(const A& x, std::int64_t depth) const { return x.one_hot(d
 A StdBackend::gather_nd(const A& x, const A& indices) const { return x.gather_nd(indices); }
 A StdBackend::scatter_add_nd(const A& like, const A& indices, const A& updates) const { return A::scatter_add_nd(like, indices, updates); }
 A StdBackend::einsum(std::string_view equation, const std::vector<A>& operands) const { return A::einsum(equation, operands); }
-A StdBackend::einsum_hinted(std::string_view equation, const std::vector<A>& operands, std::uint32_t cand) const { return A::einsum(equation, operands, cand); }
+A StdBackend::einsum_hinted(std::string_view equation, const std::vector<A>& operands, std::uint32_t cand) const { return einsum_engine_run(equation, operands, cand); }
+A StdBackend::einsum_ctx(std::string_view equation, const std::vector<A>& operands, std::uint32_t cand, const std::vector<OperandCache*>& caches) const { return einsum_engine_run(equation, operands, cand, &caches); }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // In-place layer

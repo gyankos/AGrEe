@@ -112,6 +112,7 @@ public:
     // The gradients are reset AFTER the forward sweep (same observable result: they are cleared before any backward pass), so their buffers are sized
     // from the values of THIS step. Resetting first used the previous step's shapes and broke a tape fed with a different batch size.
     void forward(const InputMap& inputs_mapping) {
+        bump_step_epoch();   // everything cached about the previous step's tensors (operand_cache.hpp) is stale
         for (auto& [name, batch] : inputs_mapping)
             if (g_->tensors.contains(name)) g_->tensors.at(name)->data = batch;
         if (layer_parallel_) {
@@ -154,6 +155,7 @@ public:
     // exactly like forward(). Code that calls transform() once per step gets per-step gradients, as intended.
     std::map<std::string, A> transform(const InputMap& inputs) {
         check_compliance_before_forward(inputs);
+        bump_step_epoch();
         for (auto& [name, batch] : inputs) {
             if (!g_->tensors.contains(name)) throw std::invalid_argument(std::format("L'input '{}' non esiste nel registro del grafo.", name));
             g_->tensors.at(name)->data = batch;

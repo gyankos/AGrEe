@@ -1,0 +1,23 @@
+// operand_cache.hpp - what a tensor remembers about its VALUES for the length of one step: its non-zero count (one Highway pass, taken the first time an einsum looks) and the COO view built from it.
+// A tensor is read by several einsums per step (the forward one and the gradient ones of the backward pass); with the cache the density is counted once and the COO view built once.
+// Validity is the step epoch: forward()/transform() of a tape bump it, so anything cached before is stale (an optimiser update between steps, a new batch). Gradients are never cached
+// (backward may run several times after one forward). The mutex serialises einsums that share an operand (layer-parallel schedules): the COO view may be re-sorted in place by the routes.
+#pragma once
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+namespace logds::AGREE {
+namespace coo { struct Coo; }
+inline std::atomic<std::uint64_t>& step_epoch_ref() { static std::atomic<std::uint64_t> e{1}; return e; }
+inline std::uint64_t step_epoch() { return step_epoch_ref().load(std::memory_order_acquire); }
+inline void bump_step_epoch() { step_epoch_ref().fetch_add(1, std::memory_order_acq_rel); }
+struct OperandCache {
+    std::mutex mu;
+    std::uint64_t stats_epoch = 0;     // epoch of n / nz (0 = never)
+    std::size_t n = 0, nz = 0;
+    std::uint64_t coo_epoch = 0;       // epoch of `coo`
+    std::shared_ptr<coo::Coo> coo;
+};
+}  // namespace logds::AGREE

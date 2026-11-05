@@ -1,6 +1,7 @@
 // tensor.hpp - Tensor<A>: Python "Tensor" equivalent (data, grad, name, requires_grad, shape prototype).
 #pragma once
 #include "backend.hpp"
+#include "operand_cache.hpp"
 
 namespace logds::AGREE {
 
@@ -14,6 +15,7 @@ struct Tensor {
     bool requires_grad = false;
     Shape shape_prototype;
     TensorKind kind = TensorKind::Intermediate;
+    std::shared_ptr<OperandCache> cache = std::make_shared<OperandCache>();   // density / COO view of `data`, valid for one step (operand_cache.hpp)
 
     Tensor(std::optional<A> d, std::string n, bool rg, Shape proto, TensorKind k = TensorKind::Intermediate)
         : data(std::move(d)), name(std::move(n)), requires_grad(rg), shape_prototype(std::move(proto)), kind(k) {}

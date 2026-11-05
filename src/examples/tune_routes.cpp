@@ -25,7 +25,20 @@
 #include "logds/AGREE/memory_budget.hpp"
 using namespace logds::AGREE;
 namespace {
-struct Loaded { coo::tune::TuneCase tc; std::vector<coo::Coo> sp; std::vector<std::vector<float>> dn; };
+struct Loaded { coo::tune::TuneCase tc; std::vector<coo::Coo> sp; std::vector<std::vector<float>> dn, tw; };
+// dense twins of the sparse operands (what the tape holds next to the COO view): lets the routes that want dense operands (ndvec.einsum) run on the case. Skipped for operands beyond --twin-max cells (never OOM).
+double g_twin_max = 3e7; bool g_twins = true;
+void add_twins(Loaded& L) {
+    if (!g_twins) return;
+    L.tw.resize(L.tc.args.size());
+    for (std::size_t k = 0; k < L.tc.args.size(); ++k) {
+        coo::Arg& a = L.tc.args[k];
+        if (!a.sparse || static_cast<double>(a.sparse->numel()) > g_twin_max) continue;
+        L.tw[k].assign(static_cast<std::size_t>(a.sparse->numel()), 0.f);
+        a.sparse->to_dense(L.tw[k].data());
+        a.twin = L.tw[k].data();
+    }
+}
 // manifest2.csv: case,family,eq,rank,n,numel,density,nnz,R,roles,delivery
 bool for_each_case(const std::string& dir, const std::string& only, const std::string& family, const std::function<void(Loaded&)>& fn) {
     std::ifstream man(dir + "/manifest2.csv"); std::string line;
@@ -45,6 +58,7 @@ bool for_each_case(const std::string& dir, const std::string& only, const std::s
             else { coo::Dims d; L.dn[k] = coo::load_dense(pre + ".npy", d); L.tc.args[k].dense = L.dn[k].data(); L.tc.args[k].dense_dims = d; }
         }
         L.tc.name = f[0]; L.tc.group = "r" + f[3]; L.tc.equation = f[2];
+        add_twins(L);
         fn(L);
     }
     return true;
@@ -59,6 +73,7 @@ int main(int argc, char** argv) {
     // --param name=value (any command; for `report` it is applied after the models file, so it wins for that run)
     auto apply_params = [&] { for (int i = 1; i + 1 < argc; ++i) if (std::string(argv[i]) == "--param") { const std::string kv = argv[i + 1]; const auto e = kv.find('='); if (e != std::string::npos) coo::routes::set_param(kv.substr(0, e), std::atof(kv.c_str() + e + 1)); } };
     apply_params();
+    g_twins = opt(argc, argv, "--twins", "1") == "1"; g_twin_max = std::atof(opt(argc, argv, "--twin-max", "3e7").c_str());
     if (cmd == "measure" && argc >= 4) {
         if (opt(argc, argv, "--allow-mirror", "0") == "1") coo::routes::set_param("allow_mirror", 1.0);   // mirror routes build their dense mirror on the probe run (outside the timed repetitions)
         coo::tune::MeasureOptions mo; mo.reps = std::atoi(opt(argc, argv, "--reps", "5").c_str());
@@ -98,6 +113,7 @@ int main(int argc, char** argv) {
                 L.tc.args[k].dense = L.dn[k].data(); L.tc.args[k].dense_dims = dims;
             }
         }
+        add_twins(L);
         L.tc.name = opt(argc, argv, "--name", ("eq:" + L.tc.equation + ":" + (specs.empty() ? "" : specs[0])).c_str());
         coo::tune::Table t; std::string why; { std::ifstream e(argv[2]); if (e) t.read_csv(argv[2], &why); }
         coo::tune::Table one; coo::tune::measure({L.tc}, mo, one);

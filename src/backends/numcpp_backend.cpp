@@ -1,4 +1,5 @@
 #include "logds/AGREE/backends/numcpp_backend.hpp"
+#include "logds/AGREE/backends/einsum_engine.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -158,7 +159,13 @@ A NumCppBackend::einsum(std::string_view eq, const std::vector<A>& ops) const { 
 A NumCppBackend::einsum_hinted(std::string_view eq, const std::vector<A>& ops, std::uint32_t cand) const {
     std::vector<NdVec> v;
     for (auto& x : ops) v.push_back(to_nd(x));  // shares the buffers
-    return from_nd(NdVec::einsum(eq, v, cand));
+    return from_nd(einsum_engine_run(eq, v, cand));
+}
+
+A NumCppBackend::einsum_ctx(std::string_view eq, const std::vector<A>& ops, std::uint32_t cand, const std::vector<OperandCache*>& caches) const {
+    std::vector<NdVec> v;
+    for (auto& x : ops) v.push_back(to_nd(x));
+    return from_nd(einsum_engine_run(eq, v, cand, &caches));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

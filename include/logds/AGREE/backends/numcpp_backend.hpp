@@ -107,6 +107,7 @@ public:
     A scatter_add_nd(const A& like, const A& indices, const A& updates) const override;
     A einsum(std::string_view equation, const std::vector<A>& operands) const override;
     A einsum_hinted(std::string_view equation, const std::vector<A>& operands, std::uint32_t sparse_candidates) const override;
+    A einsum_ctx(std::string_view equation, const std::vector<A>& operands, std::uint32_t sparse_candidates, const std::vector<OperandCache*>& caches) const override;
     bool plans_einsum() const override { return true; }
     // ---- in-place layer (see Backend): OpenMP / SIMD kernels on the contiguous buffer ----
     void add_(A& x, const A& y) const override;

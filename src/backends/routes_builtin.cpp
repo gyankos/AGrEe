@@ -77,6 +77,46 @@ bool probe_spgemm(const Equation& E, const std::vector<Arg>& a, Feat& f) {
     return true;
 }
 
+
+// ---- the tape's own engine (NdVec::einsum: pairwise dense GEMM / CSF multiway join / factorised, picked by a measured density) as one more route ----
+// Applicable when every operand is available as a dense buffer (a dense Arg, or a sparse one with a dense twin: what the tape holds). Its predictor is the engine's own header-only cost estimate
+// (estimate_einsum_cost) scaled by a fitted coefficient, plus the scan of the operands; native output Dense.
+bool probe_ndvec(const Equation& E, const std::vector<Arg>& a, Feat& f) {
+    if (!E.valid || a.empty() || a.size() > 8) return false;
+    std::vector<IntShape> shapes; std::vector<double> rho; std::vector<bool> mask;
+    for (const Arg& x : a) {
+        if (x.derived || x.ones || x.nc_sparse) return false;
+        const float* p = x.sparse ? x.twin : x.dense;
+        if (!p) return false;
+        const Dims& d = x.sparse ? x.sparse->dims : x.dense_dims;
+        shapes.emplace_back(d.begin(), d.end());
+        double n = 1; for (auto s : d) n *= static_cast<double>(s);
+        const double r = (x.sparse && n > 0) ? static_cast<double>(x.sparse->nnz()) / n : 1.0;
+        rho.push_back(r); mask.push_back(x.sparse != nullptr && r <= 0.5);
+    }
+    NdVec::EinsumCost c;
+    try { c = NdVec::estimate_einsum_cost(text_of(E), shapes, rho, mask, false); } catch (...) { return false; }
+    const double best = std::min({c.dense_ns, c.sparse_ns, c.factorised_ns});
+    if (!(best < 1e299)) return false;
+    static const int ie = feature_id("ndv_est"), id = feature_id("ndv_dense"), ic = feature_id("out_cells");
+    f.v[ie] = best * 1e-6; f.v[id] = std::min(c.dense_ns, 1e299) * 1e-6; f.v[ic] = c.out_elems;
+    return true;
+}
+bool run_ndvec(const Equation& E, const std::vector<Arg>& a, Output& o) {
+    try {
+        std::vector<NdVec> ops;
+        for (const Arg& x : a) {
+            const float* p = x.sparse ? x.twin : x.dense;
+            const Dims& d = x.sparse ? x.sparse->dims : x.dense_dims;
+            IntShape sh(d.begin(), d.end()); std::size_t n = 1; for (auto q : sh) n *= static_cast<std::size_t>(q);
+            ops.emplace_back(sh, FloatBuf::view(p, n, nullptr));
+        }
+        NdVec y = NdVec::einsum(text_of(E), ops, ~0u);
+        o.format = Format::Dense; o.dims.assign(y.shape().begin(), y.shape().end()); o.dense = y.values();
+        return true;
+    } catch (const std::exception&) { return false; }
+}
+
 // ---- runs -------------------------------------------------------------------------------------------------------------------------------------
 std::function<bool(const Equation&, const std::vector<Arg>&, Output&)> run_batched(bool mkl_kernel, bool dense) {
     return [=](const Equation& E, const std::vector<Arg>& a, Output& o) {
@@ -169,6 +209,13 @@ void ensure_builtin_routes() {
             SB("batched.own.stream.coo", false, false); SB("batched.own.stream.dense", false, true); SB("batched.mkl.stream.coo", true, false); SB("batched.mkl.stream.dense", true, true);
         }
         legacy("batched", probe_batched, make_model({{"1", 0.02}, {"cells", 1.7e-7}, {"nnzN", 1.4e-7}}), make_model({{"1", 0.05}, {"cells", 4.0e-7}, {"nnzN", 1.4e-7}}), blib);
+        {   // the tape's engine
+            Route r; r.name = "ndvec.einsum"; r.family = "ndvec"; r.native = Format::Dense; r.probe = probe_ndvec; r.run = run_ndvec;
+            r.model = make_model({{"1", 0.005}, {"ndv_est", 1.0}, {"anumel", 2e-7}}); r.library = {"1", "ndv_est", "ndv_dense", "anumel", "dflops", "out_cells"};
+            register_route(std::move(r));
+            // the planner (pairwise spmm / GEMM building blocks, chain, join) competes as a ranked candidate: cold-start models (a fraction of the engine's own estimate), replaced by the fit / feedback
+            legacy("ndvec", probe_ndvec, make_model({{"1", 0.03}, {"ndv_est", 0.3}, {"out_cells", 2e-7}}), make_model({{"1", 0.05}, {"ndv_est", 0.5}, {"out_cells", 4e-7}}), {"1", "ndv_est", "ndv_dense", "out_cells"});
+        }
         // star
         const std::vector<std::string> slib = {"1", "nnz", "red", "tcells", "nsh"};
         auto S = [&](const char* name, bool mirror, bool bitmap, Model m) {

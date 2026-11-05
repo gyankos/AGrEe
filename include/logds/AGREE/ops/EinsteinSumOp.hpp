@@ -3,6 +3,7 @@
 #include "op_node.hpp"
 #include "einsum_equation.hpp"
 #include "../jit/einsum_path.hpp"
+#include "../backends/einsum_engine.hpp"
 
 namespace logds::AGREE {
 
@@ -23,6 +24,7 @@ public:
     static constexpr std::string_view kName = "EinsteinSum";
     static inline const OpParams kDefaults{
         {"equation", ""},
+        {"engine", "default"},   // auto | legacy | default (the process-wide setting, einsum_engine.hpp)
     };
     static constexpr std::array<std::string_view, 1> kRequired{"equation"};
     using Base = OpCRTP<EinsteinSumOp<A>, A>;
@@ -33,6 +35,8 @@ public:
         : Base(std::move(name), std::move(inputs), std::move(backend), p),
           equation_(this->params_.get_string("equation", "")),
           spec_(EinsumSpec::parse(this->params_.get_string("equation", ""), this->inputs_.size())) {
+        EinsumEngine e;
+        if (parse_einsum_engine(this->params_.get_string("engine", "default"), e)) engine_ = static_cast<int>(e);
     }
 
     static Shape static_shape_inference([[maybe_unused]] const std::vector<Shape>& s, [[maybe_unused]] const OpParams& P) {
@@ -48,7 +52,9 @@ public:
         [[maybe_unused]] auto& out = this->output_->data;
         std::vector<A> operands;
         for (std::size_t i = 0; i < this->inputs_.size(); ++i) operands.push_back(x(i));
-        out = b.einsum_hinted(equation_, operands, sparse_mask_);
+        std::vector<OperandCache*> caches;
+        for (std::size_t i = 0; i < this->inputs_.size(); ++i) caches.push_back(this->inputs_[i]->cache.get());
+        out = scoped_einsum(equation_, operands, sparse_mask_, &caches);
         return this->output_;
     }
 
@@ -64,12 +70,15 @@ public:
             if (!in[i]->requires_grad) continue;
             const auto plan = spec_.grad_plan(i);
             std::vector<A> operands{up};
+            std::vector<OperandCache*> caches{nullptr};   // the upstream gradient is never cached
             for (std::size_t j = 0; j < in.size(); ++j)
-                if (j != i) operands.push_back(val(j));
+                if (j != i) { operands.push_back(val(j)); caches.push_back(in[j]->cache.get()); }
             const IntShape target_shape = b.shape(val(i));
-            for (char label : plan.ones_labels)  // summed-out index: gradient is the upstream value broadcast along it
+            for (char label : plan.ones_labels) {  // summed-out index: gradient is the upstream value broadcast along it
                 operands.push_back(b.adds(b.zeros({target_shape[spec_.inputs[i].find(label)]}), 1.0));
-            acc(*in[i], b.einsum_hinted(plan.equation, operands, einsum_grad_mask(sparse_mask_, i, in.size())));
+                caches.push_back(nullptr);
+            }
+            acc(*in[i], scoped_einsum(plan.equation, operands, einsum_grad_mask(sparse_mask_, i, in.size()), &caches));
         }
     }
 
@@ -78,6 +87,13 @@ public:
     const std::string& equation() const { return equation_; }
 
 private:
+    // the node's engine (param `engine`) applies to the forward einsum and to every gradient einsum of the backward pass
+    A scoped_einsum(const std::string& eq, const std::vector<A>& operands, std::uint32_t mask, const std::vector<OperandCache*>* caches) const {
+        if (engine_ < 0) return this->b().einsum_ctx(eq, operands, mask, *caches);
+        EinsumEngineScope scope(static_cast<EinsumEngine>(engine_));
+        return this->b().einsum_ctx(eq, operands, mask, *caches);
+    }
+    int engine_ = -1;   // -1: process default
     std::uint32_t sparse_mask_ = ~0u;
     std::string equation_;
     EinsumSpec spec_;

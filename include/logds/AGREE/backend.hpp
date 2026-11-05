@@ -4,6 +4,7 @@
 //
 // Masks are float tensors holding 0.0 / 1.0 (Python used bool arrays; the arithmetic is identical).
 #pragma once
+#include "operand_cache.hpp"
 #include <limits>
 #include <cmath>
 #include <format>
@@ -92,6 +93,11 @@ public:
     virtual A einsum_hinted(std::string_view equation, const std::vector<A>& operands, std::uint32_t sparse_candidates) const {
         (void)sparse_candidates;
         return einsum(equation, operands);
+    }
+    // einsum_hinted with the per-operand caches of the tensors the values come from (nullptr = no cache for that operand; same length as `operands`): lets an engine count / convert a tensor once per step
+    virtual A einsum_ctx(std::string_view equation, const std::vector<A>& operands, std::uint32_t sparse_candidates, const std::vector<OperandCache*>& caches) const {
+        (void)caches;
+        return einsum_hinted(equation, operands, sparse_candidates);
     }
 
     // ---------------------------------------------------------------------------------------------------------------
