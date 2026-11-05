@@ -1,0 +1,90 @@
+"""Interpreter of the YAML model files shared with the C++ runner (src/examples/bench_yaml.cpp).
+
+A model file is STRUCTURE only: inputs / parameters (name, shape, requires_grad), operations (type, name, inputs, params), the output node and the external gradient.
+The tensors are a separate argument: a directory holding <name>.npy for every input and parameter (and ones/external-gradient files), so the same model runs on
+different data (other densities, other seeds). The float64 reference is a third argument: a directory with out.npy and grad_<parameter>.npy. The vocabulary below is the subset of the C++ operator registry the benchmarks use; every entry has the SAME
+semantics as its C++ namesake (Linear = X @ W + B, GELU = tanh approximation, ScalarAlgebra MUL/ADD, n-ary HadamardProduct / CellWiseSum, EinsteinSum).
+"""
+import os
+import numpy as np
+import torch
+import torch.nn.functional as F
+import yaml
+
+
+def load_yaml(path):
+    with open(path) as f:
+        return yaml.safe_load(f)
+
+
+def apply_op(op, args):
+    t, p = op["type"], op.get("params") or {}
+    if t == "Linear": return args[0] @ args[1] + args[2]
+    if t == "GELU": return F.gelu(args[0], approximate="tanh")
+    if t == "ScalarAlgebra":
+        s = float(p["scalar"]); m = p["mode"].upper()
+        return args[0] * s if m == "MUL" else args[0] + s
+    if t == "Sigmoid": return torch.sigmoid(args[0])
+    if t == "Tanh": return torch.tanh(args[0])
+    if t == "ReLU": return torch.relu(args[0])
+    if t == "HadamardProduct":
+        r = args[0]
+        for a in args[1:]: r = r * a
+        return r
+    if t in ("CellWiseSum", "NAndCellWiseSumOp"):
+        r = args[0]
+        for a in args[1:]: r = r + a
+        return r
+    if t == "EinsteinSum": return torch.einsum(p["equation"], *args)
+    raise ValueError(f"operator {t} is not in the Python vocabulary of yaml_model.py")
+
+
+def bind_symbols(declared, actual, syms):
+    """Checks a declared shape (numbers or symbolic names such as B, H) against the real one and records / verifies each symbol's value."""
+    if len(declared) != len(actual): raise ValueError(f"rank mismatch: declared {declared}, tensor {list(actual)}")
+    for d, v in zip(declared, actual):
+        if isinstance(d, int):
+            if d != v: raise ValueError(f"dimension mismatch: declared {declared}, tensor {list(actual)}")
+        elif syms.setdefault(d, v) != v: raise ValueError(f"symbol {d} is {syms[d]} elsewhere but {v} in {list(actual)}")
+
+
+class Model:
+    """The model file (graph, symbolic shapes) and the tensors (a directory of <name>.npy, optionally _external_grad.npy and ref/) are SEPARATE arguments, as in
+    torch.jit: the graph loads without data and the dimension symbols are resolved when the tensors are bound. Parameters declared `init: ones|zeros` are
+    created from the resolved symbols. `forward()` evaluates the operation list."""
+
+    def __init__(self, model_path, tensors_dir, dtype=torch.float32):
+        self.spec = load_yaml(model_path); self.dir = tensors_dir; self.dtype = dtype; self.syms = {}
+        self.inputs, self.params, self.const = {}, {}, {}
+        for n in self.spec["inputs"]:
+            t = self.load(n["name"]); bind_symbols(n["shape"], t.shape, self.syms); self.inputs[n["name"]] = t
+        pending = []
+        for n in self.spec["parameters"]:
+            if "init" in n: pending.append(n); continue
+            t = self.load(n["name"]); bind_symbols(n["shape"], t.shape, self.syms)
+            if n.get("requires_grad", True): t.requires_grad_(True); self.params[n["name"]] = t
+            else: self.const[n["name"]] = t
+        for n in pending:
+            shape = [self.syms[d] if isinstance(d, str) else d for d in n["shape"]]
+            t = torch.ones(shape, dtype=dtype) if n["init"] == "ones" else torch.zeros(shape, dtype=dtype)
+            if n.get("requires_grad", True): t.requires_grad_(True); self.params[n["name"]] = t
+            else: self.const[n["name"]] = t
+        self.output = self.spec["output"]
+
+    def load(self, name):
+        return torch.from_numpy(np.ascontiguousarray(np.load(os.path.join(self.dir, name + ".npy")))).to(self.dtype).contiguous()
+
+    def forward(self, keep=False):
+        v = {**self.inputs, **self.params, **self.const}
+        for op in self.spec["operations"]: v[op["name"]] = apply_op(op, [v[i] for i in op["inputs"]])
+        return v if keep else v[self.output]
+
+    def external_grad(self, out):
+        f = os.path.join(self.dir, "_external_grad.npy")
+        return torch.from_numpy(np.load(f)).to(self.dtype) if os.path.exists(f) else torch.ones_like(out)
+
+    def reference(self):
+        """-> (out, {param: grad}) float64 arrays from <dir>/ref/, or None."""
+        r = os.path.join(self.dir, "ref")
+        if not os.path.exists(os.path.join(r, "out.npy")): return None
+        return np.load(os.path.join(r, "out.npy")), {n: np.load(os.path.join(r, f"grad_{n}.npy")) for n in self.params}

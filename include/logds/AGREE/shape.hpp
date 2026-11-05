@@ -27,6 +27,15 @@ std::string plain(const Dim& d);
 // "[B, 2]" - used by the .dot exporter
 std::string bracket(const Shape& s);
 
+// Shapes agree when they have the same rank and every pair of dimensions is equal OR at least one of the two is symbolic (a symbol such as "B" stands for a size
+// that is only known when tensors arrive; the runtime shape checks of the backends settle it). DISCREPANCY: the Python original compared prototypes with ==.
+inline bool dims_compatible(const Dim& a, const Dim& b) { return a == b || !std::holds_alternative<std::int64_t>(a) || !std::holds_alternative<std::int64_t>(b); }
+inline bool shapes_compatible(const Shape& a, const Shape& b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) if (!dims_compatible(a[i], b[i])) return false;
+    return true;
+}
+
 struct ShapeValidationError : std::runtime_error {
     using std::runtime_error::runtime_error;
 };

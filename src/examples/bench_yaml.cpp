@@ -1,0 +1,184 @@
+// bench_yaml.cpp - THE C++ entry point of the benchmarks: the model (graph, parameters, operations) comes from a YAML file and every tensor from a .npy file,
+// so the Python twin (python/examples/bench_yaml.py) reads exactly the same bytes. One process runs one case (cases are listed with --list).
+//
+//   bench_yaml --config experiments/jit.yaml --list
+//   bench_yaml --config experiments/jit_einsum.yaml --case L4_H128_B128 --impl std --engine auto --variant jit --csv out.csv [--min-time 0.3] [--dump dir]
+//
+// Config file : suite, defaults{min_time, threads}, cases[{id, attrs{...}, model: path, tensors: dir, reference: dir}]   (paths relative to the config file)
+// Model file  : STRUCTURE only - inputs[{name, shape}], parameters[{name, shape, requires_grad}], operations[{type, name, inputs, params}], output: node,
+//               external_grad: ones | <name>
+// Tensors     : a directory with <name>.npy for every input / parameter (and external gradient): a separate argument, `--tensors DIR` overrides the case's
+// Reference   : a directory with out.npy and grad_<parameter>.npy (float64 truth from scripts/gen_experiments.py): `--reference DIR` overrides the case's; `--reference none` skips the check
+// CSV (shared with the Python runner, so rows merge with cat):
+//   suite,case,attrs,impl,variant,engine,phase,threads,reps,median_ms,min_ms,err_out,err_grad,extra
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <sstream>
+#include <yaml-cpp/yaml.h>
+
+#include "logds/AGREE/config.hpp"
+#include "logds/AGREE/npy.hpp"
+#include "logds/AGREE/yaml_util.hpp"
+#include "logds/AGREE/backends/einsum_engine.hpp"
+
+using namespace logds::AGREE;
+namespace fs = std::filesystem;
+using clk = std::chrono::steady_clock;
+
+namespace {
+
+struct Args { std::string model, tensors, reference, config, case_id, impl = "std", engine = "legacy", variant = "jit", csv, dump, phases = "fwd,fwd_bwd"; double min_time = -1; bool list = false; int threads = -1; };
+
+std::vector<std::string> split(const std::string& s, char c) { std::vector<std::string> o; std::stringstream ss(s); std::string t; while (std::getline(ss, t, c)) if (!t.empty()) o.push_back(t); return o; }
+
+struct Stat { double median_ms, min_ms; std::size_t reps; };
+template <class F> Stat measure(F&& step, double min_time) {
+    for (int i = 0; i < 3; ++i) step();
+    std::vector<double> ts; const auto t0 = clk::now();
+    while (true) {
+        const auto a = clk::now(); step(); const auto b = clk::now();
+        ts.push_back(std::chrono::duration<double, std::milli>(b - a).count());
+        const double total = std::chrono::duration<double>(b - t0).count();
+        if ((total >= min_time && ts.size() >= 5) || total > 6.0 || ts.size() >= 20000) break;
+    }
+    std::sort(ts.begin(), ts.end());
+    return {ts[ts.size() / 2], ts.front(), ts.size()};
+}
+
+double rel_err(const std::vector<float>& got, const npy::Array& ref) {   // max |got - ref| / max(max|ref|, 1e-6)
+    if (got.size() != ref.size()) return std::numeric_limits<double>::infinity();
+    double m = 0, e = 0;
+    for (std::size_t i = 0; i < got.size(); ++i) { m = std::max(m, std::abs(static_cast<double>(ref.data[i]))); e = std::max(e, std::abs(static_cast<double>(got[i]) - ref.data[i])); }
+    return e / std::max(m, 1e-6);
+}
+
+std::string attrs_string(const YAML::Node& a) {
+    std::string s; if (!a) return s;
+    for (auto it = a.begin(); it != a.end(); ++it) { if (!s.empty()) s += ';'; s += it->first.as<std::string>() + "=" + it->second.as<std::string>(); }
+    return s;
+}
+
+template <class Bk>
+int run_case(const Args& A, const YAML::Node& cfg, const YAML::Node& cs, const fs::path& dir) {
+    using Tp = typename Bk::tensor_type;
+    const std::string mrel = A.model.empty() ? cs["model"].as<std::string>() : A.model;
+    const YAML::Node model = YAML::LoadFile(A.model.empty() ? (dir / mrel).string() : A.model);
+    const fs::path tdir = A.tensors.empty() ? dir / cs["tensors"].as<std::string>() : fs::path(A.tensors);
+    // reference directory: --reference DIR | none, else the case's `reference` (relative to the config file); absent = no check
+    fs::path rdir;
+    if (A.reference == "none") {}
+    else if (!A.reference.empty()) rdir = A.reference;
+    else if (!cs.IsNull() && cs["reference"]) rdir = dir / cs["reference"].as<std::string>();
+    const YAML::Node defaults = !cfg.IsNull() ? cfg["defaults"] : YAML::Node();
+    const double min_time = A.min_time >= 0 ? A.min_time : (defaults && defaults["min_time"] ? defaults["min_time"].as<double>() : 0.3);
+    const int threads = A.threads > 0 ? A.threads : (defaults && defaults["threads"] ? defaults["threads"].as<int>() : 1);
+    const std::string case_name = !cs.IsNull() ? cs["id"].as<std::string>() : tdir.filename().string();
+    auto bk = std::make_shared<Bk>();
+    EinsumEngine eng{}; if (!parse_einsum_engine(A.engine, eng)) { std::cerr << "unknown --engine " << A.engine << "\n"; return 2; }
+    set_einsum_engine(eng);
+    auto load_tensor = [&](const fs::path& f) { return npy::read(f.string()); };
+    auto to_tp = [&](const npy::Array& a) { return bk->from_vector(std::span<const float>(a.data.data(), a.data.size()), IntShape(a.shape.begin(), a.shape.end())); };
+    std::map<std::string, std::int64_t> syms;   // dimension symbols, bound by the tensors
+    auto bind = [&](const YAML::Node& declared, const npy::Array& a, const std::string& what) {
+        if (declared.size() != a.shape.size()) throw std::runtime_error(std::format("{}: rank {} declared, tensor has {}", what, declared.size(), a.shape.size()));
+        for (std::size_t k = 0; k < a.shape.size(); ++k) {
+            const std::string t = declared[k].Scalar();
+            if (!t.empty() && std::all_of(t.begin(), t.end(), [](unsigned char c) { return std::isdigit(c); })) { if (std::stoll(t) != a.shape[k]) throw std::runtime_error(std::format("{}: dimension {} declared {} but is {}", what, k, t, a.shape[k])); }
+            else { auto [it, fresh] = syms.emplace(t, a.shape[k]); if (!fresh && it->second != a.shape[k]) throw std::runtime_error(std::format("{}: symbol {} is {} elsewhere but {} here", what, t, it->second, a.shape[k])); }
+        }
+    };
+    const bool jit = A.variant == "jit";
+    TapeBuilder<Tp> bd(bk);
+    bd.set_grad_clip(GradClip::off());
+    std::map<std::string, Tp> inputs; std::vector<std::string> params;
+    for (auto&& n : model["inputs"]) { const auto name = n["name"].as<std::string>(); const auto a = load_tensor(tdir / (name + ".npy")); bind(n["shape"], a, name); bd.register_input(name, yaml::shape_from_yaml(n["shape"])); inputs.emplace(name, to_tp(a)); }
+    std::vector<YAML::Node> init_params;
+    for (auto&& n : model["parameters"]) {
+        const auto name = n["name"].as<std::string>(); const bool rg = n["requires_grad"].as<bool>(true);
+        if (n["init"]) { init_params.push_back(n); continue; }
+        const auto a = load_tensor(tdir / (name + ".npy")); bind(n["shape"], a, name);
+        bd.register_parameter(name, to_tp(a), {.requires_grad = rg}); if (rg) params.push_back(name);
+    }
+    for (auto& n : init_params) {   // parameters created from the resolved symbols (ones / zeros)
+        const auto name = n["name"].as<std::string>(); const bool rg = n["requires_grad"].as<bool>(true);
+        IntShape shp; for (auto&& d : n["shape"]) { const std::string t = d.Scalar(); shp.push_back(std::isdigit(static_cast<unsigned char>(t[0])) ? std::stoll(t) : syms.at(t)); }
+        bd.register_parameter(name, bk->from_vector(std::vector<float>(element_count(shp), n["init"].as<std::string>() == "ones" ? 1.f : 0.f), shp), {.requires_grad = rg}); if (rg) params.push_back(name);
+    }
+    for (auto&& o : model["operations"]) {
+        std::vector<std::string> in; for (auto&& x : o["inputs"]) in.push_back(x.as<std::string>());
+        bd.add_operation(o["type"].as<std::string>(), o["name"].as<std::string>(), in, {.params = yaml::bag_from_yaml(o["params"])});
+    }
+    auto tape = bd.build(jit);
+    tape->set_verbose(false);
+    const std::string out_node = model["output"].as<std::string>();
+    Tp ext = bk->zeros({1});
+    {   // all-ones gradient of the output's shape, or a file
+        tape->forward(inputs);
+        const auto shp = bk->shape(*tape->tensor(out_node).data);
+        const fs::path egf = tdir / "_external_grad.npy";
+        if (fs::exists(egf)) ext = to_tp(load_tensor(egf)); else ext = bk->from_vector(std::vector<float>(element_count(shp), 1.f), shp);
+    }
+    // ---- precision first: output and parameter gradients against the float64 reference ----
+    double err_out = std::nan(""), err_grad = std::nan("");
+    tape->forward(inputs); tape->backward_with_external_grad(out_node, ext);
+    if (!rdir.empty() && fs::exists(rdir / "out.npy")) {
+        err_out = rel_err(bk->to_vector(*tape->tensor(out_node).data), npy::read((rdir / "out.npy").string()));
+        err_grad = 0;
+        for (const auto& p : params) {
+            const auto g = tape->tensor(p).grad; if (!g) { err_grad = std::numeric_limits<double>::infinity(); continue; }
+            err_grad = std::max(err_grad, rel_err(bk->to_vector(*g), npy::read((rdir / ("grad_" + p + ".npy")).string())));
+        }
+    }
+    if (!A.dump.empty()) {
+        fs::create_directories(A.dump);
+        const auto o = bk->to_vector(*tape->tensor(out_node).data); const auto sh = bk->shape(*tape->tensor(out_node).data);
+        npy::write((fs::path(A.dump) / (case_name + "_out.npy")).string(), std::vector<std::int64_t>(sh.begin(), sh.end()), o.data());
+        for (auto& p : params) { const auto g = bk->to_vector(*tape->tensor(p).grad); const auto s2 = bk->shape(*tape->tensor(p).grad);
+            npy::write((fs::path(A.dump) / (case_name + "_grad_" + p + ".npy")).string(), std::vector<std::int64_t>(s2.begin(), s2.end()), g.data()); }
+    }
+    // ---- time ----
+    std::ostream* os = &std::cout; std::ofstream fo;
+    if (!A.csv.empty()) { const bool fresh = !fs::exists(A.csv) || fs::file_size(A.csv) == 0; fo.open(A.csv, std::ios::app); os = &fo;
+        if (fresh) fo << "suite,case,attrs,impl,variant,engine,phase,threads,reps,median_ms,min_ms,err_out,err_grad,extra\n"; }
+    const std::string suite = !cfg.IsNull() ? cfg["suite"].as<std::string>("suite") : std::string("adhoc");
+    for (const auto& ph : split(A.phases, ',')) {
+        reset_einsum_engine_stats();
+        Stat st{};
+        if (ph == "fwd") st = measure([&] { tape->forward(inputs); }, min_time);
+        else if (ph == "fwd_bwd") st = measure([&] { tape->forward(inputs); tape->backward_with_external_grad(out_node, ext); }, min_time);
+        else { std::cerr << "unknown phase " << ph << "\n"; return 2; }
+        const auto s = einsum_engine_stats();
+        std::ostringstream extra; extra << "auto_used=" << s.auto_used << "|gated_dense=" << s.gated_dense << "|memo_hits=" << s.memo_hits << "|convert_ms=" << s.convert_ms << "|calls=" << s.calls;
+        *os << suite << ',' << case_name << ',' << attrs_string(!cs.IsNull() ? cs["attrs"] : YAML::Node()) << ',' << "logds-" << Bk::kName << ',' << (jit ? "jit" : "plain") << ',' << A.engine << ',' << ph << ',' << threads << ','
+            << st.reps << ',' << st.median_ms << ',' << st.min_ms << ',' << err_out << ',' << err_grad << ',' << extra.str() << '\n';
+    }
+    return 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    Args A;
+    for (int i = 1; i < argc; ++i) {
+        const std::string k = argv[i]; auto v = [&]() { if (i + 1 >= argc) { std::cerr << "missing value for " << k << "\n"; std::exit(2); } return std::string(argv[++i]); };
+        if (k == "--config") A.config = v(); else if (k == "--case") A.case_id = v(); else if (k == "--model") A.model = v(); else if (k == "--tensors") A.tensors = v(); else if (k == "--reference") A.reference = v(); else if (k == "--impl") A.impl = v(); else if (k == "--engine") A.engine = v();
+        else if (k == "--variant") A.variant = v(); else if (k == "--csv") A.csv = v(); else if (k == "--dump") A.dump = v(); else if (k == "--phases") A.phases = v();
+        else if (k == "--min-time") A.min_time = std::stod(v()); else if (k == "--tensors") A.tensors = v(); else if (k == "--reference") A.reference = v(); else if (k == "--threads") A.threads = std::stoi(v()); else if (k == "--list") A.list = true;
+        else { std::cerr << "unknown option " << k << "\n"; return 2; }
+    }
+    if (A.config.empty() && (A.model.empty() || A.tensors.empty())) { std::cerr << "usage: bench_yaml (--config file.yaml (--list | --case id) | --model m.yaml --tensors dir) [--impl std|numcpp] [--engine legacy|auto] [--variant plain|jit] [--phases fwd,fwd_bwd] [--min-time s] [--csv f] [--dump dir] [--reference subdir]\n"; return 2; }
+    if (A.config.empty()) return A.impl == "numcpp" ? run_case<NumCppBackend>(A, YAML::Node(), YAML::Node(), fs::path(".")) : run_case<StdBackend>(A, YAML::Node(), YAML::Node(), fs::path("."));
+    const YAML::Node cfg = YAML::LoadFile(A.config);
+    const fs::path dir = fs::path(A.config).parent_path();
+    if (A.list) { for (auto&& c : cfg["cases"]) std::cout << c["id"].as<std::string>() << '\n'; return 0; }
+    for (auto&& c : cfg["cases"]) if (c["id"].as<std::string>() == A.case_id)
+        return A.impl == "numcpp" ? run_case<NumCppBackend>(A, cfg, c, dir) : run_case<StdBackend>(A, cfg, c, dir);
+    std::cerr << "case '" << A.case_id << "' not found in " << A.config << "\n";
+    return 2;
+}

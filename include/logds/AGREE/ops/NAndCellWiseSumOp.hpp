@@ -28,7 +28,7 @@ public:
     static Shape static_shape_inference([[maybe_unused]] const std::vector<Shape>& s, [[maybe_unused]] const OpParams& P) {
         if (s.size() < 2) throw ShapeValidationError("La somma n-aria richiede almeno 2 tensori di input.");
         for (std::size_t i = 1; i < s.size(); ++i)
-            if (s[i] != s[0])
+            if (!shapes_compatible(s[i], s[0]))
                 throw ShapeValidationError(std::format("Incoerenza geometrica nella somma cellulare. Tutte le forme devono coincidere. Rilevate differenze tra {} e {}.", repr(s[0]), repr(s[i])));
         return s[0];
     }
