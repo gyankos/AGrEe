@@ -34,13 +34,14 @@ struct EinsumEngineParams {
     double gate_ratio = 0.5;                          // after the density count and BEFORE any conversion: when the legacy cost model prices the dense plan at <= gate_ratio x its best sparse plan, dense wins even against our faster sparse routes and the conversion is skipped (the tape's own engine runs, told not to scan)
     double spmm_over_gemm = 6.0;                      // cost of one MKL-spmm multiply-add per stored value relative to one dense-GEMM multiply-add (measured: 0.14 ns against 0.023 ns); 0 = ignore the planner's spmm in the gate
     double convert_ns_per_elem = 0.6;                 // dense -> COO conversion (Highway count + compaction), per dense element
+    bool dense_fused = true;                          // dense operands: star equations run the fused kernels of dense_fused.hpp (measured 2-3x faster than the library path)
     int memo_revalidate = 16;                         // a "legacy" verdict is reused (no scan at all) for this many calls of the same (equation, shapes, mask), then judged afresh; 0 = off
     double min_dense_work_ns = 2e5;                   // queries whose dense plan is estimated below this are not worth routing at all (conversion + decision cost more than any saving)
 };
 EinsumEngineParams& einsum_engine_params();
 
 struct EinsumEngineStats {                            // counters since the last reset (benchmarks, tests)
-    std::uint64_t calls = 0, auto_used = 0, fallback_dense = 0, fallback_other = 0, gated_dense = 0, gated_tiny = 0, count_hits = 0, view_hits = 0, memo_hits = 0, pinned_hits = 0;   // gated_*: declined before converting (dense plan clearly cheaper / query too small)
+    std::uint64_t calls = 0, auto_used = 0, fallback_dense = 0, fallback_other = 0, gated_dense = 0, gated_tiny = 0, count_hits = 0, view_hits = 0, memo_hits = 0, pinned_hits = 0, dense_fused = 0;   // gated_*: declined before converting (dense plan clearly cheaper / query too small)
     double convert_ms = 0, auto_ms = 0;               // dense -> COO conversion (incl. density scan) and the einsum_auto_dense call
 };
 EinsumEngineStats einsum_engine_stats();

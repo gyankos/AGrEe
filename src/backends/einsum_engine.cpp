@@ -1,4 +1,5 @@
 #include "logds/AGREE/backends/einsum_engine.hpp"
+#include "logds/AGREE/backends/dense_fused.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -138,11 +139,25 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
     std::lock_guard<std::mutex> lk(g_smu); g_stats.auto_used++; g_stats.convert_ms += conv; g_stats.auto_ms += run;
     return true;
 }
+namespace {
+bool dense_fused_run(std::string_view equation, const std::vector<NdVec>& ops, NdVec& out) {
+    if (!einsum_engine_params().dense_fused || ops.size() < 2 || ops.size() > 4) return false;
+    std::vector<std::vector<std::int64_t>> shapes; const float* p[4];
+    for (std::size_t i = 0; i < ops.size(); ++i) { shapes.emplace_back(ops[i].shape().begin(), ops[i].shape().end()); p[i] = ops[i].values().data(); }
+    const std::string eq(equation); dense_fused::Kernel k = dense_fused::Kernel::None; std::vector<std::int64_t> os;
+    if (!dense_fused::plan(eq, shapes, k, os) || k == dense_fused::Kernel::None) return false;
+    out = NdVec::uninitialised(IntShape(os.begin(), os.end()));
+    dense_fused::run_into(k, eq, shapes, p, out.values().data_for_overwrite());
+    std::lock_guard<std::mutex> lk(g_smu); g_stats.dense_fused++;
+    return true;
+}
+}  // namespace
 NdVec einsum_engine_run(std::string_view equation, const std::vector<NdVec>& operands, std::uint32_t mask, const std::vector<OperandCache*>* caches) {
     if (einsum_engine() == EinsumEngine::Auto) {
         { std::lock_guard<std::mutex> lk(g_smu); g_stats.calls++; }
         NdVec out; std::uint32_t lm = mask;
         if (einsum_auto_nd(equation, operands, mask, out, &lm, caches)) return out;
+        if (lm == 0 && dense_fused_run(equation, operands, out)) return out;   // the operands are dense: fused star kernels (backends/dense_fused.hpp) before the library path
         return NdVec::einsum(equation, operands, lm);   // declined: the legacy engine, without re-scanning the operands the gate already judged
     }
     return NdVec::einsum(equation, operands, mask);

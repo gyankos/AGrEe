@@ -1,0 +1,8 @@
+// dense_fused_simd.hpp - the Highway (run-time dispatched) inner kernels of dense_fused.hpp. Not part of the public API.
+#pragma once
+#include <cstddef>
+namespace logds::AGREE::dense_fused::simd {
+void star_fused(int k, std::size_t S, std::size_t B, const std::size_t* n, const float* const* op, float* out);
+void star_presum(int k, std::size_t S, std::size_t B, const std::size_t* n, const float* const* op, float* out, float* work);   // work: k * S * B floats
+void chain_tile(std::size_t A, std::size_t B, std::size_t C, std::size_t D, const float* X, const float* W1, const float* W2, float* Y);
+}  // namespace logds::AGREE::dense_fused::simd
