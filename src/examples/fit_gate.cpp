@@ -31,7 +31,7 @@ static std::vector<Pt> grid(const std::string& g) {
     const std::vector<int> Bs = tr ? std::vector<int>{256, 1024} : std::vector<int>{512, 2048};
     unsigned seed = tr ? 100 : 900;
     for (const char* w : {"spmm", "chain3"}) for (int n : ns) for (double d : ds) for (int B : Bs) v.push_back({w, n, d, seed++, B});
-    for (int S : tr ? std::vector<int>{64, 512, 2048} : std::vector<int>{128, 1024}) for (double d : ds) { v.push_back({"star", S, d, seed++, 8}); v.push_back({"star_mixed", S, d, seed++, 8}); }
+    for (int S : tr ? std::vector<int>{64, 512, 2048, 4096} : std::vector<int>{128, 1024, 3000}) for (double d : ds) { v.push_back({"star", S, d, seed++, 8}); v.push_back({"star_mixed", S, d, seed++, 8}); }
     for (int n : ns) for (double d : ds) for (int B : Bs) v.push_back({"batched", n, d, seed++, B});
     const std::size_t nf = v.size();   // the gradient einsums of the parameters (what the backward pass of the tape runs): same shapes, the equation of EinsumSpec::grad_plan
     for (std::size_t i = 0; i < nf; ++i) {
