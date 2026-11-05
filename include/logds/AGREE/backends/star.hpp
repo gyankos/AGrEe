@@ -7,6 +7,9 @@
 #include <vector>
 #include "sparse_coo.hpp"
 namespace logds::AGREE::coo::star {
+struct Shape { int k = 0; double nsh = 0, outer = 0, nnz = 0, cells = 0, red_est = 0; std::vector<std::int64_t> out_dims; };
+// is eq a factorised star of sparse operands? (header-only features; red_est = expected entries of the reduced lists, sum of nsh*(1-exp(-nnz_i/nsh)))
+bool shape(const std::string& eq, const std::vector<Arg>& args, Shape& sh);
 struct Stats { double red_len_total = 0, red_len_min = 0, nnz_total = 0, matches = 0, reduce_ms = 0, merge_ms = 0; int k = 0; };
 // out: dense, prod(out extents) floats, written completely. false: equation / operands not of this shape (nothing written).
 bool run(const std::string& eq, const std::vector<Arg>& args, std::vector<float>& out, std::vector<std::int64_t>* out_dims = nullptr, Stats* st = nullptr, bool dense_mirror = false, bool bitmap = false);

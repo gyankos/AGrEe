@@ -1,0 +1,74 @@
+// tune.hpp - retuning the routes in C++ only: measure routes on cases (features come from the same probes the dispatcher uses, so the model is fitted on exactly what it will see at decision
+// time), fit the predictor of each route (term selection from the route's library by forward selection, non-negative least squares on RELATIVE error, leave-one-group-out cross-validation),
+// install and save it, and compare against any other table - e.g. a CSV written by a Python experiment. No Python is needed anywhere in the loop; CSV is only an exchange format.
+#pragma once
+#include <map>
+#include <string>
+#include <vector>
+#include "routes.hpp"
+namespace logds::AGREE::coo::tune {
+
+// want: the format the time DELIVERS ("any" = the route'"'"'s native output, no conversion; "dense" / "coo" = run + conversion into it, measured end to end like run_routed does)
+struct Row { std::string case_name, group, route, want = "any"; double ms = 0, err = -1; std::map<std::string, double> feat; };
+struct Table {
+    std::vector<Row> rows;
+    void add(Row r) { rows.push_back(std::move(r)); }
+    void dedupe();   // keeps the first row of each (case, route, want)
+    std::vector<Row> of_route(const std::string& route, const std::string& want = "any") const;
+    std::vector<std::string> wants() const;   // the distinct delivery formats present ("any" first)
+    std::vector<std::string> route_names() const;
+    // long format: case,group,route,want,ms,err,<feature columns...> (a file without the want column reads as "any"); features are the remaining columns (empty cell = absent)
+    bool write_csv(const std::string& path, std::string* why = nullptr) const;
+    bool read_csv(const std::string& path, std::string* why = nullptr);
+    // wide format (one row per case, <route>_ms and <route>_status columns, as written by the bench tools and the Python experiments): every route with status "ok" becomes a row.
+    // `group_col` (optional, e.g. "family" or "rank") fills Row::group.
+    bool read_wide(const std::string& path, const std::string& case_col = "case", const std::string& group_col = "", std::string* why = nullptr);
+};
+
+struct FitOptions {
+    int max_terms = 4;            // largest model
+    double min_gain = 0.03;       // a term is added only when the cross-validated error falls by this fraction
+    bool nonneg = true;           // coefficients >= 0 (times are sums of costs)
+    double abs_weight = 0.0;      // 0: every row weighs the same in RELATIVE error; 1: absolute error (big cases dominate); in between: row weight = y^(abs_weight-1). Decisions lose milliseconds on big cases, so ~0.5 is a good start
+    double min_ms = 0.0;          // rows faster than this are dropped (timer noise)
+};
+struct FitResult { routes::Model model; double cv_error = -1, fit_error = -1, baseline_error = -1; std::size_t n = 0; std::vector<std::string> trace; };   // baseline_error (into fits): error of the model it competes with (native model + modelled conversion) on the same rows
+FitResult fit(const std::vector<Row>& rows, const std::vector<std::string>& library, const FitOptions& opt = {});
+// fits `route` from the table with its own library, installs the model when it improved on cv_error (or the route had none); returns the result
+FitResult refit_route(const Table& t, const std::string& route, const FitOptions& opt = {}, bool install = true);
+// fits the DELIVERY model of (route, want) from the rows measured with that want (library = the route's plus the output-size terms); installed as Route::into[want] only when its cross-validated error beats
+// the native model + modelled conversion on the same rows by at least `min_gain` - otherwise the separable model stays (it needs no data for the pair)
+FitResult refit_into(const Table& t, const std::string& route, routes::Format want, const FitOptions& opt = {}, bool install = true);
+
+struct TuneCase { std::string name, group, equation; std::vector<Arg> args; };   // args borrowed: the caller keeps the operands alive
+struct MeasureOptions {
+    int reps = 5;                              // warm repetitions (median); a route slower than 500 ms runs once
+    std::vector<std::string> routes;           // empty = every registered route
+    std::vector<int> threads;                  // thread counts to time parallel routes at, besides 1 (e.g. {2}); each becomes extra rows with feature "thr" set; empty = serial only
+    std::vector<routes::Format> wants;         // formats to deliver besides the native one (Dense / Coo); each becomes extra rows with Row::want set; empty = native only
+    bool verify = true;                        // compare each route's dense image with the first route measured (max relative difference in Row::err)
+    double verify_max_cells = 5e7;
+};
+void measure(const std::vector<TuneCase>& cases, const MeasureOptions& opt, Table& out);
+// cost (ms) of one `choose` call on a warm case: probes + statistics lookups + ranking. fit_gate: the header-work cut-off below which the registry is skipped, maximising
+// sum over cases of (planner time - (best specialised time, never worse than the planner + overhead)) with the oracle best-specialised measurement (an upper bound of the gain).
+double measure_overhead(const TuneCase& tc, int calls = 200);
+double fit_gate(const Table& t, double overhead_ms, routes::Format want = routes::Format::Any);
+// measures the format conversions on synthetic outputs and installs the "conv.*" parameters
+void measure_conversions(int reps = 5);
+
+// the decision quality of the registry against measurements: for every case, the route `choose` would pick vs the best measured route
+struct DecisionReport { int cases = 0, regrets = 0; double chosen_ms = 0, best_ms = 0, worst_regret_ratio = 1; std::vector<std::string> regret_cases; };
+// holdout: for every case the plan memory is first stripped of that case AND of every case with the same plan signature, so the decision is taken on a plan the memory has never seen (the honest test of
+// assimilation; the fitted models are not refitted, their own generalisation is the leave-one-group-out error of the fit)
+DecisionReport decision_report(const Table& measured, const std::vector<TuneCase>& cases, routes::Format want = routes::Format::Any, bool holdout = false);
+// dominance pruning: the routes (planner routes always kept) that are needed to stay within `slack` (+ `abs_ms`) of the best measured delivery on every (case, want) item, by greedy set cover; the others are
+// marked non-automatic (still measurable and forceable). Fewer candidates mean a cheaper `choose` and fewer chances for a noisy model to win by luck.
+std::vector<std::string> prune(const Table& t, double slack = 0.05, double abs_ms = 0.005, bool apply = true);
+// stores the native times measured for `tc` (rows with want "any" in `t`) as a plan-memory entry
+void memorise(const TuneCase& tc, const Table& t);
+
+// ours-best vs another table's best (e.g. Python): per case the fastest row of each; counts and totals
+struct Comparison { int cases = 0, wins = 0, losses = 0; double ours_total = 0, other_total = 0; std::vector<std::pair<std::string, double>> worst; };
+Comparison compare_best(const Table& ours, const Table& other, const std::string& ours_prefix = "", const std::string& other_prefix = "");
+}  // namespace logds::AGREE::coo::tune

@@ -32,7 +32,7 @@
 
 namespace logds::AGREE::coo {
 
-enum class Strategy { SparseJoin = 0, DenseFull = 1, DenseTiled = 2, MklSpmm = 3, Gemm = 4, PairwiseChain = 5, ChainFused = 6 };
+enum class Strategy { SparseJoin = 0, DenseFull = 1, DenseTiled = 2, MklSpmm = 3, Gemm = 4, PairwiseChain = 5, ChainFused = 6, Routed = 7 };   // Routed: a specialised kernel of the route registry (PlanInfo::route names it)
 const char* strategy_name(Strategy s);
 
 struct DispatchConstants {   // ns; zero / scatter / out_cell fitted, extract_* measured (cost_probe --measure-extract)
@@ -95,6 +95,7 @@ struct AutoOptions {
     bool chain = true;         // allow the pairwise route for S,D,D' equations: S*D by MKL SpMM into a dense intermediate, then the dense engine with D' (PairwiseChain)
     bool mkl = true;           // allow the optional MKL sparse-BLAS route (built with LOGDS_MKL_ROOT) and the direct GEMM route for dense-output matrix products S[M,K] * D[K,N]
     bool mirror = false;       // keep a persistent dense mirror (Coo::dense_mirror) of the sparse operands the dense engine reads whole: repeat dense calls skip the sparse-to-dense conversion; costs numel*4 bytes per operand, refresh after in-place value edits
+    bool routes = true;        // let the route registry (routes.hpp) pick a specialised kernel (live-row batched, factorised star, outer emit, Gustavson, RowSparse chain) when its predicted time wins; false: the legacy planner only
     bool use_cache = true;     // plans are cached per (equation, shapes, operand pattern hashes, options, budget bucket)
     int explore_after = 8;     // after this many warm runs of the chosen strategy, run the alternative twice (one warm-up) and keep the measured winner; 0 = never
 };
@@ -121,6 +122,7 @@ struct PlanInfo {
     bool header_decided = false;     // decided from the headers alone: the dense estimate was below the join's fixed-cost floor, the data-driven join plan was skipped
     bool header_hit = false;         // the plan came from the header-only key (no pattern hash computed, no planning)
     double meas_ms_sparse = 0, meas_ms_dense = 0;   // EMA of warm runs recorded by the plan (0 = not measured yet)
+    std::string route;               // Strategy::Routed: the registry route that ran (routes.hpp)
     std::string why;
 };
 

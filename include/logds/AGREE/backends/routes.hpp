@@ -1,0 +1,147 @@
+// routes.hpp - the route registry: every way of evaluating an equation (a kernel + the format it delivers) is a `Route` with
+//   probe  : cheap applicability test + the FEATURES the model needs (headers and cached ingest statistics only, never a speculative run),
+//   model  : predicted milliseconds = sum of coefficient x product-of-features terms (data, not code: fitted, saved, loaded, swapped at run time),
+//   run    : the kernel, delivering its native Output (dense buffer, COO or RowSparse).
+// `choose` ranks the applicable routes by predicted time (+ the modelled cost of converting the native format into the requested one) and `run_routed` runs the winner. The built-in
+// routes (routes_builtin.cpp) are registered like user routes: a new kernel is one `register_route` call, a new decision rule is a new Model - nothing else in the dispatcher changes.
+// Retuning needs no Python: tune.hpp measures routes on cases, fits the models (term selection + non-negative least squares + leave-one-group-out validation) and saves them.
+#pragma once
+#include <functional>
+#include <map>
+#include <string>
+#include <string_view>
+#include <vector>
+#include "equation.hpp"
+#include "float_buf.hpp"
+#include "row_sparse.hpp"
+#include "sparse_coo.hpp"
+namespace logds::AGREE::coo::routes {
+
+// ---- features ---------------------------------------------------------------------------------------------------------------------------------
+constexpr int kMaxFeat = 32;
+struct Feat { double v[kMaxFeat] = {}; };
+int feature_id(std::string_view name);                    // interned, thread-safe; ids are stable within a process
+const std::string& feature_name(int id);
+int feature_count();
+inline double& at(Feat& f, std::string_view name) { return f.v[feature_id(name)]; }
+
+// header features every route may use, from the equation and the operand extents only (no data pass): dflops = product of the extents of every label (the work of the whole contraction as one dense
+// product), anumel = sum of the operands' dense element counts (what densifying them costs). Set by `choose` and by the tuner for every candidate.
+void header_features(const Equation& E, const std::vector<Arg>& args, Feat& f);
+// derived features every route may use (computed from the probe's features): out_far = max(0, out_cells - llc_cells) - cells of a dense result beyond the last-level cache, where first touch is DRAM-bound
+void finalize(Feat& f);
+void derive(std::map<std::string, double>& f);
+
+// ---- models -----------------------------------------------------------------------------------------------------------------------------------
+// A term is a product of features written "nnz*N" ("1" = the constant). t_ms = sum coef[i] * prod(term i). Natural units: counts, no scaling (the fitter scales internally).
+struct Model {
+    std::vector<std::string> terms;
+    std::vector<double> coef;
+    std::vector<std::vector<int>> ids;                    // compiled terms (feature ids; empty = constant)
+    void compile();                                       // after terms / coef are set
+    double eval(const Feat& f) const;                     // ms
+    std::string describe() const;                         // "0.47e-6*live*N + ..." (the short description of the chosen predictor)
+    double cv_error = -1;                                 // leave-one-group-out mean |relative error| when fitted by tune::fit (-1 = hand-set / unknown)
+};
+Model make_model(std::vector<std::pair<std::string, double>> term_coef);
+
+// ---- results ----------------------------------------------------------------------------------------------------------------------------------
+enum class Format { Any, Dense, Coo, RowSparse };
+const char* format_name(Format f);                        // "any", "dense", "coo", "rowsparse"
+bool parse_format(std::string_view name, Format& f);      // inverse of format_name (case-insensitive); false when unknown
+struct Output {
+    Format format = Format::Dense;                        // the NATIVE format of the route that produced it
+    Dims dims;                                            // output extents
+    FloatBuf dense;                                       // Dense: prod(dims) floats
+    Coo coo;                                              // Coo
+    RowSparse rs;                                         // RowSparse
+    void convert(Format to);                              // in place, to Dense / Coo (RowSparse is never a conversion target)
+};
+// modelled conversion cost (ms) of `cells` output cells, `stored` stored entries, from native `from` to `to` (named parameters: set_param / param)
+double conversion_ms(Format from, Format to, double cells, double stored, double rows = 0);   // rows: stored ROWS of a RowSparse source (page-touch model of the dense target)
+
+struct Request {
+    Format want = Format::Any;                            // the format the consumer needs (Any: the cheapest native one)
+    std::string force;                                    // run exactly this route (tuning, tests); empty = decide
+    int explore_after = 8;                                // warm calls of the best route before the runner-up is measured (0 = never)
+    bool allow_specialised = true;                        // false: never leave the legacy planner
+    int threads = 0;                                      // 0: let `choose` weigh every thread count a parallel route supports (1..max_threads()); n >= 1: exactly n (serial routes always 1)
+};
+
+struct Route {
+    std::string name;                                     // unique, e.g. "batched.mkl.rowsparse"
+    std::string family;                                   // the shape class the route belongs to (groups of the cross-validation, reports)
+    Format native = Format::Dense;
+    std::function<bool(const Equation&, const std::vector<Arg>&, Feat&)> probe;
+    std::function<bool(const Equation&, const std::vector<Arg>&, Output&)> run;   // false = could not run after all (the caller falls back)
+    std::string probe_key;                                // routes with the same non-empty key share ONE probe call per `choose` (their probe is the same function): the probe is the expensive part of a decision
+    Model model;                                          // current predictor of the NATIVE output
+    struct Range { int id; double lo, hi; };               // training range of a feature the model uses (set by the fitter, persisted); outside it the prediction is an extrapolation
+    std::vector<Range> range;
+    std::map<Format, Model> into;                         // measured DELIVERY models: total ms (run + conversion + whatever the pair costs) when `want` is the key; used instead of model + conversion_ms when present
+    std::vector<std::string> library;                     // candidate terms for tune::fit
+    bool automatic = true;                                // eligible when the request does not name a route
+    bool parallel = false;                                // the kernel honours current_threads(): `choose` offers it at 1 and at max_threads() threads (candidate "name@T")
+};
+// threads: usable cores of THIS process (param threads.max when > 0, else the scheduler affinity mask, so `taskset -c 0` means 1). The kernels of a parallel route read current_threads() (set by run_routed).
+int max_threads();
+int current_threads();
+bool run_at_threads(const Route& r, const Equation& E, const std::vector<Arg>& args, Output& out, int threads);   // r.run with current_threads() == threads (tuning, tests)
+std::string route_key(const std::string& name, int threads);        // "name" for 1 thread, "name@T" otherwise
+std::string base_route(const std::string& key, int* threads = nullptr);
+void register_route(Route r);                             // replaces a route of the same name
+Route* find_route(std::string_view name);
+std::vector<std::string> route_names();
+void set_model(std::string_view route, Model m);
+void set_range(std::string_view route, std::string_view feature, double lo, double hi);
+bool in_range(const Route& r, const Feat& f);             // every ranged feature within [lo / range.slack, hi * range.slack]; true when the route has no range (unknown = trusted)
+void set_into_model(std::string_view route, Format want, Model m);   // delivery model of the (route, want) pair
+double delivery_ms(const Route& r, Format want, const Feat& f, double* conversion = nullptr);   // what `choose` charges: the into model when there is one, else model + conversion_ms
+
+// ---- named scalar parameters (conversion costs, thresholds): tunable and persisted like models ---------------------------------------------------
+double param(std::string_view name);                      // registered default when unset
+void set_param(std::string_view name, double v);
+std::map<std::string, double> all_params();
+
+// Header-only size of the query (no pass over any data): sum over the operands of nnz (sparse) or numel (dense). The registry is consulted only when this reaches param("routes.min_work"):
+// below it the probes, statistics and ranking cost more than any kernel can save (the planner's own header-decided path handles those). Fitted by tune_routes gate from the measured overhead.
+double header_work(const std::vector<Arg>& args);
+// The work estimate the gate compares with routes.min_work: header_work, but for an equation that sums no label (outer products: the output has a cell for every combination) the product of the operand
+// sizes, which is what the output costs although the inputs are tiny. Still header-only.
+double gate_work(const Equation& E, const std::vector<Arg>& args);
+// ---- feedback from real runs ------------------------------------------------------------------------------------------------------------------
+// Every run is timed per (query, route); once a route has two warm measurements for a query (equation, shapes, operand patterns, requested format) the measured time REPLACES the model's prediction
+// for that query (the model is only the cold-start prior). After `explore_after` warm calls of the best route the runner-up is tried twice, and the faster measured route wins from then on.
+std::uint64_t query_key(const Equation& E, const std::vector<Arg>& args, Format want);
+void record(std::uint64_t qkey, const std::string& route, double ms);   // for runs the registry did not execute itself (the planner run by the caller)
+void clear_feedback();
+std::size_t feedback_size();
+// ---- plan memory: unseen equations are assimilated to the measured cases they resemble -------------------------------------------------------------
+// plan_signature: the equation with indices renamed by first appearance + the sparse/dense role of every operand ("ab,bc->ac|SD"), so two strings with the same plan have the same signature.
+// A MemEntry is one measured training case: its signature, three size coordinates (log10 header work, log10 output cells, log10 density of the sparse operands) and the native time of every route.
+std::string plan_signature(const Equation& E, const std::vector<Arg>& args);
+struct MemEntry { std::string name, sig; double lw = 0, lc = 0, ld = 0; std::map<std::string, double> ms; };
+MemEntry make_mem_entry(const std::string& name, const Equation& E, const std::vector<Arg>& args, double out_cells, std::map<std::string, double> ms);
+void add_memory(MemEntry e);                              // replaces the entry of the same name
+void clear_memory();
+std::vector<MemEntry> memory_snapshot();
+std::size_t memory_size();
+void remove_memory_like(const std::string& sig, const std::string& name);   // leave-one-out: drops the entry `name` and every entry with signature `sig`
+// distance between two plans: 0 for the same signature, else grows with the structural difference (operand count, sparse operands, batch / contracted / free / output index counts)
+double signature_distance(const std::string& a, const std::string& b);
+struct Candidate { std::string route; Format native; double predicted_ms = 0, conversion_ms = 0; int threads = 1; bool measured = false, reliable = true; std::string basis = "model"; double ratio_min = 0, ratio_mean = 0, ratio_max = 0, neighbour_dist = -1; Feat feat; };   // reliable = false: the features lie outside the route's training range (a measured time is always reliable); such candidates rank behind the planner and are explored early
+// basis: "model" (in training range) | "measured" (feedback) | "neighbour" (the model was out of range; the time of the nearest similar measured plans, scaled by work) | "envelope" (no near plan: the family's
+// min / mean / max time ratio to the planner decides: a route that never lost is trusted at the mean ratio, one that sometimes lost stays unreliable and is explored early) | "extrapolated" (nothing to lean on)
+// every automatic route whose probe accepts, ranked by predicted + conversion (ascending). `legacy_ms` > 0 adds the legacy planner as a candidate named "legacy".
+std::vector<Candidate> choose(const Equation& E, const std::vector<Arg>& args, const Request& req);
+struct RouteInfo { std::string route; double predicted_ms = 0, ran_ms = 0; bool specialised = false; bool explored = false, measured = false; std::uint64_t qkey = 0; std::vector<Candidate> ranked; };   // on a false return: route = the top-ranked route (a legacy.* one when the caller should run the planner and `record` its time under qkey)
+// Runs the best candidate and delivers `req.want`. Returns false when the legacy planner should run instead (no specialised route applies / it ranked first / allow_specialised = false).
+bool run_routed(const Equation& E, const std::vector<Arg>& args, const Request& req, Output& out, RouteInfo* info = nullptr);
+
+// ---- persistence (text, atomic, version-stamped, forward compatible; failures leave the defaults) ---------------------------------------------------
+bool save_models(const std::string& path, std::string* why = nullptr);   // models of every route + named parameters
+bool load_models(const std::string& path, std::string* why = nullptr);
+bool load_models_text(const std::string& text, std::string* why = nullptr);   // the same format from memory (the compiled-in defaults); registration must be done
+bool load_models_registered(const std::string& path, std::string* why = nullptr);   // load_models without the built-in registration (used while registering)
+void ensure_builtin_routes();                             // idempotent; also reads LOGDS_MODELS=<path> once
+}  // namespace logds::AGREE::coo::routes

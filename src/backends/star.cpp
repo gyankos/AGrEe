@@ -75,6 +75,42 @@ inline std::size_t gallop(const std::uint64_t* a, std::size_t lo, std::size_t n,
     return static_cast<std::size_t>(std::lower_bound(a + lo, a + std::min(hi + 1, n), t) - a);
 }
 }  // namespace
+bool shape(const std::string& eq, const std::vector<Arg>& args, Shape& sh) {
+    std::vector<float> out; std::vector<std::int64_t>* out_dims = &sh.out_dims;
+
+    const auto arrow = eq.find("->");
+    if (arrow == std::string::npos || args.size() < 2 || args.size() > 8) return false;
+    std::vector<std::string> ls; { std::size_t p = 0; const std::string lhs = eq.substr(0, arrow); while (true) { const auto c = lhs.find(',', p); ls.push_back(lhs.substr(p, c == std::string::npos ? c : c - p)); if (c == std::string::npos) break; p = c + 1; } }
+    const std::string lo = eq.substr(arrow + 2);
+    if (ls.size() != args.size()) return false;
+    for (const auto& a : args) if (!a.sparse) return false;
+    // shared labels: in more than one operand; private: in exactly one and not in the output
+    auto count = [&](char c) { int n = 0; for (const auto& l : ls) if (l.find(c) != std::string::npos) ++n; return n; };
+    std::string shared; std::vector<std::int64_t> sdims;
+    for (char c : ls[0]) if (count(c) > 1) { shared += c; sdims.push_back(args[0].sparse->dims[ls[0].find(c)]); }
+    if (shared.empty()) return false;
+    std::vector<std::uint64_t> stride(ls.size());
+    for (std::size_t i = 0; i < ls.size(); ++i) {
+        const std::string& l = ls[i]; const Coo& S = *args[i].sparse;
+        const std::vector<int> ord = S.order(); for (std::size_t q = 0; q < ord.size(); ++q) if (ord[q] != static_cast<int>(q)) return false;
+        std::string sh; std::uint64_t pr = 1; bool in_private = false;
+        for (std::size_t q = 0; q < l.size(); ++q) {
+            const char c = l[q];
+            if (count(c) > 1) { if (in_private) return false; sh += c; if (S.dims[q] != sdims[shared.find(c)]) return false; }
+            else { if (lo.find(c) != std::string::npos) return false; in_private = true; pr *= static_cast<std::uint64_t>(S.dims[q]); }
+        }
+        if (sh != shared) return false;   // same shared labels, same order, in every operand
+        stride[i] = pr;
+    }
+    if (lo.size() > shared.size() || shared.compare(0, lo.size(), lo) != 0) return false;
+    std::uint64_t outer = 1, inner = 1;   // shared key = out index * inner + rest
+    for (std::size_t q = 0; q < shared.size(); ++q) (q < lo.size() ? outer : inner) *= static_cast<std::uint64_t>(sdims[q]);
+    if (out_dims) { out_dims->assign(sdims.begin(), sdims.begin() + static_cast<std::ptrdiff_t>(lo.size())); }
+    sh.k = static_cast<int>(ls.size()); sh.nsh = static_cast<double>(outer * inner); sh.outer = static_cast<double>(outer);
+    sh.nnz = 0; sh.cells = 0; sh.red_est = 0;
+    for (std::size_t i = 0; i < ls.size(); ++i) { const double n = static_cast<double>(args[i].sparse->nnz()); sh.nnz += n; sh.cells += static_cast<double>(args[i].sparse->numel()); sh.red_est += sh.nsh * (1.0 - std::exp(-n / sh.nsh)); }
+    return true;
+}
 bool run(const std::string& eq, const std::vector<Arg>& args, std::vector<float>& out, std::vector<std::int64_t>* out_dims, Stats* st, bool dense_mirror, bool bitmap) {
     const auto arrow = eq.find("->");
     if (arrow == std::string::npos || args.size() < 2 || args.size() > 8) return false;

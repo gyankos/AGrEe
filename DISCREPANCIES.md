@@ -501,3 +501,107 @@ Sweep `/tmp/wl_star_G.csv` (one process per case, core 0), best of ours vs best 
   Totals (ms) py/old/best: d0.1 43.5/152.1/66.3 (the loss is rank5 n25: 35 vs 18 ms), d0.5 2.0/18.5/1.8. Remaining 17 losses: worst 2.6x, nearly all < 0.2 ms absolute except rank5 n25 d0.1.
 - Run-to-run timing noise of this VM is ~2x on 1 ms cases (the same kernel gave 0.7-1.5 ms across VM restarts), so the d>=0.1 comparisons are within noise at the margin; the kernel micro-benchmarks are the reliable signal.
 - Max err_u of the star routes 2.02 (same scale as auto).
+
+## Route registry and the C++ retuning loop (auto restructuring)
+
+Design (include/logds/AGREE/backends/routes.hpp, tune.hpp; src/backends/routes*.cpp, tune.cpp; CLI src/examples/tune_routes.cpp):
+- A `Route` = probe (applicability + FEATURES from headers / cached ingest statistics, never a speculative run) + predictor (`Model`: sum of coefficient x product-of-features terms, data not code) + run (the kernel,
+  delivering its native `Output`: dense buffer, COO or RowSparse). Built-in routes: batched.{own,mkl}.{rowsparse,dense}, star.{keys,mirror,bitmap}, outer.emit, rows.chain, spgemm.twophase, and one
+  `legacy.<family>.{dense,coo}` route per family that runs the general planner (AutoOptions::routes = false) so planner and specialised kernels are ranked by the same kind of model.
+  A new kernel is one `register_route` call; a new decision rule is a new Model; nothing in the dispatcher changes.
+- `choose` ranks applicable routes by predicted ms + the modelled conversion from the native format to the requested one (`Request::want`: Any / Dense / Coo; RowSparse is native-only).
+  Conversion costs and thresholds are named parameters (`conv.*`, `llc_cells`, `hp4_us`, `hp2_us`, `allow_mirror`) measured by `tune_routes conversions`. Dense results that do not fit the memory budget are never chosen (the planner refuses or tiles).
+  `einsum_auto` / `einsum_auto_dense` consult the registry first (AutoOptions::routes, default on; PlanInfo::route names the winner, Strategy::Routed); when the planner ranks first it runs directly with no wrapper.
+- Retuning with no Python: `tune_routes measure` (probes + median of warm runs per route, each result verified against the first route, 0 mismatches > 1e-3 on 1765 rows), `tune_routes fit` (per route: forward term selection from its
+  library, non-negative least squares on relative error, leave-one-group(rank)-out CV, term added only if CV improves >= 3%; installs the model when not worse), `tune_routes report` (what `choose` would pick per case vs the best
+  measured route: regrets, ms lost, predicted vs measured), `tune_routes compare` (ours-best vs any table, including wide-format CSVs written by Python experiments), `tune_routes emit` (models -> routes_defaults.inc, the compiled-in cold-start models),
+  `tune_routes conversions`. Models persist with save_models / load_models (LOGDS_MODELS, or `<LOGDS_PROFILE>.models`).
+- Measured on the 449 workload cases (table /tmp/tune_table.csv, one process per case on core 0), want = the family's natural format. Chosen total vs always-planner total (regret count, 5% rule):
+  batched/dense 925 ms (39) vs 2635 (83); star/dense 74 (14) vs 201 (67); chain3/dense 2035 (9) vs 6525 (70); outer2/coo 719 (0) vs 3740 (45); spgemm/coo 1596 (6) vs 12090 (34).
+- Honest limits: predictor CV error is 11-45% (worst: legacy and dense-delivery models, where first-touch/huge-page behaviour is not smooth); the remaining batched regrets are dense-delivery cases where the compact-then-scatter route is
+  chosen but plain whole-matrix MKL (the planner) is faster at high live-row fractions; abs-weighted fitting (big cases dominate) was tried and is worse (more regrets on small cases, no gain in total), so relative error stays the default.
+
+## Time equations per route and the (route x output format) pairs (steps 4 and 5, 2026-11-05)
+
+Source: `/tmp/tt_all4.csv` (11,245 measured rows: 5 families, one process per case on core 0; batched also at 2 threads on cores 0+1), fitted by `tune_routes fit` (forward term selection from each route's library, non-negative least squares on RELATIVE error, leave-one-group(rank)-out CV; a term is kept only if CV improves >= 3%). Features come from headers / cached statistics only. `cv` = mean |relative error| out of sample. Units: ms. `inv_thr` = 1/threads, `par` = 1 if threads > 1.
+
+### Step 4: the equations (native output of each route)
+
+| route | what it does | n | cv | t_ms = |
+|---|---|---|---|---|
+| `batched.mkl.dense` | MKL on the compact CSR, then scatter of the live rows into the dense buffer | 234 | 0.45 | `1.36e-07*cells + 7.252e-07*liveN*inv_thr + 8.436e-08*nnzN*inv_thr` |
+| `batched.mkl.rowsparse` | live-row products, one MKL SpMM on the compact CSR, RowSparse out | 234 | 0.38 | `3.368e-07*liveN*inv_thr + 0.001925 + 8.035e-08*nnzN*inv_thr + 0.001453*par` |
+| `batched.mkl.stream.coo` | MKL per block, sink appends non-zeros to a COO (sequential) | 117 | 0.32 | `4.982e-06*liveN + 0.00256` |
+| `batched.mkl.stream.dense` | MKL per block of live rows, sink scatters into dense (sequential) | 117 | 0.41 | `1.432e-07*cells + 5.55e-07*liveN + 8.234e-08*nnzN` |
+| `batched.own.dense` | own kernel straight into a lazily zeroed dense buffer; cells = first-touch of the output | 234 | 0.42 | `1.231e-07*cells + 0.06043*par + 5.339e-07*liveN*inv_thr + 1.214e-07*nnzN*inv_thr` |
+| `batched.own.rowsparse` | live-row products, own SIMD kernel, RowSparse out; cost = per-live-row + per-nnz*N work (both divide by threads) + thread start-up | 234 | 0.24 | `8.351e-07*liveN*inv_thr + 0.06066*par + 0.0009441 + 1.005e-07*nnzN*inv_thr` |
+| `batched.own.stream.coo` | own kernel in blocks, sink appends non-zeros to a COO (sequential) | 117 | 0.29 | `4.448e-06*liveN + 0.001461 + 1.725e-07*nnzN` |
+| `batched.own.stream.dense` | own kernel in cache-resident blocks, sink scatters into dense (sequential) | 117 | 0.35 | `1.024e-06*liveN + 9.859e-08*cells + 1.015e-07*nnzN + 1.617e-07*out_far` |
+| `legacy.batched.coo` | general planner, forced to the coo entry (opaque mixture of its strategies) | 117 | 0.35 | `8.281e-06*liveN + 0.005957*H2` |
+| `legacy.batched.dense` | general planner, forced to the dense entry (opaque mixture of its strategies) | 117 | 0.33 | `1.556e-07*cells + 6.583e-08*nnzN + 1.067e-06*out_far + 2.053e-07*liveN` |
+| `legacy.chain.coo` | general planner, forced to the coo entry (opaque mixture of its strategies) | 141 | 0.45 | `6.083e-07*rowsNZ + 0.01727 + 1.139e-10*dflops` |
+| `legacy.chain.dense` | general planner, forced to the dense entry (opaque mixture of its strategies) | 141 | 0.37 | `3.899e-07*out_cells + 9.439e-08*nnzN + 2.098e-06*out_far + 0.00531` |
+| `legacy.outer.coo` | general planner, forced to the coo entry (opaque mixture of its strategies) | 45 | 0.39 | `1.498e-05*out_stored + 0.006549` |
+| `legacy.outer.dense` | general planner, forced to the dense entry (opaque mixture of its strategies) | 45 | 0.25 | `2.243e-07*out_cells + 1.761e-06*out_far + 0.003255 + 1.607e-07*out_stored` |
+| `legacy.spgemm.coo` | general planner, forced to the coo entry (opaque mixture of its strategies) | 33 | 0.46 | `1.304e-05*out_nnz + 0.0001642*rows_ne + 0.006567 + 4.154e-07*out_far` |
+| `legacy.spgemm.dense` | general planner, forced to the dense entry (opaque mixture of its strategies) | 33 | 0.44 | `0.0001711*rows_ne + 2.346e-10*dflops + 5.371e-07*flops + 0.006854` |
+| `legacy.star.coo` | general planner, forced to the coo entry (opaque mixture of its strategies) | 74 | 0.46 | `0.01498 + 2.778e-06*nnz + 4.414e-06*red` |
+| `legacy.star.dense` | general planner, forced to the dense entry (opaque mixture of its strategies) | 74 | 0.45 | `0.01615 + 6.27e-06*red + 2.779e-06*nnz` |
+| `outer.emit` | direct Kronecker emit of the non-zeros (COO) | 45 | 0.26 | `0.0005677 + 4.551e-07*out_stored` |
+| `rows.chain` | S*D1*D2 chain with a RowSparse intermediate (einsum_rows) | 141 | 0.12 | `6.104e-06*rowsZ + 3.216e-07*nnzN + 0.0009474` |
+| `spgemm.twophase` | Gustavson sparse x sparse, symbolic then numeric phase | 33 | 0.21 | `3.069e-06*flops + 5.79e-05*rows_ne + 1.839e-07*out_far + 2.132e-06*out_nnz` |
+| `star.bitmap` | star with a bitmap reducer / sieve of shared keys (Highway kernels) | 74 | 0.22 | `1.801e-05*nsh + 1.068e-05*red + 3.838e-09*tcells + 1.208e-07*nnz` |
+| `star.keys` | factorised star: reduce each operand per shared key, intersect sorted key lists | 74 | 0.35 | `6.073e-06*red + 1.469e-06*nnz + 0.0008793` |
+| `star.mirror` | star over dense mirrors of the operands (mirror built at ingest, not timed) | 74 | 0.38 | `1.432e-05*nsh + 1.403e-07*tcells` |
+
+The planner's own strategies, forced one by one (`plan.<family>.<strategy>.{dense,coo}`: join, dense_full, dense_tiled, mkl_spmm, gemm, pairwise, chain_fused) are registered and fitted too (see the models file); `tune_routes prune` keeps only the ones needed to stay within 5% of the best delivery on every case. Their features include the header features `dflops` (product of all label extents) and `anumel` (sum of operand element counts).
+
+### Step 5: output layout is part of the model (route x delivered format)
+
+Running time depends on the pair (route, delivered format), not on the route alone: the earlier separable model "native time + conversion" is wrong where the kernel can write the requested layout directly (no intermediate, no extra pass, different page behaviour). Each pair was measured end to end (run + conversion, `tune_routes measure --wants dense,coo`) and fitted as its own delivery model; it replaces the separable estimate only when its cross-validated error beats it by >= 3% (all pairs below were installed). Error = mean |relative error|:
+
+| route | delivered | n | delivery model cv | native+conversion error | delivery model |
+|---|---|---|---|---|---|
+| `batched.mkl.dense` | coo | 234 | 0.23 | 0.56 | `1.087e-06*cells + 1.482e-06*out_stored + 1.245e-06*out_far + 8.226e-08*nnzN*inv_thr` |
+| `batched.mkl.rowsparse` | coo | 234 | 0.29 | 0.33 | `4.098e-06*out_stored + 0.002515` |
+| `batched.mkl.rowsparse` | dense | 234 | 0.42 | 2.75 | `1.323e-07*cells + 6.653e-07*out_stored + 7.65e-08*nnzN*inv_thr` |
+| `batched.own.dense` | coo | 234 | 0.24 | 0.51 | `1.097e-06*cells + 1.914e-06*out_stored + 0.04945*par + 1.122e-06*out_far` |
+| `batched.own.rowsparse` | coo | 234 | 0.27 | 0.31 | `4.691e-06*out_stored + 0.05377*par + 0.0008769` |
+| `batched.own.rowsparse` | dense | 234 | 0.38 | 1.96 | `1.059e-06*out_stored + 1.107e-07*cells + 0.05734*par + 9.508e-08*nnzN*inv_thr` |
+| `legacy.batched.coo` | dense | 117 | 0.26 | 0.35 | `1.489e-05*liveN + 2.521e-07*cells + 1.078e-06*out_far + 0.00913*H2` |
+| `legacy.batched.dense` | coo | 117 | 0.22 | 0.61 | `1.116e-06*cells + 1.115e-06*liveN + 2.269e-06*out_far` |
+| `legacy.chain.coo` | dense | 141 | 0.37 | 0.39 | `0.0002612*out_rows + 2.926e-07*out_cells + 0.02092 + 1.823e-10*dflops` |
+| `legacy.chain.dense` | coo | 141 | 0.24 | 0.45 | `1.905e-06*out_cells + 8.529e-08*nnzN + 1.194e-06*out_stored + 2.994e-06*out_far` |
+| `legacy.outer.coo` | dense | 45 | 0.20 | 0.67 | `4.758e-05*anumel + 1.931e-06*out_far + 1.366e-05*out_stored + 9.556e-08*out_cells` |
+| `legacy.outer.dense` | coo | 45 | 0.20 | 0.42 | `1.072e-06*out_cells + 2.561e-06*out_far + 3.354e-05*anumel + 9.028e-07*out_stored` |
+| `legacy.spgemm.coo` | dense | 33 | 0.34 | 0.45 | `2.5e-05*out_nnz + 0.0001636*rows_ne + 2.369e-10*dflops + 0.00993` |
+| `legacy.spgemm.dense` | coo | 33 | 0.35 | 0.54 | `1.168e-06*out_cells + 1.184e-05*out_nnz + 3.68e-10*dflops + 0.01662` |
+| `legacy.star.coo` | dense | 74 | 0.42 | 0.50 | `1.564e-05*red + 0.01937 + 2.599e-06*nnz` |
+| `legacy.star.dense` | coo | 74 | 0.40 | 0.47 | `0.02427 + 1.562e-05*red + 2.475e-06*nnz` |
+| `outer.emit` | dense | 45 | 0.17 | 1.47 | `1.185e-07*out_cells + 1.827e-06*out_far + 3.971e-06*out_stored` |
+| `rows.chain` | coo | 141 | 0.20 | 0.19 | `0.0001543*out_rows + 3.215e-07*nnzN` |
+| `rows.chain` | dense | 141 | 0.23 | 1.37 | `6.65e-06*rowsZ + 8.637e-08*out_cells + 3.091e-07*nnzN + 1.46e-07*out_far` |
+| `spgemm.twophase` | dense | 33 | 0.16 | 0.73 | `7.317e-06*out_nnz + 1.129e-07*out_cells + 2.868e-06*flops + 2.251e-06*out_far` |
+| `star.bitmap` | coo | 74 | 0.23 | 0.20 | `1.743e-05*nsh + 1.217e-05*red + 3.328e-09*tcells` |
+| `star.keys` | coo | 74 | 0.34 | 0.30 | `5.629e-06*red + 1.431e-06*nnz + 0.0009889` |
+| `star.mirror` | coo | 74 | 0.35 | 0.36 | `1.177e-05*nsh + 1.209e-07*tcells` |
+
+### Step 6 (so far): what auto now does, and what it cost
+
+- **Delivery models** (above) replace "native + conversion" per (route, delivered format) pair. Separable baseline error reached 4.1x; delivery fits 0.17-0.45.
+- **Range guard.** Each model stores the training range of its features (`range.slack`=4). Outside it the candidate is `reliable=false`, ranks behind trusted ones and is explored on call `routes.explore_unreliable`+1/+2 (instead of 8).
+- **Plan memory / assimilation.** Unseen equation strings are reduced to a plan signature (`ab,bc->ac|SD`), matched to the nearest measured plans (`mem.near`=0.6, k=3, scaled by work^`mem.beta`); when none is near, the family's min/mean/max time ratio to the planner (envelope) decides: a route that never lost is trusted, otherwise it stays unreliable and is explored early. `tune_routes add-eq` measures a new equation from C++ alone.
+- **Threads.** `Route::parallel`, `Request.threads`, candidates `route@T`; features `thr`, `inv_thr`, `par`. Parallel batched routes carry only `*inv_thr` terms plus a start-up term (`0.05-0.06 ms*par`), so tiny cases stay at 1 thread. A persistent pool is not built: per-call thread spawn is the remaining reason T=2 loses on small cases.
+- **Planner strategies as routes** (`plan.<family>.<strategy>.{dense,coo}`) + `tune_routes prune` (greedy set cover) + `rank.risk` (score x (1+risk*cv)) against the winner's curse with many noisy models.
+- **Streams.** `batched.{own,mkl}.stream.{dense,coo}` (sink-based, cache-resident blocks) are registered and fitted. Measured sequentially they give no clear speed-up and the COO exit is slower (equations above); their motivation is parallelism without splicing, which is a later step. Peak memory of the stream variants was not measured.
+- **Bugs found on the way** (all fixed): header gate skipped outer products (gate_work); `routes.min_work` read before defaults were loaded (ensure_builtin_routes first); 0.65 ms per-call overhead from copying plan memory in assimilation (now ~0.01 ms); duplicate plan.* names across families; extra library features dropping rows from the delivery fit; polluted MKL-init row (slow routes now run twice, min taken).
+- **End to end (single core, auto vs Python logds, ms totals):** batched 839 vs 1360; star 126 vs 92; outer2 463 vs 493; chain3 1646 vs 2623 (before this work: 2215, 131, 768, 5628).
+- **Decision report (in-sample, rank.risk=1, regrets = >5% over best; chosen ms / best ms):** batched any 24/117 (152/152) with 2 threads, 69/117 (268/152) with 1; star 13/74 (59/46); outer2 0/45; chain3 41/141 (992/662); spgemm 11/34 (1351/685).
+
+### Honest limits
+
+- Model CV is 0.2-0.45 and measurement jitter is about +-25%; regrets cannot go to zero with such predictors. Star at density >= 0.1 and large chain3 still lose to the best own route; star total (126 ms) is still above Python (92 ms).
+- The holdout evaluation currently gives identical numbers to in-sample, so it is NOT evidence of generalisation; do not cite it.
+- Tables 2/3 were measured while builds ran on core 1. A re-check gave a clean/old ratio median 0.96 (p10-p90 0.68-1.17), with no systematic bias, but timing and building were not strictly separated.
+- Feedback and plan cache are not persisted across processes; no MKL SpGEMM baseline; no batched-GEMM route for d >= 0.1; no joint refit across families.
+- The reports above are in-sample (models fitted on the same table); the end-to-end sweeps are the independent check.

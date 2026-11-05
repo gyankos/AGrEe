@@ -1,0 +1,485 @@
+#include "logds/AGREE/backends/routes.hpp"
+#include <algorithm>
+#include <chrono>
+#include <cctype>
+#include <sched.h>
+#include <thread>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <mutex>
+#include <set>
+#include <sstream>
+#include <unordered_map>
+#include "logds/AGREE/memory_budget.hpp"
+#include "logds/AGREE/backends/batched.hpp"
+namespace logds::AGREE::coo::routes {
+namespace {
+struct FeatTable { std::mutex mu; std::unordered_map<std::string, int> id; std::vector<std::string> name; };
+FeatTable& ft() { static FeatTable t; return t; }
+struct Reg { std::mutex mu; std::vector<std::unique_ptr<Route>> routes; std::map<std::string, double> params; };
+Reg& reg() { static Reg r; return r; }
+const std::map<std::string, double>& param_defaults() {
+    // conversion costs (ns): named, tunable (tune::measure_conversions refits them), persisted with the models
+    static const std::map<std::string, double> d = {
+        {"conv.dense_to_coo_cell", 0.35}, {"conv.dense_to_coo_nnz", 4.0},      // scan of the dense image + emit of each non-zero
+        {"conv.coo_to_dense_cell", 0.43}, {"conv.coo_to_dense_nnz", 2.0},      // zero / first touch of the image + scatter
+        {"conv.rs_to_dense_cell", 0.43}, {"conv.rs_to_dense_stored", 0.3},
+        {"conv.rs_to_coo_stored", 2.5},
+        {"allow_mirror", 0.0}, {"rank.risk", 0.0}, {"threads.max", 0.0}, {"mem.near", 0.6}, {"mem.k", 3.0}, {"mem.beta", 1.0}, {"range.slack", 4.0}, {"routes.explore_unreliable", 1.0}, {"routes.min_work", 3e5}, {"routes.overhead_ms", 0.06}, {"llc_cells", 8e6}, {"hp4_us", 2.2}, {"hp2_us", 500.0},                                                  // 1: routes that need a dense mirror of a sparse operand may build it
+    };
+    return d;
+}
+}  // namespace
+
+int feature_id(std::string_view name) {
+    FeatTable& t = ft();
+    std::lock_guard<std::mutex> lk(t.mu);
+    const std::string k(name);
+    const auto it = t.id.find(k);
+    if (it != t.id.end()) return it->second;
+    const int id = static_cast<int>(t.name.size());
+    if (id >= kMaxFeat) throw std::length_error("routes: too many features (kMaxFeat)");
+    t.id[k] = id; t.name.push_back(k);
+    return id;
+}
+const std::string& feature_name(int id) { FeatTable& t = ft(); std::lock_guard<std::mutex> lk(t.mu); return t.name.at(static_cast<std::size_t>(id)); }
+int feature_count() { FeatTable& t = ft(); std::lock_guard<std::mutex> lk(t.mu); return static_cast<int>(t.name.size()); }
+
+void Model::compile() {
+    ids.clear();
+    for (const std::string& t : terms) {
+        std::vector<int> v;
+        std::size_t p = 0;
+        while (p <= t.size()) {
+            const auto q = t.find('*', p);
+            const std::string f = t.substr(p, q == std::string::npos ? q : q - p);
+            if (!f.empty() && f != "1") v.push_back(feature_id(f));
+            if (q == std::string::npos) break;
+            p = q + 1;
+        }
+        ids.push_back(std::move(v));
+    }
+    if (coef.size() < terms.size()) coef.resize(terms.size(), 0.0);
+}
+double Model::eval(const Feat& f) const {
+    double s = 0;
+    for (std::size_t i = 0; i < ids.size(); ++i) { double p = coef[i]; for (int id : ids[i]) p *= f.v[id]; s += p; }
+    return s;
+}
+std::string Model::describe() const {
+    std::string s;
+    for (std::size_t i = 0; i < terms.size(); ++i) { if (coef[i] == 0.0) continue; char b[48]; std::snprintf(b, sizeof b, "%.4g", coef[i]); if (!s.empty()) s += " + "; s += b; if (terms[i] != "1") s += "*" + terms[i]; }
+    return s.empty() ? "0" : s;
+}
+// touch = ms to first-touch the pages a lazily-zeroed dense result writes: min over 4 KiB pages (hp4_us each) and 2 MiB huge pages (hp2_us each), the choice batched::prefer_huge makes
+void header_features(const Equation& E, const std::vector<Arg>& args, Feat& f) {
+    static const int id_f = feature_id("dflops"), id_a = feature_id("anumel");
+    const std::string t(E.text.data(), E.text_len); std::map<char, double> ext; double anumel = 0; std::size_t k = 0, p = 0;
+    for (; p < t.size() && k < args.size(); ++k) {
+        const auto q = std::min(t.find(',', p), t.find("->", p)); const std::string lab = t.substr(p, q == std::string::npos ? q : q - p);
+        const Dims& d = args[k].sparse ? args[k].sparse->dims : args[k].dense_dims; double n = 1;
+        for (std::size_t i = 0; i < lab.size() && i < d.size(); ++i) { ext[lab[i]] = std::max(ext[lab[i]], static_cast<double>(d[i])); n *= static_cast<double>(d[i]); }
+        anumel += n;
+        if (q == std::string::npos || t.compare(q, 2, "->") == 0) break;
+        p = q + 1;
+    }
+    double fl = 1; for (auto& [c, e] : ext) fl *= e;
+    f.v[id_f] = fl; f.v[id_a] = anumel;
+}
+int max_threads() {
+    const int p = static_cast<int>(param("threads.max")); if (p > 0) return p;
+    cpu_set_t set; CPU_ZERO(&set);
+    if (sched_getaffinity(0, sizeof set, &set) == 0) { const int n = CPU_COUNT(&set); if (n > 0) return n; }
+    return std::max(1u, std::thread::hardware_concurrency());
+}
+static thread_local int g_threads = 1;
+int current_threads() { return g_threads; }
+bool run_at_threads(const Route& r, const Equation& E, const std::vector<Arg>& a, Output& o, int T) { g_threads = std::max(1, T); const bool ok = r.run(E, a, o); g_threads = 1; return ok; }
+std::string route_key(const std::string& n, int t) { return t > 1 ? n + "@" + std::to_string(t) : n; }
+std::string base_route(const std::string& k, int* t) { const auto p = k.rfind('@'); if (t) *t = p == std::string::npos ? 1 : std::max(1, std::atoi(k.c_str() + p + 1)); return p == std::string::npos ? k : k.substr(0, p); }
+void finalize(Feat& f) {
+    static const int ithr = feature_id("thr"), iinv = feature_id("inv_thr"), ipar = feature_id("par");
+    if (f.v[ithr] < 1) f.v[ithr] = 1;
+    f.v[iinv] = 1.0 / f.v[ithr]; f.v[ipar] = f.v[ithr] > 1 ? 1.0 : 0.0;
+    static const int ic = feature_id("out_cells"), ifar = feature_id("out_far"), ip4 = feature_id("P4"), ih2 = feature_id("H2"), it = feature_id("touch");
+    f.v[ifar] = std::max(0.0, f.v[ic] - param("llc_cells"));
+    if (f.v[ip4] > 0) f.v[it] = std::min(f.v[ip4] * param("hp4_us"), f.v[ih2] * param("hp2_us")) * 1e-3;
+}
+void derive(std::map<std::string, double>& f) {
+    { double t = f.count("thr") ? f["thr"] : 1.0; if (t < 1) t = 1; f["thr"] = t; f["inv_thr"] = 1.0 / t; f["par"] = t > 1 ? 1.0 : 0.0; }
+    const auto it = f.find("out_cells"); if (it != f.end()) f["out_far"] = std::max(0.0, it->second - param("llc_cells"));
+    if (f.count("P4") && f.count("H2")) f["touch"] = std::min(f["P4"] * param("hp4_us"), f["H2"] * param("hp2_us")) * 1e-3;
+}
+Model make_model(std::vector<std::pair<std::string, double>> tc) {
+    Model m;
+    for (auto& [t, c] : tc) { m.terms.push_back(t); m.coef.push_back(c); }
+    m.compile();
+    return m;
+}
+
+const char* format_name(Format f) { switch (f) { case Format::Dense: return "dense"; case Format::Coo: return "coo"; case Format::RowSparse: return "rowsparse"; default: return "any"; } }
+bool parse_format(std::string_view n, Format& f) {
+    std::string l(n); for (char& c : l) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (l == "any" || l.empty()) f = Format::Any; else if (l == "dense") f = Format::Dense; else if (l == "coo") f = Format::Coo; else if (l == "rowsparse") f = Format::RowSparse; else return false;
+    return true;
+}
+void Output::convert(Format to) {
+    if (to == Format::Any || to == format) return;
+    std::size_t cells = 1; for (auto d : dims) cells *= static_cast<std::size_t>(d);
+    if (to == Format::Dense) {
+        FloatBuf b;
+        if (format == Format::RowSparse) {   // lazily zeroed (huge pages when most of the buffer is touched anyway), then only the stored rows are written
+            const double rws = static_cast<double>(rs.rows()), tl = static_cast<double>(std::max<std::int64_t>(1, rs.tail));
+            b = FloatBuf::zeroed(cells, batched::prefer_huge(rws, static_cast<double>(cells) / tl, tl));
+            rs.scatter_into_zeroed(b.data());
+        } else { b = FloatBuf::uninitialised(cells); coo.to_dense(b.data()); }
+        dense = std::move(b); coo = Coo(); rs = RowSparse();
+    } else if (to == Format::Coo) {
+        if (format == Format::Dense) coo = Coo::from_dense(dense.data(), dims);
+        else if (format == Format::RowSparse) coo = rs.to_coo();
+        dense = FloatBuf(); rs = RowSparse();
+    } else throw std::invalid_argument("Output::convert: RowSparse is not a conversion target");
+    format = to;
+}
+double conversion_ms(Format from, Format to, double cells, double stored, double rows) {
+    if (to == Format::Any || from == to) return 0.0;
+    auto P = [](const char* n) { return param(n); };
+    double ns = 0;
+    if (from == Format::Dense && to == Format::Coo) ns = P("conv.dense_to_coo_cell") * cells + P("conv.dense_to_coo_nnz") * stored;
+    else if (from == Format::Coo && to == Format::Dense) ns = P("conv.coo_to_dense_cell") * cells + P("conv.coo_to_dense_nnz") * stored;
+    else if (from == Format::RowSparse && to == Format::Dense) {   // lazily-zeroed target: only the pages the stored rows touch are faulted (4 KiB or 2 MiB pages, whichever is cheaper) + the row copies
+        const double Pg = std::max(1.0, cells * 4.0 / 4096.0), Hg = std::max(1.0, Pg / 512.0), r = rows > 0 ? rows : stored / 16.0;
+        const double touch_ms = std::min(Pg * (1.0 - std::exp(-r / Pg)) * param("hp4_us"), Hg * (1.0 - std::exp(-r / Hg)) * param("hp2_us")) * 1e-3;
+        return touch_ms + P("conv.rs_to_dense_stored") * stored * 1e-6;
+    }
+    else if (from == Format::RowSparse && to == Format::Coo) ns = P("conv.rs_to_coo_stored") * stored;
+    else return 1e30;   // nothing converts into RowSparse
+    return ns * 1e-6;
+}
+
+double param(std::string_view name) {
+    Reg& r = reg(); std::lock_guard<std::mutex> lk(r.mu);
+    const std::string k(name);
+    const auto it = r.params.find(k);
+    if (it != r.params.end()) return it->second;
+    const auto d = param_defaults().find(k);
+    return d == param_defaults().end() ? 0.0 : d->second;
+}
+void set_param(std::string_view name, double v) { Reg& r = reg(); std::lock_guard<std::mutex> lk(r.mu); r.params[std::string(name)] = v; }
+std::map<std::string, double> all_params() { Reg& r = reg(); std::lock_guard<std::mutex> lk(r.mu); auto m = param_defaults(); for (auto& [k, v] : r.params) m[k] = v; return m; }
+
+void register_route(Route rt) {
+    rt.model.compile();
+    if (std::find(rt.library.begin(), rt.library.end(), "out_far") == rt.library.end()) rt.library.push_back("out_far");
+    Reg& r = reg(); std::lock_guard<std::mutex> lk(r.mu);
+    for (auto& p : r.routes) if (p->name == rt.name) { *p = std::move(rt); return; }
+    r.routes.push_back(std::make_unique<Route>(std::move(rt)));
+}
+Route* find_route(std::string_view name) {
+    Reg& r = reg(); std::lock_guard<std::mutex> lk(r.mu);
+    for (auto& p : r.routes) if (p->name == name) return p.get();
+    return nullptr;
+}
+std::vector<std::string> route_names() { Reg& r = reg(); std::lock_guard<std::mutex> lk(r.mu); std::vector<std::string> v; for (auto& p : r.routes) v.push_back(p->name); return v; }
+void set_model(std::string_view route, Model m) { m.compile(); if (Route* r = find_route(route)) r->model = std::move(m); }
+void set_range(std::string_view route, std::string_view feature, double lo, double hi) {
+    Route* r = find_route(route); if (!r) return;
+    const int id = feature_id(feature);
+    for (auto& g : r->range) if (g.id == id) { g.lo = lo; g.hi = hi; return; }
+    r->range.push_back({id, lo, hi});
+}
+bool in_range(const Route& r, const Feat& f) {
+    const double sl = std::max(1.0, param("range.slack"));
+    for (const auto& g : r.range) { const double v = f.v[g.id]; if (v > g.hi * sl) return false; if (v > 0 && g.lo > 0 && v < g.lo / sl) return false; }
+    return true;
+}
+void set_into_model(std::string_view route, Format want, Model m) { m.compile(); if (Route* r = find_route(route)) { if (want == Format::Any || want == r->native) return; r->into[want] = std::move(m); } }
+double delivery_ms(const Route& r, Format want, const Feat& f, double* conversion) {
+    static const int ic = feature_id("out_cells"), is = feature_id("out_stored"), ir = feature_id("out_rows");
+    if (want != Format::Any && want != r.native) { const auto it = r.into.find(want); if (it != r.into.end()) { if (conversion) *conversion = 0; return it->second.eval(f); } }
+    const double conv = conversion_ms(r.native, want, f.v[ic], f.v[is], f.v[ir]);
+    if (conversion) *conversion = conv;
+    return r.model.eval(f);
+}
+
+double header_work(const std::vector<Arg>& args) {
+    double w = 0;
+    for (const Arg& a : args) {
+        if (a.sparse) w += static_cast<double>(a.sparse->nnz());
+        else if (a.dense) { double n = 1; for (auto d : a.dense_dims) n *= static_cast<double>(d); w += n; }
+    }
+    return w;
+}
+double gate_work(const Equation& E, const std::vector<Arg>& args) {
+    double w = header_work(args);
+    const std::string t(E.text.data(), E.text_len); const auto arrow = t.find("->");
+    if (arrow == std::string::npos) return w;
+    const std::string out = t.substr(arrow + 2), in = t.substr(0, arrow);
+    for (char ch : in) if (ch != ',' && out.find(ch) == std::string::npos) return w;   // a summed label: the inputs size the work
+    double prod = 1; for (const Arg& a : args) prod *= a.sparse ? static_cast<double>(a.sparse->nnz()) : [&] { double n = 1; for (auto d : a.dense_dims) n *= static_cast<double>(d); return n; }();
+    return std::max(w, prod);
+}
+namespace {
+struct Fb { double ms = 0; int n = 0; };
+struct FbState { std::mutex mu; std::unordered_map<std::uint64_t, Fb> m; std::unordered_map<std::uint64_t, int> calls; };
+FbState& fb() { static FbState s; return s; }
+std::uint64_t mix(std::uint64_t h, std::uint64_t v) { h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2); return h; }
+std::uint64_t route_hash(const std::string& n) { std::uint64_t h = 1469598103934665603ull; for (unsigned char c : n) { h ^= c; h *= 1099511628211ull; } return h; }
+bool fb_get(std::uint64_t q, const std::string& route, double& ms) { FbState& s = fb(); std::lock_guard<std::mutex> lk(s.mu); const auto it = s.m.find(mix(q, route_hash(route))); if (it == s.m.end() || it->second.n < 2) return false; ms = it->second.ms; return true; }
+}  // namespace
+std::uint64_t query_key(const Equation& E, const std::vector<Arg>& args, Format want) {
+    std::uint64_t h = mix(0x1234, E.id ? E.id : route_hash(std::string(E.text.data(), E.text_len)));
+    for (const Arg& a : args) {
+        if (a.sparse) { h = mix(h, a.sparse->pattern_hash()); h = mix(h, a.sparse->nnz()); }
+        else { for (auto d : a.dense_dims) h = mix(h, static_cast<std::uint64_t>(d)); h = mix(h, 77); }
+    }
+    return mix(h, static_cast<std::uint64_t>(want));
+}
+void record(std::uint64_t q, const std::string& route, double ms) {
+    FbState& s = fb(); std::lock_guard<std::mutex> lk(s.mu);
+    Fb& f = s.m[mix(q, route_hash(route))];
+    if (f.n == 0) { f.ms = ms; f.n = 1; }                 // the first run is cold (statistics, page faults): kept only as a placeholder
+    else if (f.n == 1) { f.ms = ms; f.n = 2; }            // the second run replaces it
+    else { f.ms = 0.5 * f.ms + 0.5 * ms; ++f.n; }         // EMA of warm runs
+}
+void clear_feedback() { FbState& s = fb(); std::lock_guard<std::mutex> lk(s.mu); s.m.clear(); s.calls.clear(); }
+std::size_t feedback_size() { FbState& s = fb(); std::lock_guard<std::mutex> lk(s.mu); return s.m.size(); }
+
+// ---- plan memory ------------------------------------------------------------------------------------------------------------------------------
+namespace {
+struct MemState { std::mutex mu; std::vector<MemEntry> v; };
+MemState& mem() { static MemState s; return s; }
+struct Cls { int ops = 0, sparse = 0, batch = 0, contracted = 0, freeidx = 0, out = 0; };
+Cls classify_sig(const std::string& sig) {
+    Cls c; const auto bar = sig.find('|'); const std::string eq = sig.substr(0, bar), roles = bar == std::string::npos ? "" : sig.substr(bar + 1);
+    for (char r : roles) { ++c.ops; if (r == 'S') ++c.sparse; }
+    const auto arrow = eq.find("->"); const std::string in = eq.substr(0, arrow), out = arrow == std::string::npos ? "" : eq.substr(arrow + 2);
+    c.out = static_cast<int>(out.size());
+    std::map<char, int> cnt; std::size_t p = 0;
+    while (p <= in.size()) { const auto q = in.find(',', p); const std::string t = in.substr(p, q == std::string::npos ? q : q - p); std::set<char> u(t.begin(), t.end()); for (char ch : u) ++cnt[ch]; if (q == std::string::npos) break; p = q + 1; }
+    for (auto& [ch, n] : cnt) { const bool inout = out.find(ch) != std::string::npos; if (!inout) ++c.contracted; else if (n >= 2) ++c.batch; else ++c.freeidx; }
+    return c;
+}
+}  // namespace
+std::string plan_signature(const Equation& E, const std::vector<Arg>& args) {
+    const std::string t(E.text.data(), E.text_len); std::map<char, char> ren; std::string o; char next = 'a';
+    for (char ch : t) { if (std::isalpha(static_cast<unsigned char>(ch))) { auto it = ren.find(ch); if (it == ren.end()) it = ren.emplace(ch, next++).first; o += it->second; } else if (ch != ' ') o += ch; }
+    o += '|'; for (const Arg& a : args) o += a.sparse ? 'S' : 'D';
+    return o;
+}
+double signature_distance(const std::string& a, const std::string& b) {
+    if (a == b) return 0.0;
+    const Cls x = classify_sig(a), y = classify_sig(b);
+    return 0.1 + 0.15 * (std::abs(x.ops - y.ops) + std::abs(x.sparse - y.sparse) + std::abs(x.batch - y.batch) + std::abs(x.contracted - y.contracted) + std::abs(x.freeidx - y.freeidx) + std::abs(x.out - y.out));
+}
+MemEntry make_mem_entry(const std::string& name, const Equation& E, const std::vector<Arg>& args, double out_cells, std::map<std::string, double> ms) {
+    MemEntry e; e.name = name; e.sig = plan_signature(E, args); e.ms = std::move(ms);
+    double nnz = 0, numel = 0; for (const Arg& a : args) if (a.sparse) { nnz += static_cast<double>(a.sparse->nnz()); double n = 1; for (auto d : a.sparse->dims) n *= static_cast<double>(d); numel += n; }
+    e.lw = std::log10(1.0 + header_work(args)); e.lc = std::log10(1.0 + out_cells); e.ld = std::log10(std::max(1e-9, numel > 0 ? nnz / numel : 1.0));
+    return e;
+}
+void add_memory(MemEntry e) { MemState& m = mem(); std::lock_guard<std::mutex> lk(m.mu); for (auto& x : m.v) if (x.name == e.name) { x = std::move(e); return; } m.v.push_back(std::move(e)); }
+void clear_memory() { MemState& m = mem(); std::lock_guard<std::mutex> lk(m.mu); m.v.clear(); }
+std::vector<MemEntry> memory_snapshot() { MemState& m = mem(); std::lock_guard<std::mutex> lk(m.mu); return m.v; }
+std::size_t memory_size() { MemState& m = mem(); std::lock_guard<std::mutex> lk(m.mu); return m.v.size(); }
+void remove_memory_like(const std::string& sig, const std::string& name) { MemState& m = mem(); std::lock_guard<std::mutex> lk(m.mu); m.v.erase(std::remove_if(m.v.begin(), m.v.end(), [&](const MemEntry& e) { return e.name == name || e.sig == sig; }), m.v.end()); }
+namespace {
+// the model of a candidate is out of its training range: lean on the measured plans it resembles
+void assimilate(const Equation& E, const std::vector<Arg>& args, std::vector<Candidate>& cs, double want_conv_unused) {
+    (void)want_conv_unused;
+    bool any = false; for (const Candidate& c : cs) if (!c.reliable && !c.measured && c.route.rfind("legacy.", 0) != 0) { any = true; break; }
+    if (!any) return;   // every model is inside its training range (the usual case): nothing to assimilate, and the memory is not even touched
+    MemState& ms_ = mem(); std::lock_guard<std::mutex> lk(ms_.mu);
+    const std::vector<MemEntry>& M = ms_.v;
+    if (M.empty()) return;
+    static const int ic = feature_id("out_cells");
+    double out_cells = 0; for (const Candidate& c : cs) out_cells = std::max(out_cells, c.feat.v[ic]);
+    const MemEntry q = make_mem_entry("", E, args, out_cells, {});
+    // the planner at this query (trusted): the reference of the envelope
+    double plan_ms = 1e300; for (const Candidate& c : cs) if (c.route.rfind("legacy.", 0) == 0) plan_ms = std::min(plan_ms, c.predicted_ms + c.conversion_ms);
+    const int K = std::max(1, static_cast<int>(param("mem.k")));
+    for (Candidate& c : cs) {
+        if (c.reliable || c.measured || c.route.rfind("legacy.", 0) == 0) continue;
+        std::vector<std::pair<double, const MemEntry*>> nb;
+        for (const MemEntry& e : M) { const std::string br = base_route(c.route); if (!e.ms.count(br)) continue; const double d = std::fabs(e.lw - q.lw) + std::fabs(e.lc - q.lc) + std::fabs(e.ld - q.ld) + signature_distance(e.sig, q.sig); nb.push_back({d, &e}); }
+        if (nb.empty()) { c.basis = "extrapolated"; continue; }
+        std::sort(nb.begin(), nb.end(), [](auto& a, auto& b) { return a.first < b.first; });
+        c.neighbour_dist = nb.front().first;
+        if (nb.front().first <= param("mem.near")) {   // a similar plan was measured: its time, scaled by work (median of the k nearest)
+            std::vector<double> est;
+            for (std::size_t i = 0; i < nb.size() && static_cast<int>(i) < K; ++i) { const MemEntry& e = *nb[i].second; est.push_back(e.ms.at(base_route(c.route)) * std::pow(std::pow(10.0, q.lw - e.lw), param("mem.beta"))); }
+            std::sort(est.begin(), est.end());
+            c.predicted_ms = est[est.size() / 2]; c.basis = "neighbour"; c.reliable = true;
+            continue;
+        }
+        // no near plan: min / mean / max of the route's time against the planner's over the family's measured plans
+        std::vector<double> rr;
+        for (const MemEntry& e : M) {
+            if (!e.ms.count(base_route(c.route))) continue;
+            double pl = 1e300; for (const auto& [n, t] : e.ms) if (n.rfind("legacy.", 0) == 0) pl = std::min(pl, t);
+            if (pl < 1e299 && pl > 0) rr.push_back(e.ms.at(base_route(c.route)) / pl);
+        }
+        if (rr.empty()) { c.basis = "extrapolated"; continue; }
+        c.ratio_min = *std::min_element(rr.begin(), rr.end()); c.ratio_max = *std::max_element(rr.begin(), rr.end());
+        double sum = 0; for (double r : rr) sum += r; c.ratio_mean = sum / static_cast<double>(rr.size());
+        c.basis = "envelope";
+        if (plan_ms < 1e299) { c.predicted_ms = plan_ms * c.ratio_mean - c.conversion_ms; if (c.predicted_ms < 0) c.predicted_ms = 0; }
+        c.reliable = c.ratio_max <= 1.0;   // never lost to the planner on a plan of this family: trusted at its mean; otherwise it stays behind the planner and is explored early
+    }
+}
+}  // namespace
+std::vector<Candidate> choose(const Equation& E, const std::vector<Arg>& args, const Request& req) {
+    ensure_builtin_routes();
+    std::vector<Route*> rs;
+    { Reg& r = reg(); std::lock_guard<std::mutex> lk(r.mu); for (auto& p : r.routes) rs.push_back(p.get()); }
+    std::vector<Candidate> out;
+    const std::uint64_t qk = query_key(E, args, req.want);
+    std::map<std::string, std::pair<bool, Feat>> probed;
+    const int maxT = max_threads();
+    Feat hf; header_features(E, args, hf);
+    std::string force_base; int force_T = 0; if (!req.force.empty()) force_base = base_route(req.force, &force_T);
+    for (Route* r : rs) {
+        if (!req.force.empty() ? r->name != force_base : !r->automatic) continue;
+        Feat base;
+        if (!r->probe) continue;
+        if (!r->probe_key.empty()) {   // one probe call per key per decision
+            auto it = probed.find(r->probe_key);
+            if (it == probed.end()) { Feat f; const bool ok = r->probe(E, args, f); it = probed.emplace(r->probe_key, std::make_pair(ok, f)).first; }
+            if (!it->second.first) continue;
+            base = it->second.second;
+        } else if (!r->probe(E, args, base)) continue;
+        base.v[feature_id("dflops")] = hf.v[feature_id("dflops")]; base.v[feature_id("anumel")] = hf.v[feature_id("anumel")];
+        // thread counts offered: 1 always; a parallel route also at max_threads() (or exactly the requested count)
+        std::vector<int> Ts{1};
+        if (r->parallel) { const int want_t = !req.force.empty() ? force_T : req.threads; if (want_t >= 1) Ts = {std::min(want_t, std::max(1, maxT))}; else if (maxT > 1) Ts.push_back(maxT); }
+        for (int T : Ts) {
+            Candidate c; c.route = route_key(r->name, T); c.threads = T; c.native = r->native; c.feat = base;
+            c.feat.v[feature_id("thr")] = T;
+            finalize(c.feat);
+            static const int ic = feature_id("out_cells");
+            const double cells = c.feat.v[ic];
+            c.predicted_ms = delivery_ms(*r, req.want, c.feat, &c.conversion_ms);
+            if (c.conversion_ms >= 1e29) continue;
+            if ((r->native == Format::Dense || req.want == Format::Dense) && !memory::fits(memory::dense_bytes(static_cast<unsigned long long>(cells)))) continue;   // a dense result that does not fit is the planner's to refuse (OutOfBudget) or tile
+            { double m; if (req.force.empty() && fb_get(qk, c.route, m)) { c.predicted_ms = m; c.conversion_ms = 0; c.measured = true; } }   // measured includes the delivery conversion
+            c.reliable = c.measured || r->name.rfind("legacy.", 0) == 0 || in_range(*r, c.feat);   // the planner is structure-driven, not an extrapolating fit: always trusted
+            c.basis = c.measured ? "measured" : c.reliable ? "model" : "extrapolated";
+            out.push_back(std::move(c));
+        }
+    }
+    assimilate(E, args, out, 0);
+    // unreliable (extrapolated) specialised routes rank behind everything trusted; within a group by predicted time inflated by the model's own cross-validated error (rank.risk x cv_error): the minimum over
+    // many noisy predictions is biased low (winner's curse), so a route whose model is poor must look that much faster to win. A measured time is exact and is not inflated.
+    const double risk = param("rank.risk");
+    auto score = [&](const Candidate& c) {
+        double infl = 1.0;
+        if (risk > 0 && !c.measured) { const Route* r = find_route(base_route(c.route)); const auto it = r ? r->into.find(req.want) : decltype(r->into.end()){}; double cv = r ? r->model.cv_error : -1; if (r && req.want != Format::Any && req.want != r->native && it != r->into.end()) cv = it->second.cv_error; infl += risk * (cv >= 0 ? cv : 0.5); }
+        return (c.predicted_ms + c.conversion_ms) * infl;
+    };
+    std::stable_sort(out.begin(), out.end(), [&](const Candidate& a, const Candidate& b) { if (a.reliable != b.reliable) return a.reliable; return score(a) < score(b); });
+    return out;
+}
+bool run_routed(const Equation& E, const std::vector<Arg>& args, const Request& req, Output& out, RouteInfo* info) {
+    if (info) *info = RouteInfo();
+    if (!req.allow_specialised && req.force.empty()) return false;
+    ensure_builtin_routes();   // the compiled-in parameters (routes.min_work ...) must be loaded BEFORE the gate reads them
+    if (std::getenv("LOGDS_DEBUG_ROUTES")) std::fprintf(stderr, "routes: gate %.*s work=%.0f header=%.0f min=%.0f allow=%d\n", static_cast<int>(E.text_len), E.text.data(), gate_work(E, args), header_work(args), param("routes.min_work"), req.allow_specialised);
+    if (req.force.empty() && gate_work(E, args) < param("routes.min_work")) return false;   // header cut-off: too small for the registry to pay for itself
+    std::vector<Candidate> c = choose(E, args, req);
+    if (std::getenv("LOGDS_DEBUG_ROUTES")) { std::fprintf(stderr, "routes: %.*s want=%s gate_work=%.0f candidates:", static_cast<int>(E.text_len), E.text.data(), format_name(req.want), gate_work(E, args)); for (const Candidate& k : c) std::fprintf(stderr, " %s(%.3g+%.3g%s)", k.route.c_str(), k.predicted_ms, k.conversion_ms, k.reliable ? "" : "?"); std::fprintf(stderr, "\n"); }
+    if (c.empty()) return false;
+    const std::uint64_t qk = query_key(E, args, req.want);
+    std::size_t pick = 0; bool explored = false;
+    if (req.force.empty() && req.explore_after > 0 && c.size() > 1) {
+        // the candidate to try: an extrapolated (unreliable) one early, otherwise the runner-up when it is within 3x of the best
+        std::size_t ex = 0;
+        for (std::size_t i = 1; i < c.size() && !ex; ++i) if (!c[i].measured && !c[i].reliable) ex = i;
+        if (!ex && !c[1].measured && c[1].predicted_ms + c[1].conversion_ms <= 3.0 * (c[0].predicted_ms + c[0].conversion_ms)) ex = 1;
+        if (ex) {
+            const int after = c[ex].reliable ? req.explore_after : std::max(0, static_cast<int>(param("routes.explore_unreliable")));
+            FbState& s = fb(); int calls; { std::lock_guard<std::mutex> lk(s.mu); calls = ++s.calls[qk]; }
+            if (calls == after + 1 || calls == after + 2) { pick = ex; explored = true; }   // twice: the first run is cold
+        }
+    }
+    auto fill = [&](const Candidate& cand, double ran) { if (info) { info->route = cand.route; info->predicted_ms = cand.predicted_ms + cand.conversion_ms; info->ran_ms = ran; info->specialised = cand.route.rfind("legacy.", 0) != 0; info->explored = explored; info->measured = cand.measured; info->qkey = qk; info->ranked = c; } };
+    if (req.force.empty() && c[pick].route.rfind("legacy.", 0) == 0) { fill(c[pick], 0); return false; }   // the planner is the cheapest (or being explored): the caller runs it directly and `record`s its time
+    for (std::size_t i = pick; i < c.size(); ++i) {
+        const Candidate& cand = c[i];
+        Route* r = find_route(base_route(cand.route));
+        if (!r) continue;
+        if (req.force.empty() && cand.route.rfind("legacy.", 0) == 0) { fill(cand, 0); return false; }
+        const auto t0 = std::chrono::steady_clock::now();
+        out = Output();
+        g_threads = cand.threads;
+        const bool ok = r->run(E, args, out);
+        g_threads = 1;
+        if (!ok) continue;   // could not run after all: the next candidate
+        out.convert(req.want);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        record(qk, cand.route, ms);
+        fill(cand, ms);
+        return true;
+    }
+    return false;
+}
+
+// ---- persistence ------------------------------------------------------------------------------------------------------------------------------
+static std::string num(double v) { char b[40]; std::snprintf(b, sizeof b, "%.17g", v); return b; }
+bool save_models(const std::string& path, std::string* why) {
+    std::ostringstream o;
+    o << "logds-models v1\n";
+    { MemState& m = mem(); std::lock_guard<std::mutex> lk(m.mu);
+      for (const MemEntry& e : m.v) { o << "mem " << e.name << " " << e.sig << " " << num(e.lw) << " " << num(e.lc) << " " << num(e.ld) << " " << e.ms.size(); for (auto& [r, t] : e.ms) o << " " << r << "=" << num(t); o << "\n"; } }
+    for (const std::string& n : route_names()) {
+        const Route* r = find_route(n);
+        o << "route " << n << " cv " << num(r->model.cv_error) << " terms " << r->model.terms.size() << "\n";
+        if (!r->automatic) o << "auto " << n << " 0\n";
+        for (std::size_t i = 0; i < r->model.terms.size(); ++i) o << "  term " << r->model.terms[i] << " " << num(r->model.coef[i]) << "\n";
+        for (const auto& g : r->range) o << "range " << n << " " << feature_name(g.id) << " " << num(g.lo) << " " << num(g.hi) << "\n";
+        for (const auto& [w, m] : r->into) {   // delivery models of (route, want) pairs: "into" / "iterm" lines, ignored by older readers
+            o << "into " << n << " " << format_name(w) << " cv " << num(m.cv_error) << " terms " << m.terms.size() << "\n";
+            for (std::size_t i = 0; i < m.terms.size(); ++i) o << "  iterm " << m.terms[i] << " " << num(m.coef[i]) << "\n";
+        }
+    }
+    for (auto& [k, v] : all_params()) o << "param " << k << " " << num(v) << "\n";
+    const std::string tmp = path + ".tmp";
+    { std::ofstream f(tmp, std::ios::trunc); if (!f) { if (why) *why = "cannot open " + tmp; return false; } f << o.str(); if (!f) { if (why) *why = "write failed"; return false; } }
+    if (std::rename(tmp.c_str(), path.c_str()) != 0) { if (why) *why = "rename failed"; return false; }
+    return true;
+}
+bool load_models_registered(const std::string& path, std::string* why);
+bool load_models_stream(std::istream& f, std::string* why);
+bool load_models(const std::string& path, std::string* why) { ensure_builtin_routes(); return load_models_registered(path, why); }
+bool load_models_registered(const std::string& path, std::string* why) {
+    std::ifstream f(path);
+    if (!f) { if (why) *why = "cannot open " + path; return false; }
+    return load_models_stream(f, why);
+}
+bool load_models_text(const std::string& text, std::string* why) { std::istringstream f(text); return load_models_stream(f, why); }
+bool load_models_stream(std::istream& f, std::string* why) {
+    std::string line;
+    if (!std::getline(f, line) || line != "logds-models v1") { if (why) *why = "not a models file"; return false; }
+    struct Pending { std::string name; double cv; std::vector<std::pair<std::string, double>> tc; Format want = Format::Any; bool into = false; };
+    struct Rg { std::string route, feat; double lo, hi; };
+    std::vector<Rg> ranges; std::vector<MemEntry> mems; std::vector<std::pair<std::string, bool>> autos;
+    std::vector<Pending> routes; std::vector<std::pair<std::string, double>> params;
+    while (std::getline(f, line)) {
+        std::istringstream s(line); std::string kw; s >> kw;
+        if (kw == "route") { Pending p; std::string cvw, tw; std::size_t n; s >> p.name >> cvw >> p.cv >> tw >> n; if (!s) { if (why) *why = "bad route line"; return false; } routes.push_back(std::move(p)); }
+        else if (kw == "into") { Pending p; std::string wn, cvw, tw; std::size_t n; s >> p.name >> wn >> cvw >> p.cv >> tw >> n; if (!s || !parse_format(wn, p.want)) { if (why) *why = "bad into line"; return false; } p.into = true; routes.push_back(std::move(p)); }
+        else if (kw == "auto") { std::string rn; int v; s >> rn >> v; if (!s) { if (why) *why = "bad auto line"; return false; } autos.push_back({rn, v != 0}); }
+        else if (kw == "mem") { MemEntry e; std::size_t n; s >> e.name >> e.sig >> e.lw >> e.lc >> e.ld >> n; if (!s) { if (why) *why = "bad mem line"; return false; } for (std::size_t i = 0; i < n; ++i) { std::string kv; s >> kv; const auto eq = kv.rfind('='); if (eq == std::string::npos) break; e.ms[kv.substr(0, eq)] = std::atof(kv.c_str() + eq + 1); } mems.push_back(std::move(e)); }
+        else if (kw == "range") { std::string rn, fn; double lo, hi; s >> rn >> fn >> lo >> hi; if (!s) { if (why) *why = "bad range line"; return false; } ranges.push_back({rn, fn, lo, hi}); }
+        else if (kw == "term" || kw == "iterm") { std::string t; double c; s >> t >> c; if (!s || routes.empty()) { if (why) *why = "bad term line"; return false; } routes.back().tc.push_back({t, c}); }
+        else if (kw == "param") { std::string k; double v; s >> k >> v; if (!s) { if (why) *why = "bad param line"; return false; } params.push_back({k, v}); }
+    }
+    for (auto& p : routes) if (Route* r = find_route(p.name)) { if (p.into) { Model m = make_model(p.tc); m.cv_error = p.cv; set_into_model(p.name, p.want, std::move(m)); } else { r->model = make_model(p.tc); r->model.cv_error = p.cv; } }   // unknown routes are ignored (forward compatible)
+    for (auto& g : ranges) set_range(g.route, g.feat, g.lo, g.hi);
+    for (auto& a : autos) if (Route* r = find_route(a.first)) r->automatic = a.second;
+    if (!mems.empty()) { clear_memory(); for (auto& e : mems) add_memory(std::move(e)); }
+    for (auto& [k, v] : params) set_param(k, v);
+    return true;
+}
+}  // namespace logds::AGREE::coo::routes

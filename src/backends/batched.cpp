@@ -4,6 +4,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <thread>
 #include <tuple>
 #include "logds/AGREE/backends/mkl_route.hpp"
 #ifdef LOGDS_WITH_MKL
@@ -56,12 +57,29 @@ LOGDS_CLONES3 void own_kernel(const std::uint64_t* key, const float* val, std::s
     }
 }
 }  // namespace
+bool shape(const std::string& eq, const std::vector<Arg>& args, Shape& sh) {
+    if (args.size() != 2) return false;
+    const auto arrow = eq.find("->"), comma = eq.find(',');
+    if (arrow == std::string::npos || comma == std::string::npos) return false;
+    sh.si = args[0].sparse ? 0 : 1;
+    const Arg& sa = args[static_cast<std::size_t>(sh.si)]; const Arg& da = args[static_cast<std::size_t>(1 - sh.si)];
+    if (!sa.sparse || !da.dense || sa.derived || sa.ones) return false;
+    const std::string l0 = eq.substr(0, comma), l1 = eq.substr(comma + 1, arrow - comma - 1);
+    sh.lo = eq.substr(arrow + 2); sh.ls = sh.si == 0 ? l0 : l1; sh.ld = sh.si == 0 ? l1 : l0;
+    if (!mkl::matricise_batched(sh.ls, sh.ld, sh.lo, sa.sparse->dims, da.dense_dims, sh.Bt, sh.M, sh.K, sh.N)) return false;
+    const std::vector<int> ord = sa.sparse->order();
+    for (std::size_t l = 0; l < ord.size(); ++l) if (ord[l] != static_cast<int>(l)) return false;
+    sh.out_dims.clear(); sh.nprefix = 0;
+    for (char ch : sh.lo) { const auto ps = sh.ls.find(ch); if (ps != std::string::npos) { sh.out_dims.push_back(sa.sparse->dims[ps]); ++sh.nprefix; } else sh.out_dims.push_back(da.dense_dims[sh.ld.find(ch)]); }
+    return true;
+}
+std::size_t live_rows(const Coo& S, std::int64_t M, std::int64_t K) { return live_of(S, M, K, false)->rows.size(); }
 bool prefer_huge(double live, double rows, double N, double c4, double c2) {
     const double P = std::max(1.0, rows * N * 4.0 / 4096.0), H = std::max(1.0, P / 512.0);
     const double t4 = P * (1.0 - std::exp(-live / P)) * c4, t2 = H * (1.0 - std::exp(-live / H)) * c2;
     return t2 < t4;
 }
-bool run(const std::string& eq, const std::vector<Arg>& args, bool mkl_kernel, RowSparse* rs, float* dense_out, Stats* st) {
+bool run(const std::string& eq, const std::vector<Arg>& args, bool mkl_kernel, RowSparse* rs, float* dense_out, Stats* st, int threads) {
     if (args.size() != 2 || (rs == nullptr) == (dense_out == nullptr)) return false;
     const auto arrow = eq.find("->"), comma = eq.find(',');
     if (arrow == std::string::npos || comma == std::string::npos) return false;
@@ -88,7 +106,23 @@ bool run(const std::string& eq, const std::vector<Arg>& args, bool mkl_kernel, R
     }
     float* const out = rs ? rs->data.data() : dense_out;
     if (nnz == 0) return true;
-    if (!mkl_kernel) { own_kernel(S.key.data(), S.val.data(), nnz, uK, uM, D, N, out, rs != nullptr, nullptr); return true; }
+    if (!mkl_kernel) {
+        const bool compact = rs != nullptr;
+        if (threads <= 1 || nl < 2) { own_kernel(S.key.data(), S.val.data(), nnz, uK, uM, D, N, out, compact, nullptr); return true; }
+        // contiguous chunks of equal nnz at live-row boundaries: disjoint output rows
+        const int T = static_cast<int>(std::min<std::size_t>(static_cast<std::size_t>(threads), nl));
+        std::vector<std::size_t> cut(static_cast<std::size_t>(T) + 1, 0); cut[static_cast<std::size_t>(T)] = nl;
+        for (int t = 1; t < T; ++t) cut[static_cast<std::size_t>(t)] = static_cast<std::size_t>(std::upper_bound(L->ptr.begin(), L->ptr.begin() + static_cast<std::ptrdiff_t>(nl) + 1, static_cast<std::int32_t>(nnz / static_cast<std::size_t>(T) * static_cast<std::size_t>(t))) - L->ptr.begin()) - 1;
+        auto chunk = [&](int t) {
+            const std::size_t r0 = cut[static_cast<std::size_t>(t)], r1 = std::max(r0, cut[static_cast<std::size_t>(t) + 1]);
+            if (r1 <= r0) return;
+            const std::size_t a = static_cast<std::size_t>(L->ptr[r0]), b = static_cast<std::size_t>(L->ptr[r1]);
+            own_kernel(S.key.data() + a, S.val.data() + a, b - a, uK, uM, D, N, compact ? out + r0 * uN : out, compact, nullptr);
+        };
+        std::vector<std::thread> th; for (int t = 1; t < T; ++t) th.emplace_back(chunk, t);
+        chunk(0); for (auto& x : th) x.join();
+        return true;
+    }
 #ifdef LOGDS_WITH_MKL
     if (nl >= static_cast<std::size_t>(INT32_MAX) || Bt * K >= INT32_MAX || nnz >= static_cast<std::size_t>(INT32_MAX)) return false;
     float* c = out;
@@ -97,13 +131,53 @@ bool run(const std::string& eq, const std::vector<Arg>& args, bool mkl_kernel, R
     sparse_matrix_t m;
     if (mkl_sparse_s_create_csr(&m, SPARSE_INDEX_BASE_ZERO, static_cast<MKL_INT>(nl), static_cast<MKL_INT>(Bt * K), const_cast<MKL_INT*>(reinterpret_cast<const MKL_INT*>(L->ptr.data())), const_cast<MKL_INT*>(reinterpret_cast<const MKL_INT*>(L->ptr.data())) + 1, const_cast<MKL_INT*>(reinterpret_cast<const MKL_INT*>(L->col.data())), const_cast<float*>(S.val.data())) != SPARSE_STATUS_SUCCESS) return false;
     const matrix_descr d{SPARSE_MATRIX_TYPE_GENERAL, SPARSE_FILL_MODE_LOWER, SPARSE_DIAG_NON_UNIT};
+    const int mkl_prev = mkl_set_num_threads_local(std::max(1, threads));
     const auto stt = mkl_sparse_s_mm(SPARSE_OPERATION_NON_TRANSPOSE, 1.f, m, d, SPARSE_LAYOUT_ROW_MAJOR, D, static_cast<MKL_INT>(N), static_cast<MKL_INT>(N), 0.f, c, static_cast<MKL_INT>(N));
     mkl_sparse_destroy(m);
+    mkl_set_num_threads_local(mkl_prev);
     if (stt != SPARSE_STATUS_SUCCESS) return false;
     if (!rs) for (std::size_t r = 0; r < nl; ++r) std::memcpy(dense_out + static_cast<std::size_t>(L->rows[r]) * uN, c + r * uN, uN * sizeof(float));
     return true;
 #else
     return false;
 #endif
+}
+bool run_stream(const std::string& eq, const std::vector<Arg>& args, bool mkl_kernel, const BlockSink& sink, Stats* st, std::size_t block_rows) {
+    Shape sh; if (!shape(eq, args, sh)) return false;
+    const Coo& S = *args[static_cast<std::size_t>(sh.si)].sparse;
+    const float* D = args[static_cast<std::size_t>(1 - sh.si)].dense;
+    const std::size_t nnz = S.nnz(), uN = static_cast<std::size_t>(sh.N);
+    const std::uint64_t uK = static_cast<std::uint64_t>(sh.K), uM = static_cast<std::uint64_t>(sh.M);
+    const auto L = live_of(S, sh.M, sh.K, mkl_kernel);
+    const std::size_t nl = L->rows.size();
+    if (st) { st->live_rows = static_cast<double>(nl); st->nnz = static_cast<double>(nnz); st->N = static_cast<double>(sh.N); st->rows_total = static_cast<double>(sh.Bt * sh.M); }
+    if (nnz == 0 || nl == 0) return true;
+    if (block_rows == 0) block_rows = std::max<std::size_t>(1, (32u * 1024u) / std::max<std::size_t>(1, uN));   // 32K floats = 128 KiB: resident in L2
+    block_rows = std::min(block_rows, nl);
+    FloatBuf buf = FloatBuf::uninitialised(block_rows * uN);
+#ifdef LOGDS_WITH_MKL
+    if (mkl_kernel && (nl >= static_cast<std::size_t>(INT32_MAX) || sh.Bt * sh.K >= INT32_MAX || nnz >= static_cast<std::size_t>(INT32_MAX))) return false;
+#else
+    if (mkl_kernel) return false;
+#endif
+    for (std::size_t r0 = 0; r0 < nl; r0 += block_rows) {
+        const std::size_t r1 = std::min(nl, r0 + block_rows), nb = r1 - r0;
+        if (!mkl_kernel) {
+            const std::size_t a = static_cast<std::size_t>(L->ptr[r0]), b = static_cast<std::size_t>(L->ptr[r1]);
+            own_kernel(S.key.data() + a, S.val.data() + a, b - a, uK, uM, D, sh.N, buf.data(), true, nullptr);
+        } else {
+#ifdef LOGDS_WITH_MKL
+            sparse_matrix_t m;
+            // rows_start / rows_end point into the cached CSR of the whole operand: absolute offsets into col / val, so a block is a window of row pointers
+            if (mkl_sparse_s_create_csr(&m, SPARSE_INDEX_BASE_ZERO, static_cast<MKL_INT>(nb), static_cast<MKL_INT>(sh.Bt * sh.K), const_cast<MKL_INT*>(reinterpret_cast<const MKL_INT*>(L->ptr.data())) + r0, const_cast<MKL_INT*>(reinterpret_cast<const MKL_INT*>(L->ptr.data())) + r0 + 1, const_cast<MKL_INT*>(reinterpret_cast<const MKL_INT*>(L->col.data())), const_cast<float*>(S.val.data())) != SPARSE_STATUS_SUCCESS) return false;
+            const matrix_descr d{SPARSE_MATRIX_TYPE_GENERAL, SPARSE_FILL_MODE_LOWER, SPARSE_DIAG_NON_UNIT};
+            const auto stt = mkl_sparse_s_mm(SPARSE_OPERATION_NON_TRANSPOSE, 1.f, m, d, SPARSE_LAYOUT_ROW_MAJOR, D, static_cast<MKL_INT>(sh.N), static_cast<MKL_INT>(sh.N), 0.f, buf.data(), static_cast<MKL_INT>(sh.N));
+            mkl_sparse_destroy(m);
+            if (stt != SPARSE_STATUS_SUCCESS) return false;
+#endif
+        }
+        sink(L->rows.data() + r0, nb, buf.data());
+    }
+    return true;
 }
 }  // namespace logds::AGREE::coo::batched

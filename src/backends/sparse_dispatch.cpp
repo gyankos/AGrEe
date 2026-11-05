@@ -4,6 +4,7 @@
 #include <numeric>
 #include <cstdio>
 #include "logds/AGREE/backends/sparse_dispatch.hpp"
+#include "logds/AGREE/backends/routes.hpp"
 #include "logds/AGREE/backends/profile.hpp"
 #include "logds/AGREE/backends/mkl_route.hpp"
 #include "logds/AGREE/backends/fused_chain.hpp"
@@ -319,7 +320,7 @@ struct DenseRun {
 
 }  // namespace
 
-const char* strategy_name(Strategy s) { return s == Strategy::SparseJoin ? "sparse_join" : s == Strategy::DenseFull ? "dense_full" : s == Strategy::DenseTiled ? "dense_tiled" : s == Strategy::MklSpmm ? "mkl_spmm" : s == Strategy::PairwiseChain ? "pairwise_chain" : s == Strategy::ChainFused ? "chain_fused" : "gemm"; }
+const char* strategy_name(Strategy s) { return s == Strategy::SparseJoin ? "sparse_join" : s == Strategy::DenseFull ? "dense_full" : s == Strategy::DenseTiled ? "dense_tiled" : s == Strategy::MklSpmm ? "mkl_spmm" : s == Strategy::PairwiseChain ? "pairwise_chain" : s == Strategy::ChainFused ? "chain_fused" : s == Strategy::Routed ? "routed" : "gemm"; }
 DispatchConstants& dispatch_constants() { static DispatchConstants c; return c; }
 const std::vector<NamedParam>& dispatch_params() {
 #define LOGDS_P(f) {#f, &DispatchConstants::f}
@@ -448,6 +449,17 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
 Coo einsum_auto(std::string_view equation, const std::vector<Arg>& args, PlanInfo* info, const AutoOptions& opt) {
     ensure_profile_loaded();
     AutoOptions o = opt; o.dense_out = false;
+    if (opt.routes && opt.force < 0) {   // the route registry: a specialised kernel when its modelled time (+ the conversion to COO) beats the planner's
+        if (const Equation* Ec = compile_equation(equation)) {
+            routes::Output ro; routes::Request rq; rq.want = routes::Format::Coo; routes::RouteInfo ri;
+            if (routes::run_routed(*Ec, args, rq, ro, &ri)) { if (info) { *info = PlanInfo{}; info->strategy = Strategy::Routed; info->route = ri.route; info->equation = std::string(equation); info->exec_ms = ri.ran_ms; info->why = "route " + ri.route; } return std::move(ro.coo); }
+            if (!ri.route.empty()) {   // the registry ranked the planner first (or is exploring it): run it and feed its measured time back
+                const auto t0 = std::chrono::steady_clock::now();
+                try { Coo r = std::move(run_auto(equation, args, info, o).coo); routes::record(ri.qkey, ri.route, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()); return r; }
+                catch (const std::bad_alloc&) { throw memory::OutOfBudget("einsum_auto: the allocation for the result failed (the estimate undershot); consume the result with einsum_auto_stream"); }
+            }
+        }
+    }
     try { return std::move(run_auto(equation, args, info, o).coo); }
     catch (const std::bad_alloc&) {   // an estimate can undershoot: report the failed allocation as what it is, with the way out
         throw memory::OutOfBudget("einsum_auto: the allocation for the result failed (the estimate undershot); consume the result with einsum_auto_stream");
@@ -652,7 +664,7 @@ static bool chain_route(const Equation& E, const std::vector<Arg>& args, PlanInf
 
 // ---- RowSparse chain (experimental, force-only): S[M..,K] * D1[K,N] * D2[N,Z..] -> RowSparse [M.. | Z..], touched rows only ---------------------------------------------------
 // Time model (header inputs only): rows ~ expected distinct non-empty rows of S for nnz uniformly placed in M rows;  t = fixed + nnzN*nnz*N + rowNZ*rows*N*Z + row*rows.
-bool einsum_rows(const Equation& E, const std::vector<Arg>& args, RowSparse& out, double* est_ms) {
+static bool rows_impl(const Equation& E, const std::vector<Arg>& args, RowSparse* out_p, double* est_ms, RowsShape* shp) {
     if (!E.valid || E.nin != 3 || args.size() != 3) return false;
     int s = -1;
     for (int k = 0; k < 3; ++k) {
@@ -679,6 +691,9 @@ bool einsum_rows(const Equation& E, const std::vector<Arg>& args, RowSparse& out
         const double M = static_cast<double>(R.M), nnz = static_cast<double>(S.nnz());
         const double rows = M > 0 ? M * (1.0 - std::exp(-nnz / M)) : 0.0;
         if (est_ms) *est_ms = (Kc.rows_fixed_us * 1e3 + Kc.rows_nnzN_ns * nnz * static_cast<double>(R.N) + Kc.rows_rowNZ_ns * rows * static_cast<double>(R.N) * static_cast<double>(Zn) + Kc.rows_row_ns * rows + Kc.rows_far_ns * std::max(0.0, rows * static_cast<double>(Zn) - Kc.llc_cells)) * 1e-6;
+        if (shp) { shp->nnz = nnz; shp->N = static_cast<double>(R.N); shp->rows = rows; shp->Zn = static_cast<double>(Zn); shp->out_cells = M * static_cast<double>(Zn); }
+        if (!out_p) return true;
+        RowSparse& out = *out_p;
         out = RowSparse{};
         for (int i = 0; i < E.nout; ++i) { const int l = E.out[static_cast<std::size_t>(i)]; const int ps = axis_of(E, s, l); out.dims.push_back(ps >= 0 ? S.dims[static_cast<std::size_t>(ps)] : T.dense_dims[static_cast<std::size_t>(axis_of(E, t, l))]); }
         out.nprefix = R.nm;
@@ -687,6 +702,8 @@ bool einsum_rows(const Equation& E, const std::vector<Arg>& args, RowSparse& out
     return false;
 }
 
+bool einsum_rows(const Equation& E, const std::vector<Arg>& args, RowSparse& out, double* est_ms) { return rows_impl(E, args, &out, est_ms, nullptr); }
+bool rows_probe(const Equation& E, const std::vector<Arg>& args, RowsShape& sh) { return rows_impl(E, args, nullptr, nullptr, &sh); }
 bool einsum_spgemm(const Equation& E, const std::vector<Arg>& args, Coo& out, bool two_phase, spgemm::Stats* mult, spgemm::Stats* ana) {
     if (!E.valid || E.nin != 2 || args.size() != 2) return false;
     for (const Arg& a : args) if (!a.sparse || a.derived || a.ones || a.nc_sparse) return false;
@@ -703,6 +720,18 @@ bool einsum_spgemm(const Equation& E, const std::vector<Arg>& args, Coo& out, bo
 
 NdVec einsum_auto_dense(const Equation& E, const std::vector<Arg>& args, PlanInfo* info, const AutoOptions& opt) {
     NdVec r;
+    if (opt.routes && opt.force < 0 && E.valid) {
+        routes::Output ro; routes::Request rq; rq.want = routes::Format::Dense; routes::RouteInfo ri;
+        if (routes::run_routed(E, args, rq, ro, &ri)) { if (info) { *info = PlanInfo{}; info->strategy = Strategy::Routed; info->route = ri.route; info->equation = std::string(eq_text(E)); info->exec_ms = ri.ran_ms; info->why = "route " + ri.route; } return NdVec(IntShape(ro.dims.begin(), ro.dims.end()), std::move(ro.dense)); }
+        if (!ri.route.empty()) {   // the planner ranked first (or is explored): run it, feed its time back
+            const auto t0 = std::chrono::steady_clock::now();
+            if (dense_mp(E, args, info, opt, nullptr, 0, false, r) || chain_route(E, args, info, opt, nullptr, 0, false, r)) { routes::record(ri.qkey, ri.route, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()); return r; }
+            AutoOptions o = opt; o.dense_out = true;
+            NdVec y = std::move(run_auto(eq_text(E), args, info, o).dense);
+            routes::record(ri.qkey, ri.route, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+            return y;
+        }
+    }
     if (E.valid && dense_mp(E, args, info, opt, nullptr, 0, false, r)) return r;
     if (E.valid && chain_route(E, args, info, opt, nullptr, 0, false, r)) return r;
     AutoOptions o = opt; o.dense_out = true;

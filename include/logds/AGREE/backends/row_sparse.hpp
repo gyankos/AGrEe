@@ -18,6 +18,8 @@ struct RowSparse {
     std::size_t bytes() const { return row.size() * sizeof(std::uint64_t) + data.size() * sizeof(float); }
     // the dense image (row-major over dims): zero everywhere except the stored rows; `out` has prod(dims) floats
     void to_dense(float* out) const;
+    // writes the stored rows into `out`, which must ALREADY be all zeros (a lazily-zeroed buffer, FloatBuf::zeroed): no fill pass, untouched pages stay untouched
+    void scatter_into_zeroed(float* out) const;
     // COO of the entries that are not exactly zero
     Coo to_coo() const;
 };
@@ -28,4 +30,7 @@ bool chain_rows_sparse(const Coo& S, std::int64_t K, const float* D1, std::int64
 // Equation-level entry (experimental, force-only): a three-operand chain  S[M..,K] * D1[K,N] * D2[N,Z..] -> [M.., Z..]  with ONE sparse first-or-any operand; returns false when the
 // equation / operands are not of this shape (the caller falls back). `est_ms` receives the time model's prediction.
 bool einsum_rows(const struct Equation& E, const std::vector<Arg>& args, RowSparse& out, double* est_ms = nullptr);
+// applicability + features of the chain: nnz of the sparse operand, N (contracted dense extent), expected non-empty rows, Zn (dense tail), output cells
+struct RowsShape { double nnz = 0, N = 0, rows = 0, Zn = 0, out_cells = 0; };
+bool rows_probe(const struct Equation& E, const std::vector<Arg>& args, RowsShape& sh);
 }  // namespace logds::AGREE::coo

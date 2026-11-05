@@ -1,0 +1,230 @@
+// tune_routes.cpp - retunes the route registry in C++ only (no Python): measures routes on the case files, fits the predictors, saves the models, reports the decision quality and compares against
+// any other results table (e.g. a CSV written by a Python experiment).
+//   tune_routes measure <cases_dir> <table.csv> [--only substr] [--family f] [--reps N] [--routes a,b] [--wants dense,coo] [--threads 2]   append measurements (--wants: also time run + conversion into those formats) (run one process per case for clean timings)
+//   tune_routes refeat  <table.csv> <cases_dir[,dir...]>                                                    recompute the header features of every row from the case data (no timing)
+//   tune_routes prune   <table.csv> <models.txt> [--slack 0.05]                                              keep only the routes needed to stay within slack of the best on every case (the others: non-automatic)
+//   tune_routes merge   <out.csv> <in.csv>...                                                                concatenate tables (duplicates dropped)
+//   tune_routes fit     <table.csv> <models.txt> [--max-terms N]                                           refit every route present in the table, save the models, print them
+//   tune_routes add-eq  <table.csv> "<einsum>" <operand specs...> [--group g] [--reps N] [--wants dense,coo] [--seed S] [--name n] [--models m.txt]
+//                                                                                                           ONE command for an unfamiliar equation: random operands from the specs, every applicable route measured and appended to the table.
+//                                                                                                           spec: S:<dims>:<density> (sparse, dims like 1000x1000x8) or D:<dims> (dense), e.g.  add-eq t.csv "bij,bjk->bik" S:8x500x500:0.01 D:8x500x64
+//   tune_routes report  <cases_dir> <table.csv> [--models m.txt] [--want dense|coo|any|all] [--holdout] [--only s]      what would `choose` pick per case vs the best measured route (regrets)
+//   tune_routes compare <table.csv> <wide.csv> [--ours prefix] [--other prefix]                            ours-best vs the best row of another table (wide format: <route>_ms/_status columns)
+//   tune_routes emit    <models.txt>                                                                       print the models as C++ initialiser lines (src/backends/routes_defaults.inc)
+//   tune_routes conversions <models.txt>                                                                   measure the format conversions, store the conv.* parameters
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <algorithm>
+#include <iostream>
+#include <iterator>
+#include <random>
+#include "logds/AGREE/backends/npy_io.hpp"
+#include "logds/AGREE/backends/routes.hpp"
+#include "logds/AGREE/backends/tune.hpp"
+#include "logds/AGREE/memory_budget.hpp"
+using namespace logds::AGREE;
+namespace {
+struct Loaded { coo::tune::TuneCase tc; std::vector<coo::Coo> sp; std::vector<std::vector<float>> dn; };
+// manifest2.csv: case,family,eq,rank,n,numel,density,nnz,R,roles,delivery
+bool for_each_case(const std::string& dir, const std::string& only, const std::string& family, const std::function<void(Loaded&)>& fn) {
+    std::ifstream man(dir + "/manifest2.csv"); std::string line;
+    if (!man) { std::cerr << "no manifest2.csv in " << dir << "\n"; return false; }
+    std::getline(man, line);
+    while (std::getline(man, line)) {
+        std::vector<std::string> f(1); bool q = false;
+        for (char ch : line) { if (ch == '\r') continue; if (ch == '"') q = !q; else if (ch == ',' && !q) f.emplace_back(); else f.back() += ch; }
+        if (f.size() < 10) continue;
+        if (!only.empty() && f[0].find(only) == std::string::npos) continue;
+        if (!family.empty() && f[1] != family) continue;
+        Loaded L; const std::string& roles = f[9];
+        L.sp.resize(roles.size()); L.dn.resize(roles.size()); L.tc.args.resize(roles.size());
+        for (std::size_t k = 0; k < roles.size(); ++k) {
+            const std::string pre = dir + "/" + f[0] + ".o" + std::to_string(k);
+            if (roles[k] == 'S') { L.sp[k] = coo::load_coo(pre); L.tc.args[k].sparse = &L.sp[k]; }
+            else { coo::Dims d; L.dn[k] = coo::load_dense(pre + ".npy", d); L.tc.args[k].dense = L.dn[k].data(); L.tc.args[k].dense_dims = d; }
+        }
+        L.tc.name = f[0]; L.tc.group = "r" + f[3]; L.tc.equation = f[2];
+        fn(L);
+    }
+    return true;
+}
+std::vector<std::string> split(const std::string& r) { std::vector<std::string> v; std::size_t p = 0; while (!r.empty() && p <= r.size()) { auto c = r.find(',', p); v.push_back(r.substr(p, c == std::string::npos ? c : c - p)); if (c == std::string::npos) break; p = c + 1; } return v; }
+std::string opt(int argc, char** argv, const char* name, const char* def = "") { for (int i = 1; i + 1 < argc; ++i) if (std::string(argv[i]) == name) return argv[i + 1]; return def; }
+}  // namespace
+int main(int argc, char** argv) {
+    if (argc < 3) { std::cerr << "usage: see the header of tune_routes.cpp\n"; return 2; }
+    const std::string cmd = argv[1];
+    coo::routes::ensure_builtin_routes();
+    // --param name=value (any command; for `report` it is applied after the models file, so it wins for that run)
+    auto apply_params = [&] { for (int i = 1; i + 1 < argc; ++i) if (std::string(argv[i]) == "--param") { const std::string kv = argv[i + 1]; const auto e = kv.find('='); if (e != std::string::npos) coo::routes::set_param(kv.substr(0, e), std::atof(kv.c_str() + e + 1)); } };
+    apply_params();
+    if (cmd == "measure" && argc >= 4) {
+        if (opt(argc, argv, "--allow-mirror", "0") == "1") coo::routes::set_param("allow_mirror", 1.0);   // mirror routes build their dense mirror on the probe run (outside the timed repetitions)
+        coo::tune::MeasureOptions mo; mo.reps = std::atoi(opt(argc, argv, "--reps", "5").c_str());
+        { std::string r = opt(argc, argv, "--routes"); std::size_t p = 0; while (!r.empty() && p <= r.size()) { auto c = r.find(',', p); mo.routes.push_back(r.substr(p, c == std::string::npos ? c : c - p)); if (c == std::string::npos) break; p = c + 1; } }
+        for (const std::string& w : split(opt(argc, argv, "--wants"))) { coo::routes::Format f; if (coo::routes::parse_format(w, f)) mo.wants.push_back(f); else { std::cerr << "unknown format " << w << "\n"; return 2; } }
+        for (const std::string& w : split(opt(argc, argv, "--threads"))) mo.threads.push_back(std::atoi(w.c_str()));
+        coo::tune::Table t; std::string why; { std::ifstream e(argv[3]); if (e) t.read_csv(argv[3], &why); }
+        const bool ok = for_each_case(argv[2], opt(argc, argv, "--only"), opt(argc, argv, "--family"), [&](Loaded& L) { coo::tune::Table one; coo::tune::measure({L.tc}, mo, one); for (auto& r : one.rows) { std::cerr << L.tc.name << " " << r.route << (r.want == "any" ? "" : "->" + r.want) << (r.feat.count("thr") && r.feat.at("thr") > 1 ? "@" + std::to_string(static_cast<int>(r.feat.at("thr"))) : "") << " " << r.ms << " ms\n"; t.add(r); } });
+        if (!ok || !t.write_csv(argv[3], &why)) { std::cerr << why << "\n"; return 1; }
+        return 0;
+    }
+    if (cmd == "add-eq" && argc >= 5) {
+        coo::tune::MeasureOptions mo; mo.reps = std::atoi(opt(argc, argv, "--reps", "5").c_str());
+        if (opt(argc, argv, "--allow-mirror", "1") == "1") coo::routes::set_param("allow_mirror", 1.0);
+        for (const std::string& w : split(opt(argc, argv, "--wants"))) { coo::routes::Format f; if (coo::routes::parse_format(w, f)) mo.wants.push_back(f); }
+        std::mt19937_64 rng(static_cast<std::uint64_t>(std::atoll(opt(argc, argv, "--seed", "1").c_str())));
+        Loaded L; L.tc.equation = argv[3]; L.tc.group = opt(argc, argv, "--group", "user");
+        std::vector<std::string> specs;
+        for (int i = 4; i < argc; ++i) { const std::string a = argv[i]; if (a.rfind("--", 0) == 0) { ++i; continue; } specs.push_back(a); }
+        L.sp.resize(specs.size()); L.dn.resize(specs.size()); L.tc.args.resize(specs.size());
+        for (std::size_t k = 0; k < specs.size(); ++k) {
+            const auto c1 = specs[k].find(':'); if (c1 == std::string::npos) { std::cerr << "bad spec " << specs[k] << "\n"; return 2; }
+            const char role = specs[k][0]; const auto c2 = specs[k].find(':', c1 + 1);
+            const std::string dstr = specs[k].substr(c1 + 1, c2 == std::string::npos ? c2 : c2 - c1 - 1);
+            coo::Dims dims; { std::size_t p = 0; while (p <= dstr.size()) { auto x = dstr.find('x', p); dims.push_back(std::atoll(dstr.substr(p, x == std::string::npos ? x : x - p).c_str())); if (x == std::string::npos) break; p = x + 1; } }
+            double numel = 1; for (auto d : dims) numel *= static_cast<double>(d);
+            if (role == 'S') {
+                const double dens = c2 == std::string::npos ? 0.01 : std::atof(specs[k].c_str() + c2 + 1);
+                const std::size_t n = std::max<std::size_t>(1, static_cast<std::size_t>(dens * numel));
+                std::vector<std::uint64_t> keys(n); std::uniform_int_distribution<std::uint64_t> U(0, static_cast<std::uint64_t>(numel) - 1);
+                for (auto& x : keys) x = U(rng);
+                std::sort(keys.begin(), keys.end()); keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+                std::vector<float> v(keys.size()); std::uniform_real_distribution<float> R(0.1f, 1.f); for (auto& x : v) x = R(rng);
+                L.sp[k] = coo::Coo::from_sorted_unique(dims, keys, v); L.tc.args[k].sparse = &L.sp[k];
+            } else {
+                L.dn[k].resize(static_cast<std::size_t>(numel)); std::uniform_real_distribution<float> R(-1.f, 1.f); for (auto& x : L.dn[k]) x = R(rng);
+                L.tc.args[k].dense = L.dn[k].data(); L.tc.args[k].dense_dims = dims;
+            }
+        }
+        L.tc.name = opt(argc, argv, "--name", ("eq:" + L.tc.equation + ":" + (specs.empty() ? "" : specs[0])).c_str());
+        coo::tune::Table t; std::string why; { std::ifstream e(argv[2]); if (e) t.read_csv(argv[2], &why); }
+        coo::tune::Table one; coo::tune::measure({L.tc}, mo, one);
+        for (auto& r : one.rows) { std::printf("%-24s %-9s %.4g ms\n", r.route.c_str(), r.want.c_str(), r.ms); t.add(r); }
+        if (one.rows.empty()) std::printf("no route accepts this equation: the legacy planner handles it\n");
+        if (const std::string mf = opt(argc, argv, "--models"); !mf.empty() && !one.rows.empty()) {   // the new plan joins the plan memory of the models file (and its ranges widen on the next `fit`)
+            std::string w2; coo::routes::load_models(mf, &w2); coo::tune::memorise(L.tc, one); coo::routes::save_models(mf, &w2);
+            std::printf("plan memory: %zu cases (%s)\n", coo::routes::memory_size(), mf.c_str());
+        }
+        if (!t.write_csv(argv[2], &why)) { std::cerr << why << "\n"; return 1; }
+        return 0;
+    }
+    if (cmd == "refeat" && argc >= 4) {   // tune_routes refeat <table.csv> <cases_dir[,dir...]>: (re)computes the header features (dflops, anumel) of every row from the case data - no timing
+        coo::tune::Table t; std::string why; if (!t.read_csv(argv[2], &why)) { std::cerr << why << "\n"; return 1; }
+        std::size_t n = 0;
+        for (const std::string& d : split(argv[3])) for_each_case(d, "", "", [&](Loaded& L) {
+            const auto* E = coo::compile_equation(L.tc.equation); if (!E) return;
+            coo::routes::Feat hf; coo::routes::header_features(*E, L.tc.args, hf);
+            for (auto& r : t.rows) if (r.case_name == L.tc.name) { r.feat["dflops"] = hf.v[coo::routes::feature_id("dflops")]; r.feat["anumel"] = hf.v[coo::routes::feature_id("anumel")]; ++n; }
+        });
+        std::printf("%zu rows updated\n", n);
+        if (!t.write_csv(argv[2], &why)) { std::cerr << why << "\n"; return 1; }
+        return 0;
+    }
+    if (cmd == "prune" && argc >= 4) {   // tune_routes prune <table.csv> <models.txt> [--slack 0.05]: routes not needed to stay within slack of the best delivery on every (case, want) become non-automatic
+        coo::tune::Table t; std::string why; if (!t.read_csv(argv[2], &why)) { std::cerr << why << "\n"; return 1; }
+        t.dedupe(); coo::routes::load_models(argv[3], &why);
+        for (const std::string& n : coo::routes::route_names()) if (auto* r = coo::routes::find_route(n)) r->automatic = true;
+        const auto keep = coo::tune::prune(t, std::atof(opt(argc, argv, "--slack", "0.05").c_str()));
+        std::printf("kept %zu of %zu routes:\n", keep.size(), coo::routes::route_names().size());
+        for (auto& k : keep) std::printf("  %s\n", k.c_str());
+        coo::routes::save_models(argv[3], &why);
+        return 0;
+    }
+    if (cmd == "merge" && argc >= 4) {   // tune_routes merge <out.csv> <in1.csv> <in2.csv>...: concatenates tables (feature columns are united; the first row of a (case, route, want, threads) wins at fit time)
+        coo::tune::Table t; std::string why;
+        for (int i = 3; i < argc; ++i) { coo::tune::Table x; if (!x.read_csv(argv[i], &why)) { std::cerr << argv[i] << ": " << why << "\n"; return 1; } for (auto& r : x.rows) t.add(r); }
+        t.dedupe();
+        if (!t.write_csv(argv[2], &why)) { std::cerr << why << "\n"; return 1; }
+        std::printf("%zu rows\n", t.rows.size());
+        return 0;
+    }
+    if (cmd == "fit" && argc >= 4) {
+        coo::tune::Table t; std::string why; if (!t.read_csv(argv[2], &why)) { std::cerr << why << "\n"; return 1; }
+        t.dedupe();
+        coo::tune::FitOptions fo; fo.max_terms = std::atoi(opt(argc, argv, "--max-terms", "4").c_str()); fo.abs_weight = std::atof(opt(argc, argv, "--abs-weight", "0").c_str());
+        { std::string m = opt(argc, argv, "--models-in"); if (!m.empty()) coo::routes::load_models(m, &why); }
+        // plan memory: every case of --cases dir[,dir...] present in the table becomes a neighbour for plans the models have not seen
+        if (const std::string cd = opt(argc, argv, "--cases"); !cd.empty()) {
+            coo::routes::clear_memory();
+            for (const std::string& d : split(cd)) for_each_case(d, "", "", [&](Loaded& L) { coo::tune::memorise(L.tc, t); });
+            std::printf("plan memory: %zu cases\n", coo::routes::memory_size());
+        }
+        for (const std::string& r : t.route_names()) {
+            const auto f = coo::tune::refit_route(t, r, fo, true);
+            if (f.cv_error < 0) { std::printf("%-26s (no fit, n=%zu)\n", r.c_str(), f.n); continue; }
+            std::printf("%-26s n=%-4zu cv|rel|=%.2f  t_ms = %s\n", r.c_str(), f.n, f.cv_error, f.model.describe().c_str());
+        }
+        for (const std::string& r : t.route_names()) for (const std::string& w : t.wants()) {   // delivery models of the (route, want) pairs measured
+            coo::routes::Format wf; if (w == "any" || !coo::routes::parse_format(w, wf)) continue;
+            const auto f = coo::tune::refit_into(t, r, wf, fo, true);
+            if (f.cv_error < 0) continue;
+            const auto* rt = coo::routes::find_route(r);
+            std::printf("%-26s ->%-6s n=%-4zu cv|rel|=%.2f vs native+conversion %.2f  %s  t_ms = %s\n", r.c_str(), w.c_str(), f.n, f.cv_error, f.baseline_error, rt && rt->into.count(wf) ? "INSTALLED" : "kept separable", f.model.describe().c_str());
+        }
+        if (!coo::routes::save_models(argv[3], &why)) { std::cerr << why << "\n"; return 1; }
+        return 0;
+    }
+    if (cmd == "report" && argc >= 4) {
+        coo::tune::Table t; std::string why; if (!t.read_csv(argv[3], &why)) { std::cerr << why << "\n"; return 1; }
+        t.dedupe();
+        { std::string m = opt(argc, argv, "--models"); if (!m.empty() && !coo::routes::load_models(m, &why)) std::cerr << "models: " << why << "\n"; }
+        apply_params();   // after the file: --param wins for this run
+        const std::string w = opt(argc, argv, "--want", "any");
+        bool holdout = false; for (int i = 1; i < argc; ++i) if (std::string(argv[i]) == "--holdout") holdout = true;
+        std::vector<std::string> ws = w == "all" ? std::vector<std::string>{"any", "dense", "coo"} : split(w);
+        if (opt(argc, argv, "--allow-mirror", "0") == "1") coo::routes::set_param("allow_mirror", 1.0);
+        for (const std::string& wn : ws) {
+            coo::routes::Format want; if (!coo::routes::parse_format(wn, want)) { std::cerr << "unknown format " << wn << "\n"; return 2; }
+            coo::tune::DecisionReport tot;
+            for_each_case(argv[2], opt(argc, argv, "--only"), opt(argc, argv, "--family"), [&](Loaded& L) {
+                const auto r = coo::tune::decision_report(t, {L.tc}, want, holdout);
+                tot.cases += r.cases; tot.regrets += r.regrets; tot.chosen_ms += r.chosen_ms; tot.best_ms += r.best_ms; tot.worst_regret_ratio = std::max(tot.worst_regret_ratio, r.worst_regret_ratio);
+                for (auto& c : r.regret_cases) tot.regret_cases.push_back(c);
+            });
+            std::printf("want %-5s cases %d  regrets %d  chosen %.1f ms  best %.1f ms  worst regret x%.2f\n", wn.c_str(), tot.cases, tot.regrets, tot.chosen_ms, tot.best_ms, tot.worst_regret_ratio);
+            for (auto& c : tot.regret_cases) std::printf("  regret: %s\n", c.c_str());
+        }
+        return 0;
+    }
+    if (cmd == "compare" && argc >= 4) {
+        coo::tune::Table a, b; std::string why;
+        if (!a.read_csv(argv[2], &why) || !b.read_wide(argv[3], "case", "", &why)) { std::cerr << why << "\n"; return 1; }
+        const auto c = coo::tune::compare_best(a, b, opt(argc, argv, "--ours"), opt(argc, argv, "--other"));
+        std::printf("cases %d  ours faster %d  slower %d  totals ours %.1f ms vs other %.1f ms\n", c.cases, c.wins, c.losses, c.ours_total, c.other_total);
+        for (auto& [n, r] : c.worst) std::printf("  %s x%.2f\n", n.c_str(), r);
+        return 0;
+    }
+    if (cmd == "overhead" && argc >= 3) {   // tune_routes overhead <cases_dir> <models.txt> [--only s]: median cost of `choose` over the cases, stored as routes.overhead_ms (the maximum of the per-family medians)
+        double worst = 0;
+        for_each_case(argv[2], opt(argc, argv, "--only"), opt(argc, argv, "--family"), [&](Loaded& L) { const double ms = coo::tune::measure_overhead(L.tc); worst = std::max(worst, ms); std::printf("%s %.4f ms\n", L.tc.name.c_str(), ms); });
+        std::printf("max overhead %.4f ms\n", worst);
+        if (argc >= 4) { std::string why; coo::routes::load_models(argv[3], &why); coo::routes::set_param("routes.overhead_ms", worst); coo::routes::save_models(argv[3], &why); }
+        return 0;
+    }
+    if (cmd == "gate" && argc >= 4) {   // tune_routes gate <table.csv> <models.txt> [--want dense|coo|any]
+        coo::tune::Table t; std::string why; if (!t.read_csv(argv[2], &why)) { std::cerr << why << "\n"; return 1; }
+        t.dedupe(); coo::routes::load_models(argv[3], &why);
+        const std::string w = opt(argc, argv, "--want", "any"); const auto want = w == "dense" ? coo::routes::Format::Dense : w == "coo" ? coo::routes::Format::Coo : coo::routes::Format::Any;
+        const double g = coo::tune::fit_gate(t, coo::routes::param("routes.overhead_ms"), want);
+        std::printf("routes.min_work = %.4g (overhead %.4f ms)\n", g, coo::routes::param("routes.overhead_ms"));
+        coo::routes::set_param("routes.min_work", g); coo::routes::save_models(argv[3], &why);
+        return 0;
+    }
+    if (cmd == "conversions") {
+        std::string why; if (argc >= 3) coo::routes::load_models(argv[2], &why);
+        coo::tune::measure_conversions();
+        for (auto& [k, v] : coo::routes::all_params()) if (k.rfind("conv.", 0) == 0) std::printf("%s = %.4g ns\n", k.c_str(), v);
+        if (argc >= 3) coo::routes::save_models(argv[2], &why);
+        return 0;
+    }
+    if (cmd == "emit" && argc >= 3) {   // models file -> src/backends/routes_defaults.inc: the cold-start models compiled into the library, as one raw string
+        std::string why; if (!coo::routes::load_models(argv[2], &why)) { std::cerr << why << "\n"; return 1; }
+        const std::string tmp = std::string(argv[2]) + ".emit"; if (!coo::routes::save_models(tmp, &why)) { std::cerr << why << "\n"; return 1; }
+        std::ifstream f(tmp); std::printf("R\"LOGDSMODELS(%s)LOGDSMODELS\"\n", std::string(std::istreambuf_iterator<char>(f), {}).c_str());
+        std::remove(tmp.c_str());
+        return 0;
+    }
+    std::cerr << "unknown command\n"; return 2;
+}

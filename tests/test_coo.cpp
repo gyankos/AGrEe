@@ -1218,18 +1218,19 @@ TEST_CASE("dispatcher: plans are cached per pattern, survive value updates and r
     using namespace logds::AGREE::coo;
     memory::set_budget_for_test(0);
     clear_plan_cache();
+    AutoOptions po; po.routes = false;   // this test is about the legacy planner's plan cache
     const Dims da{40, 30}, db{30, 20};
     const Triplets Ta = make_triplets(da, 0.2, 0, 0, 21), Tb = make_triplets(db, 0.2, 0, 0, 22);
     Coo a = Coo::from_triplets(da, Ta.coords.data(), Ta.vals.data(), Ta.vals.size());
     Coo b = Coo::from_triplets(db, Tb.coords.data(), Tb.vals.data(), Tb.vals.size());
     Arg A, B; A.sparse = &a; B.sparse = &b;
     PlanInfo i1, i2, i3;
-    Coo r1 = einsum_auto("ij,jk->ik", {A, B}, &i1);
+    Coo r1 = einsum_auto("ij,jk->ik", {A, B}, &i1, po);
     CHECK_FALSE(i1.cache_hit);
-    Coo r2 = einsum_auto("ij,jk->ik", {A, B}, &i2);   // the join re-stored an operand in between: same pattern, same plan
+    Coo r2 = einsum_auto("ij,jk->ik", {A, B}, &i2, po);   // the join re-stored an operand in between: same pattern, same plan
     CHECK(i2.cache_hit);
     for (auto& v : a.val) v *= 2.f;                    // a parameter update: values only
-    Coo r3 = einsum_auto("ij,jk->ik", {A, B}, &i3);
+    Coo r3 = einsum_auto("ij,jk->ik", {A, B}, &i3, po);
     CHECK(i3.cache_hit);
     CHECK(i3.strategy == i2.strategy);
     CHECK(plan_cache_size() == 1);
@@ -1238,7 +1239,7 @@ TEST_CASE("dispatcher: plans are cached per pattern, survive value updates and r
     Coo c = Coo::from_triplets(da, Tc.coords.data(), Tc.vals.data(), Tc.vals.size());
     Arg C; C.sparse = &c;
     PlanInfo i4;
-    einsum_auto("ij,jk->ik", {C, B}, &i4);
+    einsum_auto("ij,jk->ik", {C, B}, &i4, po);
     CHECK_FALSE(i4.cache_hit);
     CHECK(plan_cache_size() == 2);
     // doubling one operand doubles the result exactly (power of two): cached path computes with the NEW values
@@ -1246,7 +1247,7 @@ TEST_CASE("dispatcher: plans are cached per pattern, survive value updates and r
     r1.to_dense(d1.data()); r3.to_dense(d3.data());
     for (std::size_t i = 0; i < d1.size(); ++i) CHECK(d3[i] == 2.f * d1[i]);
     // measured feedback: after explore_after warm runs the alternative is tried; the plan stays exact throughout
-    AutoOptions o; o.explore_after = 3;
+    AutoOptions o; o.explore_after = 3; o.routes = false;
     clear_plan_cache();
     bool explored = false;
     for (int it = 0; it < 12; ++it) {
@@ -1957,6 +1958,22 @@ TEST_CASE("batched live-row products (own kernel, MKL on compact CSR; RowSparse 
                 CHECK(std::fabs(dn[i] - r) <= 1e-4f * (1.f + std::fabs(r)));
                 CHECK(std::fabs(y.data()[i] - r) <= 1e-4f * (1.f + std::fabs(r)));
             }
+            // stream: blocks of live rows through a sink (one block, many blocks, a block of 1 row) deliver the same dense image and the same COO
+            for (std::size_t Bk : {std::size_t(1), std::size_t(3), std::size_t(1000)}) {
+                std::vector<float> sd(ref.size(), 0.f); std::size_t blocks = 0;
+                const std::int64_t Nn = c.dd.back();
+                if (!batched::run_stream(c.eq, a, mk != 0, [&](const std::uint64_t* r, std::size_t n, const float* d) { ++blocks; CHECK(n <= Bk); for (std::size_t i = 0; i < n; ++i) std::memcpy(sd.data() + r[i] * static_cast<std::size_t>(Nn), d + i * static_cast<std::size_t>(Nn), static_cast<std::size_t>(Nn) * sizeof(float)); }, nullptr, Bk)) { CHECK(mk == 1); continue; }
+                for (std::size_t i = 0; i < ref.size(); ++i) CHECK(sd[i] == dn[i]);
+                if (Bk == 1 && st.live_rows > 1) CHECK(blocks == static_cast<std::size_t>(st.live_rows));
+            }
+            // threads: contiguous live-row chunks, disjoint outputs - the same bits for 2, 3 and 8 threads (more threads than live rows included)
+            for (int th : {2, 3, 8}) {
+                RowSparse rs2; if (!batched::run(c.eq, a, mk != 0, &rs2, nullptr, nullptr, th)) continue;
+                std::vector<float> d2(ref.size(), 9.f); rs2.to_dense(d2.data());
+                FloatBuf y2 = FloatBuf::zeroed(ref.size());
+                REQUIRE(batched::run(c.eq, a, mk != 0, nullptr, y2.data(), nullptr, th));
+                for (std::size_t i = 0; i < ref.size(); ++i) { CHECK(d2[i] == dn[i]); CHECK(y2.data()[i] == y.data()[i]); }
+            }
         }
     }
     CHECK(batched::prefer_huge(1e6, 2.5e6, 16) == true);
@@ -1994,4 +2011,194 @@ TEST_CASE("factorised star (private sums first, galloping intersection; keys or 
     }
     std::vector<Arg> none(2); std::vector<float> y;
     CHECK_FALSE(star::run("ab,bc->ac", none, y));   // not sparse operands
+}
+
+#include "logds/AGREE/backends/routes.hpp"
+#include "logds/AGREE/backends/tune.hpp"
+TEST_CASE("route registry: models are data, ranking uses predicted + conversion, forced routes run, models persist", "[coo][dispatch][routes]") {
+    using namespace logds::AGREE::coo;
+    memory::set_budget_for_test(0);
+    routes::ensure_builtin_routes();
+    // a user route registered like a built-in one: two operands, always applicable, delivers a dense vector of ones
+    routes::Route r; r.name = "test.ones"; r.family = "test"; r.native = routes::Format::Dense;
+    r.probe = [](const Equation& E, const std::vector<Arg>&, routes::Feat& f) { if (std::string(E.text.data(), E.text_len) != "zq,qw->zw") return false; f.v[routes::feature_id("out_cells")] = 6; f.v[routes::feature_id("out_stored")] = 6; f.v[routes::feature_id("unit")] = 1; return true; };
+    r.run = [](const Equation&, const std::vector<Arg>&, routes::Output& o) { o.format = routes::Format::Dense; o.dims = {2, 3}; o.dense = FloatBuf::filled(6, 1.f); return true; };
+    r.model = routes::make_model({{"unit", 1e-9}}); r.library = {"1", "unit"};
+    routes::register_route(r);
+    const Equation* E = compile_equation("zq,qw->zw");
+    REQUIRE(E != nullptr);
+    std::vector<Arg> a(2);
+    auto ranked = routes::choose(*E, a, routes::Request{});
+    REQUIRE(!ranked.empty());
+    CHECK(ranked.front().route == "test.ones");
+    routes::Request force; force.force = "test.ones"; force.want = routes::Format::Coo;
+    routes::Output o; routes::RouteInfo ri;
+    REQUIRE(routes::run_routed(*E, a, force, o, &ri));
+    CHECK(o.format == routes::Format::Coo);
+    CHECK(o.coo.nnz() == 6);
+    CHECK(ri.route == "test.ones");
+    // a slower model changes the decision of a competing route (the decision rule is data)
+    routes::Route r2 = r; r2.name = "test.other"; r2.model = routes::make_model({{"unit", 5e-9}});
+    routes::register_route(r2);
+    CHECK(routes::choose(*E, a, routes::Request{}).front().route == "test.ones");
+    routes::set_model("test.other", routes::make_model({{"unit", 1e-12}}));
+    CHECK(routes::choose(*E, a, routes::Request{}).front().route == "test.other");
+    // persistence
+    const std::string path = "/tmp/logds_models_test.txt";
+    routes::set_param("conv.coo_to_dense_cell", 0.77);
+    std::string why;
+    REQUIRE(routes::save_models(path, &why));
+    routes::set_model("test.other", routes::make_model({{"unit", 9.0}})); routes::set_param("conv.coo_to_dense_cell", 0.1);
+    REQUIRE(routes::load_models(path, &why));
+    CHECK(std::fabs(routes::find_route("test.other")->model.coef[0] - 1e-12) < 1e-20);
+    CHECK(std::fabs(routes::param("conv.coo_to_dense_cell") - 0.77) < 1e-12);
+    routes::set_param("conv.coo_to_dense_cell", 0.43);
+}
+
+TEST_CASE("tune::fit selects terms by cross-validation and recovers the coefficients; CSV tables round-trip", "[coo][dispatch][tune]") {
+    using namespace logds::AGREE::coo;
+    tune::Table t;
+    unsigned s = 12345;
+    auto rnd = [&]() { s = s * 1664525u + 1013904223u; return (s >> 8) / 16777216.0; };
+    for (int i = 0; i < 80; ++i) {
+        tune::Row r; r.case_name = "c" + std::to_string(i); r.group = "g" + std::to_string(i % 4); r.route = "synthetic";
+        const double nnz = 1e3 + 1e6 * rnd(), N = 4 + 60 * rnd(), junk = 1e5 * rnd();
+        r.feat["nnz"] = nnz; r.feat["N"] = N; r.feat["junk"] = junk;
+        r.ms = (0.01 + 2e-7 * nnz * N) * (1.0 + 0.02 * (rnd() - 0.5));
+        t.add(r);
+    }
+    const auto f = tune::fit(t.rows, {"1", "nnz", "nnz*N", "junk", "N"});
+    REQUIRE(f.cv_error >= 0);
+    CHECK(f.cv_error < 0.05);
+    bool has = false; for (std::size_t i = 0; i < f.model.terms.size(); ++i) if (f.model.terms[i] == "nnz*N") { has = true; CHECK(std::fabs(f.model.coef[i] / 2e-7 - 1.0) < 0.1); }
+    CHECK(has);
+    CHECK(f.model.terms.size() <= 3);
+    const std::string path = "/tmp/logds_table_test.csv";
+    REQUIRE(t.write_csv(path));
+    tune::Table u; REQUIRE(u.read_csv(path));
+    REQUIRE(u.rows.size() == t.rows.size());
+    CHECK(std::fabs(u.rows[7].feat.at("nnz") / t.rows[7].feat.at("nnz") - 1.0) < 1e-6);
+    CHECK(u.rows[7].group == t.rows[7].group);
+    // comparison of two tables
+    tune::Table other = t; for (auto& r : other.rows) { r.route = "py"; r.ms *= 2; }
+    const auto cmp = tune::compare_best(t, other);
+    CHECK(cmp.cases == 80); CHECK(cmp.wins == 80);
+}
+
+TEST_CASE("registry: delivery models, training ranges, plan signatures and memory, early exploration of extrapolated routes", "[coo][dispatch][routes]") {
+    using namespace logds::AGREE::coo;
+    memory::set_budget_for_test(0);
+    routes::ensure_builtin_routes();
+    routes::clear_feedback();
+    // two routes on a private equation: "fast" is trained on small sizes only (range), "slow" is trusted everywhere; a planner-like "legacy.t" stands for the structure-driven path
+    auto mk = [](const char* name, double c, bool legacy) {
+        routes::Route r; r.name = name; r.family = "t"; r.native = routes::Format::Dense;
+        r.probe = [](const Equation& E, const std::vector<Arg>&, routes::Feat& f) { if (std::string(E.text.data(), E.text_len) != "mq,qn->mn") return false; f.v[routes::feature_id("out_cells")] = 6; f.v[routes::feature_id("out_stored")] = 6; f.v[routes::feature_id("unit")] = 100; return true; };
+        r.run = [](const Equation&, const std::vector<Arg>&, routes::Output& o) { o.format = routes::Format::Dense; o.dims = {2, 3}; o.dense = FloatBuf::filled(6, 1.f); return true; };
+        r.model = routes::make_model({{"unit", c}}); r.library = {"1", "unit"}; (void)legacy;
+        return r;
+    };
+    routes::register_route(mk("t.fast", 1e-6, false)); routes::register_route(mk("t.slow", 5e-6, false)); routes::register_route(mk("legacy.t.dense", 2e-6, true));
+    const Equation* E = compile_equation("mq,qn->mn"); REQUIRE(E != nullptr);
+    std::vector<Arg> a(2);
+    // 1. no range known: trusted, the cheapest wins
+    CHECK(routes::choose(*E, a, routes::Request{}).front().route == "t.fast");
+    // 2. t.fast was trained on unit in [1, 10]; this query has unit = 100 (x10, slack 4): its prediction is an extrapolation and ranks behind the trusted routes
+    routes::set_range("t.fast", "unit", 1, 10);
+    auto ranked = routes::choose(*E, a, routes::Request{});
+    REQUIRE(ranked.size() >= 3);
+    CHECK(ranked.front().route == "legacy.t.dense");
+    CHECK_FALSE(routes::find_route("t.fast")->range.empty());
+    bool saw = false; for (auto& c : ranked) if (c.route == "t.fast") { saw = true; CHECK_FALSE(c.reliable); CHECK(c.basis == "extrapolated"); }
+    CHECK(saw);
+    // 3. the extrapolated route is explored on the 2nd and 3rd call (explore_unreliable = 1), the planner is told to run on the 1st
+    const double mw = routes::param("routes.min_work"); routes::set_param("routes.min_work", 0);   // the operands here are empty: no header work to gate on
+    routes::Request rq; rq.explore_after = 8;
+    routes::Output o; routes::RouteInfo ri;
+    CHECK_FALSE(routes::run_routed(*E, a, rq, o, &ri));   // call 1: the planner ranks first (the caller runs it)
+    CHECK(ri.route == "legacy.t.dense");
+    CHECK(routes::run_routed(*E, a, rq, o, &ri));          // call 2: t.fast is tried
+    CHECK(ri.route == "t.fast"); CHECK(ri.explored);
+    // 4. plan memory: the same plan with renamed indices has the same signature; a different structure is farther
+    const Equation* E2 = compile_equation("xy,yz->xz");
+    CHECK(routes::plan_signature(*E, a) == routes::plan_signature(*E2, a));
+    const Equation* E3 = compile_equation("bxy,byz->bxz"); REQUIRE(E3 != nullptr);
+    CHECK(routes::signature_distance(routes::plan_signature(*E, a), routes::plan_signature(*E2, a)) == 0.0);
+    CHECK(routes::signature_distance(routes::plan_signature(*E, a), routes::plan_signature(*E3, a)) > 0.0);
+    // 5. a similar plan was measured: t.fast is out of range but its neighbour's time is used (basis "neighbour", trusted again)
+    routes::clear_feedback();
+    routes::clear_memory();
+    routes::MemEntry me = routes::make_mem_entry("n1", *E, a, 6, {{"t.fast", 5e-5}, {"t.slow", 4e-4}, {"legacy.t.dense", 1e-4}});
+    me.lw = std::log10(1.0 + routes::header_work(a));
+    routes::add_memory(me);
+    ranked = routes::choose(*E, a, routes::Request{});
+    for (auto& c : ranked) if (c.route == "t.fast") { CHECK(c.basis == "neighbour"); CHECK(c.reliable); CHECK(std::fabs(c.predicted_ms - 5e-5) < 1e-12); }
+    CHECK(ranked.front().route == "t.fast");
+    // 6. only a far plan: the envelope of ratios to the planner; t.fast never lost (ratio 0.5 <= 1) so it is trusted at the mean ratio x the planner's predicted time
+    routes::clear_memory();
+    me.sig = "ab,bc,cd->ad|DDD"; me.lw = 30; me.lc = 30; me.ld = -9;   // a very different plan
+    routes::add_memory(me);
+    ranked = routes::choose(*E, a, routes::Request{});
+    for (auto& c : ranked) if (c.route == "t.fast") { CHECK(c.basis == "envelope"); CHECK(c.reliable); CHECK(std::fabs(c.ratio_mean - 0.5) < 1e-9); CHECK(std::fabs(c.ratio_max - 0.5) < 1e-9); }
+    // a route that sometimes lost stays unreliable
+    me.ms["t.fast"] = 3e-4; routes::add_memory(me);
+    for (auto& c : routes::choose(*E, a, routes::Request{})) if (c.route == "t.fast") { CHECK(c.basis == "envelope"); CHECK_FALSE(c.reliable); CHECK(c.ratio_max > 1.0); }
+    // 7. delivery model of a (route, want) pair replaces native + conversion; both persist, with the range and the memory
+    routes::clear_memory();
+    routes::set_into_model("t.slow", routes::Format::Coo, routes::make_model({{"unit", 1e-9}}));
+    ranked = routes::choose(*E, a, routes::Request{routes::Format::Coo, "", 8, true});
+    for (auto& c : ranked) if (c.route == "t.slow") { CHECK(c.conversion_ms == 0.0); CHECK(std::fabs(c.predicted_ms - 1e-7) < 1e-12); }
+    routes::add_memory(me);
+    const std::string path = "/tmp/logds_models_test2.txt"; std::string why;
+    REQUIRE(routes::save_models(path, &why));
+    routes::find_route("t.slow")->into.clear(); routes::find_route("t.fast")->range.clear(); routes::clear_memory();
+    REQUIRE(routes::load_models(path, &why));
+    CHECK(routes::find_route("t.slow")->into.count(routes::Format::Coo) == 1);
+    CHECK(routes::find_route("t.fast")->range.size() == 1);
+    CHECK(routes::memory_size() == 1);
+    routes::clear_memory(); routes::find_route("t.fast")->range.clear(); routes::find_route("t.slow")->into.clear();
+    routes::clear_feedback(); routes::set_param("routes.min_work", mw);
+}
+TEST_CASE("tune: delivery rows (want) round-trip through CSV and decision_report uses them", "[coo][dispatch][tune]") {
+    using namespace logds::AGREE::coo;
+    tune::Table t;
+    tune::Row a; a.case_name = "c"; a.route = "x"; a.ms = 1; t.add(a);
+    tune::Row b = a; b.want = "dense"; b.ms = 4; t.add(b);
+    const std::string path = "/tmp/logds_table_want.csv";
+    REQUIRE(t.write_csv(path));
+    tune::Table u; REQUIRE(u.read_csv(path));
+    REQUIRE(u.rows.size() == 2);
+    CHECK(u.rows[0].want == "any"); CHECK(u.rows[1].want == "dense");
+    CHECK(u.of_route("x", "dense").size() == 1);
+    CHECK(u.wants().size() == 2);
+    u.dedupe(); CHECK(u.rows.size() == 2);   // the same (case, route) with another want is not a duplicate
+    routes::Format f; CHECK(routes::parse_format("Dense", f)); CHECK(f == routes::Format::Dense); CHECK_FALSE(routes::parse_format("nope", f));
+}
+
+TEST_CASE("einsum_auto with the route registry equals the legacy planner (batched, star, outer)", "[coo][dispatch][routes]") {
+    using namespace logds::AGREE::coo;
+    memory::set_budget_for_test(0);
+    struct C { const char* eq; std::vector<std::vector<std::int64_t>> d; std::vector<bool> sparse; double dens; };
+    const std::vector<C> cases = {
+        {"apq,aqz->apz", {{12, 40, 30}, {12, 30, 16}}, {true, false}, 0.002},
+        {"apq,aqz->apz", {{6, 9, 7}, {6, 7, 16}}, {true, false}, 0.4},
+        {"sbx,sby,sbz->s", {{9, 8, 20}, {9, 8, 30}, {9, 8, 25}}, {true, true, true}, 0.3},
+        {"ab,cd->abcd", {{7, 8}, {5, 6}}, {true, true}, 0.2},
+    };
+    for (const auto& c : cases) {
+        std::vector<Coo> S(c.d.size()); std::vector<std::vector<float>> Dn(c.d.size()); std::vector<Arg> a(c.d.size());
+        for (std::size_t i = 0; i < c.d.size(); ++i) {
+            if (c.sparse[i]) { const Triplets T = make_triplets(c.d[i], c.dens, 0.0, 0.0, 500 + static_cast<unsigned>(i)); S[i] = Coo::from_triplets(c.d[i], T.coords.data(), T.vals.data(), T.vals.size()); a[i].sparse = &S[i]; }
+            else { std::size_t n = 1; for (auto x : c.d[i]) n *= x; Dn[i].resize(n); for (std::size_t j = 0; j < n; ++j) Dn[i][j] = 0.03f * static_cast<float>((j * 7) % 13) - 0.1f; a[i].dense = Dn[i].data(); a[i].dense_dims = c.d[i]; }
+        }
+        AutoOptions off; off.routes = false;
+        const NdVec ref = einsum_auto_dense(c.eq, a, nullptr, off);
+        PlanInfo pi;
+        const NdVec got = einsum_auto_dense(c.eq, a, &pi);
+        REQUIRE(got.size() == ref.size());
+        for (std::size_t i = 0; i < ref.size(); ++i) CHECK(std::fabs(got.values().data()[i] - ref.values().data()[i]) <= 2e-4f * (1.f + std::fabs(ref.values().data()[i])));
+        const Coo rc = einsum_auto(c.eq, a, nullptr, off), gc = einsum_auto(c.eq, a);
+        std::vector<float> x(ref.size(), 0.f), y(ref.size(), 0.f); rc.to_dense(x.data()); gc.to_dense(y.data());
+        for (std::size_t i = 0; i < x.size(); ++i) CHECK(std::fabs(x[i] - y[i]) <= 2e-4f * (1.f + std::fabs(x[i])));
+    }
 }

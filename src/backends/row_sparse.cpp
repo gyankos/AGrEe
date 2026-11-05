@@ -8,6 +8,9 @@ void RowSparse::to_dense(float* out) const {
     std::fill(out, out + total, 0.f);
     for (std::size_t r = 0; r < row.size(); ++r) std::memcpy(out + static_cast<std::size_t>(row[r]) * static_cast<std::size_t>(tail), data.data() + r * static_cast<std::size_t>(tail), static_cast<std::size_t>(tail) * sizeof(float));
 }
+void RowSparse::scatter_into_zeroed(float* out) const {
+    for (std::size_t r = 0; r < row.size(); ++r) std::memcpy(out + static_cast<std::size_t>(row[r]) * static_cast<std::size_t>(tail), data.data() + r * static_cast<std::size_t>(tail), static_cast<std::size_t>(tail) * sizeof(float));
+}
 Coo RowSparse::to_coo() const {
     std::vector<std::uint64_t> keys; std::vector<float> vals;
     keys.reserve(data.size()); vals.reserve(data.size());
