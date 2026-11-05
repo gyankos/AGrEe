@@ -55,10 +55,10 @@ def cases(wl, n, d, gen):
         S, Bd, Xd = n, 8, 16
         X = sparse_t((S, Bd, Xd), d, gen); P2 = sparse_t((S, Bd, Xd), d, gen).requires_grad_(); P3 = sparse_t((S, Bd, Xd), d, gen).requires_grad_()
         out["dense_einsum"] = (lambda: torch.einsum("sbx,sby,sbz->s", X, P2, P3), [P2, P3])
-        out["dense_sum_prod"] = (lambda: X.sum((1, 2)) * P2.sum((1, 2)) * P3.sum((1, 2)), [P2, P3])
+        out["dense_sum_prod"] = (lambda: (X.sum(2) * P2.sum(2) * P3.sum(2)).sum(1), [P2, P3])   # b is shared by the three operands: sum_b (sum_x X)(sum_y P2)(sum_z P3)
         Xs = X.to_sparse()
-        out["sparse_sum"] = (lambda: torch.sparse.sum(Xs, dim=(1, 2)).to_dense() * P2.sum((1, 2)) * P3.sum((1, 2)), [P2, P3])
-        out["sparse_sum_conv"] = (lambda: torch.sparse.sum(X.to_sparse(), dim=(1, 2)).to_dense() * P2.sum((1, 2)) * P3.sum((1, 2)), [P2, P3])
+        out["sparse_sum"] = (lambda: (torch.sparse.sum(Xs, dim=2).to_dense() * P2.sum(2) * P3.sum(2)).sum(1), [P2, P3])
+        out["sparse_sum_conv"] = (lambda: (torch.sparse.sum(X.to_sparse(), dim=2).to_dense() * P2.sum(2) * P3.sum(2)).sum(1), [P2, P3])
     elif wl == "batched":
         Bb, I, K, J = 8, n, 128, 32
         X = sparse_t((Bb, I, K), d, gen); D = (torch.randn(Bb, K, J, generator=gen) * 0.1).requires_grad_()
@@ -87,8 +87,12 @@ def main():
         w = csv.writer(fh); w.writerow(["workload", "n", "density", "variant", "phase", "rep", "median_ms"])
         for wl, n, d in grid:
             gen = torch.Generator().manual_seed(1)
-            for var, (fwd, params) in cases(wl, n, d, gen).items():
+            cs = cases(wl, n, d, gen)
+            ref = cs["dense_einsum"][0]().detach()
+            for var, (fwd, params) in cs.items():
                 try:
+                    o = fwd().detach()   # every variant must compute the same function as torch.einsum, or it is not timed
+                    if not torch.allclose(o, ref, rtol=1e-3, atol=1e-3 * float(ref.abs().max()) + 1e-6): print(f"MISMATCH {wl} {n} {d} {var}: max err {float((o - ref).abs().max()):.3g}", file=sys.stderr); continue
                     for rep in range(a.reps):
                         tf = timeit(lambda: fwd().detach(), a.min_time)
                         def fb():

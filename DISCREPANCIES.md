@@ -626,3 +626,9 @@ So the claim "faster at all points" holds for the dense MLP sweep (cpp_vs_python
 star is 3-9x slower than a hand-factored torch `sum*sum*sum`, chain3 auto is slower than legacy, spmm at low density only wins if the conversion is counted in PyTorch too.
 Changes made this round: pre-decision memo (`memo_revalidate`), planner as a ranked candidate in the `ndvec` family, `rule.planner_density` (sparse x dense, d >= 0.05: the planner stays ahead of unmeasured fitted routes),
 gate knows the planner's spmm cost (`spmm_over_gemm`, `convert_ns_per_elem`). Not yet done: an automatic post-refit regret gate in `tune_routes` (today: `add-eq` on the cited shapes + `report`).
+
+**Correction (same day).** The PyTorch star rewrite used in the table above (`X.sum((1,2))*P2.sum((1,2))*P3.sum((1,2))`) computes a DIFFERENT function from `sbx,sby,sbz->s`
+(b is shared, so the result is `sum_b (sum_x X)(sum_y P2)(sum_z P3)`; the wrong form summed b per operand, max error 46 on values of order 15). Its timings were therefore not comparable.
+`bench_sparse_pytorch.py` now has the right form and refuses to time any variant whose output differs from `torch.einsum` (rtol 1e-3). Corrected result (dense-input PyTorch variants, same C++ runs):
+fwd+bwd C++ best-of-engines faster at 17 of 36 points (was reported 23), sums: python 267.6, legacy 313.3, auto 297.4 ms. Star fwd+bwd: C++ wins at n=64 (0.5-0.7x), loses 1.1-2.3x at n=512 and 2.2-3.0x at n=4096
+(previously reported as 3-9x). The earlier "23 of 36" must not be quoted.
