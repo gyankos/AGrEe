@@ -411,7 +411,7 @@ TEST_CASE("einsum: precision modes trade time for accuracy", "[einsum][accum]") 
 TEST_CASE("einsum engine: auto == reference on every equation and density (values and shapes)", "[einsum][engine]") {
     EinsumEngineScope scope(EinsumEngine::Auto);
     const EinsumEngineParams saved = einsum_engine_params();
-    einsum_engine_params().min_dense_work_ns = 0; einsum_engine_params().gate_ratio = 0; einsum_engine_params().memo_revalidate = 0;   // gate off: the tiny test tensors must still go through einsum_auto_dense
+    einsum_engine_params().min_dense_work_ns = 0; einsum_engine_params().gate_ratio = 0; einsum_engine_params().memo_revalidate = 0; einsum_engine_params().meta_gate = false;   // gate off: the tiny test tensors must still go through einsum_auto_dense
     reset_einsum_engine_stats();
     for (double density : {1.0, 0.3, 0.05, 0.01}) {
         for (const auto& c : kCases) {
@@ -439,7 +439,7 @@ TEST_CASE("einsum engine: the gate declines tiny and clearly-dense queries befor
     CHECK(einsum_engine_stats().gated_tiny >= 1);
     // the step cache: a second einsum on the same tensor in the same step reuses the count and the COO view
     const EinsumEngineParams saved = einsum_engine_params();
-    einsum_engine_params().min_dense_work_ns = 0; einsum_engine_params().gate_ratio = 0;
+    einsum_engine_params().min_dense_work_ns = 0; einsum_engine_params().gate_ratio = 0; einsum_engine_params().meta_gate = false;
     OperandCache c0, c1;
     std::vector<OperandCache*> caches{&c0, &c1};
     reset_einsum_engine_stats();
@@ -542,4 +542,28 @@ TEST_CASE("sparse inputs: a COO tensor bound as the primary representation gives
         CHECK(!tape->tensor("X").cache->pinned);
         einsum_engine_params() = saved;
     }
+}
+
+#include "logds/AGREE/backends/gate_meta.hpp"
+TEST_CASE("einsum engine: the meta gate (fitted model + regret CART) decides without converting, and every verdict gives the reference value", "[einsum][engine][gate_meta]") {
+    REQUIRE(gate_meta::tree_loaded());
+    EinsumEngineScope scope(EinsumEngine::Auto);
+    const EinsumEngineParams saved = einsum_engine_params();
+    einsum_engine_params().memo_revalidate = 0; einsum_engine_params().min_dense_work_ns = 0;
+    // the decision itself: a very sparse spmm goes to the COO routes, a dense-ish chain stays dense/legacy
+    gate_meta::Inputs sp; sp.rho = 0.002; sp.rho_max = 0.002; sp.numel_flag = 1024.0 * 4096; sp.dense_ns = 2 * 1024.0 * 4096 * 64 * 0.0125;   // ~80 GFLOP/s GEMM sp.sparse_ns = sp.dense_ns * 0.01; sp.fact_ns = 1e300; sp.out_elems = 1024 * 64;
+    CHECK(gate_meta::decide(sp) == gate_meta::C::Routes);
+    gate_meta::Inputs dn = sp; dn.rho = 0.5; dn.rho_max = 0.5; dn.sparse_ns = dn.dense_ns * 3;
+    CHECK(gate_meta::decide(dn) != gate_meta::C::Routes);
+    // end to end: whatever the verdict, the value is the reference one
+    for (double density : {0.3, 0.05, 0.002}) for (const auto& c : kCases) {
+        const auto ops = make_ops(c.eq, density, 777);
+        INFO("equation " << c.eq << " density " << density);
+        const NdVec got = einsum_engine_run(c.eq, ops, ~0u);
+        const NdVec ref = NdVec::einsum_reference(c.eq, ops);
+        REQUIRE(got.shape() == ref.shape());
+        double scale = 1;
+        CHECK(max_err(got, ref, scale) <= 5e-5 * scale * 64);
+    }
+    einsum_engine_params() = saved;
 }

@@ -161,7 +161,7 @@ int run_case(const Args& A, const YAML::Node& cfg, const YAML::Node& cs, const f
         else if (ph == "fwd_bwd") st = measure([&] { tape->forward(inputs, sparse); tape->backward_with_external_grad(out_node, ext); }, min_time);
         else { std::cerr << "unknown phase " << ph << "\n"; return 2; }
         const auto s = einsum_engine_stats();
-        std::ostringstream extra; extra << "auto_used=" << s.auto_used << "|gated_dense=" << s.gated_dense << "|memo_hits=" << s.memo_hits << "|convert_ms=" << s.convert_ms << "|pinned_hits=" << s.pinned_hits << "|sparse_inputs=" << sparse.size() << "|dense_fused=" << s.dense_fused << "|calls=" << s.calls;
+        std::ostringstream extra; extra << "auto_used=" << s.auto_used << "|gated_dense=" << s.gated_dense << "|memo_hits=" << s.memo_hits << "|convert_ms=" << s.convert_ms << "|pinned_hits=" << s.pinned_hits << "|sparse_inputs=" << sparse.size() << "|gated_legacy=" << s.gated_legacy << "|dense_fused=" << s.dense_fused << "|calls=" << s.calls;
         *os << suite << ',' << case_name << ',' << attrs_string(!cs.IsNull() ? cs["attrs"] : YAML::Node()) << ',' << "logds-" << Bk::kName << ',' << (jit ? "jit" : "plain") << ',' << A.engine << ',' << ph << ',' << threads << ','
             << st.reps << ',' << st.median_ms << ',' << st.min_ms << ',' << err_out << ',' << err_grad << ',' << extra.str() << '\n';
     }
@@ -177,6 +177,7 @@ int main(int argc, char** argv) {
         if (k == "--config") A.config = v(); else if (k == "--case") A.case_id = v(); else if (k == "--model") A.model = v(); else if (k == "--tensors") A.tensors = v(); else if (k == "--reference") A.reference = v(); else if (k == "--impl") A.impl = v(); else if (k == "--engine") A.engine = v();
         else if (k == "--variant") A.variant = v(); else if (k == "--csv") A.csv = v(); else if (k == "--dump") A.dump = v(); else if (k == "--phases") A.phases = v();
         else if (k == "--min-time") A.min_time = std::stod(v()); else if (k == "--tensors") A.tensors = v(); else if (k == "--reference") A.reference = v(); else if (k == "--threads") A.threads = std::stoi(v()); else if (k == "--list") A.list = true; else if (k == "--sparse-inputs") A.sparse_inputs = true;
+        else if (k == "--no-meta-gate") einsum_engine_params().meta_gate = false;
         else { std::cerr << "unknown option " << k << "\n"; return 2; }
     }
     if (A.config.empty() && (A.model.empty() || A.tensors.empty())) { std::cerr << "usage: bench_yaml (--config file.yaml (--list | --case id) | --model m.yaml --tensors dir) [--impl std|numcpp] [--engine legacy|auto] [--variant plain|jit] [--phases fwd,fwd_bwd] [--min-time s] [--csv f] [--dump dir] [--reference subdir]\n"; return 2; }

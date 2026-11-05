@@ -1,5 +1,6 @@
 #include "logds/AGREE/backends/einsum_engine.hpp"
 #include "logds/AGREE/backends/dense_fused.hpp"
+#include "logds/AGREE/backends/gate_meta.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -106,6 +107,15 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
             if (sp < sparse_ns) { sparse_ns = sp; ratio = std::max(ratio, 1.0); }   // a calibrated estimate (not the join model's guess): no extra margin in favour of the sparse plan
         }
         std::lock_guard<std::mutex> lk(g_smu);
+        if (P.meta_gate && gate_meta::tree_loaded() && !(c.dense_ns < P.min_dense_work_ns && sparse_ns < P.min_dense_work_ns)) {
+            gate_meta::Inputs in; in.rho = 0; in.rho_max = 0; int nf = 0;
+            for (std::size_t k = 0; k < ops.size(); ++k) if (cand[k]) { in.rho += rho[k]; in.rho_max = std::max(in.rho_max, rho[k]); in.numel_flag += static_cast<double>(ops[k].size()); ++nf; }
+            in.rho /= std::max(nf, 1); in.dense_ns = std::min(c.dense_ns, 1e299); in.sparse_ns = std::min(c.sparse_ns, 1e299); in.fact_ns = std::min(c.factorised_ns, 1e299); in.out_elems = c.out_elems;
+            { std::vector<std::vector<std::int64_t>> sh; for (const auto& s2 : shapes) sh.emplace_back(s2.begin(), s2.end()); dense_fused::StarShape ss; in.star = dense_fused::parse_star(std::string(equation), sh, ss); }
+            const gate_meta::C d = gate_meta::decide(in);
+            if (d == gate_meta::C::Dense) { g_stats.gated_dense++; g_stats.convert_ms += ms_since(t0); if (legacy_mask) *legacy_mask = 0; memo_put(mkey); return false; }
+            if (d == gate_meta::C::Legacy) { g_stats.gated_legacy++; g_stats.convert_ms += ms_since(t0); return false; }   // legacy_mask keeps the candidates: the library engine plans its own sparse/dense mixture
+        } else
         if (c.dense_ns < P.min_dense_work_ns && sparse_ns < P.min_dense_work_ns) { g_stats.gated_tiny++; if (legacy_mask) *legacy_mask = 0; memo_put(mkey); return false; }
         if (c.dense_ns <= ratio * sparse_ns) { g_stats.gated_dense++; g_stats.convert_ms += ms_since(t0); if (legacy_mask) *legacy_mask = 0; memo_put(mkey); return false; }
     } catch (const std::exception&) {}

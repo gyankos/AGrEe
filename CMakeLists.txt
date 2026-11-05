@@ -223,7 +223,7 @@ endif()
 # Drivers: each *.py file of the Python root folder is its own add_executable; tests are drivers too.
 # ---------------------------------------------------------------------------------------------------------------------
 if(LOGDS_BUILD_EXAMPLES)
-  foreach(ex main multiclause integration_test err_arch benchmark_nesy gradcheck test_jit bench_scalability bench_einsum bench_coo bench_coo_sort bench_tune cost_probe bench_highdim bench_overhead bench_mirror bench_scale bench_workloads tune_routes bench_engine bench_yaml calibrate bench_stats probe_visits probe_ss probe_plan probe_outer probe_overhead probe_precision probe_plan_cost probe_decide_loop probe_warm_loop probe_order probe_dense_direct probe_dense_fit probe_mttkrp_plan probe_mkl_shape probe_mkl_batched probe_gemm_shape probe_fused_chain bench_dense_fused)
+  foreach(ex main multiclause integration_test err_arch benchmark_nesy gradcheck test_jit bench_scalability bench_einsum bench_coo bench_coo_sort bench_tune cost_probe bench_highdim bench_overhead bench_mirror bench_scale bench_workloads tune_routes bench_engine bench_yaml calibrate bench_stats probe_visits probe_ss probe_plan probe_outer probe_overhead probe_precision probe_plan_cost probe_decide_loop probe_warm_loop probe_order probe_dense_direct probe_dense_fit probe_mttkrp_plan probe_mkl_shape probe_mkl_batched probe_gemm_shape probe_fused_chain bench_dense_fused fit_gate)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/examples/${ex}.cpp")
       add_executable(${ex} src/examples/${ex}.cpp)
       target_link_libraries(${ex} PRIVATE logds_agree)
