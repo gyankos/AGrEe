@@ -649,3 +649,9 @@ Status (std, geometric mean vs Python variants that must convert dense data; "pr
 - batched: fwd 1.28x, fwd_bwd 0.89x vs fair (5 of 9 points >10% slower). NOT solved; vs pre-built 0.6x.
 - jit (exp 1): C++ 2.8x / 5.1x / 3.7x faster than Python (batch/depth/width sweeps), numcpp even faster (2.8-5.2x).
 - jit_memory (exp 2): C++ is SLOWER than Python at depth/small batch (0.43x depth sweep, 0.71x batch sweep), faster only at B>=512. Warm auto = Legacy: the dense memory einsums (bh,kh->bk / bk,kh->bh with K up to 16384) are ~4x slower than torch's dense path and the gate does not route them to the sparse routes. OPEN.
+
+## Transposed-sparse canonicalisation and gradient-buffer overhead (batched/spmm backward)
+
+- Transposed sparse operands (`bij,bik->bkj`, `bh,bi->ih`) now route sparsely by permuting the sparse operand's axes (cached per pattern, values re-gathered each call); tested against the dense reference.
+- The residual ~0.3 ms of the batched backward was not routing: `Tensor::zero_grad` allocated and zero-filled a gradient for inputs/frozen parameters that never get one (8 MB/step for X[8,1024,128]). Fixed. Forced sparse route: batched_n1024_d0.001 fwd_bwd 0.495 -> 0.202 ms (torch pre-built 0.29); spmm_n2048_d0.001 bound 0.984 -> 0.456 ms.
+- Not fixed: the default gate still picks Dense for batched (1.6 ms fwd_bwd at n1024) and chain3_n8192_d0.001 is still ~23 ms; earlier tables for those rows predate this fix and must be re-measured.
