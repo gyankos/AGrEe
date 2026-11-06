@@ -1,0 +1,17 @@
+inputs:
+- name: X
+  shape: [B, I]
+parameters:
+- name: W1
+  shape: [I, H]
+  requires_grad: true
+- name: W2
+  shape: [H, K]
+  requires_grad: true
+operations:
+- type: EinsteinSum
+  name: out
+  inputs: [X, W1, W2]
+  params: {equation: 'bi,ih,hk->bk'}
+output: out
+external_grad: ones

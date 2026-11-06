@@ -1,0 +1,78 @@
+inputs:
+- name: X
+  shape: [B, 64]
+parameters:
+- name: Win
+  shape: [64, H]
+  requires_grad: true
+- name: bin
+  shape: [1, H]
+  requires_grad: true
+- name: W0
+  shape: [H, H]
+  requires_grad: true
+- name: Wu0
+  shape: [H, H]
+  requires_grad: true
+- name: Wv0
+  shape: [H, H]
+  requires_grad: true
+- name: b0
+  shape: [1, H]
+  requires_grad: true
+- name: bu0
+  shape: [1, H]
+  requires_grad: true
+- name: bv0
+  shape: [1, H]
+  requires_grad: true
+- name: Wout
+  shape: [H, 16]
+  requires_grad: true
+- name: bout
+  shape: [1, 16]
+  requires_grad: true
+operations:
+- type: Linear
+  name: x0
+  inputs: [X, Win, bin]
+- type: Linear
+  name: z0
+  inputs: [x0, W0, b0]
+- type: GELU
+  name: g0
+  inputs: [z0]
+- type: ScalarAlgebra
+  name: m0
+  inputs: [g0]
+  params: {mode: MUL, scalar: 0.5}
+- type: ScalarAlgebra
+  name: a0
+  inputs: [m0]
+  params: {mode: ADD, scalar: 0.1}
+- type: Linear
+  name: u0
+  inputs: [a0, Wu0, bu0]
+- type: Sigmoid
+  name: su0
+  inputs: [u0]
+- type: Linear
+  name: v0
+  inputs: [a0, Wv0, bv0]
+- type: Tanh
+  name: sv0
+  inputs: [v0]
+- type: HadamardProduct
+  name: h1_0
+  inputs: [su0, sv0]
+- type: HadamardProduct
+  name: h2_0
+  inputs: [h1_0, a0]
+- type: CellWiseSum
+  name: x1
+  inputs: [x0, h2_0]
+- type: Linear
+  name: out
+  inputs: [x1, Wout, bout]
+output: out
+external_grad: ones
