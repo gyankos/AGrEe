@@ -2277,3 +2277,35 @@ TEST_CASE("transposed sparse products route through a permuted view and equal th
         }
     }
 }
+
+TEST_CASE("tspmm routes (L1 workspace, CSC loop inversion) equal the dense reference, including after an in-place value update", "[coo][routes][tspmm]") {
+    using namespace logds::AGREE::coo;
+    memory::set_budget_for_test(0);
+    struct C { const char* eq; std::vector<std::vector<std::int64_t>> d; std::vector<bool> sparse; double dens; };
+    const std::vector<C> cases = {
+        {"bij,bik->bkj", {{8, 40, 12}, {8, 40, 30}}, {false, true}, 0.01},
+        {"bij,bik->bkj", {{4, 25, 9}, {4, 25, 17}}, {false, true}, 0.3},
+        {"bik,bij->bkj", {{8, 40, 30}, {8, 40, 12}}, {true, false}, 0.02},
+        {"bh,bi->ih", {{50, 16}, {50, 70}}, {false, true}, 0.01},
+        {"bh,bi->ih", {{61, 37}, {61, 5}}, {false, true}, 0.2},   // N not a multiple of the vector width
+        {"bi,bh->ih", {{3, 64}, {3, 130}}, {true, false}, 0.5},
+    };
+    for (const auto& c : cases) {
+        std::vector<Coo> S(c.d.size()); std::vector<std::vector<float>> Dn(c.d.size()); std::vector<Arg> a(c.d.size());
+        for (std::size_t i = 0; i < c.d.size(); ++i) {
+            if (c.sparse[i]) { const Triplets T = make_triplets(c.d[i], c.dens, 0.0, 0.0, 900 + static_cast<unsigned>(i)); S[i] = Coo::from_triplets(c.d[i], T.coords.data(), T.vals.data(), T.vals.size()); a[i].sparse = &S[i]; }
+            else { std::size_t n = 1; for (auto x : c.d[i]) n *= x; Dn[i].resize(n); for (std::size_t j = 0; j < n; ++j) Dn[i][j] = 0.03f * static_cast<float>((j * 7) % 13) - 0.1f; a[i].dense = Dn[i].data(); a[i].dense_dims = c.d[i]; }
+        }
+        const Equation* E = compile_equation(c.eq); REQUIRE(E);
+        for (const char* route : {"tspmm.l1ws.dense", "tspmm.csc.dense"}) for (int pass = 0; pass < 2; ++pass) {
+            if (pass == 1) for (auto& si : S) for (std::size_t j = 0; j < si.val.size(); ++j) si.val[j] *= -0.5f;   // values change, the pattern is cached
+            AutoOptions off; off.routes = false;
+            const NdVec ref = einsum_auto_dense(c.eq, a, nullptr, off);
+            routes::Request rq; rq.want = routes::Format::Dense; rq.force = route; routes::Output o; INFO(c.eq << " via " << route << " pass " << pass); routes::RouteInfo ri;
+            REQUIRE(routes::run_routed(*E, a, rq, o, &ri));
+            CHECK(ri.route == route);
+            REQUIRE(o.dense.size() == ref.size());
+            for (std::size_t i = 0; i < ref.size(); ++i) CHECK(std::fabs(o.dense.data()[i] - ref.values().data()[i]) <= 2e-4f * (1.f + std::fabs(ref.values().data()[i])));
+        }
+    }
+}

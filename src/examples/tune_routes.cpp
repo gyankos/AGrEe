@@ -65,6 +65,29 @@ bool for_each_case(const std::string& dir, const std::string& only, const std::s
 }
 std::vector<std::string> split(const std::string& r) { std::vector<std::string> v; std::size_t p = 0; while (!r.empty() && p <= r.size()) { auto c = r.find(',', p); v.push_back(r.substr(p, c == std::string::npos ? c : c - p)); if (c == std::string::npos) break; p = c + 1; } return v; }
 std::string opt(int argc, char** argv, const char* name, const char* def = "") { for (int i = 1; i + 1 < argc; ++i) if (std::string(argv[i]) == name) return argv[i + 1]; return def; }
+bool build_operands(Loaded& L, const std::vector<std::string>& specs, std::mt19937_64& rng) {
+    L.sp.resize(specs.size()); L.dn.resize(specs.size()); L.tc.args.resize(specs.size());
+        for (std::size_t k = 0; k < specs.size(); ++k) {
+            const auto c1 = specs[k].find(':'); if (c1 == std::string::npos) { std::cerr << "bad spec " << specs[k] << "\n"; return false; }
+            const char role = specs[k][0]; const auto c2 = specs[k].find(':', c1 + 1);
+            const std::string dstr = specs[k].substr(c1 + 1, c2 == std::string::npos ? c2 : c2 - c1 - 1);
+            coo::Dims dims; { std::size_t p = 0; while (p <= dstr.size()) { auto x = dstr.find('x', p); dims.push_back(std::atoll(dstr.substr(p, x == std::string::npos ? x : x - p).c_str())); if (x == std::string::npos) break; p = x + 1; } }
+            double numel = 1; for (auto d : dims) numel *= static_cast<double>(d);
+            if (role == 'S') {
+                const double dens = c2 == std::string::npos ? 0.01 : std::atof(specs[k].c_str() + c2 + 1);
+                const std::size_t n = std::max<std::size_t>(1, static_cast<std::size_t>(dens * numel));
+                std::vector<std::uint64_t> keys(n); std::uniform_int_distribution<std::uint64_t> U(0, static_cast<std::uint64_t>(numel) - 1);
+                for (auto& x : keys) x = U(rng);
+                std::sort(keys.begin(), keys.end()); keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+                std::vector<float> v(keys.size()); std::uniform_real_distribution<float> R(0.1f, 1.f); for (auto& x : v) x = R(rng);
+                L.sp[k] = coo::Coo::from_sorted_unique(dims, keys, v); L.tc.args[k].sparse = &L.sp[k];
+            } else {
+                L.dn[k].resize(static_cast<std::size_t>(numel)); std::uniform_real_distribution<float> R(-1.f, 1.f); for (auto& x : L.dn[k]) x = R(rng);
+                L.tc.args[k].dense = L.dn[k].data(); L.tc.args[k].dense_dims = dims;
+            }
+        }
+    return true;
+}
 }  // namespace
 int main(int argc, char** argv) {
     if (argc < 3) { std::cerr << "usage: see the header of tune_routes.cpp\n"; return 2; }
@@ -93,26 +116,7 @@ int main(int argc, char** argv) {
         Loaded L; L.tc.equation = argv[3]; L.tc.group = opt(argc, argv, "--group", "user");
         std::vector<std::string> specs;
         for (int i = 4; i < argc; ++i) { const std::string a = argv[i]; if (a.rfind("--", 0) == 0) { ++i; continue; } specs.push_back(a); }
-        L.sp.resize(specs.size()); L.dn.resize(specs.size()); L.tc.args.resize(specs.size());
-        for (std::size_t k = 0; k < specs.size(); ++k) {
-            const auto c1 = specs[k].find(':'); if (c1 == std::string::npos) { std::cerr << "bad spec " << specs[k] << "\n"; return 2; }
-            const char role = specs[k][0]; const auto c2 = specs[k].find(':', c1 + 1);
-            const std::string dstr = specs[k].substr(c1 + 1, c2 == std::string::npos ? c2 : c2 - c1 - 1);
-            coo::Dims dims; { std::size_t p = 0; while (p <= dstr.size()) { auto x = dstr.find('x', p); dims.push_back(std::atoll(dstr.substr(p, x == std::string::npos ? x : x - p).c_str())); if (x == std::string::npos) break; p = x + 1; } }
-            double numel = 1; for (auto d : dims) numel *= static_cast<double>(d);
-            if (role == 'S') {
-                const double dens = c2 == std::string::npos ? 0.01 : std::atof(specs[k].c_str() + c2 + 1);
-                const std::size_t n = std::max<std::size_t>(1, static_cast<std::size_t>(dens * numel));
-                std::vector<std::uint64_t> keys(n); std::uniform_int_distribution<std::uint64_t> U(0, static_cast<std::uint64_t>(numel) - 1);
-                for (auto& x : keys) x = U(rng);
-                std::sort(keys.begin(), keys.end()); keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
-                std::vector<float> v(keys.size()); std::uniform_real_distribution<float> R(0.1f, 1.f); for (auto& x : v) x = R(rng);
-                L.sp[k] = coo::Coo::from_sorted_unique(dims, keys, v); L.tc.args[k].sparse = &L.sp[k];
-            } else {
-                L.dn[k].resize(static_cast<std::size_t>(numel)); std::uniform_real_distribution<float> R(-1.f, 1.f); for (auto& x : L.dn[k]) x = R(rng);
-                L.tc.args[k].dense = L.dn[k].data(); L.tc.args[k].dense_dims = dims;
-            }
-        }
+        if (!build_operands(L, specs, rng)) return 2;
         add_twins(L);
         L.tc.name = opt(argc, argv, "--name", ("eq:" + L.tc.equation + ":" + (specs.empty() ? "" : specs[0])).c_str());
         coo::tune::Table t; std::string why; { std::ifstream e(argv[2]); if (e) t.read_csv(argv[2], &why); }
@@ -124,6 +128,30 @@ int main(int argc, char** argv) {
             std::printf("plan memory: %zu cases (%s)\n", coo::routes::memory_size(), mf.c_str());
         }
         if (!t.write_csv(argv[2], &why)) { std::cerr << why << "\n"; return 1; }
+        return 0;
+    }
+    if (cmd == "pick-table" && argc >= 4) {   // tune_routes pick-table <table.csv> <out.csv> [--models m.txt] [--want dense|any]: what `choose` ranks first (and second, third) on every query of a table written by add-eq
+        if (const std::string mf = opt(argc, argv, "--models"); !mf.empty()) { std::string w; if (!coo::routes::load_models(mf, &w)) { std::cerr << w << "\n"; return 1; } }
+        apply_params();
+        if (opt(argc, argv, "--allow-mirror", "1") == "1") coo::routes::set_param("allow_mirror", 1.0);
+        coo::routes::Format want = coo::routes::Format::Dense; coo::routes::parse_format(opt(argc, argv, "--want", "dense"), want);
+        coo::tune::Table t; std::string why; if (!t.read_csv(argv[2], &why)) { std::cerr << why << "\n"; return 1; }
+        std::vector<std::string> names; for (auto& r : t.rows) if (std::find(names.begin(), names.end(), r.case_name) == names.end()) names.push_back(r.case_name);
+        std::ofstream out(argv[3]); out << "case,rank1,rank2,rank3,pred1_ms\n";
+        for (const std::string& nm : names) {
+            const auto b1 = nm.find('|'), b2 = nm.find('|', b1 + 1); if (b1 == std::string::npos || b2 == std::string::npos) continue;
+            std::string eq = nm.substr(b1 + 1, b2 - b1 - 1); for (char& c : eq) if (c == '+') c = ',';
+            std::vector<std::string> specs; { std::string r = nm.substr(b2 + 1); std::size_t p = 0; while (p <= r.size()) { auto c = r.find('&', p); specs.push_back(r.substr(p, c == std::string::npos ? c : c - p)); if (c == std::string::npos) break; p = c + 1; } }
+            Loaded L; L.tc.equation = eq; std::mt19937_64 rng(1);
+            if (!build_operands(L, specs, rng)) continue;
+            add_twins(L);
+            const auto* E = coo::compile_equation(eq); if (!E) continue;
+            coo::routes::Request rq; rq.want = want; rq.explore_after = 0;
+            const auto c = coo::routes::choose(*E, L.tc.args, rq);
+            out << '"' << nm << '"';
+            for (int k = 0; k < 3; ++k) out << ',' << (k < static_cast<int>(c.size()) ? c[static_cast<std::size_t>(k)].route : "");
+            out << ',' << (c.empty() ? 0.0 : c[0].predicted_ms + c[0].conversion_ms) << '\n';
+        }
         return 0;
     }
     if (cmd == "refeat" && argc >= 4) {   // tune_routes refeat <table.csv> <cases_dir[,dir...]>: (re)computes the header features (dflops, anumel) of every row from the case data - no timing

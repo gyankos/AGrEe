@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <mutex>
 #include "logds/AGREE/backends/batched.hpp"
+#include "logds/AGREE/backends/tspmm.hpp"
 #include "logds/AGREE/backends/nd_vec.hpp"
 #include "logds/AGREE/backends/outer.hpp"
 #include "logds/AGREE/backends/routes.hpp"
@@ -42,6 +43,27 @@ bool probe_batched(const Equation& E, const std::vector<Arg>& a, Feat& f) {
     f.v[I().P4] = P * (1.0 - std::exp(-live / P)); f.v[I().H2] = H * (1.0 - std::exp(-live / H));
     f.v[I().out_cells] = rows * N; f.v[I().out_stored] = live * N; f.v[feature_id("out_rows")] = live;
     return true;
+}
+bool probe_tspmm(const Equation& E, const std::vector<Arg>& a, Feat& f) {
+    tspmm::Shape sh;
+    if (!E.valid || !tspmm::shape(text_of(E), a, sh)) { if (std::getenv("LOGDS_DEBUG_TSPMM")) std::fprintf(stderr, "tspmm probe: no (%s)\n", text_of(E).c_str()); return false; }
+    const double nnz = static_cast<double>(a[static_cast<std::size_t>(sh.si)].sparse->nnz()), N = static_cast<double>(sh.N), rows = static_cast<double>(sh.Bt) * static_cast<double>(sh.C);
+    const double live = std::min(nnz, rows);
+    f.v[I().nnz] = nnz; f.v[I().N] = N; f.v[I().nnzN] = nnz * N; f.v[I().live] = live; f.v[I().liveN] = live * N; f.v[I().cells] = rows * N;
+    f.v[I().out_cells] = rows * N; f.v[I().out_stored] = live * N; f.v[feature_id("out_rows")] = live;
+    f.v[feature_id("ws_cells")] = static_cast<double>(sh.C) * N;   // the L1Workspace block of one batch
+    return true;
+}
+std::function<bool(const Equation&, const std::vector<Arg>&, Output&)> run_tspmm(tspmm::Kernel k) {
+    return [k](const Equation& E, const std::vector<Arg>& a, Output& o) {
+        tspmm::Shape sh; const std::string eq = text_of(E);
+        if (!tspmm::shape(eq, a, sh)) return false;
+        o.dims = sh.out_dims; o.format = Format::Dense;
+        const double rows = static_cast<double>(sh.Bt) * static_cast<double>(sh.C), N = static_cast<double>(sh.N);
+        const double live = std::min(static_cast<double>(a[static_cast<std::size_t>(sh.si)].sparse->nnz()), rows);
+        o.dense = FloatBuf::zeroed(static_cast<std::size_t>(rows * N), batched::prefer_huge(live, rows, N));
+        return tspmm::run(eq, a, k, o.dense.data());
+    };
 }
 bool probe_star(const Equation& E, const std::vector<Arg>& a, Feat& f) {
     star::Shape sh;
@@ -209,6 +231,11 @@ void ensure_builtin_routes() {
         {   // sequential stream variants (in addition to the concrete ones above)
             auto SB = [&](const char* name, bool mkl, bool dense) { Route r; r.name = name; r.family = "batched"; r.native = dense ? Format::Dense : Format::Coo; r.probe = probe_batched; r.run = run_batched_stream(mkl, dense); r.model = make_model({{"1", 1e3}}); r.library = blib; r.library.push_back("out_stored"); register_route(std::move(r)); };
             SB("batched.own.stream.coo", false, false); SB("batched.own.stream.dense", false, true); SB("batched.mkl.stream.coo", true, false); SB("batched.mkl.stream.dense", true, true);
+        }
+        {   // transposed sparse x dense (the backward of a sparse input): scatter into an L1-resident workspace per batch / CSC loop inversion
+            const std::vector<std::string> tlib = {"1", "nnzN", "liveN", "cells", "out_far", "ws_cells"};
+            auto T = [&](const char* name, tspmm::Kernel k) { Route r; r.name = name; r.family = "tspmm"; r.native = Format::Dense; r.probe = probe_tspmm; r.run = run_tspmm(k); r.model = make_model({{"1", 1e3}}); r.library = tlib; register_route(std::move(r)); };
+            T("tspmm.l1ws.dense", tspmm::Kernel::L1Workspace); T("tspmm.csc.dense", tspmm::Kernel::Csc);
         }
         legacy("batched", probe_batched, make_model({{"1", 0.02}, {"cells", 1.7e-7}, {"nnzN", 1.4e-7}}), make_model({{"1", 0.05}, {"cells", 4.0e-7}, {"nnzN", 1.4e-7}}), blib);
         {   // the tape's engine

@@ -445,7 +445,8 @@ static bool run_routed_impl(const Equation& E, const std::vector<Arg>& args, con
 
 bool run_routed(const Equation& E, const std::vector<Arg>& args, const Request& req_in, Output& out, RouteInfo* info) {
     // a transposed sparse product (the backward pass of a sparse input) is the forward product of a permuted view: route that one when the equation as written has no taker
-    if (param("routes.canon") != 0 && E.nin == 2 && args.size() == 2) {
+    const std::string& frc = !req_in.force.empty() ? req_in.force : g_force;
+    if (param("routes.canon") != 0 && E.nin == 2 && args.size() == 2 && frc.rfind("tspmm.", 0) != 0) {
         canon::Result cr; const bool cok = canon::canonicalise(E, args, cr);
         if (std::getenv("LOGDS_DEBUG_ROUTES")) std::fprintf(stderr, "routes: canon %.*s -> %s\n", static_cast<int>(E.text_len), E.text.data(), cok ? std::string(cr.eq->text.data(), cr.eq->text_len).c_str() : "none");
         if (cok) {

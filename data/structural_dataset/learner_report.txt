@@ -1,0 +1,49 @@
+830 queries, 60 routes; groups: exp=430, rand=400
+/home/claude/mini_cpp/scripts/fit_route_learner.py:155: RuntimeWarning: invalid value encountered in multiply
+  S = phi(D.X[:, M["feats"]], M["mu"], M["sd"]) @ M["W"] + M["kappa"] * M["sig"][None, :]      # risk-averse: a route the model fits badly must look that much faster to win
+
+interpolation (5-fold)
+  policy                   mean      geo      p90     worst  sum-ratio  best %     n inval
+  fixed ranking          192.9%   135.9%     410%     3602%     222.0%      4%   830     0
+  loglinear (power law)    67.3%    38.8%     179%     3667%     157.9%     36%   830     0
+  softmax (log-regret)    74.5%    32.4%     145%     6540%     122.9%     40%   830     0
+  tree(d4)               123.6%    62.3%     292%     4457%     171.4%     25%   830     0
+  oracle                   0.0%     0.0%       0%        0%       0.0%    100%   830     0
+  dense-policy           195.9%   138.5%     410%     3602%     225.1%      7%   830     0
+  cost model (shipped)   337.7%   182.4%     822%    21583%     233.7%      9%   830    16
+  cost model (refit on train)   469.2%   157.3%     672%    40773%     288.8%     13%   830     8
+
+extrapolation (train log10 FLOP <= 6.4: 415 q; test 415 q)
+  policy                   mean      geo      p90     worst  sum-ratio  best %     n inval
+  fixed ranking          372.8%   191.6%    1098%     4530%     292.8%     20%   415     0
+  dense-policy           329.7%   154.7%    1081%     4457%     270.9%     27%   415     0
+  loglinear (power law)   326.1%   142.2%    1038%     5355%     332.9%     31%   415     0
+  softmax (log-regret)   756.2%   133.4%     774%   108991%     272.9%     26%   415     0
+  tree(d4)               911.1%   155.3%    1296%   108991%     321.5%     28%   415     0
+  oracle                   0.0%     0.0%       0%        0%       0.0%    100%   415     0
+  cost model (shipped)   173.0%   107.6%     388%     3197%     233.3%     14%   415     2
+  cost model (refit on train)   160.0%   102.9%     362%     3123%     224.2%      9%   415     0
+
+extrapolation (train log10 FLOP <= 7.2: 576 q; test 254 q)
+  policy                   mean      geo      p90     worst  sum-ratio  best %     n inval
+  fixed ranking          157.2%   104.2%     346%     2576%     229.1%      7%   254     0
+  dense-policy           167.3%   113.7%     350%     2576%     232.4%      9%   254     0
+  loglinear (power law)    55.0%    30.7%     181%     1068%     174.5%     48%   254     0
+  softmax (log-regret)   103.5%    54.6%     317%     2454%     225.4%     30%   254     0
+  tree(d4)               158.9%    76.6%     430%     2454%     230.4%     24%   254     0
+  oracle                   0.0%     0.0%       0%        0%       0.0%    100%   254     0
+  cost model (shipped)   155.3%   101.2%     350%     3197%     237.6%     11%   254     1
+  cost model (refit on train)  1658.3%   321.0%    4009%    40773%     369.4%     12%   254     1
+
+train random equations -> test experiment equations
+  policy                   mean      geo      p90     worst  sum-ratio  best %     n inval
+  fixed ranking          177.7%   117.9%     356%     3602%     161.1%      5%   430     0
+  dense-policy           180.8%   119.5%     359%     3602%     165.1%     11%   430     0
+  loglinear (power law)   275.9%   131.2%     994%     2170%     160.1%     24%   430     0
+  softmax (log-regret)   244.2%   138.4%     718%     2170%     209.4%     13%   430     0
+  tree(d4)               272.5%   136.5%     791%     5538%     290.0%     18%   430     0
+  oracle                   0.0%     0.0%       0%        0%       0.0%    100%   430     0
+  cost model (shipped)   198.4%   120.0%     473%     3022%     165.1%     13%   430     4
+  cost model (refit on train)   706.7%   145.9%     948%    40773%       inf%     23%   430     1
+
+wrote /tmp/learner.json
