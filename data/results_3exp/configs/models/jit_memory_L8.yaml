@@ -1,0 +1,469 @@
+inputs:
+- name: X
+  shape: [B, 64]
+parameters:
+- name: Win
+  shape: [64, H]
+  requires_grad: true
+- name: bin
+  shape: [1, H]
+  requires_grad: true
+- name: W0
+  shape: [H, H]
+  requires_grad: true
+- name: Wu0
+  shape: [H, H]
+  requires_grad: true
+- name: Wv0
+  shape: [H, H]
+  requires_grad: true
+- name: b0
+  shape: [1, H]
+  requires_grad: true
+- name: bu0
+  shape: [1, H]
+  requires_grad: true
+- name: bv0
+  shape: [1, H]
+  requires_grad: true
+- name: W1
+  shape: [H, H]
+  requires_grad: true
+- name: Wu1
+  shape: [H, H]
+  requires_grad: true
+- name: Wv1
+  shape: [H, H]
+  requires_grad: true
+- name: b1
+  shape: [1, H]
+  requires_grad: true
+- name: bu1
+  shape: [1, H]
+  requires_grad: true
+- name: bv1
+  shape: [1, H]
+  requires_grad: true
+- name: W2
+  shape: [H, H]
+  requires_grad: true
+- name: Wu2
+  shape: [H, H]
+  requires_grad: true
+- name: Wv2
+  shape: [H, H]
+  requires_grad: true
+- name: b2
+  shape: [1, H]
+  requires_grad: true
+- name: bu2
+  shape: [1, H]
+  requires_grad: true
+- name: bv2
+  shape: [1, H]
+  requires_grad: true
+- name: W3
+  shape: [H, H]
+  requires_grad: true
+- name: Wu3
+  shape: [H, H]
+  requires_grad: true
+- name: Wv3
+  shape: [H, H]
+  requires_grad: true
+- name: b3
+  shape: [1, H]
+  requires_grad: true
+- name: bu3
+  shape: [1, H]
+  requires_grad: true
+- name: bv3
+  shape: [1, H]
+  requires_grad: true
+- name: W4
+  shape: [H, H]
+  requires_grad: true
+- name: Wu4
+  shape: [H, H]
+  requires_grad: true
+- name: Wv4
+  shape: [H, H]
+  requires_grad: true
+- name: b4
+  shape: [1, H]
+  requires_grad: true
+- name: bu4
+  shape: [1, H]
+  requires_grad: true
+- name: bv4
+  shape: [1, H]
+  requires_grad: true
+- name: W5
+  shape: [H, H]
+  requires_grad: true
+- name: Wu5
+  shape: [H, H]
+  requires_grad: true
+- name: Wv5
+  shape: [H, H]
+  requires_grad: true
+- name: b5
+  shape: [1, H]
+  requires_grad: true
+- name: bu5
+  shape: [1, H]
+  requires_grad: true
+- name: bv5
+  shape: [1, H]
+  requires_grad: true
+- name: W6
+  shape: [H, H]
+  requires_grad: true
+- name: Wu6
+  shape: [H, H]
+  requires_grad: true
+- name: Wv6
+  shape: [H, H]
+  requires_grad: true
+- name: b6
+  shape: [1, H]
+  requires_grad: true
+- name: bu6
+  shape: [1, H]
+  requires_grad: true
+- name: bv6
+  shape: [1, H]
+  requires_grad: true
+- name: W7
+  shape: [H, H]
+  requires_grad: true
+- name: Wu7
+  shape: [H, H]
+  requires_grad: true
+- name: Wv7
+  shape: [H, H]
+  requires_grad: true
+- name: b7
+  shape: [1, H]
+  requires_grad: true
+- name: bu7
+  shape: [1, H]
+  requires_grad: true
+- name: bv7
+  shape: [1, H]
+  requires_grad: true
+- name: Wout
+  shape: [H, 16]
+  requires_grad: true
+- name: bout
+  shape: [1, 16]
+  requires_grad: true
+- name: P
+  shape: [K, H]
+  requires_grad: true
+operations:
+- type: Linear
+  name: x0
+  inputs: [X, Win, bin]
+- type: Linear
+  name: z0
+  inputs: [x0, W0, b0]
+- type: GELU
+  name: g0
+  inputs: [z0]
+- type: ScalarAlgebra
+  name: m0
+  inputs: [g0]
+  params: {mode: MUL, scalar: 0.5}
+- type: ScalarAlgebra
+  name: a0
+  inputs: [m0]
+  params: {mode: ADD, scalar: 0.1}
+- type: Linear
+  name: u0
+  inputs: [a0, Wu0, bu0]
+- type: Sigmoid
+  name: su0
+  inputs: [u0]
+- type: Linear
+  name: v0
+  inputs: [a0, Wv0, bv0]
+- type: Tanh
+  name: sv0
+  inputs: [v0]
+- type: HadamardProduct
+  name: h1_0
+  inputs: [su0, sv0]
+- type: HadamardProduct
+  name: h2_0
+  inputs: [h1_0, a0]
+- type: CellWiseSum
+  name: x1
+  inputs: [x0, h2_0]
+- type: Linear
+  name: z1
+  inputs: [x1, W1, b1]
+- type: GELU
+  name: g1
+  inputs: [z1]
+- type: ScalarAlgebra
+  name: m1
+  inputs: [g1]
+  params: {mode: MUL, scalar: 0.5}
+- type: ScalarAlgebra
+  name: a1
+  inputs: [m1]
+  params: {mode: ADD, scalar: 0.1}
+- type: Linear
+  name: u1
+  inputs: [a1, Wu1, bu1]
+- type: Sigmoid
+  name: su1
+  inputs: [u1]
+- type: Linear
+  name: v1
+  inputs: [a1, Wv1, bv1]
+- type: Tanh
+  name: sv1
+  inputs: [v1]
+- type: HadamardProduct
+  name: h1_1
+  inputs: [su1, sv1]
+- type: HadamardProduct
+  name: h2_1
+  inputs: [h1_1, a1]
+- type: CellWiseSum
+  name: x2
+  inputs: [x1, h2_1]
+- type: Linear
+  name: z2
+  inputs: [x2, W2, b2]
+- type: GELU
+  name: g2
+  inputs: [z2]
+- type: ScalarAlgebra
+  name: m2
+  inputs: [g2]
+  params: {mode: MUL, scalar: 0.5}
+- type: ScalarAlgebra
+  name: a2
+  inputs: [m2]
+  params: {mode: ADD, scalar: 0.1}
+- type: Linear
+  name: u2
+  inputs: [a2, Wu2, bu2]
+- type: Sigmoid
+  name: su2
+  inputs: [u2]
+- type: Linear
+  name: v2
+  inputs: [a2, Wv2, bv2]
+- type: Tanh
+  name: sv2
+  inputs: [v2]
+- type: HadamardProduct
+  name: h1_2
+  inputs: [su2, sv2]
+- type: HadamardProduct
+  name: h2_2
+  inputs: [h1_2, a2]
+- type: CellWiseSum
+  name: x3
+  inputs: [x2, h2_2]
+- type: Linear
+  name: z3
+  inputs: [x3, W3, b3]
+- type: GELU
+  name: g3
+  inputs: [z3]
+- type: ScalarAlgebra
+  name: m3
+  inputs: [g3]
+  params: {mode: MUL, scalar: 0.5}
+- type: ScalarAlgebra
+  name: a3
+  inputs: [m3]
+  params: {mode: ADD, scalar: 0.1}
+- type: Linear
+  name: u3
+  inputs: [a3, Wu3, bu3]
+- type: Sigmoid
+  name: su3
+  inputs: [u3]
+- type: Linear
+  name: v3
+  inputs: [a3, Wv3, bv3]
+- type: Tanh
+  name: sv3
+  inputs: [v3]
+- type: HadamardProduct
+  name: h1_3
+  inputs: [su3, sv3]
+- type: HadamardProduct
+  name: h2_3
+  inputs: [h1_3, a3]
+- type: CellWiseSum
+  name: x4
+  inputs: [x3, h2_3]
+- type: Linear
+  name: z4
+  inputs: [x4, W4, b4]
+- type: GELU
+  name: g4
+  inputs: [z4]
+- type: ScalarAlgebra
+  name: m4
+  inputs: [g4]
+  params: {mode: MUL, scalar: 0.5}
+- type: ScalarAlgebra
+  name: a4
+  inputs: [m4]
+  params: {mode: ADD, scalar: 0.1}
+- type: Linear
+  name: u4
+  inputs: [a4, Wu4, bu4]
+- type: Sigmoid
+  name: su4
+  inputs: [u4]
+- type: Linear
+  name: v4
+  inputs: [a4, Wv4, bv4]
+- type: Tanh
+  name: sv4
+  inputs: [v4]
+- type: HadamardProduct
+  name: h1_4
+  inputs: [su4, sv4]
+- type: HadamardProduct
+  name: h2_4
+  inputs: [h1_4, a4]
+- type: CellWiseSum
+  name: x5
+  inputs: [x4, h2_4]
+- type: Linear
+  name: z5
+  inputs: [x5, W5, b5]
+- type: GELU
+  name: g5
+  inputs: [z5]
+- type: ScalarAlgebra
+  name: m5
+  inputs: [g5]
+  params: {mode: MUL, scalar: 0.5}
+- type: ScalarAlgebra
+  name: a5
+  inputs: [m5]
+  params: {mode: ADD, scalar: 0.1}
+- type: Linear
+  name: u5
+  inputs: [a5, Wu5, bu5]
+- type: Sigmoid
+  name: su5
+  inputs: [u5]
+- type: Linear
+  name: v5
+  inputs: [a5, Wv5, bv5]
+- type: Tanh
+  name: sv5
+  inputs: [v5]
+- type: HadamardProduct
+  name: h1_5
+  inputs: [su5, sv5]
+- type: HadamardProduct
+  name: h2_5
+  inputs: [h1_5, a5]
+- type: CellWiseSum
+  name: x6
+  inputs: [x5, h2_5]
+- type: Linear
+  name: z6
+  inputs: [x6, W6, b6]
+- type: GELU
+  name: g6
+  inputs: [z6]
+- type: ScalarAlgebra
+  name: m6
+  inputs: [g6]
+  params: {mode: MUL, scalar: 0.5}
+- type: ScalarAlgebra
+  name: a6
+  inputs: [m6]
+  params: {mode: ADD, scalar: 0.1}
+- type: Linear
+  name: u6
+  inputs: [a6, Wu6, bu6]
+- type: Sigmoid
+  name: su6
+  inputs: [u6]
+- type: Linear
+  name: v6
+  inputs: [a6, Wv6, bv6]
+- type: Tanh
+  name: sv6
+  inputs: [v6]
+- type: HadamardProduct
+  name: h1_6
+  inputs: [su6, sv6]
+- type: HadamardProduct
+  name: h2_6
+  inputs: [h1_6, a6]
+- type: CellWiseSum
+  name: x7
+  inputs: [x6, h2_6]
+- type: Linear
+  name: z7
+  inputs: [x7, W7, b7]
+- type: GELU
+  name: g7
+  inputs: [z7]
+- type: ScalarAlgebra
+  name: m7
+  inputs: [g7]
+  params: {mode: MUL, scalar: 0.5}
+- type: ScalarAlgebra
+  name: a7
+  inputs: [m7]
+  params: {mode: ADD, scalar: 0.1}
+- type: Linear
+  name: u7
+  inputs: [a7, Wu7, bu7]
+- type: Sigmoid
+  name: su7
+  inputs: [u7]
+- type: Linear
+  name: v7
+  inputs: [a7, Wv7, bv7]
+- type: Tanh
+  name: sv7
+  inputs: [v7]
+- type: HadamardProduct
+  name: h1_7
+  inputs: [su7, sv7]
+- type: HadamardProduct
+  name: h2_7
+  inputs: [h1_7, a7]
+- type: CellWiseSum
+  name: x8
+  inputs: [x7, h2_7]
+- type: EinsteinSum
+  name: mem_s
+  inputs: [x8, P]
+  params: {equation: 'bh,kh->bk'}
+- type: EinsteinSum
+  name: mem_m
+  inputs: [mem_s, P]
+  params: {equation: 'bk,kh->bh'}
+- type: Sigmoid
+  name: mem_g
+  inputs: [mem_m]
+- type: HadamardProduct
+  name: mem_o
+  inputs: [x8, mem_g]
+- type: CellWiseSum
+  name: mem_x
+  inputs: [x8, mem_o]
+- type: Linear
+  name: out
+  inputs: [mem_x, Wout, bout]
+output: out
+external_grad: ones

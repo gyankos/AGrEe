@@ -1,0 +1,130 @@
+  out.update(dense_mm=lambda: X @ W, sparse_mm_conv=lambda: torch.sparse.mm(X.to_sparse(), W), sparse_csr_conv=lambda: torch.sparse.mm(X.to_sparse_csr(), W), sparse_mm_pre=lambda: torch.sparse.mm(Xp, W))
+  out.update(dense_mm=lambda: X @ W, sparse_mm_conv=lambda: torch.sparse.mm(X.to_sparse(), W), sparse_csr_conv=lambda: torch.sparse.mm(X.to_sparse_csr(), W), sparse_mm_pre=lambda: torch.sparse.mm(Xp, W))
+  out.update(dense_mm=lambda: X @ W, sparse_mm_conv=lambda: torch.sparse.mm(X.to_sparse(), W), sparse_csr_conv=lambda: torch.sparse.mm(X.to_sparse_csr(), W), sparse_mm_pre=lambda: torch.sparse.mm(Xp, W))
+  out.update(dense_mm=lambda: X @ W, sparse_mm_conv=lambda: torch.sparse.mm(X.to_sparse(), W), sparse_csr_conv=lambda: torch.sparse.mm(X.to_sparse_csr(), W), sparse_mm_pre=lambda: torch.sparse.mm(Xp, W))
+  out.update(dense_mm=lambda: X @ W, sparse_mm_conv=lambda: torch.sparse.mm(X.to_sparse(), W), sparse_csr_conv=lambda: torch.sparse.mm(X.to_sparse_csr(), W), sparse_mm_pre=lambda: torch.sparse.mm(Xp, W))
+  out.update(dense_mm=lambda: X @ W, sparse_mm_conv=lambda: torch.sparse.mm(X.to_sparse(), W), sparse_csr_conv=lambda: torch.sparse.mm(X.to_sparse_csr(), W), sparse_mm_pre=lambda: torch.sparse.mm(Xp, W))
+  out.update(dense_mm=lambda: X @ W, sparse_mm_conv=lambda: torch.sparse.mm(X.to_sparse(), W), sparse_csr_conv=lambda: torch.sparse.mm(X.to_sparse_csr(), W), sparse_mm_pre=lambda: torch.sparse.mm(Xp, W))
+  out.update(dense_mm=lambda: X @ W, sparse_mm_conv=lambda: torch.sparse.mm(X.to_sparse(), W), sparse_csr_conv=lambda: torch.sparse.mm(X.to_sparse_csr(), W), sparse_mm_pre=lambda: torch.sparse.mm(Xp, W))
+  out.update(dense_mm=lambda: X @ W, sparse_mm_conv=lambda: torch.sparse.mm(X.to_sparse(), W), sparse_csr_conv=lambda: torch.sparse.mm(X.to_sparse_csr(), W), sparse_mm_pre=lambda: torch.sparse.mm(Xp, W))
+  out.update(dense_mm=lambda: X @ W, sparse_mm_conv=lambda: torch.sparse.mm(X.to_sparse(), W), sparse_csr_conv=lambda: torch.sparse.mm(X.to_sparse_csr(), W), sparse_mm_pre=lambda: torch.sparse.mm(Xp, W))
+  out.update(dense_mm=lambda: X @ W, sparse_mm_conv=lambda: torch.sparse.mm(X.to_sparse(), W), sparse_csr_conv=lambda: torch.sparse.mm(X.to_sparse_csr(), W), sparse_mm_pre=lambda: torch.sparse.mm(Xp, W))
+  out.update(dense_mm=lambda: X @ W, sparse_mm_conv=lambda: torch.sparse.mm(X.to_sparse(), W), sparse_csr_conv=lambda: torch.sparse.mm(X.to_sparse_csr(), W), sparse_mm_pre=lambda: torch.sparse.mm(Xp, W))
+  out.update(dense_mm=lambda: X @ W, sparse_mm_conv=lambda: torch.sparse.mm(X.to_sparse(), W), sparse_csr_conv=lambda: torch.sparse.mm(X.to_sparse_csr(), W), sparse_mm_pre=lambda: torch.sparse.mm(Xp, W))
+  out.update(dense_mm=lambda: X @ W, sparse_mm_conv=lambda: torch.sparse.mm(X.to_sparse(), W), sparse_csr_conv=lambda: torch.sparse.mm(X.to_sparse_csr(), W), sparse_mm_pre=lambda: torch.sparse.mm(Xp, W))
+  out.update(dense_mm=lambda: X @ W, sparse_mm_conv=lambda: torch.sparse.mm(X.to_sparse(), W), sparse_csr_conv=lambda: torch.sparse.mm(X.to_sparse_csr(), W), sparse_mm_pre=lambda: torch.sparse.mm(Xp, W))
+  out.update(dense_mm=lambda: X @ W, sparse_mm_conv=lambda: torch.sparse.mm(X.to_sparse(), W), sparse_csr_conv=lambda: torch.sparse.mm(X.to_sparse_csr(), W), sparse_mm_pre=lambda: torch.sparse.mm(Xp, W))
+  out.update(dense_mm=lambda: X @ W, sparse_mm_conv=lambda: torch.sparse.mm(X.to_sparse(), W), sparse_csr_conv=lambda: torch.sparse.mm(X.to_sparse_csr(), W), sparse_mm_pre=lambda: torch.sparse.mm(Xp, W))
+  out.update(dense_mm=lambda: X @ W, sparse_mm_conv=lambda: torch.sparse.mm(X.to_sparse(), W), sparse_csr_conv=lambda: torch.sparse.mm(X.to_sparse_csr(), W), sparse_mm_pre=lambda: torch.sparse.mm(Xp, W))
+  out.update(dense_mm=lambda: X @ W, sparse_mm_conv=lambda: torch.sparse.mm(X.to_sparse(), W), sparse_csr_conv=lambda: torch.sparse.mm(X.to_sparse_csr(), W), sparse_mm_pre=lambda: torch.sparse.mm(Xp, W))
+  out.update(dense_mm=lambda: X @ W, sparse_mm_conv=lambda: torch.sparse.mm(X.to_sparse(), W), sparse_csr_conv=lambda: torch.sparse.mm(X.to_sparse_csr(), W), sparse_mm_pre=lambda: torch.sparse.mm(Xp, W))
+  out.update(dense_mm=lambda: X @ W, sparse_mm_conv=lambda: torch.sparse.mm(X.to_sparse(), W), sparse_csr_conv=lambda: torch.sparse.mm(X.to_sparse_csr(), W), sparse_mm_pre=lambda: torch.sparse.mm(Xp, W))
+  out.update(dense_mm=lambda: X @ W, sparse_mm_conv=lambda: torch.sparse.mm(X.to_sparse(), W), sparse_csr_conv=lambda: torch.sparse.mm(X.to_sparse_csr(), W), sparse_mm_pre=lambda: torch.sparse.mm(Xp, W))
+  out.update(dense_mm=lambda: X @ W, sparse_mm_conv=lambda: torch.sparse.mm(X.to_sparse(), W), sparse_csr_conv=lambda: torch.sparse.mm(X.to_sparse_csr(), W), sparse_mm_pre=lambda: torch.sparse.mm(Xp, W))
+  out.update(dense_mm=lambda: X @ W, sparse_mm_conv=lambda: torch.sparse.mm(X.to_sparse(), W), sparse_csr_conv=lambda: torch.sparse.mm(X.to_sparse_csr(), W), sparse_mm_pre=lambda: torch.sparse.mm(Xp, W))
+  out.update(dense_mm=lambda: X @ W, sparse_mm_conv=lambda: torch.sparse.mm(X.to_sparse(), W), sparse_csr_conv=lambda: torch.sparse.mm(X.to_sparse_csr(), W), sparse_mm_pre=lambda: torch.sparse.mm(Xp, W))
+  out.update(dense_mm=lambda: X @ W, sparse_mm_conv=lambda: torch.sparse.mm(X.to_sparse(), W), sparse_csr_conv=lambda: torch.sparse.mm(X.to_sparse_csr(), W), sparse_mm_pre=lambda: torch.sparse.mm(Xp, W))
+  out.update(dense_mm=lambda: X @ W, sparse_mm_conv=lambda: torch.sparse.mm(X.to_sparse(), W), sparse_csr_conv=lambda: torch.sparse.mm(X.to_sparse_csr(), W), sparse_mm_pre=lambda: torch.sparse.mm(Xp, W))
+variant script_fused unavailable for L4_H128_B8: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H128_B8: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H128_B8: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H128_B32: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H128_B32: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H128_B32: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H128_B128: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H128_B128: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H128_B128: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H128_B512: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H128_B512: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H128_B512: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H128_B2048: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H128_B2048: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H128_B2048: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H128_B8192: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H128_B8192: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H128_B8192: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H16_B128: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H16_B128: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H16_B128: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H32_B128: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H32_B128: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H32_B128: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H64_B128: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H64_B128: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H64_B128: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H256_B128: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H256_B128: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H256_B128: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H512_B128: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H512_B128: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H512_B128: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L1_H64_B64: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L1_H64_B64: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L1_H64_B64: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L2_H64_B64: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L2_H64_B64: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L2_H64_B64: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H64_B64: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H64_B64: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L4_H64_B64: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L8_H64_B64: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L8_H64_B64: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L8_H64_B64: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L16_H64_B64: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L16_H64_B64: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L16_H64_B64: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L32_H64_B64: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L32_H64_B64: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+variant script_fused unavailable for L32_H64_B64: The following operation failed in the TorchScript interpreter.
+Traceback of TorchScript (most recent
+results: /tmp/results_full/all.csv  (2190 rows)

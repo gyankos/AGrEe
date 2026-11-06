@@ -1,0 +1,88 @@
+suite: jit_gated_mlp
+defaults: {min_time: 0.3, threads: 1}
+cases:
+- id: L4_H128_B8
+  attrs: {sweep: batch, depth: 4, width: 128, batch: 8}
+  model: models/jit_L4.yaml
+  tensors: tensors/L4_H128_B8
+  reference: tensors/L4_H128_B8/ref/jit
+- id: L4_H128_B32
+  attrs: {sweep: batch, depth: 4, width: 128, batch: 32}
+  model: models/jit_L4.yaml
+  tensors: tensors/L4_H128_B32
+  reference: tensors/L4_H128_B32/ref/jit
+- id: L4_H128_B128
+  attrs: {sweep: batch, depth: 4, width: 128, batch: 128}
+  model: models/jit_L4.yaml
+  tensors: tensors/L4_H128_B128
+  reference: tensors/L4_H128_B128/ref/jit
+- id: L4_H128_B512
+  attrs: {sweep: batch, depth: 4, width: 128, batch: 512}
+  model: models/jit_L4.yaml
+  tensors: tensors/L4_H128_B512
+  reference: tensors/L4_H128_B512/ref/jit
+- id: L4_H128_B2048
+  attrs: {sweep: batch, depth: 4, width: 128, batch: 2048}
+  model: models/jit_L4.yaml
+  tensors: tensors/L4_H128_B2048
+  reference: tensors/L4_H128_B2048/ref/jit
+- id: L4_H128_B8192
+  attrs: {sweep: batch, depth: 4, width: 128, batch: 8192}
+  model: models/jit_L4.yaml
+  tensors: tensors/L4_H128_B8192
+  reference: tensors/L4_H128_B8192/ref/jit
+- id: L4_H16_B128
+  attrs: {sweep: width, depth: 4, width: 16, batch: 128}
+  model: models/jit_L4.yaml
+  tensors: tensors/L4_H16_B128
+  reference: tensors/L4_H16_B128/ref/jit
+- id: L4_H32_B128
+  attrs: {sweep: width, depth: 4, width: 32, batch: 128}
+  model: models/jit_L4.yaml
+  tensors: tensors/L4_H32_B128
+  reference: tensors/L4_H32_B128/ref/jit
+- id: L4_H64_B128
+  attrs: {sweep: width, depth: 4, width: 64, batch: 128}
+  model: models/jit_L4.yaml
+  tensors: tensors/L4_H64_B128
+  reference: tensors/L4_H64_B128/ref/jit
+- id: L4_H256_B128
+  attrs: {sweep: width, depth: 4, width: 256, batch: 128}
+  model: models/jit_L4.yaml
+  tensors: tensors/L4_H256_B128
+  reference: tensors/L4_H256_B128/ref/jit
+- id: L4_H512_B128
+  attrs: {sweep: width, depth: 4, width: 512, batch: 128}
+  model: models/jit_L4.yaml
+  tensors: tensors/L4_H512_B128
+  reference: tensors/L4_H512_B128/ref/jit
+- id: L1_H64_B64
+  attrs: {sweep: depth, depth: 1, width: 64, batch: 64}
+  model: models/jit_L1.yaml
+  tensors: tensors/L1_H64_B64
+  reference: tensors/L1_H64_B64/ref/jit
+- id: L2_H64_B64
+  attrs: {sweep: depth, depth: 2, width: 64, batch: 64}
+  model: models/jit_L2.yaml
+  tensors: tensors/L2_H64_B64
+  reference: tensors/L2_H64_B64/ref/jit
+- id: L4_H64_B64
+  attrs: {sweep: depth, depth: 4, width: 64, batch: 64}
+  model: models/jit_L4.yaml
+  tensors: tensors/L4_H64_B64
+  reference: tensors/L4_H64_B64/ref/jit
+- id: L8_H64_B64
+  attrs: {sweep: depth, depth: 8, width: 64, batch: 64}
+  model: models/jit_L8.yaml
+  tensors: tensors/L8_H64_B64
+  reference: tensors/L8_H64_B64/ref/jit
+- id: L16_H64_B64
+  attrs: {sweep: depth, depth: 16, width: 64, batch: 64}
+  model: models/jit_L16.yaml
+  tensors: tensors/L16_H64_B64
+  reference: tensors/L16_H64_B64/ref/jit
+- id: L32_H64_B64
+  attrs: {sweep: depth, depth: 32, width: 64, batch: 64}
+  model: models/jit_L32.yaml
+  tensors: tensors/L32_H64_B64
+  reference: tensors/L32_H64_B64/ref/jit
