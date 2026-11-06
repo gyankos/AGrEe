@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <vector>
 namespace logds::AGREE {
 namespace coo { struct Coo; }
 inline std::atomic<std::uint64_t>& step_epoch_ref() { static std::atomic<std::uint64_t> e{1}; return e; }
@@ -19,6 +20,9 @@ struct OperandCache {
     std::size_t n = 0, nz = 0;
     std::uint64_t coo_epoch = 0;       // epoch of `coo`
     std::shared_ptr<coo::Coo> coo;
+    std::uint64_t rs_epoch = 0;         // epoch of `rs`: the row sums (sum over the last axis, rs_rows rows of length rs_n) the dense star kernels share between the forward and the gradient einsums
+    std::size_t rs_rows = 0, rs_n = 0;
+    std::shared_ptr<std::vector<float>> rs;
     std::shared_ptr<coo::Coo> pinned;   // a SPARSE INPUT bound by the caller (GradientTape::forward(dense, sparse)): the primary representation, valid until the tensor is rebound - no scan, no conversion, any epoch
 };
 }  // namespace logds::AGREE

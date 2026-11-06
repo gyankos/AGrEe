@@ -8,7 +8,7 @@
 #     --exp-dir DIR        generated experiments                     (default experiments)
 #     --out DIR            results                                   (default results/<timestamp>)
 #     --suites LIST        comma list of jit (exp 1: the 36 original points, no einsum node), jit_memory (exp 2: same points + prototype memory/gate einsum block with a sparse P), einsum (exp 3: single-node suite vs the hand-written Python variants only)   (default all three)
-#     --engines LIST       C++ einsum engines: legacy, cold (Auto engine from a cold start: fresh process, compiled-in models + tree, no feedback, no exploration; engine column auto-cold), auto (warm: feedback + exploration on), auto_prev (hand-set gate)   (default legacy,cold)
+#     --engines LIST       C++ einsum engines: legacy, cold (Auto engine from a cold start: fresh process, compiled-in models + tree, no feedback, no exploration; engine column auto-cold), auto (warm: feedback + exploration on, the full engine), auto_bound (auto + sparse inputs bound as COO, only meaningful where X is sparse: experiment 3), auto_prev (hand-set gate)   (default legacy,cold)
 #     --impls LIST         C++ backends                              (default std)
 #     --reps N             repetitions of every case, one process each (default 3)
 #     --quick              small grid (smoke test)
@@ -38,12 +38,12 @@ export LD_LIBRARY_PATH="$MKL/lib:${LD_LIBRARY_PATH:-}"
 CSV_CPP="$OUT/cpp.csv"; CSV_PY="$OUT/python.csv"
 for s in ${SUITES//,/ }; do
   cfg="$EXP/$s.yaml"; [ -f "$cfg" ] || { echo "missing $cfg" >&2; continue; }
-  engines_s=$ENGINES; [ "$s" = jit ] && engines_s=legacy     # experiment 1 has no EinsteinSum node: the engine switch is a no-op there
+  engines_s=$ENGINES
   for case in $("$BUILD/bench_yaml" --config "$cfg" --list); do
     for rep in $(seq 1 "$REPS"); do
       if [ $DO_CPP = 1 ]; then for impl in ${IMPLS//,/ }; do for eng in ${engines_s//,/ }; do
-        flag=""; e=$eng; if [ "$eng" = auto_prev ]; then e=auto; flag=--no-meta-gate; elif [ "$eng" = cold ]; then e=auto; flag=--cold; fi
-        taskset -c "$RCORE" "$BUILD/bench_yaml" --config "$cfg" --case "$case" --impl "$impl" --engine "$e" $flag --variant jit --csv "$CSV_CPP"
+        flag=""; e=$eng; if [ "$eng" = auto_prev ]; then e=auto; flag=--no-meta-gate; elif [ "$eng" = cold ]; then e=auto; flag=--cold; elif [ "$eng" = auto_bound ]; then e=auto; flag=--sparse-inputs; fi
+        taskset -c "$RCORE" "$BUILD/bench_yaml" --config "$cfg" --case "$case" --impl "$impl" --engine "$e" $flag --variant jit --csv "$CSV_CPP" 2>/dev/null || echo "skipped $impl $eng $case (unsupported)" >> "$OUT/skipped.txt"
       done; done; fi
       if [ $DO_PY = 1 ]; then
         hand=""; [ "$s" = einsum ] && hand="--hand --variants none"   # experiment 3: only the hand-written Python variants of the single node

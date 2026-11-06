@@ -73,9 +73,7 @@ void StarPresum(int k, std::size_t S, std::size_t B, const std::size_t* n, const
 }
 
 // gradient of a star input: out[s,b,y] = g[s] * prod_j r_j[s,b] * v[y]   (r_j = row sums of the m other star operands; v = the ones-vector operand of the gradient einsum, used as given)
-void StarBwd(int m, std::size_t S, std::size_t B, std::size_t ny, const std::size_t* n, const float* const* op, const float* g, const float* v, float* out, float* work) {
-    const std::size_t rows = S * B; const float* r[4];
-    for (int j = 0; j < m; ++j) { RowSums(op[j], rows, n[j], work + j * rows); r[j] = work + j * rows; }
+void StarBwdRS(int m, std::size_t S, std::size_t B, std::size_t ny, const float* const* r, const float* g, const float* v, float* out) {
     const hn::ScalableTag<float> d; const std::size_t L = hn::Lanes(d);
     for (std::size_t s = 0; s < S; ++s) for (std::size_t b = 0; b < B; ++b) {
         float c = g[s]; for (int j = 0; j < m; ++j) c *= r[j][s * B + b];
@@ -83,6 +81,11 @@ void StarBwd(int m, std::size_t S, std::size_t B, std::size_t ny, const std::siz
         for (; y + L <= ny; y += L) hn::StoreU(hn::Mul(cv, hn::LoadU(d, v + y)), d, o + y);
         for (; y < ny; ++y) o[y] = c * v[y];
     }
+}
+void StarBwd(int m, std::size_t S, std::size_t B, std::size_t ny, const std::size_t* n, const float* const* op, const float* g, const float* v, float* out, float* work) {
+    const std::size_t rows = S * B; const float* r[4];
+    for (int j = 0; j < m; ++j) { RowSums(op[j], rows, n[j], work + j * rows); r[j] = work + j * rows; }
+    StarBwdRS(m, S, B, ny, r, g, v, out);
 }
 
 // ---- chain3 register tile ----------------------------------------------------------------------------------------------------------------------
@@ -142,10 +145,16 @@ HWY_EXPORT(StarFused);
 HWY_EXPORT(StarPresum);
 HWY_EXPORT(ChainTile);
 HWY_EXPORT(StarBwd);
+HWY_EXPORT(StarBwdRS);
+HWY_EXPORT(RowSums);
+HWY_EXPORT(DotRows);
 HWY_EXPORT(TargetId);
 void star_fused(int k, std::size_t S, std::size_t B, const std::size_t* n, const float* const* op, float* out) { HWY_DYNAMIC_DISPATCH(StarFused)(k, S, B, n, op, out); }
 void star_presum(int k, std::size_t S, std::size_t B, const std::size_t* n, const float* const* op, float* out, float* work) { HWY_DYNAMIC_DISPATCH(StarPresum)(k, S, B, n, op, out, work); }
 void star_bwd(int m, std::size_t S, std::size_t B, std::size_t ny, const std::size_t* n, const float* const* op, const float* g, const float* v, float* out, float* work) { HWY_DYNAMIC_DISPATCH(StarBwd)(m, S, B, ny, n, op, g, v, out, work); }
+void star_bwd_rs(int m, std::size_t S, std::size_t B, std::size_t ny, const float* const* r, const float* g, const float* v, float* out) { HWY_DYNAMIC_DISPATCH(StarBwdRS)(m, S, B, ny, r, g, v, out); }
+void row_sums(const float* v, std::size_t rows, std::size_t n, float* r) { HWY_DYNAMIC_DISPATCH(RowSums)(v, rows, n, r); }
+void dot_rows(int k, std::size_t S, std::size_t B, const float* const* r, float* out) { HWY_DYNAMIC_DISPATCH(DotRows)(k, S, B, r, out); }
 void chain_tile(std::size_t A, std::size_t B, std::size_t C, std::size_t D, const float* X, const float* W1, const float* W2, float* Y) { HWY_DYNAMIC_DISPATCH(ChainTile)(A, B, C, D, X, W1, W2, Y); }
 }  // namespace logds::AGREE::dense_fused::simd
 #endif

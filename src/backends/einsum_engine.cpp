@@ -150,14 +150,44 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
     return true;
 }
 namespace {
-bool dense_fused_run(std::string_view equation, const std::vector<NdVec>& ops, NdVec& out) {
+// The row sums of operand `x` (sum over its last axis, `rows` x `n`), computed once per step and kept in the tensor's cache; without a cache they are computed into `own`.
+const float* cached_rowsums(const NdVec& x, std::size_t rows, std::size_t n, OperandCache* c, std::shared_ptr<std::vector<float>>& hold) {
+    if (c) {
+        std::lock_guard<std::mutex> lk(c->mu); const std::uint64_t epoch = step_epoch();
+        if (c->rs && c->rs_epoch == epoch && c->rs_rows == rows && c->rs_n == n) { hold = c->rs; return hold->data(); }
+        auto v = std::make_shared<std::vector<float>>(rows);
+        dense_fused::row_sums(x.values().data(), rows, n, v->data());
+        c->rs = v; c->rs_epoch = epoch; c->rs_rows = rows; c->rs_n = n; hold = v; return v->data();
+    }
+    hold = std::make_shared<std::vector<float>>(rows);
+    dense_fused::row_sums(x.values().data(), rows, n, hold->data()); return hold->data();
+}
+bool dense_fused_run(std::string_view equation, const std::vector<NdVec>& ops, NdVec& out, const std::vector<OperandCache*>* caches) {
     if (!einsum_engine_params().dense_fused || ops.size() < 2 || ops.size() > 5) return false;
     std::vector<std::vector<std::int64_t>> shapes; const float* p[5];
     for (std::size_t i = 0; i < ops.size(); ++i) { shapes.emplace_back(ops[i].shape().begin(), ops[i].shape().end()); p[i] = ops[i].values().data(); }
     const std::string eq(equation); dense_fused::Kernel k = dense_fused::Kernel::None; std::vector<std::int64_t> os;
     if (!dense_fused::plan(eq, shapes, k, os) || k == dense_fused::Kernel::None) return false;
     out = NdVec::uninitialised(IntShape(os.begin(), os.end()));
-    dense_fused::run_into(k, eq, shapes, p, out.values().data_for_overwrite());
+    auto cache_of = [&](std::size_t i) -> OperandCache* { return caches && i < caches->size() ? (*caches)[i] : nullptr; };
+    bool shared = false;
+    if (einsum_engine_params().share_rowsums && caches) {
+        std::shared_ptr<std::vector<float>> hold[4]; const float* rs[4];
+        if (k == dense_fused::Kernel::StarBwd) {
+            dense_fused::StarBwdShape bs;
+            if (dense_fused::parse_star_bwd(eq, shapes, bs)) {
+                for (int j = 0; j < bs.m; ++j) rs[j] = cached_rowsums(ops[static_cast<std::size_t>(j) + 1], bs.S * bs.B, bs.n[j], cache_of(static_cast<std::size_t>(j) + 1), hold[j]);
+                dense_fused::star_bwd_from_rowsums(bs, p[0], rs, p[bs.m + 1], out.values().data_for_overwrite()); shared = true;
+            }
+        } else if (k == dense_fused::Kernel::StarFused || k == dense_fused::Kernel::StarPresum) {
+            dense_fused::StarShape ss;
+            if (dense_fused::parse_star(eq, shapes, ss) && ss.S) {
+                for (int j = 0; j < ss.k; ++j) rs[j] = cached_rowsums(ops[static_cast<std::size_t>(j)], ss.S * ss.B, ss.n[j], cache_of(static_cast<std::size_t>(j)), hold[j]);
+                dense_fused::star_from_rowsums(ss, rs, out.values().data_for_overwrite()); shared = true;
+            }
+        }
+    }
+    if (!shared) dense_fused::run_into(k, eq, shapes, p, out.values().data_for_overwrite());
     std::lock_guard<std::mutex> lk(g_smu); g_stats.dense_fused++;
     return true;
 }
@@ -167,7 +197,7 @@ NdVec einsum_engine_run(std::string_view equation, const std::vector<NdVec>& ope
         { std::lock_guard<std::mutex> lk(g_smu); g_stats.calls++; }
         NdVec out; std::uint32_t lm = mask;
         if (einsum_auto_nd(equation, operands, mask, out, &lm, caches)) return out;
-        if (lm == 0 && dense_fused_run(equation, operands, out)) return out;   // the operands are dense: fused star kernels (backends/dense_fused.hpp) before the library path
+        if (lm == 0 && dense_fused_run(equation, operands, out, caches)) return out;   // the operands are dense: fused star kernels (backends/dense_fused.hpp) before the library path
         return NdVec::einsum(equation, operands, lm);   // declined: the legacy engine, without re-scanning the operands the gate already judged
     }
     return NdVec::einsum(equation, operands, mask);

@@ -35,6 +35,7 @@ struct EinsumEngineParams {
     double spmm_over_gemm = 6.0;                      // cost of one MKL-spmm multiply-add per stored value relative to one dense-GEMM multiply-add (measured: 0.14 ns against 0.023 ns); 0 = ignore the planner's spmm in the gate
     double convert_ns_per_elem = 0.6;                 // dense -> COO conversion (Highway count + compaction), per dense element
     bool meta_gate = true;                            // the economics decision is made by gate_meta (fitted model + regret CART, backends/gate_meta.hpp) instead of the hand-set gate_ratio rules
+    bool share_rowsums = true;                        // the dense star kernels keep the row sums of an operand in its step cache: forward and gradient einsums read each big tensor once
     bool dense_fused = true;                          // dense operands: star equations run the fused kernels of dense_fused.hpp (measured 2-3x faster than the library path)
     int memo_revalidate = 16;                         // a "legacy" verdict is reused (no scan at all) for this many calls of the same (equation, shapes, mask), then judged afresh; 0 = off
     double min_dense_work_ns = 2e5;                   // queries whose dense plan is estimated below this are not worth routing at all (conversion + decision cost more than any saving)

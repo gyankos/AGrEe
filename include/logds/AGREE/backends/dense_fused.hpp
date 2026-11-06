@@ -24,6 +24,12 @@ struct StarShape { int k = 0; std::size_t S = 0, B = 0; std::size_t n[4] = {}; }
 struct StarBwdShape { int m = 0; std::size_t S = 0, B = 0, ny = 0; std::size_t n[3] = {}; };
 bool parse_star_bwd(const std::string& eq, const std::vector<std::vector<std::int64_t>>& shapes, StarBwdShape& out);
 void star_bwd(const StarBwdShape& sh, const float* g, const float* const* op, const float* v, float* out);
+// ---- row sums taken once per step (the engine keeps them in the tensor's OperandCache) -----------------------------------------------------------------
+// The forward star and the gradient einsums of its inputs all need the same row sums of the same tensors (sum over the last axis, [S*B] floats). Taken once and shared, a training step reads each
+// big operand once instead of 2-3 times.
+void row_sums(const float* v, std::size_t rows, std::size_t n, float* r);
+void star_from_rowsums(const StarShape& sh, const float* const* rs, float* out);                                  // forward: out[s] = sum_b prod_j rs_j[s*B+b]
+void star_bwd_from_rowsums(const StarBwdShape& sh, const float* g, const float* const* rs, const float* v, float* out);   // backward, rs = the m other operands' row sums
 struct ChainShape { std::size_t A = 0, B = 0, C = 0, D = 0; };
 
 // recognise the equation (letters are arbitrary; labels must be in canonical order, no transposes) and read the extents from the operand shapes

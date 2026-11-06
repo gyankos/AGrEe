@@ -81,6 +81,9 @@ void star_bwd(const StarBwdShape& sh, const float* g, const float* const* op, co
     if (work.size() < need) work.resize(need);
     simd::star_bwd(sh.m, sh.S, sh.B, sh.ny, sh.n, op, g, v, out, work.data());
 }
+void row_sums(const float* v, std::size_t rows, std::size_t n, float* r) { simd::row_sums(v, rows, n, r); }
+void star_from_rowsums(const StarShape& sh, const float* const* rs, float* out) { if (sh.S) simd::dot_rows(sh.k, sh.S, sh.B, rs, out); }
+void star_bwd_from_rowsums(const StarBwdShape& sh, const float* g, const float* const* rs, const float* v, float* out) { if (sh.S && sh.B && sh.ny) simd::star_bwd_rs(sh.m, sh.S, sh.B, sh.ny, rs, g, v, out); }
 void star_fused(const StarShape& sh, const float* const* op, float* out) { simd::star_fused(sh.k, sh.S, sh.B, sh.n, op, out); }
 void star_presum(const StarShape& sh, const float* const* op, float* out) {
     thread_local AlignedVec<float> work;
