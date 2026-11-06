@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 # Fetches and builds the third-party dependencies into ./third_party (NumCpp is header-only).
+# Intel MKL (optional, strongly recommended: the sparse routes plan.*.mkl_spmm / batched.mkl.* and the MKL GEMM need it):  bootstrap_deps.sh [dir] --with-mkl
+#   installs the pip wheels `mkl` + `mkl-devel` (headers + libmkl_rt.so.3, no root needed) into a venv at <third_party>/mkl_env and prints the CMake flags.
 # libTorch (optional) is NOT handled here: download it from pytorch.org and pass
 #   -DCMAKE_PREFIX_PATH=/path/to/libtorch   to the CMake configure step.
 set -euo pipefail
-TP="${1:-$(cd "$(dirname "$0")/.." && pwd)/third_party}"
+WITH_MKL=0; ARGS=()
+for a in "$@"; do if [ "$a" = "--with-mkl" ]; then WITH_MKL=1; else ARGS+=("$a"); fi; done
+TP="${ARGS[0]:-$(cd "$(dirname "$0")/.." && pwd)/third_party}"
 mkdir -p "$TP/build" && cd "$TP"
 [ -d NumCpp ]      || git clone --depth 1 https://github.com/dpilger26/NumCpp.git
 [ -d lemon-graph ] || git clone --depth 1 https://github.com/The-OpenROAD-Project/lemon-graph.git
@@ -19,4 +23,15 @@ cmake --build build/lemon -j"$(nproc)" && cmake --install build/lemon
 cmake -S yaml-cpp -B build/yaml -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$TP/install" \
       -DYAML_BUILD_SHARED_LIBS=OFF -DYAML_CPP_BUILD_TESTS=OFF -DYAML_CPP_BUILD_TOOLS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON
 cmake --build build/yaml -j"$(nproc)" && cmake --install build/yaml
+if [ "$WITH_MKL" = 1 ]; then
+  [ -d "$TP/mkl_env" ] || python3 -m venv "$TP/mkl_env"
+  "$TP/mkl_env/bin/pip" install --quiet mkl mkl-devel          # headers: mkl.h, mkl_spblas.h, mkl_cblas.h; libraries: libmkl_rt.so.3 (+ the threading layers)
+  M="$TP/mkl_env"
+  [ -f "$M/include/mkl_spblas.h" ] && [ -f "$M/lib/libmkl_rt.so.3" ] || { echo "MKL wheels installed but headers/libs not found under $M" >&2; exit 1; }
+  echo "MKL ready in $M. Configure with:"
+  echo "  cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DLOGDS_MKL_ROOT=$M -DLOGDS_BLAS=MKL -DLOGDS_BLAS_LIBRARY=$M/lib/libmkl_rt.so.3 -DLOGDS_BLAS_INCLUDE_DIR=$M/include"
+  echo "  and run with: export LD_LIBRARY_PATH=$M/lib:\$LD_LIBRARY_PATH MKL_THREADING_LAYER=GNU"
+else
+  echo "No MKL requested: the build falls back to OpenBLAS or the built-in kernel and the MKL sparse routes are compiled out (run with --with-mkl to install it)."
+fi
 echo "Dependencies ready in $TP"
