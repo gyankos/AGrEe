@@ -20,6 +20,7 @@
 #include "logds/AGREE/backends/scratch.hpp"
 #include "logds/AGREE/backends/mkl_route.hpp"
 #include "logds/AGREE/backends/profile.hpp"
+#include "logds/AGREE/backends/canon.hpp"
 #include <fstream>
 #include <sstream>
 #include "logds/AGREE/memory_budget.hpp"
@@ -2242,4 +2243,37 @@ TEST_CASE("every buffer the library allocates is 64-byte aligned (FloatBuf, NdVe
     NdVec x({7, 5}, std::vector<float>(35, 1.f)); CHECK(x.values().aligned());
     std::vector<float> d(64 * 40, 0.f); for (std::size_t i = 0; i < d.size(); i += 7) d[i] = 1.f;
     Coo c = Coo::from_dense(d.data(), {64, 40}); CHECK(is_aligned(c.key.data())); CHECK(is_aligned(c.val.data()));
+}
+
+TEST_CASE("transposed sparse products route through a permuted view and equal the dense reference (backward forms)", "[coo][routes][canon]") {
+    using namespace logds::AGREE::coo;
+    memory::set_budget_for_test(0);
+    struct C { const char* eq; std::vector<std::vector<std::int64_t>> d; std::vector<bool> sparse; double dens; const char* route; };
+    const std::vector<C> cases = {
+        {"bij,bik->bkj", {{8, 40, 12}, {8, 40, 30}}, {false, true}, 0.01, "batched.mkl.rowsparse"},     // dD = X^T g of the batched product
+        {"bij,bik->bkj", {{4, 25, 9}, {4, 25, 17}}, {false, true}, 0.3, "batched.own.rowsparse"},
+        {"bik,bij->bkj", {{8, 40, 30}, {8, 40, 12}}, {true, false}, 0.02, "plan.batched.mkl_spmm.dense"},     // sparse first
+        {"bh,bi->ih", {{50, 16}, {50, 70}}, {false, true}, 0.01, "plan.ndvec.mkl_spmm.dense"},               // dW = X^T g of a plain product
+        {"bh,bi->ih", {{60, 8}, {60, 33}}, {false, true}, 0.2, "plan.ndvec.dense_full.dense"},
+    };
+    for (const auto& c : cases) {
+        std::vector<Coo> S(c.d.size()); std::vector<std::vector<float>> Dn(c.d.size()); std::vector<Arg> a(c.d.size());
+        for (std::size_t i = 0; i < c.d.size(); ++i) {
+            if (c.sparse[i]) { const Triplets T = make_triplets(c.d[i], c.dens, 0.0, 0.0, 700 + static_cast<unsigned>(i)); S[i] = Coo::from_triplets(c.d[i], T.coords.data(), T.vals.data(), T.vals.size()); a[i].sparse = &S[i]; }
+            else { std::size_t n = 1; for (auto x : c.d[i]) n *= x; Dn[i].resize(n); for (std::size_t j = 0; j < n; ++j) Dn[i][j] = 0.03f * static_cast<float>((j * 7) % 13) - 0.1f; a[i].dense = Dn[i].data(); a[i].dense_dims = c.d[i]; }
+        }
+        const Equation* E = compile_equation(c.eq); REQUIRE(E);
+        canon::Result cr; REQUIRE(canon::canonicalise(*E, a, cr));
+        for (int pass = 0; pass < 2; ++pass) {   // pass 1: the values change in place (a parameter update): the cached permuted view must follow
+            if (pass == 1) for (auto& si : S) for (std::size_t j = 0; j < si.val.size(); ++j) si.val[j] *= -0.5f;
+            AutoOptions off; off.routes = false;
+            const NdVec ref = einsum_auto_dense(c.eq, a, nullptr, off);
+            routes::Request rq; rq.want = routes::Format::Dense; rq.force = c.route; routes::Output o; INFO(c.eq << " via " << c.route << " pass " << pass); routes::RouteInfo ri;
+            const bool ran = routes::run_routed(*E, a, rq, o, &ri);
+            REQUIRE(ran);
+            CHECK(ri.route.find("@perm") != std::string::npos);
+            REQUIRE(o.dense.size() == ref.size());
+            for (std::size_t i = 0; i < ref.size(); ++i) CHECK(std::fabs(o.dense.data()[i] - ref.values().data()[i]) <= 2e-4f * (1.f + std::fabs(ref.values().data()[i])));
+        }
+    }
 }

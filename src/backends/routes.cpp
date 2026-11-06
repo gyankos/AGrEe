@@ -15,6 +15,7 @@
 #include <unordered_map>
 #include "logds/AGREE/memory_budget.hpp"
 #include "logds/AGREE/backends/batched.hpp"
+#include "logds/AGREE/backends/canon.hpp"
 namespace logds::AGREE::coo::routes {
 namespace {
 struct FeatTable { std::mutex mu; std::unordered_map<std::string, int> id; std::vector<std::string> name; };
@@ -28,7 +29,7 @@ const std::map<std::string, double>& param_defaults() {
         {"conv.coo_to_dense_cell", 0.43}, {"conv.coo_to_dense_nnz", 2.0},      // zero / first touch of the image + scatter
         {"conv.rs_to_dense_cell", 0.43}, {"conv.rs_to_dense_stored", 0.3},
         {"conv.rs_to_coo_stored", 2.5},
-        {"allow_mirror", 0.0}, {"rank.risk", 0.0}, {"threads.max", 0.0}, {"mem.near", 0.6}, {"mem.k", 3.0}, {"mem.beta", 1.0}, {"range.slack", 4.0}, {"routes.explore_unreliable", 1.0}, {"routes.min_work", 3e5}, {"rule.planner_density", 0.05}, {"routes.overhead_ms", 0.06}, {"llc_cells", 8e6}, {"hp4_us", 2.2}, {"hp2_us", 500.0},                                                  // 1: routes that need a dense mirror of a sparse operand may build it
+        {"allow_mirror", 0.0}, {"routes.canon", 1.0}, {"rank.risk", 0.0}, {"threads.max", 0.0}, {"mem.near", 0.6}, {"mem.k", 3.0}, {"mem.beta", 1.0}, {"range.slack", 4.0}, {"routes.explore_unreliable", 1.0}, {"routes.min_work", 3e5}, {"rule.planner_density", 0.05}, {"routes.overhead_ms", 0.06}, {"llc_cells", 8e6}, {"hp4_us", 2.2}, {"hp2_us", 500.0},                                                  // 1: routes that need a dense mirror of a sparse operand may build it
     };
     return d;
 }
@@ -227,6 +228,7 @@ struct Fb { double ms = 0; int n = 0; };
 struct FbState { std::mutex mu; std::unordered_map<std::uint64_t, Fb> m; std::unordered_map<std::uint64_t, int> calls; };
 FbState& fb() { static FbState s; return s; }
 std::atomic<bool> g_cold{false};
+std::string g_force;   // process-wide forced route name (benchmarks / dataset collection): applied by run_routed when the request names none
 std::uint64_t mix(std::uint64_t h, std::uint64_t v) { h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2); return h; }
 std::uint64_t route_hash(const std::string& n) { std::uint64_t h = 1469598103934665603ull; for (unsigned char c : n) { h ^= c; h *= 1099511628211ull; } return h; }
 bool fb_get(std::uint64_t q, const std::string& route, double& ms) { if (g_cold.load()) return false; FbState& s = fb(); std::lock_guard<std::mutex> lk(s.mu); const auto it = s.m.find(mix(q, route_hash(route))); if (it == s.m.end() || it->second.n < 2) return false; ms = it->second.ms; return true; }
@@ -247,6 +249,7 @@ void record(std::uint64_t q, const std::string& route, double ms) {
     else if (f.n == 1) { f.ms = ms; f.n = 2; }            // the second run replaces it
     else { f.ms = 0.5 * f.ms + 0.5 * ms; ++f.n; }         // EMA of warm runs
 }
+void set_force_route(const std::string& name) { g_force = name; }
 void set_cold(bool on) { g_cold.store(on); }
 bool cold() { return g_cold.load(); }
 void clear_feedback() { FbState& s = fb(); std::lock_guard<std::mutex> lk(s.mu); s.m.clear(); s.calls.clear(); }
@@ -395,7 +398,8 @@ std::vector<Candidate> choose(const Equation& E, const std::vector<Arg>& args, c
     }
     return out;
 }
-bool run_routed(const Equation& E, const std::vector<Arg>& args, const Request& req, Output& out, RouteInfo* info) {
+static bool run_routed_impl(const Equation& E, const std::vector<Arg>& args, const Request& req_in, Output& out, RouteInfo* info) {
+    Request req = req_in; if (req.force.empty() && !g_force.empty()) req.force = g_force;
     if (info) *info = RouteInfo();
     if (!req.allow_specialised && req.force.empty()) return false;
     ensure_builtin_routes();   // the compiled-in parameters (routes.min_work ...) must be loaded BEFORE the gate reads them
@@ -437,6 +441,19 @@ bool run_routed(const Equation& E, const std::vector<Arg>& args, const Request& 
         return true;
     }
     return false;
+}
+
+bool run_routed(const Equation& E, const std::vector<Arg>& args, const Request& req_in, Output& out, RouteInfo* info) {
+    // a transposed sparse product (the backward pass of a sparse input) is the forward product of a permuted view: route that one when the equation as written has no taker
+    if (param("routes.canon") != 0 && E.nin == 2 && args.size() == 2) {
+        canon::Result cr; const bool cok = canon::canonicalise(E, args, cr);
+        if (std::getenv("LOGDS_DEBUG_ROUTES")) std::fprintf(stderr, "routes: canon %.*s -> %s\n", static_cast<int>(E.text_len), E.text.data(), cok ? std::string(cr.eq->text.data(), cr.eq->text_len).c_str() : "none");
+        if (cok) {
+            Output o2; RouteInfo i2;
+            if (run_routed_impl(*cr.eq, cr.args, req_in, o2, &i2) && !i2.route.empty() && i2.route.rfind("legacy.", 0) != 0) { out = std::move(o2); if (info) { *info = i2; info->route += "@perm"; } return true; }
+        }
+    }
+    return run_routed_impl(E, args, req_in, out, info);
 }
 
 // ---- persistence ------------------------------------------------------------------------------------------------------------------------------

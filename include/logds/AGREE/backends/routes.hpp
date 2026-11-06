@@ -115,6 +115,7 @@ double gate_work(const Equation& E, const std::vector<Arg>& args);
 std::uint64_t query_key(const Equation& E, const std::vector<Arg>& args, Format want);
 void record(std::uint64_t qkey, const std::string& route, double ms);   // for runs the registry did not execute itself (the planner run by the caller)
 void clear_feedback();
+void set_force_route(const std::string& name);   // every routed query runs exactly this route (empty = decide); a query it cannot run falls back to the legacy engine
 void set_cold(bool on);   // cold start: no feedback is read or recorded and no route is explored; only the compiled-in models decide
 bool cold();
 std::size_t feedback_size();

@@ -39,6 +39,9 @@ struct Tensor {
     // step. Whoever reads a gradient outside the accumulation paths calls ensure_zero_grad() first; GradientTape sweeps the tensors that received no
     // contribution at the end of backward (materialize_grads), so after a backward pass every gradient holds real values.
     void zero_grad(const Backend<A>& b) {
+        // Inputs and frozen parameters never receive a gradient (accumulate_grad returns early for them): allocating and zero-filling a
+        // buffer the size of the tensor every step was pure overhead (8 MB per step for a sparse [8,1024,128] input).
+        if (kind != TensorKind::Intermediate && !requires_grad) { grad.reset(); grad_stale = false; return; }
         if (!data) {
             // scratch epilogue (FusedChainOp): the value lives in a shared scratch buffer, only its shape is known
             if (b.inplace() && grad && scratch_shape && b.shape(*grad) == *scratch_shape) {
