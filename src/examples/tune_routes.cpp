@@ -8,6 +8,7 @@
 //   tune_routes fit     <table.csv> <models.txt> [--max-terms N]                                           refit every route present in the table, save the models, print them
 //   (measure / add-eq) --bind native,dense:fresh,coo:pinned,SDS,all   re-bind every case's operands (dense = all dense, coo = all COO, SDS = per operand, all = every S/D assignment) once per entry; :fresh charges the per-call conversion in the row feature bind_ms, :pinned records it as free
 //   (measure / add-eq) --backward 1                            also measure the gradient einsum of every operand (phase bwd; a sparse operand's gradient restricted to its pattern)
+//   (measure / add-eq) --models m.txt                           estimate est_ms with a fitted models file instead of the compiled-in defaults
 //   (measure / add-eq) --stream 1                              also time the streamed delivery (route stream.auto)
 //   tune_routes add-eq  <table.csv> "<einsum>" <operand specs...> [--group g] [--reps N] [--wants dense,coo] [--seed S] [--name n] [--models m.txt]
 //                                                                                                           ONE command for an unfamiliar equation: random operands from the specs, every applicable route measured and appended to the table.
@@ -148,6 +149,7 @@ int main(int argc, char** argv) {
     auto apply_params = [&] { for (int i = 1; i + 1 < argc; ++i) if (std::string(argv[i]) == "--param") { const std::string kv = argv[i + 1]; const auto e = kv.find('='); if (e != std::string::npos) coo::routes::set_param(kv.substr(0, e), std::atof(kv.c_str() + e + 1)); } };
     apply_params();
     g_twins = opt(argc, argv, "--twins", "1") == "1"; g_twin_max = std::atof(opt(argc, argv, "--twin-max", "3e7").c_str());
+    if ((cmd == "measure" || cmd == "add-eq") && !opt(argc, argv, "--models").empty()) { std::string w; if (!coo::routes::load_models(opt(argc, argv, "--models"), &w)) { std::cerr << w << "\n"; return 1; } }   // est_ms is computed with these models (default: the ones compiled in)
     if (cmd == "measure" && argc >= 4) {
         if (opt(argc, argv, "--allow-mirror", "0") == "1") coo::routes::set_param("allow_mirror", 1.0);   // mirror routes build their dense mirror on the probe run (outside the timed repetitions)
         coo::tune::MeasureOptions mo; mo.reps = std::atoi(opt(argc, argv, "--reps", "5").c_str());
