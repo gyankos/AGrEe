@@ -79,7 +79,7 @@ static double max_abs(const std::map<std::string, std::vector<float>>& m) {
     return r;
 }
 // plain tape vs optimised tape of the same builder; states whether a merge must (or must not) appear in the report
-static void check_merge(const std::string& label, Builder& builder, const A& x, const std::vector<std::string>& params, double tol_fwd, double tol_bwd, bool expect_merge,
+[[maybe_unused]] static void check_merge(const std::string& label, Builder& builder, const A& x, const std::vector<std::string>& params, double tol_fwd, double tol_bwd, bool expect_merge,
                         const std::string& merged_name = "") {
     INFO(label);
     auto plain = run(builder, false, x, params);
@@ -96,17 +96,17 @@ static void check_merge(const std::string& label, Builder& builder, const A& x, 
     std::cout << std::format("{:<44} fwd {:>9.2e}  bwd {:>9.2e}\n", label, df, db);
 }
 
-static void lin(Builder& bd, const std::string& n, std::uint32_t seed, int out = 3) {
+[[maybe_unused]] static void lin(Builder& bd, const std::string& n, std::uint32_t seed, int out = 3) {
     bd.register_parameter("W_" + n, param(seed, {4, out}, 0.5), {.requires_grad = true})
         .register_parameter("B_" + n, vec(std::vector<float>(out, 0.1f), {1, out}), {.requires_grad = true});
     bd.add_operation("Linear", n, {"X", "W_" + n, "B_" + n});
 }
-static std::vector<std::string> pnames(std::initializer_list<const char*> ns) {
+[[maybe_unused]] static std::vector<std::string> pnames(std::initializer_list<const char*> ns) {
     std::vector<std::string> r;
     for (auto n : ns) { r.push_back(std::string("W_") + n); r.push_back(std::string("B_") + n); }
     return r;
 }
-static Builder base(const GradClip& clip = {}) {
+[[maybe_unused]] static Builder base(const GradClip& clip = {}) {
     Builder bd(b);
     bd.set_grad_clip(clip);
     bd.register_input("X", Shape{"B", 4});
@@ -115,7 +115,7 @@ static Builder base(const GradClip& clip = {}) {
 
 
 // the optimised tape must return what the plain one returns; `expect_fusion`: some pass must have fired
-static void check_equal(const std::string& label, Builder& builder, const A& x, const std::vector<std::string>& params, double tol_fwd, double tol_bwd, bool expect_fusion = true) {
+[[maybe_unused]] static void check_equal(const std::string& label, Builder& builder, const A& x, const std::vector<std::string>& params, double tol_fwd, double tol_bwd, bool expect_fusion = true) {
     INFO(label);
     auto plain = run(builder, false, x, params);
     auto fused = run(builder, true, x, params);

@@ -18,7 +18,7 @@
 namespace logds::AGREE::coo::routes {
 
 // ---- features ---------------------------------------------------------------------------------------------------------------------------------
-constexpr int kMaxFeat = 32;
+constexpr int kMaxFeat = 64;
 struct Feat { double v[kMaxFeat] = {}; };
 int feature_id(std::string_view name);                    // interned, thread-safe; ids are stable within a process
 const std::string& feature_name(int id);

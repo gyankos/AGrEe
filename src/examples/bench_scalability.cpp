@@ -43,9 +43,14 @@ namespace alloc_stats { inline std::size_t count = 0, bytes = 0, trace_min = 0; 
 void* operator new(std::size_t n) {
     ++alloc_stats::count; alloc_stats::bytes += n;
     if (alloc_stats::tracing && n >= alloc_stats::trace_min) { alloc_stats::tracing = false; void* bt[14]; const int k = backtrace(bt, 14); dprintf(2, "ALLOC %zu bytes\n", n); backtrace_symbols_fd(bt, k, 2); alloc_stats::tracing = true; }
-    if (void* p = std::malloc(n ? n : 1)) return p; throw std::bad_alloc(); }
+    if (void* p = std::malloc(n ? n : 1)) return p;
+    throw std::bad_alloc();
+}
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmismatched-new-delete"   // allocation counter: replaced operator new/delete pair over malloc/free, GCC 15 cannot see the pairing through the inlined counters
 void operator delete(void* p) noexcept { std::free(p); }
 void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+#pragma GCC diagnostic pop
 static long minor_faults() { rusage r; getrusage(RUSAGE_SELF, &r); return r.ru_minflt; }
 
 namespace {

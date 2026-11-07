@@ -68,7 +68,7 @@ IntShape shape_of(const Workload& w, const std::string& labels) {
 }
 Shape to_shape(const IntShape& s) {
     Shape r;
-    for (auto d : s) r.push_back(d);
+    for (auto d : s) r.emplace_back(std::in_place_type<std::int64_t>, d);
     return r;
 }
 

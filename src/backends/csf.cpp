@@ -1,4 +1,5 @@
 // csf.cpp - Compressed Sparse Fibers and the sort-merge multiway join (see csf.hpp for the model).
+#include "logds/AGREE/simd_pragma.hpp"
 #include "logds/AGREE/backends/csf.hpp"
 #include "logds/AGREE/backends/csf_simd.hpp"
 
@@ -26,14 +27,14 @@ std::size_t Tensor::bytes() const {
 
 std::size_t count_nonzero(const float* p, std::size_t n) {
     std::size_t c = 0;
-#pragma omp simd reduction(+ : c)
+LOGDS_OMP_SIMD(reduction(+ : c))
     for (std::size_t i = 0; i < n; ++i) c += p[i] != 0.f;
     return c;
 }
 
 bool all_finite(const float* p, std::size_t n) {
     std::uint32_t bad = 0;
-#pragma omp simd reduction(| : bad)
+LOGDS_OMP_SIMD(reduction(| : bad))
     for (std::size_t i = 0; i < n; ++i) bad |= ((std::bit_cast<std::uint32_t>(p[i]) & 0x7f800000u) == 0x7f800000u) ? 1u : 0u;
     return bad == 0;
 }
@@ -41,7 +42,7 @@ bool all_finite(const float* p, std::size_t n) {
 void scan(const float* p, std::size_t n, std::size_t& nnz, bool& finite) {
     std::size_t c = 0;
     std::uint32_t bad = 0;
-#pragma omp simd reduction(+ : c) reduction(| : bad)
+LOGDS_OMP_SIMD(reduction(+ : c) reduction(| : bad))
     for (std::size_t i = 0; i < n; ++i) {
         c += p[i] != 0.f;
         bad |= ((std::bit_cast<std::uint32_t>(p[i]) & 0x7f800000u) == 0x7f800000u) ? 1u : 0u;
@@ -311,7 +312,7 @@ struct Join {
         }
         const std::int32_t* ix[kMaxOps];
         const std::int32_t* pp[kMaxOps];  // child pointers (null at the last level)
-        std::int32_t cur[kMaxOps], end[kMaxOps], saved_lo[kMaxOps], saved_hi[kMaxOps], saved_fid[kMaxOps];
+        std::int32_t cur[kMaxOps] = {}, end[kMaxOps] = {}, saved_lo[kMaxOps], saved_hi[kMaxOps], saved_fid[kMaxOps];
         int dr = 0;
         // the range of an operand's current level must survive the descent below this label (the same level is iterated again for the next
         // value of an outer label that the operand does not own), so it is restored on exit
@@ -489,7 +490,7 @@ struct Join {
         if constexpr (N >= 1) { if constexpr (SC & 1u) c0 = p[0][0]; else q0 = p[0]; }
         if constexpr (N >= 2) { if constexpr (SC & 2u) c1 = p[1][0]; else q1 = p[1]; }
         if constexpr (N >= 3) { if constexpr (SC & 4u) c2 = p[2][0]; else q2 = p[2]; }
-#pragma omp simd
+LOGDS_OMP_SIMD()
         for (std::int64_t v = 0; v < n; ++v) {
             float prod = 1.f;
             if constexpr (N >= 1) prod *= (SC & 1u) ? c0 : q0[v];
@@ -593,28 +594,28 @@ struct Join {
             case 4: {
                 const float a0 = a[0], a1 = a[1], a2 = a[2], a3 = a[3];
                 const float *r0 = r[0], *r1 = r[1], *r2 = r[2], *r3 = r[3];
-#pragma omp simd
+LOGDS_OMP_SIMD()
                 for (std::int64_t v = 0; v < n; ++v) { float t = o[v]; t += a0 * r0[v]; t += a1 * r1[v]; t += a2 * r2[v]; t += a3 * r3[v]; o[v] = t; }
                 break;
             }
             case 3: {
                 const float a0 = a[0], a1 = a[1], a2 = a[2];
                 const float *r0 = r[0], *r1 = r[1], *r2 = r[2];
-#pragma omp simd
+LOGDS_OMP_SIMD()
                 for (std::int64_t v = 0; v < n; ++v) { float t = o[v]; t += a0 * r0[v]; t += a1 * r1[v]; t += a2 * r2[v]; o[v] = t; }
                 break;
             }
             case 2: {
                 const float a0 = a[0], a1 = a[1];
                 const float *r0 = r[0], *r1 = r[1];
-#pragma omp simd
+LOGDS_OMP_SIMD()
                 for (std::int64_t v = 0; v < n; ++v) { float t = o[v]; t += a0 * r0[v]; t += a1 * r1[v]; o[v] = t; }
                 break;
             }
             default: {
                 const float a0 = a[0];
                 const float* r0 = r[0];
-#pragma omp simd
+LOGDS_OMP_SIMD()
                 for (std::int64_t v = 0; v < n; ++v) o[v] += a0 * r0[v];
             }
         }
@@ -744,7 +745,6 @@ bool setup_join(Join& J, const std::vector<std::int64_t>& size, const std::vecto
     if (free_order) n_outer = 0;
     J.free_ = free_order;
     J.n_out = n_outer;
-    const int n_out = n_outer;
     J.n_contr_end = J.D;
     while (!free_order && J.n_contr_end > n_outer && out_stride[static_cast<std::size_t>(J.n_contr_end) - 1] != 0) --J.n_contr_end;  // trailing output labels are the inner ones
     if (J.D > kMaxDepth || J.nops > kMaxOps) throw std::invalid_argument("csf::join: too many labels or operands");

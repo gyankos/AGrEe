@@ -8,6 +8,7 @@
 // Everything is header-only inline; with neither switch the code is plain portable C++ (the GEMM then uses a cache-blocked
 // i-k-j kernel, which is still ~10x faster than the textbook triple loop).
 #pragma once
+#include "logds/AGREE/simd_pragma.hpp"
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -116,7 +117,7 @@ inline void sgemm(bool ta, bool tb, std::size_t M, std::size_t N, std::size_t K,
             for (std::size_t k = k0; k < k1; ++k) {
                 const float a = A[i * K + k];
                 const float* b = B + k * N;
-#pragma omp simd
+LOGDS_OMP_SIMD()
                 for (std::size_t j = 0; j < N; ++j) c[j] += a * b[j];
             }
         }
@@ -137,14 +138,14 @@ inline void for_each_index(std::size_t n, F&& f, std::size_t threshold = kParall
 #pragma omp parallel for schedule(static)
         for (std::int64_t c = 0; c < chunks; ++c) {
             const std::size_t lo = static_cast<std::size_t>(c * K), hi = std::min(n, lo + static_cast<std::size_t>(K));
-#pragma omp simd
+LOGDS_OMP_SIMD()
             for (std::size_t i = lo; i < hi; ++i) f(i);
         }
         return;
     }
 #endif
     (void)threshold;
-#pragma omp simd
+LOGDS_OMP_SIMD()
     for (std::size_t i = 0; i < n; ++i) f(i);
 }
 // f(r) for r in [0, rows) where each call does its own inner loop (row / column broadcast): parallel across rows, no simd on the outer loop
@@ -214,14 +215,14 @@ inline bool binary_inplace(float* x, const IntShape& xs, const float* y, const I
         case Pattern::Row: {
             const std::size_t C = l.C;
             for_each_row(l.R, C, [&](std::size_t r) { float* xr = x + r * C;
-#pragma omp simd
+LOGDS_OMP_SIMD()
                 for (std::size_t j = 0; j < C; ++j) xr[j] = apply(xr[j], y[j]); });
             return true;
         }
         case Pattern::Col: {
             const std::size_t C = l.C;
             for_each_row(l.R, C, [&](std::size_t r) { float* xr = x + r * C; const float b = y[r];
-#pragma omp simd
+LOGDS_OMP_SIMD()
                 for (std::size_t j = 0; j < C; ++j) xr[j] = apply(xr[j], b); });
             return true;
         }
