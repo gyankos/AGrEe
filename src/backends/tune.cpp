@@ -107,8 +107,11 @@ bool algorithm_dependent(const std::string& n) {
 }
 int feature_class(const std::string& n) {
     static const std::set<std::string> free_at_load = {"N", "nnz", "nA", "nB", "cells", "out_cells", "out_far", "anumel", "dflops", "k", "nsh", "tcells", "nnzN", "ws_cells", "pat_nnz", "pat_work", "pat_tflops", "pat_tcells",
-        "nsp", "nde", "opat", "pin", "strm", "bwd", "thr", "inv_thr", "par", "work", "bind_ms", "conv_ms"};
+        "nsp", "nde", "opat", "pin", "strm", "bwd", "thr", "inv_thr", "par", "work"};
+    if (n == "bind_ms" || n == "conv_ms" || n == "out_conv_ms") return 1;   // measured costs of the input / output transformation
+    if (n == "out_conv_est_ms") return 6;
     if (n == "touch" || n == "ndv_est" || n == "ndv_dense" || n == "case.touch" || n == "case.ndv_est" || n == "case.ndv_dense") return 6;   // predicted times of cost models
+    if (n.rfind("q.", 0) == 0) return 3;   // properties of the equation text
     if (n.rfind("case.", 0) == 0) return feature_class(n.substr(5));
     return free_at_load.count(n) ? 3 : 2;   // live / liveN / P4 / H2 / touch / flops / rows_ne / out_nnz / out_rows / out_stored / rowsZ / rowsNZ / red: an extra counting pass over the operands (or a symbolic phase)
 }
@@ -144,7 +147,7 @@ bool Table::write_csv(const std::string& path, std::string* why) const {
     f.precision(10);
     for (const Row& r : rows) {
         f << r.case_name << ',' << r.group << ',' << r.route << ',' << r.want << ',' << r.ms << ',' << r.est_ms << ',' << r.err;
-        for (auto& n : fn) { const auto it = r.feat.find(n); f << ',' << (it != r.feat.end() ? it->second : 0.0); }   // every column is filled: 0 with avail 0 = not applicable to this row
+        for (auto& n : fn) { const auto it = r.feat.find(n); const double v = it != r.feat.end() ? it->second : 0.0; if (n == "q.id") f << ',' << static_cast<long long>(v); else f << ',' << v; }   // the query id is a 52-bit integer: all digits   // every column is filled: 0 with avail 0 = not applicable to this row
         for (auto& n : fn) { const auto it = r.feat.find(n); const auto a = r.avail.find(n); f << ',' << (it == r.feat.end() ? 5 : (a != r.avail.end() ? a->second : feature_class(n))); }
         const auto req = required_set(r.route, r.want); for (auto& n : fn) f << ',' << (req.count(n) ? 1 : 0);
         f << '\n';
@@ -293,6 +296,11 @@ FitResult refit_into(const Table& t, const std::string& route, routes::Format wa
 }
 
 namespace {
+double conversion_cost_of(const Row& row) {
+    const routes::Route* rt = routes::find_route(row.route); routes::Format w = routes::Format::Any; routes::parse_format(row.want, w);
+    auto g = [&](const char* k) { const auto it = row.feat.find(k); return it == row.feat.end() ? 0.0 : it->second; };
+    return rt ? routes::conversion_ms(rt->native, w, g("out_cells"), g("out_stored"), g("out_rows")) : 0.0;
+}
 // one case, operands as they are: every selected route is timed (the stream route only when asked for)
 void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
     const auto names = opt.routes.empty() ? routes::route_names() : opt.routes;
@@ -400,11 +408,13 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                 if (w == routes::Format::Dense && !memory::fits(memory::dense_bytes(static_cast<unsigned long long>(cells_w)))) continue;
                 try {
                     routes::Output keep;   // the delivered result of the last run: compared with the reference like a native row (checks the conversion too)
-                    auto once = [&]() { routes::Output o3; const auto a = clk::now(); if (!r->run(*E, tc.args, o3)) return -1.0; o3.convert(w); const double ms = ms_since(a); keep = std::move(o3); return ms; };
+                    std::vector<double> convs;   // the conversion alone (native output -> delivered format), per repetition
+                    auto once = [&]() { routes::Output o3; const auto a = clk::now(); if (!r->run(*E, tc.args, o3)) return -1.0; const auto b = clk::now(); o3.convert(w); convs.push_back(ms_since(b)); const double ms = ms_since(a); keep = std::move(o3); return ms; };
                     const double cold = once(); if (cold < 0) continue;
                     std::vector<double> t;
                     for (int i = 0, reps = cold > 500 ? 0 : opt.reps; i < reps; ++i) t.push_back(once());
-                    Row dr = native_row; dr.want = routes::format_name(w); dr.est_ms = est_for(w); dr.err = is_stream ? -1.0 : err_vs_ref(std::move(keep), cells);
+                    std::sort(convs.begin(), convs.end());
+                    Row dr = native_row; dr.want = routes::format_name(w); dr.est_ms = est_for(w); dr.feat["out_conv_ms"] = convs[convs.size() / 2]; dr.avail["out_conv_ms"] = 1; dr.err = is_stream ? -1.0 : err_vs_ref(std::move(keep), cells);
                     if (t.empty()) dr.ms = cold; else { std::sort(t.begin(), t.end()); dr.ms = t[t.size() / 2]; }
                     out.add(std::move(dr));
                 } catch (const std::exception&) { continue; }
@@ -458,6 +468,17 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                 }
                 canon["ws_cells"] = {Cw * Zn, 3};
             }
+            {   // the structure of the query itself (route-independent): q.nops, q.nlabels, q.ncontr, q.out_rank, q.nbatch, q.nrep, q.id (hash of the equation with its labels renamed by first appearance)
+                std::set<char> distinct; int nrep = 0, nbatch = 0, ncontr = 0;
+                for (auto& l : labs) { std::set<char> own; for (char c : l) { if (!own.insert(c).second) ++nrep; distinct.insert(c); } }
+                for (char c : distinct) { int n = 0; for (auto& l : labs) if (in_str(l, c)) ++n; if (!in_str(outl, c)) ++ncontr; else if (n >= 2) ++nbatch; }
+                std::map<char, char> ren; auto rn = [&](char c) { auto it = ren.find(c); if (it == ren.end()) it = ren.emplace(c, static_cast<char>('a' + ren.size())).first; return it->second; };
+                std::string canon_eq; for (auto& l : labs) { for (char c : l) canon_eq += rn(c); canon_eq += ','; } canon_eq += "->"; for (char c : outl) canon_eq += rn(c);
+                std::uint64_t h = 1469598103934665603ull; for (char c : canon_eq) { h ^= static_cast<unsigned char>(c); h *= 1099511628211ull; }
+                canon["q.nops"] = {static_cast<double>(labs.size()), 3}; canon["q.nlabels"] = {static_cast<double>(distinct.size()), 3}; canon["q.ncontr"] = {static_cast<double>(ncontr), 3};
+                canon["q.out_rank"] = {static_cast<double>(outl.size()), 3}; canon["q.nbatch"] = {static_cast<double>(nbatch), 3}; canon["q.nrep"] = {static_cast<double>(nrep), 3};
+                canon["q.id"] = {static_cast<double>(h & ((1ull << 52) - 1)), 3};
+            }
             // star-shaped statistics from the equation (labels in more than one operand) and the operands
             { double nsh = 1, tcells = 0, red = 0; std::set<char> sh_l; for (std::size_t q = 0; q < labs.size(); ++q) for (char c : labs[q]) { int n = 0; for (auto& l : labs) if (in_str(l, c)) ++n; if (n > 1) sh_l.insert(c); }
               for (char c : sh_l) nsh *= ext[c];
@@ -485,8 +506,19 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                 }
                 if (have) { row.feat[k] = v; row.avail[k] = cls; }
             }
-            for (auto& [k, vc] : canon) { row.feat["case." + k] = vc.first; row.avail["case." + k] = vc.second; }
-            for (const char* k : {"bwd", "nsp", "nde", "opat", "pin", "strm", "bind_ms", "conv_ms"}) if (!row.feat.count(k)) { row.feat[k] = 0.0; row.avail[k] = 3; }
+            if (!row.feat.count("out_conv_ms")) {   // native rows convert nothing; a delivery row at T threads converts serially, like the one-thread delivery row of the same route
+                double v = 0;
+                if (row.want != "any") for (std::size_t j = first_row; j < out.rows.size(); ++j) { const Row& o = out.rows[j]; if (o.route == row.route && o.want == row.want && o.feat.count("out_conv_ms") && o.avail.count("out_conv_ms")) { v = o.feat.at("out_conv_ms"); break; } }
+                row.feat["out_conv_ms"] = v; row.avail["out_conv_ms"] = 1;
+            }
+            if (!row.feat.count("out_conv_est_ms")) {   // the conversion cost model of the registry (code 6: a predicted time)
+                double v = 0; const routes::Route* rt = routes::find_route(row.route); routes::Format w = routes::Format::Any; routes::parse_format(row.want, w);
+                if (rt && w != routes::Format::Any && w != rt->native) v = std::min(conversion_cost_of(row), 1e29);
+                row.feat["out_conv_est_ms"] = v; row.avail["out_conv_est_ms"] = 6;
+            }
+            for (auto& [k, vc] : canon) { const std::string cn = k.rfind("q.", 0) == 0 ? k : "case." + k; row.feat[cn] = vc.first; row.avail[cn] = vc.second; }
+            for (const char* k : {"bwd", "nsp", "nde", "opat", "pin", "strm"}) if (!row.feat.count(k)) { row.feat[k] = 0.0; row.avail[k] = 3; }
+            for (const char* k : {"bind_ms", "conv_ms"}) if (!row.feat.count(k)) { row.feat[k] = 0.0; row.avail[k] = 1; }
             std::map<std::string, double> fm = row.feat; routes::derive(fm);
             if (!row.feat.count("out_far") && fm.count("out_far")) { row.feat["out_far"] = fm["out_far"]; row.avail["out_far"] = 3; }
         }
