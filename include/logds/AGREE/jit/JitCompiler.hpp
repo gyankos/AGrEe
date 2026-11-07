@@ -553,6 +553,7 @@ private:
                     for (std::size_t k = 0; k < c.merge_leaves.size() && k < 32; ++k)
                         if (leaf_may_be_sparse(c.merge_leaves[k])) mask |= 1u << k;
                     merged->set_sparse_candidates(mask);
+                    for (Node m : c.members) if (auto* e = dynamic_cast<EinsteinSumOp<A>*>(g_.op_of[m].get())) if (e->grad_pattern()) merged->set_grad_pattern(true);   // the merged node inherits the flag of the einsums it absorbed
                     if (mask != 0) sparsity_log_.push_back(std::format("sparsity[Einsum {}]: operands that may be sparse = 0x{:x} of {}", exit_name, mask, c.merge_leaves.size()));
                 }
                 kernel[ci] = merged;

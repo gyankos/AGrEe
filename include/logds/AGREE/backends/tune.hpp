@@ -40,7 +40,7 @@ FitResult refit_route(const Table& t, const std::string& route, const FitOptions
 // the native model + modelled conversion on the same rows by at least `min_gain` - otherwise the separable model stays (it needs no data for the pair)
 FitResult refit_into(const Table& t, const std::string& route, routes::Format want, const FitOptions& opt = {}, bool install = true);
 
-struct TuneCase { std::string name, group, equation; std::vector<Arg> args; };   // args borrowed: the caller keeps the operands alive
+struct TuneCase { std::string name, group, equation; std::vector<Arg> args; const Coo* out_pattern = nullptr; int phase = 0; };   // out_pattern: only those output cells are wanted (pattern-restricted gradient); phase: 0 forward, 1 backward   // args borrowed: the caller keeps the operands alive
 struct MeasureOptions {
     int reps = 5;                              // warm repetitions (median); a route slower than 500 ms runs once
     std::vector<std::string> routes;           // empty = every registered route

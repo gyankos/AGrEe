@@ -4,6 +4,7 @@
 // OUTPUT PATTERN is checked: every cell outside the pattern is exactly 0 in the reference (nothing is lost), every cell in it matches.
 #include "jit_harness.hpp"
 
+#include <chrono>
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -21,6 +22,7 @@
 #include "logds/AGREE/backends/mkl_route.hpp"
 #include "logds/AGREE/backends/profile.hpp"
 #include "logds/AGREE/backends/canon.hpp"
+#include "logds/AGREE/backends/sddmm.hpp"
 #include <fstream>
 #include <sstream>
 #include "logds/AGREE/memory_budget.hpp"
@@ -2308,4 +2310,143 @@ TEST_CASE("tspmm routes (L1 workspace, CSC loop inversion) equal the dense refer
             for (std::size_t i = 0; i < ref.size(); ++i) CHECK(std::fabs(o.dense.data()[i] - ref.values().data()[i]) <= 2e-4f * (1.f + std::fabs(ref.values().data()[i])));
         }
     }
+}
+
+TEST_CASE("einsum_at_pattern (SDDMM) equals the dense einsum restricted to the stored cells", "[coo][sddmm]") {
+    using namespace logds::AGREE::coo;
+    struct C { const char* eq; std::vector<std::vector<std::int64_t>> d; std::vector<std::int64_t> pat; double dens; };
+    const std::vector<C> cases = {
+        {"bn,kn->bk", {{9, 37}, {50, 37}}, {9, 50}, 0.1},              // dX = g D^T : contiguous contracted label -> Highway dot
+        {"bn,kn->bk", {{4, 8}, {6, 8}}, {4, 6}, 1.0},                  // full pattern
+        {"bh,bk->kh", {{12, 20}, {12, 33}}, {33, 20}, 0.05},           // dP of the memory block: strided contracted label
+        {"bij,bjk->bik", {{3, 5, 7}, {3, 7, 4}}, {3, 5, 4}, 0.4},      // batched
+        {"bn,kn,n->bk", {{5, 11}, {7, 11}, {11}}, {5, 7}, 0.3},        // three operands: general odometer
+        {"ab,cd->abcd", {{3, 4}, {2, 5}}, {3, 4, 2, 5}, 0.2},          // no contracted label
+        {"abc,cd->abd", {{2, 3, 6}, {6, 5}}, {2, 3, 5}, 0.5},
+        {"bk,hk,ih->bi", {{9, 6}, {5, 6}, {23, 5}}, {9, 23}, 0.2},      // gradient of a chain b i,i h,h k -> b k w.r.t. X: decomposed into T[b,h] = g W2^T, then dot with W1
+        {"bk,hk,ih,i->bi", {{4, 3}, {5, 3}, {8, 5}, {8}}, {4, 8}, 0.5}, // four operands
+        {"bh,bk,k->kh", {{12, 20}, {12, 33}, {33}}, {33, 20}, 0.1},     // a broadcast factor on the output label
+    };
+    int ci = 0;
+    for (const auto& c : cases) {
+        std::vector<NdVec> ops;
+        for (std::size_t i = 0; i < c.d.size(); ++i) {
+            std::size_t n = 1; for (auto x : c.d[i]) n *= static_cast<std::size_t>(x);
+            std::vector<float> v(n); for (std::size_t j = 0; j < n; ++j) v[j] = 0.05f * static_cast<float>((j * 7 + i * 3 + static_cast<std::size_t>(ci)) % 17) - 0.4f;
+            ops.emplace_back(IntShape(c.d[i].begin(), c.d[i].end()), v);
+        }
+        const Triplets T = make_triplets(c.pat, c.dens, 0.0, 0.0, 4000 + static_cast<unsigned>(ci));
+        const Coo P = Coo::from_triplets(c.pat, T.coords.data(), T.vals.data(), T.vals.size());
+        std::size_t cells = 1; for (auto x : c.pat) cells *= static_cast<std::size_t>(x);
+        std::vector<float> mask(cells, 0.f); { std::vector<float> ones(P.nnz(), 1.f); Coo M = P; for (auto& x : M.val) x = 1.f; M.to_dense(mask.data()); }
+        INFO(c.eq);
+        const NdVec ref = NdVec::einsum(c.eq, ops);
+        const NdVec got = einsum_at_pattern(c.eq, ops, P);
+        REQUIRE(got.size() == cells); REQUIRE(ref.size() == cells);
+        for (std::size_t i = 0; i < cells; ++i) CHECK(std::fabs(got.values().data()[i] - ref.values().data()[i] * mask[i]) <= 1e-4f * (1.f + std::fabs(ref.values().data()[i])));
+        ++ci;
+    }
+}
+
+TEST_CASE("sddmm timing (dX = g D^T at the stored cells vs the full dense einsum)", "[.][sddmm_bench]") {
+    using namespace logds::AGREE::coo;
+    using clk = std::chrono::steady_clock;
+    for (std::int64_t n : {2048, 8192, 32768}) for (double dens : {0.001, 0.01, 0.1}) {
+        const std::int64_t B = 64, H = 128;
+        std::vector<float> gv(B * H), dv(n * H); for (std::size_t i = 0; i < gv.size(); ++i) gv[i] = 0.01f * static_cast<float>(i % 17);
+        for (std::size_t i = 0; i < dv.size(); ++i) dv[i] = 0.01f * static_cast<float>(i % 13);
+        std::vector<NdVec> ops; ops.emplace_back(IntShape{B, H}, gv); ops.emplace_back(IntShape{n, H}, dv);
+        const Triplets T = make_triplets({B, n}, dens, 0.0, 0.0, 77);
+        const Coo P = Coo::from_triplets({B, n}, T.coords.data(), T.vals.data(), T.vals.size());
+        auto med = [&](auto f) { std::vector<double> t; for (int r = 0; r < 9; ++r) { const auto a = clk::now(); auto o = f(); (void)o; t.push_back(std::chrono::duration<double, std::milli>(clk::now() - a).count()); } std::sort(t.begin(), t.end()); return t[4]; };
+        const double td = med([&] { return NdVec::einsum("bh,nh->bn", ops); });
+        const double tp = med([&] { return einsum_at_pattern("bh,nh->bn", ops, P); });
+        std::printf("n=%6lld dens=%.3f nnz=%7zu  dense %.3f ms   pattern %.3f ms   x%.1f\n", static_cast<long long>(n), dens, P.nnz(), td, tp, td / tp);
+    }
+}
+
+TEST_CASE("sddmm chain timing (dX of bi,ih,hk->bk at the stored cells vs the full dense einsum)", "[.][sddmm_bench2]") {
+    using namespace logds::AGREE::coo;
+    using clk = std::chrono::steady_clock;
+    for (std::int64_t n : {2048, 8192, 32768}) for (double dens : {0.001, 0.01, 0.1}) {
+        const std::int64_t B = 64, H = 64, K = 32;
+        auto mk = [&](IntShape s) { std::size_t m = 1; for (auto x : s) m *= x; std::vector<float> v(m); for (std::size_t i = 0; i < m; ++i) v[i] = 0.01f * static_cast<float>(i % 13); return NdVec(s, v); };
+        std::vector<NdVec> ops{mk({B, K}), mk({H, K}), mk({n, H})};
+        const Triplets T = make_triplets({B, n}, dens, 0.0, 0.0, 78);
+        const Coo P = Coo::from_triplets({B, n}, T.coords.data(), T.vals.data(), T.vals.size());
+        auto med = [&](auto f) { std::vector<double> t; for (int r = 0; r < 7; ++r) { const auto a = clk::now(); auto o = f(); (void)o; t.push_back(std::chrono::duration<double, std::milli>(clk::now() - a).count()); } std::sort(t.begin(), t.end()); return t[3]; };
+        const double td = med([&] { return NdVec::einsum("bk,hk,ih->bi", ops); });
+        const double tp = med([&] { return einsum_at_pattern("bk,hk,ih->bi", ops, P); });
+        std::printf("n=%6lld dens=%.3f nnz=%7zu  dense %.3f ms   pattern %.3f ms   x%.1f\n", static_cast<long long>(n), dens, P.nnz(), td, tp, td / tp);
+    }
+}
+
+TEST_CASE("pattern requests: the SDDMM route and the masked full routes deliver the same cells, and choose ranks them", "[coo][routes][sddmm]") {
+    using namespace logds::AGREE::coo;
+    memory::set_budget_for_test(0);
+    struct C { const char* eq; std::vector<std::vector<std::int64_t>> d; std::vector<std::int64_t> pat; double dens; };
+    const std::vector<C> cases = {
+        {"bn,kn->bk", {{9, 37}, {50, 37}}, {9, 50}, 0.1},
+        {"bh,bk->kh", {{12, 20}, {12, 33}}, {33, 20}, 0.05},
+        {"bk,hk,ih->bi", {{9, 6}, {5, 6}, {23, 5}}, {9, 23}, 0.2},
+    };
+    int ci = 0;
+    for (const auto& c : cases) {
+        std::vector<std::vector<float>> Dn(c.d.size()); std::vector<Arg> a(c.d.size()); std::vector<NdVec> ops;
+        for (std::size_t i = 0; i < c.d.size(); ++i) {
+            std::size_t n = 1; for (auto x : c.d[i]) n *= static_cast<std::size_t>(x);
+            Dn[i].resize(n); for (std::size_t j = 0; j < n; ++j) Dn[i][j] = 0.05f * static_cast<float>((j * 7 + i * 3 + static_cast<std::size_t>(ci)) % 17) - 0.4f;
+            a[i].dense = Dn[i].data(); a[i].dense_dims = c.d[i]; ops.emplace_back(IntShape(c.d[i].begin(), c.d[i].end()), Dn[i]);
+        }
+        const Triplets T = make_triplets(c.pat, c.dens, 0.0, 0.0, 5000 + static_cast<unsigned>(ci));
+        const Coo P = Coo::from_triplets(c.pat, T.coords.data(), T.vals.data(), T.vals.size());
+        std::size_t cells = 1; for (auto x : c.pat) cells *= static_cast<std::size_t>(x);
+        std::vector<float> mask(cells, 0.f); { Coo M = P; for (auto& x : M.val) x = 1.f; M.to_dense(mask.data()); }
+        const NdVec full = NdVec::einsum(c.eq, ops);
+        const Equation* E = compile_equation(c.eq); REQUIRE(E);
+        for (const char* route : {"sddmm.pattern.dense", "plan.ndvec.dense_full.dense", "plan.ndvec.gemm.dense", "ndvec.einsum"}) {
+            routes::Request rq; rq.want = routes::Format::Dense; rq.force = route; rq.out_pattern = &P; rq.phase = 1;
+            routes::Output o; routes::RouteInfo ri; INFO(c.eq << " via " << route);
+            if (!routes::run_routed(*E, a, rq, o, &ri)) continue;   // a route that does not take this equation is skipped
+            CHECK(ri.route == route);
+            REQUIRE(o.dense.size() == cells);
+            for (std::size_t i = 0; i < cells; ++i) CHECK(std::fabs(o.dense.data()[i] - full.values().data()[i] * mask[i]) <= 1e-4f * (1.f + std::fabs(full.values().data()[i])));
+        }
+        routes::Request rq; rq.want = routes::Format::Dense; rq.out_pattern = &P;
+        const auto ranked = routes::choose(*E, a, rq);
+        bool has = false; for (const auto& k : ranked) has |= k.route == "sddmm.pattern.dense";
+        CHECK(has);                                         // offered whenever the request carries a pattern
+        routes::Request nop; nop.want = routes::Format::Dense;
+        for (const auto& k : routes::choose(*E, a, nop)) CHECK(k.route != "sddmm.pattern.dense");   // and never otherwise
+        ++ci;
+    }
+}
+
+TEST_CASE("one sparse operand bound twice in a multiway equation (merged memory block)", "[coo][twice]") {
+    using namespace logds::AGREE::coo;
+    const std::vector<std::int64_t> pd{16384, 64};
+    const Triplets T = make_triplets(pd, 0.02, 0.0, 0.0, 77);
+    const Coo P = Coo::from_triplets(pd, T.coords.data(), T.vals.data(), T.vals.size());
+    std::vector<float> dp(16384 * 64, 0.f); P.to_dense(dp.data());
+    std::vector<float> g(32 * 64); for (std::size_t i = 0; i < g.size(); ++i) g[i] = 0.1f * static_cast<float>(i % 11) - 0.3f;
+    for (const char* eq : {"ba,ka,kh->bh", "bh,kh,kh->bh"}) {
+        INFO(eq);
+        std::vector<NdVec> ops{NdVec(IntShape{32, 64}, g), NdVec(IntShape{16384, 64}, dp), NdVec(IntShape{16384, 64}, dp)};
+        const NdVec ref = NdVec::einsum(eq, ops);
+        std::vector<Arg> args(3);
+        args[0].dense = g.data(); args[0].dense_dims = {32, 64};
+        for (int k = 1; k < 3; ++k) { args[k].sparse = &P; args[k].twin = dp.data(); }   // the SAME Coo bound to two operands
+        const NdVec got = einsum_auto_dense(eq, args);
+        REQUIRE(got.size() == ref.size());
+        for (std::size_t i = 0; i < got.size(); ++i) CHECK(std::fabs(got.values().data()[i] - ref.values().data()[i]) <= 1e-3f * (1.f + std::fabs(ref.values().data()[i])));
+    }
+}
+
+TEST_CASE("dense 3-operand dP timing (legacy NdVec::einsum vs pairwise)", "[.][dp3_bench]") {
+    using namespace logds::AGREE;
+    auto mk = [](std::vector<std::int64_t> d) { std::size_t n = 1; for (auto x : d) n *= static_cast<std::size_t>(x); std::vector<float> v(n); for (std::size_t j = 0; j < n; ++j) v[j] = 0.01f * static_cast<float>(j % 13); return NdVec(IntShape(d.begin(), d.end()), v); };
+    const NdVec g = mk({32, 64}), a = mk({32, 64}), P = mk({16384, 64});
+    auto t = [&](auto&& f) { f(); double best = 1e9; for (int i = 0; i < 5; ++i) { auto t0 = std::chrono::steady_clock::now(); f(); best = std::min(best, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()); } return best; };
+    std::printf("3-op einsum bh,ba,kh->ka: %.3f ms\n", t([&] { auto r = NdVec::einsum("bh,ba,kh->ka", {g, a, P}); (void)r; }));
+    std::printf("pairwise (bh,ba->ha ; ha,kh->ka): %.3f ms\n", t([&] { auto T = NdVec::einsum("bh,ba->ha", {g, a}); auto r = NdVec::einsum("ha,kh->ka", {T, P}); (void)r; }));
 }

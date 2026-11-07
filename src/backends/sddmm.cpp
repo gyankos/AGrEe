@@ -1,0 +1,170 @@
+// sddmm.cpp - einsum restricted to a sparse pattern (see sddmm.hpp). Per stored cell the output coordinates fix a base offset in every operand; the contracted labels are walked
+// with per-operand strides. The common shape, two operands that share ONE contracted label which is contiguous in both (g[i,n] D[k,n]), goes to a Highway dot-product kernel.
+#include "logds/AGREE/backends/sddmm.hpp"
+#include <algorithm>
+#include <stdexcept>
+#include <string>
+#include "logds/AGREE/backends/sddmm_simd.hpp"
+namespace logds::AGREE::coo {
+namespace {
+constexpr std::size_t kMaxOps = 16;
+struct Parsed { std::vector<std::string> in; std::string out; };
+Parsed parse(std::string_view eq) {
+    Parsed p; const auto arrow = eq.find("->");
+    if (arrow == std::string_view::npos) throw std::invalid_argument("einsum_at_pattern: an explicit '->' output is required");
+    p.out = std::string(eq.substr(arrow + 2)); std::string cur;
+    for (char c : eq.substr(0, arrow)) { if (c == ',') { p.in.push_back(cur); cur.clear(); } else if (c != ' ') cur += c; }
+    p.in.push_back(cur);
+    return p;
+}
+
+struct Decomp { std::size_t carrier = 0; std::string t_labels; double t_cells = 0; double t_flops = 0; };
+// K >= 3: the carrier is the operand left for the binary pattern stage; the others are contracted into T first. T keeps the labels the others share with the output or the carrier, output labels first
+// (output order), the label shared with the carrier but not in the output LAST so the binary stage reads it contiguously. The carrier is the one that makes T smallest.
+Decomp plan_decomposition(const Parsed& P, const std::vector<IntShape>& shapes) {
+    const std::size_t K = P.in.size(); Decomp best; best.t_cells = 1e300;
+    auto ext = [&](char ch, std::size_t skip) { for (std::size_t k = 0; k < K; ++k) if (k != skip) { const auto pos = P.in[k].find(ch); if (pos != std::string::npos) return static_cast<double>(shapes[k][pos]); } return 1.0; };
+    for (std::size_t c = 0; c < K; ++c) {
+        std::string tl;
+        for (std::size_t k = 0; k < K; ++k) if (k != c) for (char ch : P.in[k]) if (tl.find(ch) == std::string::npos && (P.out.find(ch) != std::string::npos || P.in[c].find(ch) != std::string::npos)) tl += ch;
+        std::string ord; for (char ch : P.out) if (tl.find(ch) != std::string::npos) ord += ch;
+        for (char ch : tl) if (ord.find(ch) == std::string::npos) ord += ch;
+        double cells = 1; for (char ch : ord) cells *= ext(ch, c);
+        std::string all; double flops = 1;                    // the dense work of forming T: product of the extents of every label of the other operands
+        for (std::size_t k = 0; k < K; ++k) if (k != c) for (char ch : P.in[k]) if (all.find(ch) == std::string::npos) { all += ch; flops *= ext(ch, c); }
+        if (cells < best.t_cells) { best.carrier = c; best.t_labels = ord; best.t_cells = cells; best.t_flops = flops; }
+    }
+    return best;
+}
+// copy of `v` (labels `lab`) with `label` moved to the last axis; `lab` is updated. The tensor is viewed as [A, L, Bq] (A = axes before the label, Bq = axes after it) and every [L, Bq] slab is transposed
+// in 16x16 tiles, so the copy streams instead of gathering.
+NdVec move_last(const NdVec& v, std::string& lab, char label) {
+    const std::size_t r = lab.size(), pos = lab.find(label);
+    std::size_t A = 1, Bq = 1; const std::size_t L = static_cast<std::size_t>(v.shape()[pos]);
+    for (std::size_t a = 0; a < pos; ++a) A *= static_cast<std::size_t>(v.shape()[a]);
+    for (std::size_t a = pos + 1; a < r; ++a) Bq *= static_cast<std::size_t>(v.shape()[a]);
+    IntShape ns; for (std::size_t a = 0; a < r; ++a) if (a != pos) ns.push_back(v.shape()[a]); ns.push_back(v.shape()[pos]);
+    NdVec out = NdVec::uninitialised(ns); float* o = out.values().data(); const float* in = v.values().data();
+    constexpr std::size_t T = 16;
+    for (std::size_t a = 0; a < A; ++a) {
+        const float* src = in + a * L * Bq; float* dst = o + a * L * Bq;                 // src[l * Bq + q] -> dst[q * L + l]
+        for (std::size_t l0 = 0; l0 < L; l0 += T) for (std::size_t q0 = 0; q0 < Bq; q0 += T) {
+            const std::size_t l1 = std::min(L, l0 + T), q1 = std::min(Bq, q0 + T);
+            for (std::size_t l = l0; l < l1; ++l) for (std::size_t q = q0; q < q1; ++q) dst[q * L + l] = src[l * Bq + q];
+        }
+    }
+    std::string nl; for (std::size_t a = 0; a < r; ++a) if (a != pos) nl += lab[a]; nl += lab[pos]; lab = nl;
+    return out;
+}
+}  // namespace
+
+NdVec einsum_at_pattern(std::string_view equation, const std::vector<NdVec>& ops, const Coo& pattern) {
+    const Parsed P = parse(equation);
+    if (P.in.size() != ops.size()) throw std::invalid_argument("einsum_at_pattern: operand count does not match the equation");
+    const std::size_t K = ops.size(), R = P.out.size();
+    if (K > kMaxOps) throw std::invalid_argument("einsum_at_pattern: too many operands");
+    if (K >= 3) {   // decompose: contract the dense operands into one dense intermediate T first, then one binary pattern product (SDDMM) with the remaining "carrier" operand
+        std::vector<IntShape> shapes; for (const NdVec& o : ops) shapes.push_back(o.shape());
+        const Decomp D = plan_decomposition(P, shapes);
+        std::string eq_t; std::vector<NdVec> others;
+        for (std::size_t k = 0; k < K; ++k) if (k != D.carrier) { if (!others.empty()) eq_t += ','; eq_t += P.in[k]; others.push_back(ops[k]); }
+        const NdVec T = NdVec::einsum(eq_t + "->" + D.t_labels, others);
+        return einsum_at_pattern(P.in[D.carrier] + "," + D.t_labels + "->" + P.out, {ops[D.carrier], T}, pattern);
+    }
+    if (pattern.dims.size() != R) throw std::invalid_argument("einsum_at_pattern: pattern rank does not match the output labels");
+    std::string labels = P.out;                                  // output labels first, then the contracted ones
+    std::vector<std::int64_t> ext(R); for (std::size_t a = 0; a < R; ++a) ext[a] = pattern.dims[a];
+    for (std::size_t k = 0; k < K; ++k) {
+        if (P.in[k].size() != ops[k].shape().size()) throw std::invalid_argument("einsum_at_pattern: operand rank does not match its labels");
+        for (std::size_t a = 0; a < P.in[k].size(); ++a) {
+            const char c = P.in[k][a]; const std::int64_t e = ops[k].shape()[a];
+            if (P.in[k].find(c) != a) throw std::invalid_argument("einsum_at_pattern: repeated labels inside one operand are not supported");
+            const auto pos = labels.find(c);
+            if (pos == std::string::npos) { labels += c; ext.push_back(e); }
+            else if (ext[pos] != e) throw std::invalid_argument(std::string("einsum_at_pattern: extent mismatch on label ") + c);
+        }
+    }
+    const std::size_t Lb = labels.size(), C = Lb - R;            // C contracted labels
+    std::vector<std::vector<std::uint64_t>> stride(K, std::vector<std::uint64_t>(Lb, 0));   // 0 = the operand does not carry the label
+    std::vector<std::vector<bool>> has(K, std::vector<bool>(Lb, false));
+    for (std::size_t k = 0; k < K; ++k) {
+        std::uint64_t s = 1;
+        for (std::size_t a = P.in[k].size(); a-- > 0;) { const auto pos = labels.find(P.in[k][a]); stride[k][pos] = s; has[k][pos] = true; s *= static_cast<std::uint64_t>(ops[k].shape()[a]); }
+    }
+    IntShape oshape(pattern.dims.begin(), pattern.dims.end());
+    NdVec result(oshape, FloatBuf::zeroed(static_cast<std::size_t>(pattern.numel()), pattern.numel() * 4 >= (1u << 21)));
+    float* out = result.values().data();
+    const std::size_t nnz = pattern.nnz();
+    if (nnz == 0) return result;
+    std::vector<const float*> base(K); for (std::size_t k = 0; k < K; ++k) base[k] = ops[k].values().data();
+    // offsets of every stored cell in every operand (output-label part) and the flat output index
+    std::vector<std::vector<std::uint64_t>> off(K, std::vector<std::uint64_t>(nnz));
+    std::vector<std::uint64_t> flat(nnz);
+    for (std::size_t e = 0; e < nnz; ++e) {
+        std::uint64_t key = pattern.original_key(e); flat[e] = key;
+        std::uint64_t o[kMaxOps] = {};
+        for (std::size_t a = R; a-- > 0;) {
+            const std::uint64_t c = key % static_cast<std::uint64_t>(ext[a]); key /= static_cast<std::uint64_t>(ext[a]);
+            for (std::size_t k = 0; k < K; ++k) o[k] += c * stride[k][a];
+        }
+        for (std::size_t k = 0; k < K; ++k) off[k][e] = o[k];
+    }
+    if (C == 0) {                                                // pure scatter of a product of elements
+        for (std::size_t e = 0; e < nnz; ++e) { float v = 1.f; for (std::size_t k = 0; k < K; ++k) v *= base[k][off[k][e]]; out[flat[e]] = v; }
+        return result;
+    }
+    if (K == 2 && C == 1 && (stride[0][R] != 1 || stride[1][R] != 1) && has[0][R] && has[1][R]) {   // strided contraction (bh,bk->kh): one copy of each operand puts the label last
+        const double work = static_cast<double>(nnz) * static_cast<double>(ext[R]);
+        if (static_cast<double>(ops[0].size() + ops[1].size()) <= work) {
+            std::string l0 = P.in[0], l1 = P.in[1]; const char lab = labels[R];
+            NdVec a = stride[0][R] == 1 ? ops[0] : move_last(ops[0], l0, lab), b = stride[1][R] == 1 ? ops[1] : move_last(ops[1], l1, lab);
+            return einsum_at_pattern(l0 + "," + l1 + "->" + P.out, {a, b}, pattern);
+        }
+    }
+    if (K == 2 && C == 1 && stride[0][R] == 1 && stride[1][R] == 1) {   // g[.., n] D[.., n]: a dot product per stored cell
+        std::vector<float> vals(nnz);
+        sddmm_simd::dot_rows(off[0].data(), off[1].data(), nnz, base[0], base[1], static_cast<std::size_t>(ext[R]), vals.data());
+        for (std::size_t e = 0; e < nnz; ++e) out[flat[e]] = vals[e];
+        return result;
+    }
+    // general case: walk the contracted labels with an odometer; the innermost one is the label with most unit strides
+    std::size_t inner = R; int best = -1;
+    for (std::size_t l = R; l < Lb; ++l) { int u = 0; for (std::size_t k = 0; k < K; ++k) u += (stride[k][l] == 1); if (u > best) { best = u; inner = l; } }
+    std::vector<std::size_t> outer; for (std::size_t l = R; l < Lb; ++l) if (l != inner) outer.push_back(l);
+    const std::int64_t nin = ext[inner];
+    std::vector<std::int64_t> idx(outer.size());
+    for (std::size_t e = 0; e < nnz; ++e) {
+        std::fill(idx.begin(), idx.end(), 0);
+        std::uint64_t o[kMaxOps]; for (std::size_t k = 0; k < K; ++k) o[k] = off[k][e];
+        float acc = 0.f;
+        for (;;) {
+            for (std::int64_t t = 0; t < nin; ++t) { float v = 1.f; for (std::size_t k = 0; k < K; ++k) v *= base[k][o[k] + static_cast<std::uint64_t>(t) * stride[k][inner]]; acc += v; }
+            std::size_t j = outer.size();
+            while (j-- > 0) {                                    // advance the odometer
+                ++idx[j]; for (std::size_t k = 0; k < K; ++k) o[k] += stride[k][outer[j]];
+                if (idx[j] < ext[outer[j]]) break;
+                for (std::size_t k = 0; k < K; ++k) o[k] -= static_cast<std::uint64_t>(ext[outer[j]]) * stride[k][outer[j]];
+                idx[j] = 0;
+            }
+            if (j == static_cast<std::size_t>(-1) || outer.empty()) break;
+        }
+        out[flat[e]] = acc;
+    }
+    return result;
+}
+
+bool pattern_cost(std::string_view equation, const std::vector<IntShape>& shapes, const Coo& pattern, PatternCost& pc) {
+    Parsed P; try { P = parse(equation); } catch (const std::exception&) { return false; }
+    const std::size_t K = P.in.size();
+    if (K != shapes.size() || K < 2 || P.out.size() != pattern.dims.size()) return false;
+    std::string labels = P.out; std::vector<std::int64_t> ext(pattern.dims.begin(), pattern.dims.end());
+    for (std::size_t k = 0; k < K; ++k) {
+        if (P.in[k].size() != shapes[k].size()) return false;
+        for (std::size_t a = 0; a < P.in[k].size(); ++a) { const char c = P.in[k][a]; if (P.in[k].find(c) != a) return false; const auto pos = labels.find(c); if (pos == std::string::npos) { labels += c; ext.push_back(shapes[k][a]); } else if (ext[pos] != shapes[k][a]) return false; }
+    }
+    double kc = 1; for (std::size_t l = P.out.size(); l < labels.size(); ++l) kc *= static_cast<double>(ext[l]);
+    pc.nnz = static_cast<double>(pattern.nnz()); pc.cells = static_cast<double>(pattern.numel()); pc.contracted = kc; pc.t_flops = 0; pc.t_cells = 0;
+    if (K >= 3) { const Decomp D = plan_decomposition(P, shapes); pc.t_flops = D.t_flops; pc.t_cells = D.t_cells; pc.contracted = 1; for (char ch : P.in[D.carrier]) if (P.out.find(ch) == std::string::npos) pc.contracted *= static_cast<double>(ext[labels.find(ch)]); }
+    return true;
+}
+}  // namespace logds::AGREE::coo

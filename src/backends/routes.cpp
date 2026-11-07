@@ -17,6 +17,8 @@
 #include "logds/AGREE/backends/batched.hpp"
 #include "logds/AGREE/backends/canon.hpp"
 #include "logds/AGREE/backends/learned_prior.hpp"
+#include <cstring>
+namespace logds::AGREE::coo::routes { namespace { thread_local const Coo* g_pat = nullptr; thread_local int g_phase = 0, g_phase_default = 0; } }
 namespace logds::AGREE::coo::routes {
 namespace {
 struct FeatTable { std::mutex mu; std::unordered_map<std::string, int> id; std::vector<std::string> name; };
@@ -30,7 +32,7 @@ const std::map<std::string, double>& param_defaults() {
         {"conv.coo_to_dense_cell", 0.43}, {"conv.coo_to_dense_nnz", 2.0},      // zero / first touch of the image + scatter
         {"conv.rs_to_dense_cell", 0.43}, {"conv.rs_to_dense_stored", 0.3},
         {"conv.rs_to_coo_stored", 2.5},
-        {"allow_mirror", 0.0}, {"routes.canon", 1.0}, {"routes.prior", 0.0}, {"rank.risk", 0.0}, {"threads.max", 0.0}, {"mem.near", 0.6}, {"mem.k", 3.0}, {"mem.beta", 1.0}, {"range.slack", 4.0}, {"routes.explore_unreliable", 1.0}, {"routes.min_work", 3e5}, {"rule.planner_density", 0.05}, {"routes.overhead_ms", 0.06}, {"llc_cells", 8e6}, {"hp4_us", 2.2}, {"hp2_us", 500.0},                                                  // 1: routes that need a dense mirror of a sparse operand may build it
+        {"allow_mirror", 0.0}, {"routes.canon", 1.0}, {"routes.mask_ns_cell", 0.3}, {"routes.prior", 0.0}, {"rank.risk", 0.0}, {"threads.max", 0.0}, {"mem.near", 0.6}, {"mem.k", 3.0}, {"mem.beta", 1.0}, {"range.slack", 4.0}, {"routes.explore_unreliable", 1.0}, {"routes.min_work", 3e5}, {"rule.planner_density", 0.05}, {"routes.overhead_ms", 0.06}, {"llc_cells", 8e6}, {"hp4_us", 2.2}, {"hp2_us", 500.0},                                                  // 1: routes that need a dense mirror of a sparse operand may build it
     };
     return d;
 }
@@ -89,7 +91,7 @@ void header_features(const Equation& E, const std::vector<Arg>& args, Feat& f) {
         p = q + 1;
     }
     double fl = 1; for (auto& [c, e] : ext) fl *= e;
-    f.v[id_f] = fl; f.v[id_a] = anumel;
+    f.v[id_f] = fl; f.v[id_a] = anumel; static const int id_b = feature_id("bwd"); f.v[id_b] = static_cast<double>(g_phase);
 }
 int max_threads() {
     const int p = static_cast<int>(param("threads.max")); if (p > 0) return p;
@@ -174,6 +176,7 @@ void set_param(std::string_view name, double v) { Reg& r = reg(); std::lock_guar
 std::map<std::string, double> all_params() { Reg& r = reg(); std::lock_guard<std::mutex> lk(r.mu); auto m = param_defaults(); for (auto& [k, v] : r.params) m[k] = v; return m; }
 
 void register_route(Route rt) {
+    if (!rt.exploits_pattern && rt.run) { auto inner = rt.run; rt.run = [inner](const Equation& E, const std::vector<Arg>& a, Output& o) { if (!inner(E, a, o)) return false; if (g_pat) { if (o.format != Format::Dense && o.dims.size() != g_pat->dims.size()) return false; apply_pattern_mask(o); if (o.dims != g_pat->dims) return false; } return true; }; }
     rt.model.compile();
     if (std::find(rt.library.begin(), rt.library.end(), "out_far") == rt.library.end()) rt.library.push_back("out_far");
     Reg& r = reg(); std::lock_guard<std::mutex> lk(r.mu);
@@ -234,12 +237,29 @@ std::uint64_t mix(std::uint64_t h, std::uint64_t v) { h ^= v + 0x9e3779b97f4a7c1
 std::uint64_t route_hash(const std::string& n) { std::uint64_t h = 1469598103934665603ull; for (unsigned char c : n) { h ^= c; h *= 1099511628211ull; } return h; }
 bool fb_get(std::uint64_t q, const std::string& route, double& ms) { if (g_cold.load()) return false; FbState& s = fb(); std::lock_guard<std::mutex> lk(s.mu); const auto it = s.m.find(mix(q, route_hash(route))); if (it == s.m.end() || it->second.n < 2) return false; ms = it->second.ms; return true; }
 }  // namespace
+PhaseScope::PhaseScope(int phase) : prev(g_phase_default) { g_phase_default = phase; }
+PhaseScope::~PhaseScope() { g_phase_default = prev; }
+RequestScope::RequestScope(const Coo* pattern, int phase) : prev_pat(g_pat), prev_phase(g_phase) { g_pat = pattern; g_phase = phase >= 0 ? phase : g_phase_default; }
+RequestScope::~RequestScope() { g_pat = prev_pat; g_phase = prev_phase; }
+const Coo* request_pattern() { return g_pat; }
+int request_phase() { return g_phase; }
+void apply_pattern_mask(Output& o) {
+    if (!g_pat) return;
+    o.convert(Format::Dense);
+    float* d = o.dense.data(); const std::size_t n = o.dense.size(), m = g_pat->nnz();
+    std::vector<float> keep(m); std::vector<std::uint64_t> at(m);
+    for (std::size_t e = 0; e < m; ++e) { at[e] = g_pat->original_key(e); keep[e] = at[e] < n ? d[at[e]] : 0.f; }
+    std::memset(d, 0, n * sizeof(float));
+    for (std::size_t e = 0; e < m; ++e) if (at[e] < n) d[at[e]] = keep[e];
+}
 std::uint64_t query_key(const Equation& E, const std::vector<Arg>& args, Format want) {
     std::uint64_t h = mix(0x1234, E.id ? E.id : route_hash(std::string(E.text.data(), E.text_len)));
     for (const Arg& a : args) {
         if (a.sparse) { h = mix(h, a.sparse->pattern_hash()); h = mix(h, a.sparse->nnz()); }
         else { for (auto d : a.dense_dims) h = mix(h, static_cast<std::uint64_t>(d)); h = mix(h, 77); }
     }
+    if (g_phase) h = mix(h, 0xB0B);                       // a backward einsum is a different case from the same string in the forward pass
+    if (g_pat) { h = mix(h, g_pat->pattern_hash()); h = mix(h, 0x9A77); }
     return mix(h, static_cast<std::uint64_t>(want));
 }
 void record(std::uint64_t q, const std::string& route, double ms) {
@@ -339,7 +359,18 @@ void assimilate(const Equation& E, const std::vector<Arg>& args, std::vector<Can
     }
 }
 }  // namespace
+static std::vector<Candidate> choose_inner(const Equation& E, const std::vector<Arg>& args, const Request& req);
 std::vector<Candidate> choose(const Equation& E, const std::vector<Arg>& args, const Request& req) {
+    RequestScope rs(req.out_pattern, req.phase);
+    std::vector<Candidate> v = choose_inner(E, args, req);
+    if (g_pat) {   // routes that do not exploit the pattern pay the mask pass (zero + restore) on top of their native time
+        const double mask = param("routes.mask_ns_cell") * 1e-6 * static_cast<double>(g_pat->numel());
+        for (Candidate& c : v) { const Route* r = find_route(base_route(c.route)); if (!r || !r->exploits_pattern) c.conversion_ms += mask; }
+        std::stable_sort(v.begin(), v.end(), [](const Candidate& a, const Candidate& b) { return a.predicted_ms + a.conversion_ms < b.predicted_ms + b.conversion_ms; });
+    }
+    return v;
+}
+static std::vector<Candidate> choose_inner(const Equation& E, const std::vector<Arg>& args, const Request& req) {
     ensure_builtin_routes();
     std::vector<Route*> rs;
     { Reg& r = reg(); std::lock_guard<std::mutex> lk(r.mu); for (auto& p : r.routes) rs.push_back(p.get()); }
@@ -410,6 +441,7 @@ std::vector<Candidate> choose(const Equation& E, const std::vector<Arg>& args, c
 }
 static bool run_routed_impl(const Equation& E, const std::vector<Arg>& args, const Request& req_in, Output& out, RouteInfo* info) {
     Request req = req_in; if (req.force.empty() && !g_force.empty()) req.force = g_force;
+    RequestScope rscope(req.out_pattern, req.phase);
     if (info) *info = RouteInfo();
     if (!req.allow_specialised && req.force.empty()) return false;
     ensure_builtin_routes();   // the compiled-in parameters (routes.min_work ...) must be loaded BEFORE the gate reads them
@@ -456,7 +488,7 @@ static bool run_routed_impl(const Equation& E, const std::vector<Arg>& args, con
 bool run_routed(const Equation& E, const std::vector<Arg>& args, const Request& req_in, Output& out, RouteInfo* info) {
     // a transposed sparse product (the backward pass of a sparse input) is the forward product of a permuted view: route that one when the equation as written has no taker
     const std::string& frc = !req_in.force.empty() ? req_in.force : g_force;
-    if (param("routes.canon") != 0 && E.nin == 2 && args.size() == 2 && frc.rfind("tspmm.", 0) != 0) {
+    if (param("routes.canon") != 0 && !req_in.out_pattern && E.nin == 2 && args.size() == 2 && frc.rfind("tspmm.", 0) != 0) {
         canon::Result cr; const bool cok = canon::canonicalise(E, args, cr);
         if (std::getenv("LOGDS_DEBUG_ROUTES")) std::fprintf(stderr, "routes: canon %.*s -> %s\n", static_cast<int>(E.text_len), E.text.data(), cok ? std::string(cr.eq->text.data(), cr.eq->text_len).c_str() : "none");
         if (cok) {

@@ -1,3 +1,4 @@
+#include "logds/AGREE/backends/sddmm.hpp"
 #include "logds/AGREE/backends/numcpp_backend.hpp"
 #include "logds/AGREE/backends/einsum_engine.hpp"
 
@@ -166,6 +167,12 @@ A NumCppBackend::einsum_ctx(std::string_view eq, const std::vector<A>& ops, std:
     std::vector<NdVec> v;
     for (auto& x : ops) v.push_back(to_nd(x));
     return from_nd(einsum_engine_run(eq, v, cand, &caches));
+}
+
+A NumCppBackend::einsum_pattern(std::string_view eq, const std::vector<A>& ops, const coo::Coo& pattern) const {
+    std::vector<NdVec> v;
+    for (auto& x : ops) v.push_back(to_nd(x));
+    return from_nd(coo::einsum_at_pattern_routed(eq, v, pattern));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

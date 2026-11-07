@@ -571,3 +571,67 @@ TEST_CASE("einsum engine: the meta gate (fitted model + regret CART) decides wit
     }
     einsum_engine_params() = saved;
 }
+
+TEST_CASE("grad_pattern: the gradient of a sparse parameter is computed only at its stored cells and equals the dense gradient times the mask", "[einsum][sparse-input][sddmm]") {
+    for (double density : {0.2, 0.02}) for (bool jit : {false, true}) {
+        std::mt19937 g(9);
+        std::uniform_real_distribution<float> u(0.f, 1.f), w(-0.5f, 0.5f);
+        std::vector<float> X(24 * 40);
+        for (auto& v : X) v = u(g) < density ? w(g) * 4 : 0.f;
+        const A x = b->from_vector(X, {24, 40});
+        auto make = [&](const char* pattern) {
+            Builder bd(b);
+            bd.set_grad_clip(GradClip::off());
+            bd.register_parameter("X", x, {.requires_grad = true});
+            bd.register_parameter("W", param(1, {40, 8}, 0.4), {.requires_grad = true});
+            bd.add_operation("EinsteinSum", "e", {"X", "W"}, {.params = {{"equation", "bi,ih->bh"}, {"engine", "auto"}, {"grad_pattern", pattern}}});
+            return bd.build(jit);
+        };
+        const A up = b->from_vector(std::vector<float>(24 * 8, 1.f), {24, 8});
+        auto full = make("off"); full->set_verbose(false);
+        full->forward({}); full->backward_with_external_grad("e", up);
+        const std::vector<float> gX = b->to_vector(*full->tensor("X").grad), gW = b->to_vector(*full->tensor("W").grad);
+        auto pat = make("on"); pat->set_verbose(false);
+        std::map<std::string, std::shared_ptr<coo::Coo>> sp;
+        sp.emplace("X", std::make_shared<coo::Coo>(coo::Coo::from_dense(X.data(), {24, 40})));
+        pat->forward({}, sp); pat->backward_with_external_grad("e", up);
+        const std::vector<float> pX = b->to_vector(*pat->tensor("X").grad), pW = b->to_vector(*pat->tensor("W").grad);
+        INFO("density " << density << (jit ? " jit" : " plain"));
+        REQUIRE(pX.size() == gX.size());
+        std::size_t nz = 0;
+        for (std::size_t i = 0; i < gX.size(); ++i) {
+            const float mask = X[i] != 0.f ? 1.f : 0.f; nz += mask > 0;
+            CHECK(std::abs(pX[i] - gX[i] * mask) <= 1e-4f * std::max(1.f, std::abs(gX[i])));
+        }
+        CHECK(nz > 0);
+        for (std::size_t i = 0; i < gW.size(); ++i) CHECK(std::abs(pW[i] - gW[i]) <= 1e-4f * std::max(1.f, std::abs(gW[i])));
+    }
+}
+
+TEST_CASE("grad_pattern restricts parameters only: the gradient of an activation (and everything upstream of it) stays complete", "[einsum][sparse-input][sddmm]") {
+    std::mt19937 g(11);
+    std::uniform_real_distribution<float> u(0.f, 1.f), w(-0.5f, 0.5f);
+    std::vector<float> X(20 * 30);
+    for (auto& v : X) v = u(g) < 0.1 ? w(g) * 4 : 0.f;   // sparse: the first product has many exactly-zero output rows -> a zero-heavy activation
+    const A x = b->from_vector(X, {20, 30});
+    auto make = [&](const char* pattern) {
+        Builder bd(b);
+        bd.set_grad_clip(GradClip::off());
+        bd.register_parameter("X", x, {.requires_grad = true});
+        bd.register_parameter("W", param(1, {30, 8}, 0.4), {.requires_grad = true});
+        bd.register_parameter("V", param(2, {8, 5}, 0.4), {.requires_grad = true});
+        bd.add_operation("EinsteinSum", "e1", {"X", "W"}, {.params = {{"equation", "bi,ih->bh"}, {"grad_pattern", pattern}}});
+        bd.add_operation("EinsteinSum", "e2", {"e1", "V"}, {.params = {{"equation", "bh,hk->bk"}, {"grad_pattern", pattern}}});
+        return bd.build(false);
+    };
+    const A up = b->from_vector(std::vector<float>(20 * 5, 1.f), {20, 5});
+    auto full = make("off"); full->set_verbose(false); full->forward({}); full->backward_with_external_grad("e2", up);
+    auto pat = make("on"); pat->set_verbose(false);
+    std::map<std::string, std::shared_ptr<coo::Coo>> sp; sp.emplace("X", std::make_shared<coo::Coo>(coo::Coo::from_dense(X.data(), {20, 30})));
+    pat->forward({}, sp); pat->backward_with_external_grad("e2", up);
+    for (const char* name : {"W", "V"}) {
+        const auto a1 = b->to_vector(*full->tensor(name).grad), a2 = b->to_vector(*pat->tensor(name).grad);
+        INFO(name); REQUIRE(a1.size() == a2.size());
+        for (std::size_t i = 0; i < a1.size(); ++i) CHECK(std::abs(a1[i] - a2[i]) <= 1e-4f * std::max(1.f, std::abs(a1[i])));
+    }
+}

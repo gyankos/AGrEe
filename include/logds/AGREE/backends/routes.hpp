@@ -66,7 +66,18 @@ struct Request {
     int explore_after = 8;                                // warm calls of the best route before the runner-up is measured (0 = never)
     bool allow_specialised = true;                        // false: never leave the legacy planner
     int threads = 0;                                      // 0: let `choose` weigh every thread count a parallel route supports (1..max_threads()); n >= 1: exactly n (serial routes always 1)
+    // The result is needed ONLY at the stored cells of this pattern (the gradient of a sparse parameter with a fixed mask). Routes that exploit it (exploits_pattern) compute just those cells; every other
+    // route computes its full result and the registry zeroes the rest, so all routes deliver the same thing and compete on time. nullptr = the full result.
+    const Coo* out_pattern = nullptr;
+    int phase = -1;                                       // 0 forward, 1 backward (the gradient einsum of an op); -1: the enclosing PhaseScope (default forward). A feature ("bwd") and part of the feedback key.
 };
+// The enclosing phase of requests that do not name one: EinsteinSumOp::backward opens a PhaseScope(1) around its gradient einsums.
+struct PhaseScope { explicit PhaseScope(int phase); ~PhaseScope(); PhaseScope(const PhaseScope&) = delete; PhaseScope& operator=(const PhaseScope&) = delete; int prev; };
+// What the request being processed on this thread carries (valid inside choose / probe / run / run_routed / tune::measure): the output pattern (or nullptr) and the phase.
+const Coo* request_pattern();
+int request_phase();
+struct RequestScope { RequestScope(const Coo* pattern, int phase); ~RequestScope(); RequestScope(const RequestScope&) = delete; RequestScope& operator=(const RequestScope&) = delete; const Coo* prev_pat; int prev_phase; };
+void apply_pattern_mask(Output& o);                // dense image zeroed outside request_pattern() (no-op without a pattern)
 
 struct Route {
     std::string name;                                     // unique, e.g. "batched.mkl.rowsparse"
@@ -80,6 +91,8 @@ struct Route {
     std::vector<Range> range;
     std::map<Format, Model> into;                         // measured DELIVERY models: total ms (run + conversion + whatever the pair costs) when `want` is the key; used instead of model + conversion_ms when present
     std::vector<std::string> library;                     // candidate terms for tune::fit
+    bool exploits_pattern = false;                        // computes only the cells of Request::out_pattern (otherwise the registry masks its full result)
+    std::string phase = "any";                            // annotation: "fwd", "bwd" or "any" - the case the kernel was written for (documentation, reports, the learner's tags); not a restriction
     bool automatic = true;                                // eligible when the request does not name a route
     bool parallel = false;                                // the kernel honours current_threads(): `choose` offers it at 1 and at max_threads() threads (candidate "name@T")
 };
