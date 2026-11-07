@@ -253,6 +253,8 @@ See **DISCREPANCIES.md**: corrected defects (Dâ€¦), proposals left untouched (Pâ
 
 **Defaults are every combination**: `--bind native,all:pinned,all:fresh --backward 1 --stream 1 --wants dense,coo`; opt out with `--bind native`, `--backward 0`, `--stream 0`, `--wants none`. Results are merged into the table after every case under a file lock (`<table>.lock`, atomic rewrite): several processes may share one table, a killed run keeps the cases already done, a case already present is skipped by `measure` (`--redo 1` measures it again) and `add-eq` replaces the rows of the same name.
 
+**Column `err`:** the maximum relative difference from the reference result (the first route that ran; it shows 0). Native rows, delivery rows (`want = dense|coo`, so the conversion is checked too) and thread rows are all compared. `-1` = not checked: `stream.auto` (nothing is materialised) or an output larger than the verification limit.
+
 **What `tune_routes measure` / `add-eq` can time** (one process per case; everything is recorded as extra columns of the table, so one fit can use it all):
 
 | option | meaning | table features |
