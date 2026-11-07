@@ -2323,6 +2323,9 @@ TEST_CASE("einsum_at_pattern (SDDMM) equals the dense einsum restricted to the s
         {"bn,kn,n->bk", {{5, 11}, {7, 11}, {11}}, {5, 7}, 0.3},        // three operands: general odometer
         {"ab,cd->abcd", {{3, 4}, {2, 5}}, {3, 4, 2, 5}, 0.2},          // no contracted label
         {"abc,cd->abd", {{2, 3, 6}, {6, 5}}, {2, 3, 5}, 0.5},
+        {"bk,hk,ih->bi", {{9, 6}, {5, 6}, {23, 5}}, {9, 23}, 0.2},      // gradient of a chain b i,i h,h k -> b k w.r.t. X: decomposed into T[b,h] = g W2^T, then dot with W1
+        {"bk,hk,ih,i->bi", {{4, 3}, {5, 3}, {8, 5}, {8}}, {4, 8}, 0.5}, // four operands
+        {"bh,bk,k->kh", {{12, 20}, {12, 33}, {33}}, {33, 20}, 0.1},     // a broadcast factor on the output label
     };
     int ci = 0;
     for (const auto& c : cases) {
@@ -2358,6 +2361,22 @@ TEST_CASE("sddmm timing (dX = g D^T at the stored cells vs the full dense einsum
         auto med = [&](auto f) { std::vector<double> t; for (int r = 0; r < 9; ++r) { const auto a = clk::now(); auto o = f(); (void)o; t.push_back(std::chrono::duration<double, std::milli>(clk::now() - a).count()); } std::sort(t.begin(), t.end()); return t[4]; };
         const double td = med([&] { return NdVec::einsum("bh,nh->bn", ops); });
         const double tp = med([&] { return einsum_at_pattern("bh,nh->bn", ops, P); });
+        std::printf("n=%6lld dens=%.3f nnz=%7zu  dense %.3f ms   pattern %.3f ms   x%.1f\n", static_cast<long long>(n), dens, P.nnz(), td, tp, td / tp);
+    }
+}
+
+TEST_CASE("sddmm chain timing (dX of bi,ih,hk->bk at the stored cells vs the full dense einsum)", "[.][sddmm_bench2]") {
+    using namespace logds::AGREE::coo;
+    using clk = std::chrono::steady_clock;
+    for (std::int64_t n : {2048, 8192, 32768}) for (double dens : {0.001, 0.01, 0.1}) {
+        const std::int64_t B = 64, H = 64, K = 32;
+        auto mk = [&](IntShape s) { std::size_t m = 1; for (auto x : s) m *= x; std::vector<float> v(m); for (std::size_t i = 0; i < m; ++i) v[i] = 0.01f * static_cast<float>(i % 13); return NdVec(s, v); };
+        std::vector<NdVec> ops{mk({B, K}), mk({H, K}), mk({n, H})};
+        const Triplets T = make_triplets({B, n}, dens, 0.0, 0.0, 78);
+        const Coo P = Coo::from_triplets({B, n}, T.coords.data(), T.vals.data(), T.vals.size());
+        auto med = [&](auto f) { std::vector<double> t; for (int r = 0; r < 7; ++r) { const auto a = clk::now(); auto o = f(); (void)o; t.push_back(std::chrono::duration<double, std::milli>(clk::now() - a).count()); } std::sort(t.begin(), t.end()); return t[3]; };
+        const double td = med([&] { return NdVec::einsum("bk,hk,ih->bi", ops); });
+        const double tp = med([&] { return einsum_at_pattern("bk,hk,ih->bi", ops, P); });
         std::printf("n=%6lld dens=%.3f nnz=%7zu  dense %.3f ms   pattern %.3f ms   x%.1f\n", static_cast<long long>(n), dens, P.nnz(), td, tp, td / tp);
     }
 }

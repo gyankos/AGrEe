@@ -22,6 +22,23 @@ NdVec einsum_at_pattern(std::string_view equation, const std::vector<NdVec>& ops
     const Parsed P = parse(equation);
     if (P.in.size() != ops.size()) throw std::invalid_argument("einsum_at_pattern: operand count does not match the equation");
     const std::size_t K = ops.size(), R = P.out.size();
+    if (K >= 3) {   // decompose: contract the dense operands into one dense intermediate T first, then one binary pattern product (SDDMM) with the remaining "carrier" operand
+        std::size_t best = 0; double best_cost = 1e300; std::string best_t;
+        for (std::size_t c = 0; c < K; ++c) {
+            std::string tl;                                       // labels of T: carried by the others and needed later (output or carrier)
+            for (std::size_t k = 0; k < K; ++k) if (k != c) for (char ch : P.in[k]) if (tl.find(ch) == std::string::npos && (P.out.find(ch) != std::string::npos || P.in[c].find(ch) != std::string::npos)) tl += ch;
+            // contracted label (carrier and T, not output) goes LAST in T so the binary stage reads it contiguously; output labels keep their output order
+            std::string ord; for (char ch : P.out) if (tl.find(ch) != std::string::npos) ord += ch;
+            for (char ch : tl) if (ord.find(ch) == std::string::npos) ord += ch;
+            double sz = 1; std::vector<std::int64_t> e;
+            for (char ch : ord) for (std::size_t k = 0; k < K; ++k) { const auto pos = P.in[k].find(ch); if (k != c && pos != std::string::npos) { sz *= static_cast<double>(ops[k].shape()[pos]); break; } }
+            if (sz < best_cost) { best_cost = sz; best = c; best_t = ord; }
+        }
+        std::string eq_t; std::vector<NdVec> others;
+        for (std::size_t k = 0; k < K; ++k) if (k != best) { if (!others.empty()) eq_t += ','; eq_t += P.in[k]; others.push_back(ops[k]); }
+        const NdVec T = NdVec::einsum(eq_t + "->" + best_t, others);
+        return einsum_at_pattern(P.in[best] + "," + best_t + "->" + P.out, {ops[best], T}, pattern);
+    }
     if (pattern.dims.size() != R) throw std::invalid_argument("einsum_at_pattern: pattern rank does not match the output labels");
     std::string labels = P.out;                                  // output labels first, then the contracted ones
     std::vector<std::int64_t> ext(R); for (std::size_t a = 0; a < R; ++a) ext[a] = pattern.dims[a];
