@@ -9,7 +9,9 @@
 namespace logds::AGREE::coo::tune {
 
 // want: the format the time DELIVERS ("any" = the route'"'"'s native output, no conversion; "dense" / "coo" = run + conversion into it, measured end to end like run_routed does)
-struct Row { std::string case_name, group, route, want = "any"; double ms = 0, err = -1, est_ms = -1; /* est_ms: the installed cost model's estimate of ms (model + conversion for a delivery row); -1 = none */ std::map<std::string, double> feat; };
+struct Row { std::string case_name, group, route, want = "any"; double ms = 0, err = -1, est_ms = -1; /* est_ms: the installed cost model's estimate of ms (model + conversion for a delivery row); -1 = none */ std::map<std::string, double> feat; std::map<std::string, int> avail; /* per feature: |code| = 3 free at load (shapes / nnz metadata), 2 needs a pass over the operands, 1 known only after the run (actual output); sign: + the route's own probe value, - filled in from another route's probe or from the actual output; 0 = not applicable (not in feat) */ };
+/* the availability class of a feature name (3 / 2 / 1 as above; unknown names count as 2) */
+int feature_class(const std::string& name);
 struct Table {
     std::vector<Row> rows;
     void add(Row r) { rows.push_back(std::move(r)); }
