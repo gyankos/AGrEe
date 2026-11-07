@@ -29,7 +29,7 @@ def flops_of(eq, ops):
         for c, x in zip(s, d): ext[c] = x
     return float(math.prod(ext.values())), ext
 
-def ok(eq, ops, cap_flops, cap_cells=3.0e7, cap_dense=6.0e9):
+def ok(eq, ops, cap_flops, cap_cells=3.0e7, cap_dense=4.0e10):
     f, ext = flops_of(eq, ops)
     out = eq.split("->")[1]
     if math.prod(ext[c] for c in out) > cap_cells: return False
@@ -42,7 +42,7 @@ def ok(eq, ops, cap_flops, cap_cells=3.0e7, cap_dense=6.0e9):
 
 def experiment_queries(rng):
     Q = []
-    ns = [64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384]
+    ns = [64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768]
     ds = [0.0003, 0.001, 0.003, 0.01, 0.03, 0.1, 0.3]
     B = 8
     for n in ns:
@@ -62,7 +62,7 @@ def experiment_queries(rng):
             Q.append(query("sbx,sby,sbz->s", [("S", (n, 8, 16), d), ("S", (n, 8, 16), d), ("S", (n, 8, 16), d)]))
             Q.append(query("s,sby,sbz,x->sbx", [("D", (n,), None), ("S", (n, 8, 16), d), ("S", (n, 8, 16), d), ("D", (16,), None)]))   # the ones operand of the summed-out label
     # memory block: gate bk (dense or sparse) x prototype P[k,h] (sparse, K prototypes)
-    for K in [256, 1024, 4096, 16384, 65536]:
+    for K in [256, 1024, 4096, 16384, 65536, 131072]:
         for dens in [0.001, 0.01, 0.05]:
             Bb, H = 32, 128
             Q.append(query("bh,kh->bk", [("D", (Bb, H), None), ("S", (K, H), dens)]))
@@ -98,7 +98,7 @@ def random_queries(rng, n):
         sp, de, out, kind = random_binary(rng)
         labels = set(sp) | set(de) | set(out)
         # size regime: small extents when the rank is high, so a dense cell count stays bounded
-        big = rng.choice([8, 16, 64, 256, 1024, 4096]) if len(labels) <= 4 else rng.choice([4, 6, 8, 12, 24, 48])
+        big = rng.choice([8, 16, 64, 256, 1024, 4096, 16384]) if len(labels) <= 4 else rng.choice([4, 6, 8, 12, 24, 48])
         ext = ext_for(labels, rng, big)
         dens = math.exp(rng.uniform(math.log(2e-4), math.log(0.4)))
         sd = [ext[c] for c in sp]; dd = [ext[c] for c in de]
@@ -118,8 +118,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("out_sh"); ap.add_argument("table")
     ap.add_argument("--seed", type=int, default=1); ap.add_argument("--n-rand", type=int, default=300)
-    ap.add_argument("--cap-flops", type=float, default=2.0e8)
-    ap.add_argument("--tune", default="/tmp/cfg_avx2/tune_routes"); ap.add_argument("--reps", type=int, default=2)
+    ap.add_argument("--cap-flops", type=float, default=6.0e8)
+    ap.add_argument("--tune", default="/tmp/cfg_avx2/tune_routes"); ap.add_argument("--reps", type=int, default=5)
     a = ap.parse_args()
     rng = random.Random(a.seed)
     cases = [("exp", q) for q in experiment_queries(rng) if ok(q[0], [(s[0], [int(x) for x in s.split(":")[1].split("x")], None if s[0] == "D" else float(s.split(":")[2])) for s in q[1]], a.cap_flops)]
@@ -128,7 +128,7 @@ def main():
         f.write("#!/bin/bash\n# one process per query, pinned to core 0\n")
         for i, (src, (eq, specs)) in enumerate(cases):
             name = "eq|" + eq.replace(",", "+") + "|" + "&".join(specs)   # no commas: the table is a plain CSV
-            f.write(f'taskset -c 0 timeout 120 {a.tune} add-eq {a.table} "{eq}" {" ".join(specs)} --group {src} --name "{name}" --reps {a.reps} --wants dense --seed {i + 1} >/dev/null 2>&1 || echo "skipped {i}"\n')
+            f.write(f'taskset -c 0 timeout 300 {a.tune} add-eq {a.table} "{eq}" {" ".join(specs)} --group {src} --name "{name}" --reps {a.reps} --wants dense --seed {i + 1} >/dev/null 2>&1 || echo "skipped {i}"\n')
     print(f"{len(cases)} queries ({sum(1 for s, _ in cases if s == 'exp')} experiment-style, {sum(1 for s, _ in cases if s == 'rand')} random)")
 
 if __name__ == "__main__":

@@ -29,7 +29,7 @@ std::size_t Compact(const float* HWY_RESTRICT v, std::size_t n, std::uint64_t* H
     const hn::RebindToUnsigned<decltype(d)> du;
     const std::size_t L = hn::Lanes(d);
     const auto lane = hn::Iota(du, 0);
-    alignas(64) std::uint32_t tmp[64];
+    alignas(64) std::uint32_t tmp[64] = {};
     std::size_t w = 0, i = 0;
     // indices are compressed as 32-bit offsets inside a chunk (< 2^32 cells) and widened with the chunk base: no 64-bit lane arithmetic in the hot loop
     constexpr std::size_t kChunk = std::size_t{1} << 30;

@@ -237,7 +237,7 @@ bool calibrate(const CalibrateOptions& opt, CalibrateReport* rep) {
     }
     // multi-factor inner row (MTTKRP: S[i,j,k] x D[j,r] x D[k,r]): the generic kernel pays one multiply and one strided load per dense factor and element, unlike the grouped SIMD
     // kernel of the one-dense-operand case. One constant, fitted on what is left of the join time after the per-step and per-visit terms: beta = argmin sum ((t - fixed - visit*V - beta*x)/t)^2, x = inner elements * dense factors.
-    double mac_multi = -1;
+    [[maybe_unused]] double mac_multi = -1;
     {
         double num = 0, den = 0;
         std::vector<std::array<double, 3>> pts3;   // t, x, rest

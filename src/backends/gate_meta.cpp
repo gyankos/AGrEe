@@ -14,7 +14,8 @@ const char* kDefault =
 #include "gate_meta_default.inc"
     ;
 void init_once() {
-    if (g_init) return; g_init = true;
+    if (g_init) return;
+    g_init = true;
     std::string why; if (!load_text(kDefault, &why) && std::getenv("LOGDS_DEBUG_ROUTES")) std::fprintf(stderr, "gate_meta: compiled-in tree: %s\n", why.c_str());
     if (const char* e = std::getenv("LOGDS_GATE_META")) if (!load_file(e, &why)) std::fprintf(stderr, "gate_meta: %s\n", why.c_str());
 }

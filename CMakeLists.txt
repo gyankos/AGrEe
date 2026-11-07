@@ -139,6 +139,7 @@ if(LOGDS_OPENMP)
   message(STATUS "[logds] OpenMP enabled")
 elseif(NOT MSVC)
   target_compile_options(logds_deps INTERFACE -fopenmp-simd)
+  target_compile_definitions(logds_deps INTERFACE LOGDS_OMP_SIMD_OK)   # simd_pragma.hpp: "#pragma omp simd" is honoured
 endif()
 # ---- Intel oneMKL: located through its official CMake config (MKLConfig.cmake), which both installs provide:
 #        apt (oneAPI):   sudo apt install intel-oneapi-mkl-devel   (repo setup: Intel oneAPI apt guide), then  source /opt/intel/oneapi/setvars.sh   (sets MKLROOT)  or pass -DCMAKE_PREFIX_PATH=/opt/intel/oneapi/mkl/latest

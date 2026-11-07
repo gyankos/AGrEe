@@ -348,7 +348,7 @@ std::uint64_t Coo::original_key(std::size_t i) const {
     if (order_.empty() || is_identity(order_)) return key[i];
     const std::size_t r = dims.size();
     const Dims ld = level_dims(dims, order_);
-    std::int64_t coord[csf::kMaxDepth];
+    std::int64_t coord[csf::kMaxDepth] = {};
     std::uint64_t k = key[i];
     for (std::size_t l = r; l-- > 0;) { coord[static_cast<std::size_t>(order_[l])] = static_cast<std::int64_t>(k % static_cast<std::uint64_t>(ld[l])); k /= static_cast<std::uint64_t>(ld[l]); }
     std::uint64_t o = 0;
@@ -900,7 +900,7 @@ Coo join_once(const ParsedEq& P, const std::vector<Arg>& args, EinsumStats* stat
         }
         return t;
     };
-    bool free_order = false;
+    [[maybe_unused]] bool free_order = false;
     if (allow_free) {
         bool ok = !order.empty() && !contr_set.empty();
         std::size_t nsp = 0;

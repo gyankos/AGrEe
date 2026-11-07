@@ -233,6 +233,31 @@ def pred_tree(T, D):
     return out
 
 
+def prior_json(M):
+    """the fitted power law in the format of learned_prior.cpp (JSON, read with yaml-cpp)"""
+    routes = {}
+    for j, name in enumerate(M["routes"]):
+        w = M["W"][:, j]
+        if not np.all(np.isfinite(w)) or not np.isfinite(M["sig"][j]): continue
+        routes[name] = {"w": [float(v) for v in w], "sig": float(M["sig"][j])}
+    return {"feats": [int(f) for f in M["feats"]], "mu": [float(v) for v in M["mu"]], "sd": [float(v) for v in M["sd"]], "kappa": float(M["kappa"]), "routes": routes}
+
+def prior_picks(tune, table, Q, D, tr, te, tmp, hp=None):
+    """fit the power law on the training queries, hand it to the C++ registry (choose with routes.prior=1) and let it rank the test queries"""
+    import subprocess, os
+    Dtr = D.sub(tr)
+    hp = hp or cv_select(Dtr, LL_GRID, fit_loglinear, pred_loglinear)
+    M = fit_loglinear(Dtr, **hp); M["routes"] = D.routes
+    pj = os.path.join(tmp, "prior_fold.json"); json.dump(prior_json(M), open(pj, "w"))
+    keep = set(Q[i]["name"] for i in te); te_t = os.path.join(tmp, "pr_test.csv")
+    with open(table) as fh, open(te_t, "w") as out:
+        out.write(next(fh))
+        for line in fh:
+            if line.split(",", 1)[0].strip('"') in keep: out.write(line)
+    pick = os.path.join(tmp, "pr_pick.csv")
+    subprocess.run([tune, "pick-table", te_t, pick, "--prior", pj], capture_output=True, timeout=1200)
+    return {r["case"]: r["rank1"] for r in csv.DictReader(open(pick))}
+
 def cost_model_picks(tune, table, train_cases, test_cases, tmp, refit=True, timeout=1200):
     """the existing cost-model registry: refit on the training queries (tune_routes fit) and let `choose` rank the test queries; returns {case: top route}"""
     import subprocess, os
@@ -271,6 +296,9 @@ def evaluate(D, tr, te, tag, rows, Q=None, tune=None, table=None, tmp="/tmp"):
         for label, refit in (("cost model (shipped)", False), ("cost model (refit on train)", True)):
             names = cost_model_picks(tune, table, [Q[i]["name"] for i in tr], [Q[i]["name"] for i in te], tmp, refit)
             res[label] = picks_from_routes(D, [Q[i] for i in te], names)
+    if tune and Q is not None:
+        names = prior_picks(tune, table, Q, D, tr, te, tmp)
+        res["power-law prior inside choose"] = picks_from_routes(D, [Q[i] for i in te], names)
     for k, p in res.items():
         valid = p >= 0
         if not valid.all():   # a pick that was not measured on the query (route failed / not in the universe): counted as the worst applicable route of that query
@@ -279,7 +307,7 @@ def evaluate(D, tr, te, tag, rows, Q=None, tune=None, table=None, tmp="/tmp"):
     return res
 
 def main():
-    ap = argparse.ArgumentParser(); ap.add_argument("table"); ap.add_argument("--dump"); ap.add_argument("--seed", type=int, default=1); ap.add_argument("--want", default="dense"); ap.add_argument("--tune", default=""); ap.add_argument("--tmp", default="/tmp"); ap.add_argument("--min-routes", type=int, default=20); ap.add_argument("--native", default="dense", help="dense: only routes that deliver a dense result without conversion (what the tape consumes); any: all routes")
+    ap = argparse.ArgumentParser(); ap.add_argument("table"); ap.add_argument("--dump"); ap.add_argument("--seed", type=int, default=1); ap.add_argument("--want", default="dense"); ap.add_argument("--tune", default=""); ap.add_argument("--prior-out", default=""); ap.add_argument("--tmp", default="/tmp"); ap.add_argument("--min-routes", type=int, default=20); ap.add_argument("--native", default="dense", help="dense: only routes that deliver a dense result without conversion (what the tape consumes); any: all routes")
     a = ap.parse_args()
     Q = load(a.table, a.want)
     cnt = {}
@@ -306,6 +334,9 @@ def main():
             for label, refit in (("cost model (shipped)", False), ("cost model (refit on train)", True)):
                 names = cost_model_picks(a.tune, a.table, [Q[i]["name"] for i in tr], [Q[i]["name"] for i in te], a.tmp, refit)
                 picks[label] = picks_from_routes(D, [Q[i] for i in te], names)
+        if a.tune:
+            names = prior_picks(a.tune, a.table, Q, D, tr, te, a.tmp)
+            picks["power-law prior inside choose"] = picks_from_routes(D, [Q[i] for i in te], names)
         for name, p in picks.items():
             pooled.setdefault(name, []).append((te, p))
     for name, lst in pooled.items():
@@ -324,10 +355,13 @@ def main():
     for tag, name, s in rows:
         if tag != last: print(f"\n{tag}"); print(f"  {'policy':<20}{'mean':>9}{'geo':>9}{'p90':>9}{'worst':>10}{'sum-ratio':>11}{'best %':>8}{'n':>6}{'inval':>6}"); last = tag
         print(f"  {name:<20}{s['mean']*100:8.1f}%{s['geo']*100:8.1f}%{s['p90']*100:8.0f}%{s['worst']*100:9.0f}%{s['sum']*100:10.1f}%{s['win']*100:7.0f}%{s['n']:6d}{s.get('invalid',0):6d}")
-    if a.dump:
+    if a.dump or a.prior_out:
         M = fit_softmax(D, **cv_select(D, SM_GRID, fit_softmax, pred_softmax)); L = fit_loglinear(D, **cv_select(D, LL_GRID, fit_loglinear, pred_loglinear)); T = fit_tree(D, 4)
-        json.dump({"features": NAMES, "routes": routes, "softmax": {k: np.asarray(v).tolist() for k, v in M.items()}, "loglinear": {k: np.asarray(v).tolist() for k, v in L.items()}, "tree": T}, open(a.dump, "w"))
-        print("\nwrote", a.dump)
+        Lp = dict(L); Lp["routes"] = routes
+        if a.prior_out: json.dump(prior_json(Lp), open(a.prior_out, "w")); print("wrote", a.prior_out)
+        if a.dump:
+            json.dump({"features": NAMES, "routes": routes, "softmax": {k: np.asarray(v).tolist() for k, v in M.items()}, "loglinear": {k: np.asarray(v).tolist() for k, v in L.items()}, "tree": T}, open(a.dump, "w"))
+            print("\nwrote", a.dump)
 
 if __name__ == "__main__":
     main()

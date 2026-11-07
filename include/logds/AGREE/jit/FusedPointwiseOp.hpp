@@ -18,6 +18,7 @@
 // ScalarAlgebra (ADD / SUB / MUL).
 // Reductions and normalisations are deliberately NOT fused (their backward couples elements).
 #pragma once
+#include "logds/AGREE/simd_pragma.hpp"
 #include <array>
 #include <cmath>
 #include <optional>
@@ -136,7 +137,7 @@ public:
             kernels::for_each_row(static_cast<std::size_t>(M), static_cast<std::size_t>(N), [&](std::size_t i) {
                 float* zr = pz + i * static_cast<std::size_t>(N);
                 const float* br = pb + static_cast<std::int64_t>(i) * bs0;
-#pragma omp simd
+LOGDS_OMP_SIMD()
                 for (std::int64_t j = 0; j < N; ++j) zr[j] = zr[j] + br[j];
             });
             forward_all(pz, out.data(), static_cast<std::size_t>(M * N));
@@ -292,7 +293,7 @@ private:
     static void stage_forward_block(const Stage& s, const float* in, float* out, std::size_t m) {
         dispatch_kind(s.kind, [&](auto K) {
             const Stage st{decltype(K)::value, s.p, s.q};
-#pragma omp simd
+LOGDS_OMP_SIMD()
             for (std::size_t i = 0; i < m; ++i) out[i] = stage_forward(st, in[i]);
         });
     }
@@ -329,14 +330,14 @@ private:
             const Stage& s = stages_[k];
             dispatch_kind(s.kind, [&](auto K) {
                 const Stage st{decltype(K)::value, s.p, s.q};
-#pragma omp simd
+LOGDS_OMP_SIMD()
                 for (std::size_t i = 0; i < m; ++i) c[i] = stage_backward(st, xin[i], yout[i], g[i]);
             });
             if (k == 0 && !entry_is_node) {  // external tensor: accumulate_grad clips it
                 std::copy(c, c + m, g_entry);
                 return;
             }
-#pragma omp simd
+LOGDS_OMP_SIMD()
             for (std::size_t i = 0; i < m; ++i) g[i] = clipf(0.f + (0.f + clipf(c[i], -c2, c2)), -c5, c5);
         }
         std::copy(g, g + m, g_entry);

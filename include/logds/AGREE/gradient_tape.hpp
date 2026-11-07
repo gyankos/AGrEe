@@ -288,8 +288,8 @@ private:
 
     template <class F>
     static void run_layer(const std::vector<Digraph::Node>& layer, F&& f) {
-        const int n = static_cast<int>(layer.size());
 #ifdef _OPENMP
+        const int n = static_cast<int>(layer.size());
         if (n > 1 && omp_get_max_threads() > 1 && !omp_in_parallel()) {
             kernels::BlasSerialGuard serial_blas;
             std::exception_ptr err;

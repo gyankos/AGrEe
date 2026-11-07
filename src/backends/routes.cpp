@@ -16,6 +16,7 @@
 #include "logds/AGREE/memory_budget.hpp"
 #include "logds/AGREE/backends/batched.hpp"
 #include "logds/AGREE/backends/canon.hpp"
+#include "logds/AGREE/backends/learned_prior.hpp"
 namespace logds::AGREE::coo::routes {
 namespace {
 struct FeatTable { std::mutex mu; std::unordered_map<std::string, int> id; std::vector<std::string> name; };
@@ -29,7 +30,7 @@ const std::map<std::string, double>& param_defaults() {
         {"conv.coo_to_dense_cell", 0.43}, {"conv.coo_to_dense_nnz", 2.0},      // zero / first touch of the image + scatter
         {"conv.rs_to_dense_cell", 0.43}, {"conv.rs_to_dense_stored", 0.3},
         {"conv.rs_to_coo_stored", 2.5},
-        {"allow_mirror", 0.0}, {"routes.canon", 1.0}, {"rank.risk", 0.0}, {"threads.max", 0.0}, {"mem.near", 0.6}, {"mem.k", 3.0}, {"mem.beta", 1.0}, {"range.slack", 4.0}, {"routes.explore_unreliable", 1.0}, {"routes.min_work", 3e5}, {"rule.planner_density", 0.05}, {"routes.overhead_ms", 0.06}, {"llc_cells", 8e6}, {"hp4_us", 2.2}, {"hp2_us", 500.0},                                                  // 1: routes that need a dense mirror of a sparse operand may build it
+        {"allow_mirror", 0.0}, {"routes.canon", 1.0}, {"routes.prior", 0.0}, {"rank.risk", 0.0}, {"threads.max", 0.0}, {"mem.near", 0.6}, {"mem.k", 3.0}, {"mem.beta", 1.0}, {"range.slack", 4.0}, {"routes.explore_unreliable", 1.0}, {"routes.min_work", 3e5}, {"rule.planner_density", 0.05}, {"routes.overhead_ms", 0.06}, {"llc_cells", 8e6}, {"hp4_us", 2.2}, {"hp2_us", 500.0},                                                  // 1: routes that need a dense mirror of a sparse operand may build it
     };
     return d;
 }
@@ -378,18 +379,27 @@ std::vector<Candidate> choose(const Equation& E, const std::vector<Arg>& args, c
         }
     }
     assimilate(E, args, out, 0);
+    // learned prior (structural power law fitted on measured times): replaces the cost-model prediction of the routes it covers, for a dense delivery, single thread. A measured time still wins.
+    if (param("routes.prior") != 0 && req.force.empty() && req.want == Format::Dense && prior::loaded()) {
+        double x[prior::kNumFeatures];
+        if (prior::features(E, args, x))
+            for (Candidate& c : out) {
+                if (c.threads != 1 || c.measured) continue;
+                double ms; if (prior::predict_ms(base_route(c.route), x, &ms)) { c.predicted_ms = ms; c.conversion_ms = 0; c.reliable = true; c.basis = "prior"; }
+            }
+    }
     // unreliable (extrapolated) specialised routes rank behind everything trusted; within a group by predicted time inflated by the model's own cross-validated error (rank.risk x cv_error): the minimum over
     // many noisy predictions is biased low (winner's curse), so a route whose model is poor must look that much faster to win. A measured time is exact and is not inflated.
     const double risk = param("rank.risk");
     auto score = [&](const Candidate& c) {
         double infl = 1.0;
-        if (risk > 0 && !c.measured) { const Route* r = find_route(base_route(c.route)); const auto it = r ? r->into.find(req.want) : decltype(r->into.end()){}; double cv = r ? r->model.cv_error : -1; if (r && req.want != Format::Any && req.want != r->native && it != r->into.end()) cv = it->second.cv_error; infl += risk * (cv >= 0 ? cv : 0.5); }
+        if (risk > 0 && !c.measured && c.basis != "prior") { const Route* r = find_route(base_route(c.route)); const auto it = r ? r->into.find(req.want) : decltype(r->into.end()){}; double cv = r ? r->model.cv_error : -1; if (r && req.want != Format::Any && req.want != r->native && it != r->into.end()) cv = it->second.cv_error; infl += risk * (cv >= 0 ? cv : 0.5); }
         return (c.predicted_ms + c.conversion_ms) * infl;
     };
     std::stable_sort(out.begin(), out.end(), [&](const Candidate& a, const Candidate& b) { if (a.reliable != b.reliable) return a.reliable; return score(a) < score(b); });
     // post-fit rule (sparse x dense, pairwise): from density `rule.planner_density` up the planner's building blocks (MKL spmm, or the dense GEMM on the twin) are the reference and a fitted specialised route
     // has to have a MEASURED time to overtake them - the fits extrapolate badly there (spmm 8192 at d=0.1: registry route 21 ms against 15 ms for the planner's whole forward pass). 0 switches the rule off.
-    if (req.force.empty() && out.size() > 1 && args.size() == 2 && param("rule.planner_density") > 0 && !out.front().measured && out.front().route.rfind("legacy.", 0) != 0) {
+    if (req.force.empty() && out.size() > 1 && args.size() == 2 && param("rule.planner_density") > 0 && !out.front().measured && out.front().basis != "prior" && out.front().route.rfind("legacy.", 0) != 0) {
         double dens = -1; int nsp = 0; for (const Arg& x : args) if (x.sparse) { ++nsp; double n = 1; for (auto d : x.sparse->dims) n *= static_cast<double>(d); if (n > 0) dens = std::max(dens, static_cast<double>(x.sparse->nnz()) / n); }
         if (nsp == 1 && dens >= param("rule.planner_density")) {
             auto it = std::find_if(out.begin(), out.end(), [](const Candidate& c) { return c.route.rfind("legacy.", 0) == 0; });

@@ -138,8 +138,9 @@ NdVec NdVec::squeezed(int axis) const {
 }
 NdVec NdVec::expanded(int axis) const {
     axis = normalize_axis(axis, static_cast<int>(rank()) + 1);
-    IntShape os = shape_;
-    os.insert(os.begin() + axis, 1);
+    IntShape os(shape_.begin(), shape_.begin() + axis);   // (built piecewise: GCC 15 mis-reports -Warray-bounds on vector::insert at begin()+axis)
+    os.push_back(1);
+    os.insert(os.end(), shape_.begin() + axis, shape_.end());
     return NdVec(os, v_);
 }
 NdVec NdVec::reshaped(IntShape ns) const {

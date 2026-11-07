@@ -83,7 +83,7 @@ Triplets make_triplets(const Dims& dims, double density, double dup_frac, double
 
 NdVec to_nd(const Dims& d, const std::vector<float>& v) { return NdVec(IntShape(d.begin(), d.end()), v); }
 
-bool close(float a, float b, float tol = 1e-5f) { return std::abs(a - b) <= tol * std::max(1.f, std::max(std::abs(a), std::abs(b))); }
+[[maybe_unused]] bool close(float a, float b, float tol = 1e-5f) { return std::abs(a - b) <= tol * std::max(1.f, std::max(std::abs(a), std::abs(b))); }
 
 // ---- rounding-error bound: an exact (double) reference and a tolerance derived from the computation, not a fixed number ------------------------------
 // Each product of k float factors carries <= (k-1) u, each pairwise-plan intermediate and the final result one more u, with u = 2^-24; the sparse path
