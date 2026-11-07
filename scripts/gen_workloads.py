@@ -10,11 +10,11 @@ and a sampled double-precision reference <case>.ref.{cells,val,mag}.npy (100 cel
 Usage: gen_workloads.py <dir> [--max-nnz 1e7] [--R 16]"""
 import sys, os, csv, zlib, argparse, numpy as np
 ap = argparse.ArgumentParser(); ap.add_argument('out'); ap.add_argument('--max-nnz', type=float, default=1e7); ap.add_argument('--R', type=int, default=16); ap.add_argument('--seed', type=int, default=20261103)
-a = ap.parse_args(); os.makedirs(a.out, exist_ok=True)
+a = ap.parse_args()
 LET = 'abcdefghijklmnop'
-DENS = [1e-4, 1e-3, 1e-2, 1e-1, 0.5]
-NUMELS = {'batched': [1e4, 1e5, 1e6, 1e7, 1e8], 'chain3': [1e4, 1e5, 1e6, 1e7, 1e8], 'star': [1e4, 1e5, 1e6, 1e7], 'triangle': [1e4, 1e5, 1e6], 'outer2': [1e2, 1e3, 1e4]}
-RANKS = {'batched': range(3, 8), 'chain3': range(2, 8), 'star': range(2, 6), 'triangle': range(2, 7), 'outer2': (1, 2, 3)}
+DENS = [1e-4,1e-3,1e-2,1e-1,0.2,0.4,0.5]
+NUMELS = {'batched': [5,1e1,5e1,1e2,5e2,1e3,5e3,1e4,5e4,1e5,5e5,1e6,5e6,1e7,5e7,1e8], 'chain3': [5,1e1,5e1,1e2,5e2,1e3,5e3,1e4,5e4,1e5,5e5,1e6,5e6,1e7,5e7,1e8], 'star': [5,1e1,5e1,1e2,5e2,1e3,5e3,1e4,5e4,1e5,5e5,1e6,5e6,1e7,5e7,1e8], 'triangle': [5,1e1,5e1,1e2,5e2,1e3,5e3,1e4,5e4,1e5,5e5,1e6,5e6,1e7,5e7,1e8], 'outer2': [5,1e1,5e1,1e2,5e2,1e3,5e3,1e4,5e4,1e5,5e5,1e6,5e6,1e7,5e7,1e8]}
+RANKS = {'batched': range(2,8), 'chain3': range(2,8), 'star': range(2,8), 'triangle': range(2,8), 'outer2': range(2,8)}
 def sample_keys(rng, numel, nnz):
     if nnz > numel // 3:
         keys = []
@@ -32,21 +32,20 @@ def dense(rng, name, k, dims):
     x = rng.uniform(-1, 1, dims).astype(np.float32); np.save(os.path.join(a.out, f'{name}.o{k}.npy'), x); return x
 def save_ref(name, cells, val, mag):
     for nm, x, dt in (('cells', cells, np.int64), ('val', val, np.float64), ('mag', mag, np.float64)): np.save(os.path.join(a.out, f'{name}.ref.{nm}.npy'), np.asarray(x, dtype=dt))
-rows = []; seen = set()   # several NUMELS targets can round to the same n: one case per name
+rows = []
 def add(**r): rows.append(r); print(r['case'], r['nnz'], flush=True)
 for fam in RANKS:
     for r in RANKS[fam]:
         for tn in NUMELS[fam]:
             n = max(2, round(tn ** (1.0 / r))); numel = n ** r
             for d in DENS:
+                print(f"fam={fam} rank={r} numels={n} dens={d}")
                 nnz = max(8, int(round(d * numel)))
                 if nnz > a.max_nnz or nnz > numel: continue
                 if fam == 'triangle' and numel > 1e6 and d > 0.01: continue    # the A@B intermediate of the Python reference would not fit
                 if fam == 'outer2' and (nnz * nnz > 5e7): continue
                 if fam == 'star' and d >= 0.5 and numel > 1e6: continue
-                name = f"{fam}_r{r}_n{n}_d{d:g}"
-                if name in seen: continue
-                seen.add(name); rng = np.random.default_rng(a.seed + zlib.crc32(name.encode()) % (1 << 20)); R = a.R
+                name = f"{fam}_r{r}_n{n}_d{d:g}"; rng = np.random.default_rng(a.seed + zlib.crc32(name.encode()) % (1 << 20)); R = a.R
                 if fam == 'batched':
                     dims = [n] * r; keys, vals = sparse(rng, name, 0, dims, d); B = dense(rng, name, 1, dims[:-2] + [n, R]).astype(np.float64)
                     bl = LET[:r - 2]; eq = f"{bl}pq,{bl}qz->{bl}pz"; roles = 'SD'; deliv = 'dense'; per = n * n
@@ -66,7 +65,7 @@ for fam in RANKS:
                 elif fam == 'star':
                     dims = [n] * r; ks = []; vs = []
                     for k in range(3): kk, vv = sparse(rng, name, k, dims, d); ks.append(kk); vs.append(vv)
-                    E = LET[1:r - 1]; lab = lambda c: 's' + E + c; eq = f"{lab('x')},{lab('y')},{lab('z')}->s"; roles = 'SSS'; deliv = 'dense'   # private labels x,y,z can never collide with the shared ones (E)
+                    E = LET[1:r - 1]; lab = lambda c: 's' + E + c; eq = f"{lab('x')},{lab('y')},{lab('z')}->s"   # private labels x,y,z can never collide with the shared ones (E); roles = 'SSS'; deliv = 'dense'
                     per = numel // n; cells, val, mag = [], [], []; g = np.random.default_rng(5)
                     for s in range(100):
                         sv = int(ks[0][g.integers(len(ks[0]))] // per) if s % 2 == 0 else int(g.integers(n)); sums = []
@@ -96,7 +95,6 @@ for fam in RANKS:
                         cells.append(c); val.append(t); mag.append(abs(t))
                 save_ref(name, cells, val, mag)
                 add(case=name, family=fam, eq=eq, rank=r, n=n, numel=numel, density=d, nnz=nnz, R=R, roles=roles, delivery=deliv)
-if not rows: sys.exit('no case generated: check DENS (densities in (0, 1]), NUMELS, RANKS and --max-nnz')
 with open(os.path.join(a.out, 'manifest2.csv'), 'w', newline='') as f:
     w = csv.DictWriter(f, fieldnames=list(rows[0].keys()), lineterminator='\n'); w.writeheader(); w.writerows(rows)
 print(len(rows), 'cases')
