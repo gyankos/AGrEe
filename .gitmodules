@@ -1,6 +1,6 @@
 [submodule "submodules/lemon"]
 	path = submodules/lemon
-	url = https://github.com/The-OpenROAD-Project/lemon-graph
+	url = https://github.com/The-OpenROAD-Project/lemon-graph.git
 [submodule "submodules/NumCpp"]
 	path = submodules/NumCpp
 	url = https://github.com/dpilger26/NumCpp/
@@ -9,10 +9,25 @@
 	url = https://github.com/jbeder/yaml-cpp
 [submodule "submodules/indicators"]
 	path = submodules/indicators
-	url = https://github.com/p-ranav/indicators
+	url = https://github.com/p-ranav/indicators.git
 [submodule "submodules/nanobind"]
 	path = submodules/nanobind
-	url = https://github.com/wjakob/nanobind
+	url = https://github.com/wjakob/nanobind.git
 [submodule "submodules/Catch2"]
 	path = submodules/Catch2
 	url = https://github.com/catchorg/Catch2
+[submodule "submodules/numcpp"]
+	path = submodules/numcpp
+	url = https://github.com/dpilger26/NumCpp.git
+[submodule "submodules/yaml"]
+	path = submodules/yaml
+	url = https://github.com/jbeder/yaml-cpp.git
+[submodule "submodules/magic_enum"]
+	path = submodules/magic_enum
+	url = https://github.com/Neargye/magic_enum.git
+[submodule "submodules/highway"]
+	path = submodules/highway
+	url = https://github.com/google/highway.git
+[submodule "submodules/catch2"]
+	path = submodules/catch2
+	url = https://github.com/catchorg/Catch2.git
