@@ -5,7 +5,7 @@
   star      X1[s,e..,a] X2[s,e..,b] X3[s,e..,c] -> s   three sparse rank-r tensors, r-2 shared contracted labels ("sa,sb,sc->s" at r=2)
   triangle  A[i,j,e..] B[j,k,e..] C[k,i,e..] -> scalar  three sparse rank-r tensors, r-2 shared labels         ("ij,jk,ki->" at r=2)
   outer2    A[a..] B[c..] -> [a..,c..]              two sparse rank-q tensors (output rank 2q = 2,4,6)        ("ab,cd->abcd" at q=2)
-(matmul "bi,ij->bj" is ttm at rank 2 in manifest.csv.) Every manifest row: case, family, eq, rank, n, numel, density, nnz, R, roles (S sparse / D dense per operand), delivery (dense|sparse), d0..d6 (the extent of every mode of the rank-`rank` tensor, operand 0), operand_dims (extents of all operands, e.g. 16x16x16|16x16),
+(matmul "bi,ij->bj" is ttm at rank 2 in manifest.csv.) Every manifest row: case, family, eq, rank, n, numel, density, nnz, R, roles (S sparse / D dense per operand), delivery (dense|sparse), d<i>.op<k> (extent of mode i of operand k, k = 1..number of operands, i = 0..max operand rank - 1) and d<i>.out (extent of mode i of the output), blank beyond the rank,
 and a sampled double-precision reference <case>.ref.{cells,val,mag}.npy (100 cells; cells = flat output index) shared by the C++ and Python runs.
 Usage: gen_workloads.py <dir> [--max-nnz 1e7] [--R 16]"""
 import sys, os, csv, zlib, argparse, numpy as np
@@ -32,7 +32,7 @@ def dense(rng, name, k, dims):
     x = rng.uniform(-1, 1, dims).astype(np.float32); np.save(os.path.join(a.out, f'{name}.o{k}.npy'), x); return x
 def save_ref(name, cells, val, mag):
     for nm, x, dt in (('cells', cells, np.int64), ('val', val, np.float64), ('mag', mag, np.float64)): np.save(os.path.join(a.out, f'{name}.ref.{nm}.npy'), np.asarray(x, dtype=dt))
-MAXR = 7
+MINR = 7
 def operand_dims(out, name, roles):
     """extents of every operand, read from the operand files (sparse: <name>.o<k>.dims.npy; dense: the header of <name>.o<k>.npy)"""
     res = []
@@ -40,15 +40,28 @@ def operand_dims(out, name, roles):
         p = os.path.join(out, f'{name}.o{k}')
         res.append([int(x) for x in np.load(p + '.dims.npy')] if ro == 'S' else [int(x) for x in np.load(p + '.npy', mmap_mode='r').shape])
     return res
-def dim_columns(out, r):
-    """d0..d6 = the extent of every mode of the rank-`rank` tensor (operand 0, the sparse one the rank refers to; blank beyond its rank), operand_dims = all operands, "x"-joined extents, "|"-joined operands"""
-    od = operand_dims(out, r['case'], r['roles']); c = {f'd{i}': (od[0][i] if i < len(od[0]) else '') for i in range(MAXR)}
-    c['operand_dims'] = '|'.join('x'.join(map(str, d)) for d in od); return c
+def output_dims(eq, od):
+    lhs, rhs = eq.split('->'); ext = {}
+    for lab, d in zip(lhs.split(','), od):
+        for c, e in zip(lab, d): ext[c] = max(ext.get(c, 0), e)
+    return [ext[c] for c in rhs]
+def dim_columns(out, r, nops, maxr, maxo):
+    """the full picture of the shapes: d<i>.op<k> = extent of mode i of operand k (k = 1..nops, in the order of the equation), d<i>.out = extent of mode i of the output; blank beyond the rank"""
+    od = operand_dims(out, r['case'], r['roles']); c = {}
+    for k in range(nops):
+        for i in range(maxr): c[f'd{i}.op{k + 1}'] = od[k][i] if k < len(od) and i < len(od[k]) else ''
+    o = output_dims(r['eq'], od)
+    for i in range(maxo): c[f'd{i}.out'] = o[i] if i < len(o) else ''
+    return c
+def add_dim_columns(out, rows):
+    for r in rows:
+        for k in [k for k in r if k.startswith('d') and ('.op' in k or k.endswith('.out')) or k in ('operand_dims',) or (k[:1] == 'd' and k[1:].isdigit())]: r.pop(k, None)
+    nops = max(len(r['roles']) for r in rows); ods = [operand_dims(out, r['case'], r['roles']) for r in rows]
+    maxr = max(MINR, max(len(d) for od in ods for d in od)); maxo = max(MINR, max(len(output_dims(r['eq'], od)) for r, od in zip(rows, ods)))   # input and output ranks differ (outer products)
+    for r in rows: r.update(dim_columns(out, r, nops, maxr, maxo))
 if a.annotate:
     mp = os.path.join(a.out, 'manifest2.csv'); old = list(csv.DictReader(open(mp)))
-    for r in old:
-        for k in [f'd{i}' for i in range(MAXR)] + ['operand_dims']: r.pop(k, None)
-        r.update(dim_columns(a.out, r))
+    add_dim_columns(a.out, old)
     with open(mp, 'w', newline='') as f:
         w = csv.DictWriter(f, fieldnames=list(old[0].keys()), lineterminator='\n'); w.writeheader(); w.writerows(old)
     print(len(old), 'cases annotated'); sys.exit(0)
@@ -117,7 +130,7 @@ for fam in RANKS:
                 save_ref(name, cells, val, mag)
                 add(case=name, family=fam, eq=eq, rank=r, n=n, numel=numel, density=d, nnz=nnz, R=R, roles=roles, delivery=deliv)
 if not rows: sys.exit('no case generated: check DENS (densities in (0, 1]), NUMELS, RANKS and --max-nnz')
-for r in rows: r.update(dim_columns(a.out, r))
+add_dim_columns(a.out, rows)
 with open(os.path.join(a.out, 'manifest2.csv'), 'w', newline='') as f:
     w = csv.DictWriter(f, fieldnames=list(rows[0].keys()), lineterminator='\n'); w.writeheader(); w.writerows(rows)
 print(len(rows), 'cases')
