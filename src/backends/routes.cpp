@@ -18,7 +18,7 @@
 #include "logds/AGREE/backends/canon.hpp"
 #include "logds/AGREE/backends/learned_prior.hpp"
 #include <cstring>
-namespace logds::AGREE::coo::routes { namespace { thread_local const Coo* g_pat = nullptr; thread_local int g_phase = 0, g_phase_default = 0; } }
+namespace logds::AGREE::coo::routes { namespace { thread_local const Coo* g_pat = nullptr; thread_local int g_phase = 0, g_phase_default = 0; thread_local bool g_pinned = true, g_stream = false; } }
 namespace logds::AGREE::coo::routes {
 namespace {
 struct FeatTable { std::mutex mu; std::unordered_map<std::string, int> id; std::vector<std::string> name; };
@@ -92,6 +92,10 @@ void header_features(const Equation& E, const std::vector<Arg>& args, Feat& f) {
     }
     double fl = 1; for (auto& [c, e] : ext) fl *= e;
     f.v[id_f] = fl; f.v[id_a] = anumel; static const int id_b = feature_id("bwd"); f.v[id_b] = static_cast<double>(g_phase);
+    // structural features of the case shared by every model: operand kinds, pattern-restricted output, how the operands are bound, streamed delivery
+    static const int id_nsp = feature_id("nsp"), id_nde = feature_id("nde"), id_opat = feature_id("opat"), id_pin = feature_id("pin"), id_strm = feature_id("strm");
+    int nsp = 0; for (const Arg& x : args) if (x.sparse || x.nc_sparse) ++nsp;
+    f.v[id_nsp] = nsp; f.v[id_nde] = static_cast<double>(args.size()) - nsp; f.v[id_opat] = g_pat ? 1.0 : 0.0; f.v[id_pin] = g_pinned ? 1.0 : 0.0; f.v[id_strm] = g_stream ? 1.0 : 0.0;
 }
 int max_threads() {
     const int p = static_cast<int>(param("threads.max")); if (p > 0) return p;
@@ -240,6 +244,10 @@ bool fb_get(std::uint64_t q, const std::string& route, double& ms) { if (g_cold.
 PhaseScope::PhaseScope(int phase) : prev(g_phase_default) { g_phase_default = phase; }
 PhaseScope::~PhaseScope() { g_phase_default = prev; }
 RequestScope::RequestScope(const Coo* pattern, int phase) : prev_pat(g_pat), prev_phase(g_phase) { g_pat = pattern; g_phase = phase >= 0 ? phase : g_phase_default; }
+BindScope::BindScope(bool pinned, bool stream) : prev_pinned(g_pinned), prev_stream(g_stream) { g_pinned = pinned; g_stream = stream; }
+BindScope::~BindScope() { g_pinned = prev_pinned; g_stream = prev_stream; }
+bool request_pinned() { return g_pinned; }
+bool request_stream() { return g_stream; }
 RequestScope::~RequestScope() { g_pat = prev_pat; g_phase = prev_phase; }
 const Coo* request_pattern() { return g_pat; }
 int request_phase() { return g_phase; }

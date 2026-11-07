@@ -2450,3 +2450,25 @@ TEST_CASE("dense 3-operand dP timing (legacy NdVec::einsum vs pairwise)", "[.][d
     std::printf("3-op einsum bh,ba,kh->ka: %.3f ms\n", t([&] { auto r = NdVec::einsum("bh,ba,kh->ka", {g, a, P}); (void)r; }));
     std::printf("pairwise (bh,ba->ha ; ha,kh->ka): %.3f ms\n", t([&] { auto T = NdVec::einsum("bh,ba->ha", {g, a}); auto r = NdVec::einsum("ha,kh->ka", {T, P}); (void)r; }));
 }
+
+TEST_CASE("tune::measure re-binds operands (all S/D assignments, fresh/pinned) and records the structural features", "[coo][tune][bind]") {
+    using namespace logds::AGREE::coo;
+    const std::vector<std::int64_t> ad{40, 40};
+    const Triplets T = make_triplets(ad, 0.1, 0.0, 0.0, 5);
+    const Coo A = Coo::from_triplets(ad, T.coords.data(), T.vals.data(), T.vals.size());
+    std::vector<float> B(40 * 8, 0.5f);
+    tune::TuneCase tc; tc.name = "t"; tc.group = "g"; tc.equation = "ab,bc->ac";
+    Arg a0; a0.sparse = &A; tc.args.push_back(a0);
+    Arg a1; a1.dense = B.data(); a1.dense_dims = {40, 8}; tc.args.push_back(a1);
+    tune::MeasureOptions mo; mo.reps = 1; mo.binds = {{"all", true}, {"native", false}};
+    tune::Table t; tune::measure({tc}, mo, t);
+    std::set<std::string> names; for (const auto& r : t.rows) names.insert(r.case_name);
+    for (const char* n : {"t@DD.fresh", "t@DS.fresh", "t@SD.fresh", "t@SS.fresh", "t"}) CHECK(names.count(n) == 1);
+    bool saw_fresh_cost = false;
+    for (const auto& r : t.rows) {
+        REQUIRE(r.feat.count("nsp")); REQUIRE(r.feat.count("pin")); REQUIRE(r.feat.count("bwd"));
+        if (r.case_name == "t@DD.fresh") { CHECK(r.feat.at("nsp") == 0.0); CHECK(r.feat.at("pin") == 0.0); if (r.feat.at("bind_ms") > 0) saw_fresh_cost = true; }
+        if (r.case_name == "t") { CHECK(r.feat.at("pin") == 1.0); CHECK(r.feat.at("bind_ms") == 0.0); }
+    }
+    CHECK(saw_fresh_cost);   // the sparse operand was densified: the conversion has a measured cost
+}

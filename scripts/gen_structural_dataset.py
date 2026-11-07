@@ -120,6 +120,10 @@ def main():
     ap.add_argument("--seed", type=int, default=1); ap.add_argument("--n-rand", type=int, default=300)
     ap.add_argument("--cap-flops", type=float, default=6.0e8)
     ap.add_argument("--tune", default="/tmp/cfg_avx2/tune_routes"); ap.add_argument("--reps", type=int, default=5)
+    ap.add_argument("--bind", default="native", help="operand bindings per query, comma list: native, dense, coo, all (every S/D assignment), letters per operand (e.g. SDS); suffix :fresh charges the per-call conversion, :pinned (default) does not")
+    ap.add_argument("--backward", type=int, default=1, help="1: also time the gradient einsum of every operand (phase bwd; a sparse operand's gradient restricted to its pattern)")
+    ap.add_argument("--stream", type=int, default=0, help="1: also time the streamed delivery (route stream.auto)")
+    ap.add_argument("--wants", default="dense,coo", help="delivery formats timed besides the native one")
     a = ap.parse_args()
     rng = random.Random(a.seed)
     cases = [("exp", q) for q in experiment_queries(rng) if ok(q[0], [(s[0], [int(x) for x in s.split(":")[1].split("x")], None if s[0] == "D" else float(s.split(":")[2])) for s in q[1]], a.cap_flops)]
@@ -128,7 +132,7 @@ def main():
         f.write("#!/bin/bash\n# one process per query, pinned to core 0\n")
         for i, (src, (eq, specs)) in enumerate(cases):
             name = "eq|" + eq.replace(",", "+") + "|" + "&".join(specs)   # no commas: the table is a plain CSV
-            f.write(f'taskset -c 0 timeout 300 {a.tune} add-eq {a.table} "{eq}" {" ".join(specs)} --group {src} --name "{name}" --reps {a.reps} --wants dense --seed {i + 1} >/dev/null 2>&1 || echo "skipped {i}"\n')
+            f.write(f'taskset -c 0 timeout 300 {a.tune} add-eq {a.table} "{eq}" {" ".join(specs)} --group {src} --name "{name}" --reps {a.reps} --wants {a.wants} --bind {a.bind} --backward {a.backward} --stream {a.stream} --seed {i + 1} >/dev/null 2>&1 || echo "skipped {i}"\n')
     print(f"{len(cases)} queries ({sum(1 for s, _ in cases if s == 'exp')} experiment-style, {sum(1 for s, _ in cases if s == 'rand')} random)")
 
 if __name__ == "__main__":

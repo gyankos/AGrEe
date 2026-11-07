@@ -1,3 +1,4 @@
+#include <deque>
 #include "logds/AGREE/backends/tune.hpp"
 #include <algorithm>
 #include "logds/AGREE/memory_budget.hpp"
@@ -242,18 +243,23 @@ FitResult refit_into(const Table& t, const std::string& route, routes::Format wa
     return f;
 }
 
-void measure(const std::vector<TuneCase>& cases, const MeasureOptions& opt, Table& out) {
-    routes::ensure_builtin_routes();
+namespace {
+// one case, operands as they are: every selected route is timed (the stream route only when asked for)
+void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
     const auto names = opt.routes.empty() ? routes::route_names() : opt.routes;
-    for (const TuneCase& tc : cases) {
+    {
         const Equation* E = compile_equation(tc.equation);
-        if (!E) continue;
+        if (!E) return;
         routes::RequestScope rscope(tc.out_pattern, tc.phase);
+        routes::BindScope bscope(true, false);
         routes::Output ref; bool have_ref = false;
         double cells = 1; { routes::Feat f; }
         for (const std::string& n : names) {
             routes::Route* r = routes::find_route(n);
             if (!r || !r->probe) continue;
+            const bool is_stream = r->family == "stream";
+            if (is_stream && !opt.stream && opt.routes.empty()) continue;
+            routes::BindScope sc(true, is_stream);
             routes::Feat feat;
             if (!r->probe(*E, tc.args, feat)) continue;
             routes::Feat hf; routes::header_features(*E, tc.args, hf);
@@ -272,7 +278,7 @@ void measure(const std::vector<TuneCase>& cases, const MeasureOptions& opt, Tabl
                 if (t.empty()) { routes::Output o2; const auto a = clk::now(); r->run(*E, tc.args, o2); row.ms = std::min(cold, ms_since(a)); }   // a slow route runs twice, the faster counts (the first call may include one-time library start-up)
                 else { std::sort(t.begin(), t.end()); row.ms = t[t.size() / 2]; }
                 std::size_t numel = 1; for (auto d : o.dims) numel *= static_cast<std::size_t>(d); cells = static_cast<double>(numel);
-                if (opt.verify && cells <= opt.verify_max_cells) {
+                if (opt.verify && !is_stream && cells <= opt.verify_max_cells) {
                     routes::Output d = std::move(o); d.convert(routes::Format::Dense);
                     if (!have_ref) { ref = std::move(d); have_ref = true; row.err = 0; }
                     else { double e = 0, mag = 1e-30; const float* a = ref.dense.data(); const float* b = d.dense.data(); for (std::size_t i = 0; i < numel; ++i) mag = std::max(mag, static_cast<double>(std::fabs(a[i]))); for (std::size_t i = 0; i < numel; ++i) e = std::max(e, static_cast<double>(std::fabs(a[i] - b[i]))); row.err = e / mag; }
@@ -322,6 +328,66 @@ void measure(const std::vector<TuneCase>& cases, const MeasureOptions& opt, Tabl
                 } catch (const std::exception&) { continue; }
             }
         }
+    }
+}
+
+// the operands of `tc` re-bound in another form: "dense" = every operand a dense buffer, "coo" = every operand a COO tensor, "native" = as given. The conversions are timed once (median of 3): charged per call when the
+// binding is "fresh" (an unpinned operand: the tape converts each time), free when "pinned". Storage lives in `hold` for the duration of the measurement.
+struct Held { std::deque<Coo> coos; std::deque<std::vector<float>> dense; };
+bool bind_case(const TuneCase& tc, const BindSpec& b, Held& hold, TuneCase& out, double& charge_ms, double max_dense_cells) {
+    out = tc; charge_ms = 0;
+    if (b.form == "native") return true;
+    auto med = [](auto&& f) { std::vector<double> t; for (int i = 0; i < 3; ++i) { const auto a = clk::now(); f(); t.push_back(ms_since(a)); } std::sort(t.begin(), t.end()); return t[1]; };
+    // per-operand target role: "dense" = D everywhere, "coo" = S everywhere, or a string over {S, D, N} (N = keep) with one letter per operand
+    auto role = [&](std::size_t k) -> char {
+        if (b.form == "dense") return 'D';
+        if (b.form == "coo") return 'S';
+        return k < b.form.size() ? b.form[k] : 'N';
+    };
+    for (std::size_t k = 0; k < out.args.size(); ++k) {
+        Arg& a = out.args[k];
+        const char r = role(k);
+        if (r == 'D' && a.sparse) {
+            const double cells = static_cast<double>(a.sparse->numel());
+            if (cells > max_dense_cells) return false;
+            hold.dense.emplace_back(static_cast<std::size_t>(cells), 0.f);
+            std::vector<float>& d = hold.dense.back();
+            charge_ms += med([&] { std::fill(d.begin(), d.end(), 0.f); a.sparse->to_dense(d.data()); });
+            Arg n; n.dense = d.data(); n.dense_dims = a.sparse->dims; a = std::move(n);
+        } else if (r == 'S' && !a.sparse && !a.nc_sparse && a.dense) {
+            hold.coos.push_back(Coo::from_dense(a.dense, a.dense_dims));
+            charge_ms += med([&] { Coo x = Coo::from_dense(a.dense, a.dense_dims); (void)x; });
+            Arg n; n.sparse = &hold.coos.back(); n.twin = a.dense; a = std::move(n);
+        }
+    }
+    return true;
+}
+}  // namespace
+
+void measure(const std::vector<TuneCase>& cases, const MeasureOptions& opt, Table& out) {
+    routes::ensure_builtin_routes();
+    std::vector<BindSpec> binds = opt.binds; if (binds.empty()) binds.push_back({"native", false});
+    for (const TuneCase& tc : cases) {
+      std::vector<BindSpec> bs;
+      for (const BindSpec& b : binds) {
+          if (b.form != "all") { bs.push_back(b); continue; }
+          const std::size_t n = tc.args.size(); if (n == 0 || n > 5) continue;   // every S/D assignment of the operands (2^n, at most 32)
+          for (unsigned m = 0; m < (1u << n); ++m) { BindSpec x; x.form.clear(); x.fresh = b.fresh; for (std::size_t k = 0; k < n; ++k) x.form += (m >> k & 1u) ? 'S' : 'D'; bs.push_back(x); }
+      }
+      for (const BindSpec& b : bs) {
+        Held hold; TuneCase tb; double charge = 0;
+        if (!bind_case(tc, b, hold, tb, charge, opt.max_dense_cells)) continue;
+        if (b.form != "native") tb.name = tc.name + "@" + b.form + (b.fresh ? ".fresh" : ".pinned");
+        const std::size_t r0 = out.rows.size();
+        measure_one(tb, opt, out);
+        int nsp = 0; for (const Arg& a : tb.args) if (a.sparse || a.nc_sparse) ++nsp;
+        for (std::size_t i = r0; i < out.rows.size(); ++i) {
+            Row& r = out.rows[i];
+            r.feat["bwd"] = tb.phase; r.feat["nsp"] = nsp; r.feat["nde"] = static_cast<double>(tb.args.size()) - nsp; r.feat["opat"] = tb.out_pattern ? 1.0 : 0.0;
+            r.feat["pin"] = b.fresh ? 0.0 : 1.0; r.feat["strm"] = r.route.rfind("stream.", 0) == 0 ? 1.0 : 0.0;
+            r.feat["bind_ms"] = b.fresh ? charge : 0.0;   // what an unpinned operand pays per call before any route runs (route-independent: total = ms + bind_ms)
+        }
+      }
     }
 }
 void measure_conversions(int reps) {

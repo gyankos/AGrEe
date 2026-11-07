@@ -54,6 +54,24 @@ def hand_variants(m):
     return out
 
 
+def params_extra(a, threads):
+    """Run parameters as 'key=value|...' (same keys as the C++ bench_yaml extra column; what Python cannot set is the library default, marked n/a)."""
+    cpu = "?"
+    try:
+        for line in open("/proc/cpuinfo"):
+            if line.startswith("model name"): cpu = line.split(":", 1)[1].strip(); break
+    except OSError: pass
+    try: aff = len(os.sched_getaffinity(0))
+    except AttributeError: aff = os.cpu_count()
+    cfg = torch.__config__.show().lower()
+    gemm = "MKL" if "mkl" in cfg else ("OpenBLAS" if "openblas" in cfg else "torch-default")
+    kv = [("machine", f"{cpu} ; threads {os.cpu_count()}"), ("cpu_affinity", aff), ("OMP_NUM_THREADS", os.environ.get("OMP_NUM_THREADS", "(unset)")),
+          ("MKL_NUM_THREADS", os.environ.get("MKL_NUM_THREADS", "(unset)")), ("gemm", gemm), ("build", "release"), ("torch", torch.__version__), ("dtype", "float32"),
+          ("torch_threads", threads), ("route_models", "n/a"), ("learned_prior", "n/a"), ("sparse_params", a.sparse_params or "-"), ("grad_pattern", "n/a"),
+          ("forced_route", "n/a"), ("open_gate", "n/a"), ("min_time", a.min_time)]
+    return "|".join(f"{k}={str(v).replace('|', ';').replace(',', ';')}" for k, v in kv)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config"); ap.add_argument("--case"); ap.add_argument("--list", action="store_true"); ap.add_argument("--model"); ap.add_argument("--tensors"); ap.add_argument("--reference")
@@ -95,6 +113,7 @@ def main():
     fresh = not a.csv or not os.path.exists(a.csv) or os.path.getsize(a.csv) == 0
     out = open(a.csv, "a", newline="") if a.csv else sys.stdout
     w = csv.writer(out)
+    pe = params_extra(a, threads)
     if fresh: w.writerow(COLS)
     hv = hand_variants(m)
     names = [v for v in a.variants.split(",") if v and v != "none"] + (list(hv) if a.hand else [])
@@ -116,7 +135,7 @@ def main():
                 eo = rel_err(o.numpy(), np.load(os.path.join(rdir, "out.npy"))); eg = max(rel_err(p.grad.numpy(), np.load(os.path.join(rdir, f"grad_{n}.npy"))) for n, p in m.params.items())
             for ph in a.phases.split(","):
                 med, mn, reps = measure(f_fwd if ph == "fwd" else f_fb, min_time)
-                w.writerow([suite, cname, attrs, "pytorch", var, "-", ph, threads, reps, f"{med:.6g}", f"{mn:.6g}", f"{eo:.6g}", f"{eg:.6g}", ""])
+                w.writerow([suite, cname, attrs, "pytorch", var, "-", ph, threads, reps, f"{med:.6g}", f"{mn:.6g}", f"{eo:.6g}", f"{eg:.6g}", pe])
             m.sparse = {}; continue
         if var in hv:
             f = hv[var]; o = f().detach()
@@ -128,7 +147,7 @@ def main():
                 f().backward(ext)
             for ph in a.phases.split(","):
                 med, mn, reps = measure(f_fwd if ph == "fwd" else f_fb, min_time)
-                w.writerow([suite, cname, attrs, "pytorch", var, "-", ph, threads, reps, f"{med:.6g}", f"{mn:.6g}", f"{err_out:.6g}", f"{err_grad:.6g}", ""])
+                w.writerow([suite, cname, attrs, "pytorch", var, "-", ph, threads, reps, f"{med:.6g}", f"{mn:.6g}", f"{err_out:.6g}", f"{err_grad:.6g}", pe])
             continue
         fused = var == "script_fused"
         if var == "eager": f_fwd, f_fb = fwd, fwd_bwd
@@ -153,7 +172,7 @@ def main():
                 print(f"variant {var} unavailable for {cname}: {str(e)[:100]}", file=sys.stderr); continue
         for ph in a.phases.split(","):
             med, mn, reps = measure(f_fwd if ph == "fwd" else f_fb, min_time)
-            w.writerow([suite, cname, attrs, "pytorch", var, "-", ph, threads, reps, f"{med:.6g}", f"{mn:.6g}", f"{err_out:.6g}", f"{err_grad:.6g}", ""])
+            w.writerow([suite, cname, attrs, "pytorch", var, "-", ph, threads, reps, f"{med:.6g}", f"{mn:.6g}", f"{err_out:.6g}", f"{err_grad:.6g}", pe])
     if a.csv: out.close()
 
 
