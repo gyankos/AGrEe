@@ -5,6 +5,7 @@
 #include "../jit/einsum_path.hpp"
 #include "../backends/einsum_engine.hpp"
 #include "../backends/sparse_coo.hpp"
+#include "../backends/routes.hpp"
 
 namespace logds::AGREE {
 
@@ -70,6 +71,7 @@ public:
         [[maybe_unused]] auto acc = [this](Tensor<A>& t, const A& g) { this->accumulate_grad(t, g); };
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto spd = [this](const A& v) { return this->safe_softplus_derivative(v); };
+        const coo::routes::PhaseScope bwd_phase(1);   // every einsum below is a gradient einsum: the registry sees it as a backward case
         for (std::size_t i = 0; i < in.size(); ++i) {
             if (!in[i]->requires_grad) continue;
             const auto plan = spec_.grad_plan(i);

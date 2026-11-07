@@ -172,7 +172,7 @@ A NumCppBackend::einsum_ctx(std::string_view eq, const std::vector<A>& ops, std:
 A NumCppBackend::einsum_pattern(std::string_view eq, const std::vector<A>& ops, const coo::Coo& pattern) const {
     std::vector<NdVec> v;
     for (auto& x : ops) v.push_back(to_nd(x));
-    return from_nd(coo::einsum_at_pattern(eq, v, pattern));
+    return from_nd(coo::einsum_at_pattern_routed(eq, v, pattern));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

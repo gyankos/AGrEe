@@ -248,6 +248,7 @@ void measure(const std::vector<TuneCase>& cases, const MeasureOptions& opt, Tabl
     for (const TuneCase& tc : cases) {
         const Equation* E = compile_equation(tc.equation);
         if (!E) continue;
+        routes::RequestScope rscope(tc.out_pattern, tc.phase);
         routes::Output ref; bool have_ref = false;
         double cells = 1; { routes::Feat f; }
         for (const std::string& n : names) {

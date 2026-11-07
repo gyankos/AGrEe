@@ -2380,3 +2380,44 @@ TEST_CASE("sddmm chain timing (dX of bi,ih,hk->bk at the stored cells vs the ful
         std::printf("n=%6lld dens=%.3f nnz=%7zu  dense %.3f ms   pattern %.3f ms   x%.1f\n", static_cast<long long>(n), dens, P.nnz(), td, tp, td / tp);
     }
 }
+
+TEST_CASE("pattern requests: the SDDMM route and the masked full routes deliver the same cells, and choose ranks them", "[coo][routes][sddmm]") {
+    using namespace logds::AGREE::coo;
+    memory::set_budget_for_test(0);
+    struct C { const char* eq; std::vector<std::vector<std::int64_t>> d; std::vector<std::int64_t> pat; double dens; };
+    const std::vector<C> cases = {
+        {"bn,kn->bk", {{9, 37}, {50, 37}}, {9, 50}, 0.1},
+        {"bh,bk->kh", {{12, 20}, {12, 33}}, {33, 20}, 0.05},
+        {"bk,hk,ih->bi", {{9, 6}, {5, 6}, {23, 5}}, {9, 23}, 0.2},
+    };
+    int ci = 0;
+    for (const auto& c : cases) {
+        std::vector<std::vector<float>> Dn(c.d.size()); std::vector<Arg> a(c.d.size()); std::vector<NdVec> ops;
+        for (std::size_t i = 0; i < c.d.size(); ++i) {
+            std::size_t n = 1; for (auto x : c.d[i]) n *= static_cast<std::size_t>(x);
+            Dn[i].resize(n); for (std::size_t j = 0; j < n; ++j) Dn[i][j] = 0.05f * static_cast<float>((j * 7 + i * 3 + static_cast<std::size_t>(ci)) % 17) - 0.4f;
+            a[i].dense = Dn[i].data(); a[i].dense_dims = c.d[i]; ops.emplace_back(IntShape(c.d[i].begin(), c.d[i].end()), Dn[i]);
+        }
+        const Triplets T = make_triplets(c.pat, c.dens, 0.0, 0.0, 5000 + static_cast<unsigned>(ci));
+        const Coo P = Coo::from_triplets(c.pat, T.coords.data(), T.vals.data(), T.vals.size());
+        std::size_t cells = 1; for (auto x : c.pat) cells *= static_cast<std::size_t>(x);
+        std::vector<float> mask(cells, 0.f); { Coo M = P; for (auto& x : M.val) x = 1.f; M.to_dense(mask.data()); }
+        const NdVec full = NdVec::einsum(c.eq, ops);
+        const Equation* E = compile_equation(c.eq); REQUIRE(E);
+        for (const char* route : {"sddmm.pattern.dense", "plan.ndvec.dense_full.dense", "plan.ndvec.gemm.dense", "ndvec.einsum"}) {
+            routes::Request rq; rq.want = routes::Format::Dense; rq.force = route; rq.out_pattern = &P; rq.phase = 1;
+            routes::Output o; routes::RouteInfo ri; INFO(c.eq << " via " << route);
+            if (!routes::run_routed(*E, a, rq, o, &ri)) continue;   // a route that does not take this equation is skipped
+            CHECK(ri.route == route);
+            REQUIRE(o.dense.size() == cells);
+            for (std::size_t i = 0; i < cells; ++i) CHECK(std::fabs(o.dense.data()[i] - full.values().data()[i] * mask[i]) <= 1e-4f * (1.f + std::fabs(full.values().data()[i])));
+        }
+        routes::Request rq; rq.want = routes::Format::Dense; rq.out_pattern = &P;
+        const auto ranked = routes::choose(*E, a, rq);
+        bool has = false; for (const auto& k : ranked) has |= k.route == "sddmm.pattern.dense";
+        CHECK(has);                                         // offered whenever the request carries a pattern
+        routes::Request nop; nop.want = routes::Format::Dense;
+        for (const auto& k : routes::choose(*E, a, nop)) CHECK(k.route != "sddmm.pattern.dense");   // and never otherwise
+        ++ci;
+    }
+}

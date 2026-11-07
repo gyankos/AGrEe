@@ -1,0 +1,26 @@
+// sddmm_routed.cpp - einsum restricted to a pattern, decided by the route registry (see sddmm.hpp)
+#include <cstring>
+#include "logds/AGREE/backends/routes.hpp"
+#include "logds/AGREE/backends/sddmm.hpp"
+namespace logds::AGREE::coo {
+NdVec einsum_at_pattern_routed(std::string_view equation, const std::vector<NdVec>& ops, const Coo& pattern) {
+    routes::ensure_builtin_routes();
+    const Equation* E = compile_equation(std::string(equation));
+    if (!E) return einsum_at_pattern(equation, ops, pattern);
+    std::vector<Arg> args(ops.size());
+    for (std::size_t k = 0; k < ops.size(); ++k) { args[k].dense = ops[k].values().data(); args[k].dense_dims.assign(ops[k].shape().begin(), ops[k].shape().end()); }
+    routes::Request rq; rq.want = routes::Format::Dense; rq.out_pattern = &pattern;
+    routes::Output o; routes::RouteInfo info;
+    if (routes::run_routed(*E, args, rq, o, &info)) { o.convert(routes::Format::Dense); return NdVec(IntShape(pattern.dims.begin(), pattern.dims.end()), o.dense); }
+    if (info.route.rfind("legacy.", 0) == 0) {   // the dense engine is the cheapest (high density): full einsum, then keep the pattern cells
+        NdVec full = NdVec::einsum(equation, ops);
+        float* d = full.values().data(); const std::size_t n = full.size(), m = pattern.nnz();
+        std::vector<float> keep(m); std::vector<std::uint64_t> at(m);
+        for (std::size_t e = 0; e < m; ++e) { at[e] = pattern.original_key(e); keep[e] = at[e] < n ? d[at[e]] : 0.f; }
+        std::memset(d, 0, n * sizeof(float));
+        for (std::size_t e = 0; e < m; ++e) if (at[e] < n) d[at[e]] = keep[e];
+        return full;
+    }
+    return einsum_at_pattern(equation, ops, pattern);
+}
+}  // namespace logds::AGREE::coo

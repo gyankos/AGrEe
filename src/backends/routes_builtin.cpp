@@ -11,6 +11,7 @@
 #include <mutex>
 #include "logds/AGREE/backends/batched.hpp"
 #include "logds/AGREE/backends/tspmm.hpp"
+#include "logds/AGREE/backends/sddmm.hpp"
 #include "logds/AGREE/backends/learned_prior.hpp"
 #include "logds/AGREE/backends/nd_vec.hpp"
 #include "logds/AGREE/backends/outer.hpp"
@@ -53,6 +54,25 @@ bool probe_tspmm(const Equation& E, const std::vector<Arg>& a, Feat& f) {
     f.v[I().nnz] = nnz; f.v[I().N] = N; f.v[I().nnzN] = nnz * N; f.v[I().live] = live; f.v[I().liveN] = live * N; f.v[I().cells] = rows * N;
     f.v[I().out_cells] = rows * N; f.v[I().out_stored] = live * N; f.v[feature_id("out_rows")] = live;
     f.v[feature_id("ws_cells")] = static_cast<double>(sh.C) * N;   // the L1Workspace block of one batch
+    return true;
+}
+// pattern-restricted einsum (the gradient of a sparse parameter with a fixed mask): only for a request that carries an output pattern, all operands dense
+std::vector<IntShape> dense_shapes(const std::vector<Arg>& a) { std::vector<IntShape> v; for (const Arg& x : a) v.emplace_back(x.dense_dims.begin(), x.dense_dims.end()); return v; }
+bool probe_sddmm(const Equation& E, const std::vector<Arg>& a, Feat& f) {
+    const Coo* pat = request_pattern();
+    if (!pat || !E.valid || a.size() < 2) return false;
+    for (const Arg& x : a) if (x.sparse || !x.dense) return false;
+    PatternCost pc; if (!pattern_cost(text_of(E), dense_shapes(a), *pat, pc)) return false;
+    f.v[feature_id("pat_nnz")] = pc.nnz; f.v[feature_id("pat_work")] = pc.nnz * pc.contracted; f.v[feature_id("pat_tflops")] = pc.t_flops; f.v[feature_id("pat_tcells")] = pc.t_cells;
+    f.v[I().cells] = pc.cells; f.v[I().out_cells] = pc.cells; f.v[I().out_stored] = pc.nnz;
+    return true;
+}
+bool run_sddmm(const Equation& E, const std::vector<Arg>& a, Output& o) {
+    const Coo* pat = request_pattern(); if (!pat) return false;
+    std::vector<NdVec> ops;
+    for (const Arg& x : a) { IntShape sh(x.dense_dims.begin(), x.dense_dims.end()); std::size_t n = 1; for (auto d : sh) n *= static_cast<std::size_t>(d); ops.emplace_back(sh, FloatBuf::view(x.dense, n, nullptr)); }
+    NdVec r = einsum_at_pattern(text_of(E), ops, *pat);
+    o.format = Format::Dense; o.dims = pat->dims; o.dense = r.values();
     return true;
 }
 std::function<bool(const Equation&, const std::vector<Arg>&, Output&)> run_tspmm(tspmm::Kernel k) {
@@ -237,6 +257,12 @@ void ensure_builtin_routes() {
             const std::vector<std::string> tlib = {"1", "nnzN", "liveN", "cells", "out_far", "ws_cells"};
             auto T = [&](const char* name, tspmm::Kernel k) { Route r; r.name = name; r.family = "tspmm"; r.native = Format::Dense; r.probe = probe_tspmm; r.run = run_tspmm(k); r.model = make_model({{"1", 1e3}}); r.library = tlib; register_route(std::move(r)); };
             T("tspmm.l1ws.dense", tspmm::Kernel::L1Workspace); T("tspmm.csc.dense", tspmm::Kernel::Csc);
+            for (const char* n : {"tspmm.l1ws.dense", "tspmm.csc.dense"}) if (Route* r = find_route(n)) r->phase = "bwd";   // dD = X^T g: the backward of a sparse input
+        }
+        {   // pattern-restricted gradient (SDDMM; >= 3 operands: dense intermediate first): only for requests with an output pattern
+            Route r; r.name = "sddmm.pattern.dense"; r.family = "sddmm"; r.native = Format::Dense; r.probe = probe_sddmm; r.run = run_sddmm; r.exploits_pattern = true; r.phase = "bwd";
+            r.model = make_model({{"1", 4e-3}, {"pat_work", 3e-7}, {"pat_tflops", 1.5e-7}, {"cells", 1.5e-7}}); r.library = {"1", "pat_work", "pat_tflops", "pat_tcells", "cells", "out_far"};
+            register_route(std::move(r));
         }
         legacy("batched", probe_batched, make_model({{"1", 0.02}, {"cells", 1.7e-7}, {"nnzN", 1.4e-7}}), make_model({{"1", 0.05}, {"cells", 4.0e-7}, {"nnzN", 1.4e-7}}), blib);
         {   // the tape's engine

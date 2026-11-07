@@ -27,7 +27,7 @@
 #include "logds/AGREE/memory_budget.hpp"
 using namespace logds::AGREE;
 namespace {
-struct Loaded { coo::tune::TuneCase tc; std::vector<coo::Coo> sp; std::vector<std::vector<float>> dn, tw; };
+struct Loaded { coo::tune::TuneCase tc; coo::Coo pat; std::vector<coo::Coo> sp; std::vector<std::vector<float>> dn, tw; };
 // dense twins of the sparse operands (what the tape holds next to the COO view): lets the routes that want dense operands (ndvec.einsum) run on the case. Skipped for operands beyond --twin-max cells (never OOM).
 double g_twin_max = 3e7; bool g_twins = true;
 void add_twins(Loaded& L) {
@@ -118,7 +118,12 @@ int main(int argc, char** argv) {
         Loaded L; L.tc.equation = argv[3]; L.tc.group = opt(argc, argv, "--group", "user");
         std::vector<std::string> specs;
         for (int i = 4; i < argc; ++i) { const std::string a = argv[i]; if (a.rfind("--", 0) == 0) { ++i; continue; } specs.push_back(a); }
-        if (!build_operands(L, specs, rng)) return 2;
+        {   // "O:<dims>:<density>" is not an operand: it is the OUTPUT PATTERN (only those cells are wanted: the gradient of a sparse parameter with a fixed mask)
+            std::vector<std::string> ops, pats; for (const auto& sp_ : specs) (sp_.rfind("O:", 0) == 0 ? pats : ops).push_back(sp_);
+            if (!build_operands(L, ops, rng)) return 2;
+            if (!pats.empty()) { Loaded P; if (!build_operands(P, {"S" + pats[0].substr(1)}, rng)) return 2; L.pat = std::move(P.sp[0]); L.tc.out_pattern = &L.pat; }
+            if (opt(argc, argv, "--phase", "fwd") == "bwd") L.tc.phase = 1;
+        }
         add_twins(L);
         L.tc.name = opt(argc, argv, "--name", ("eq:" + L.tc.equation + ":" + (specs.empty() ? "" : specs[0])).c_str());
         coo::tune::Table t; std::string why; { std::ifstream e(argv[2]); if (e) t.read_csv(argv[2], &why); }
