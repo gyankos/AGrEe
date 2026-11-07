@@ -285,7 +285,7 @@ int main(int argc, char** argv) {
             int n = 0;
             for (auto& r : t.rows) {
                 coo::routes::Route* rt = coo::routes::find_route(r.route); if (!rt) { r.est_ms = -1; continue; }
-                std::map<std::string, double> fm; for (auto& [k, v] : r.feat) { const auto a = r.avail.find(k); if (a == r.avail.end() || a->second > 0) fm[k] = v; }   // the route's own probe values only
+                std::map<std::string, double> fm; for (auto& [k, v] : r.feat) { const auto a = r.avail.find(k); if (a == r.avail.end() || coo::tune::fit_usable(a->second)) fm[k] = v; }   // values a route model may use
                 coo::routes::derive(fm);
                 coo::routes::Feat f; for (auto& [k, v] : fm) { const int id = coo::routes::feature_id(k); if (id < coo::routes::kMaxFeat) f.v[id] = v; }
                 coo::routes::Format w = coo::routes::Format::Any; coo::routes::parse_format(r.want.c_str(), w);

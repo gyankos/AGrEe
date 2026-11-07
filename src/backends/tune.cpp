@@ -106,8 +106,10 @@ bool algorithm_dependent(const std::string& n) {
     return a.count(n) > 0;
 }
 int feature_class(const std::string& n) {
-    static const std::set<std::string> free_at_load = {"N", "nnz", "nA", "nB", "cells", "out_cells", "out_far", "anumel", "dflops", "k", "nsh", "tcells", "nnzN", "ws_cells", "ndv_est", "ndv_dense", "pat_nnz", "pat_work", "pat_tflops", "pat_tcells",
+    static const std::set<std::string> free_at_load = {"N", "nnz", "nA", "nB", "cells", "out_cells", "out_far", "anumel", "dflops", "k", "nsh", "tcells", "nnzN", "ws_cells", "pat_nnz", "pat_work", "pat_tflops", "pat_tcells",
         "nsp", "nde", "opat", "pin", "strm", "bwd", "thr", "inv_thr", "par", "work", "bind_ms", "conv_ms"};
+    if (n == "touch" || n == "ndv_est" || n == "ndv_dense" || n == "case.touch" || n == "case.ndv_est" || n == "case.ndv_dense") return 6;   // predicted times of cost models
+    if (n.rfind("case.", 0) == 0) return feature_class(n.substr(5));
     return free_at_load.count(n) ? 3 : 2;   // live / liveN / P4 / H2 / touch / flops / rows_ne / out_nnz / out_rows / out_stored / rowsZ / rowsNZ / red: an extra counting pass over the operands (or a symbolic phase)
 }
 namespace {
@@ -206,7 +208,7 @@ FitResult fit(const std::vector<Row>& rows, const std::vector<std::string>& libr
     for (const Row& r : rows) {
         if (r.ms <= opt.min_ms || r.ms <= 0) continue;
         std::vector<double> x(library.size()); bool ok = true;
-        std::map<std::string, double> fm; for (auto& [k, v] : r.feat) { const auto a = r.avail.find(k); if (a == r.avail.end() || a->second == 2 || a->second == 3) fm[k] = v; }   // only values knowable before the run: classes 1 (counted on the output), 4 (derived from the time) and 5 (not defined for the route) are not predictors
+        std::map<std::string, double> fm; for (auto& [k, v] : r.feat) { const auto a = r.avail.find(k); if (a == r.avail.end() || fit_usable(a->second)) fm[k] = v; }   // only values knowable before the run: classes 1 (counted on the output), 4 (derived from the time) and 5 (not defined for the route) are not predictors
         routes::derive(fm);
         for (std::size_t j = 0; j < library.size(); ++j) x[j] = term_value(library[j], fm, &ok);
         if (!ok) continue;
@@ -422,6 +424,47 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
             if (sp < labs.size()) { Nw = 1; for (char c : outl) if (labs[sp].find(c) == std::string::npos && ext.count(c)) Nw *= ext[c]; }   // the free width the dense side adds to each sparse entry
             else Nw = std::max(1.0, cells);
         }
+        std::map<std::string, std::pair<double, int>> canon;   // case.<f>: route-independent definition (value, avail code)
+        {
+            const std::string t(E->text.data(), E->text_len); const auto arrow = t.find("->"); const std::string outl = arrow == std::string::npos ? "" : t.substr(arrow + 2);
+            std::vector<std::string> labs; { std::size_t pp = 0; const std::string in = t.substr(0, arrow == std::string::npos ? t.size() : arrow); while (pp <= in.size()) { const auto q = in.find(',', pp); labs.push_back(in.substr(pp, q == std::string::npos ? q : q - pp)); if (q == std::string::npos) break; pp = q + 1; } }
+            auto dimsof = [&](std::size_t q) -> const Dims& { return tc.args[q].sparse ? tc.args[q].sparse->dims : tc.args[q].dense_dims; };
+            std::map<char, double> ext; for (std::size_t q = 0; q < labs.size() && q < tc.args.size(); ++q) { const Dims& d = dimsof(q); for (std::size_t i = 0; i < labs[q].size() && i < d.size(); ++i) ext[labs[q][i]] = std::max(ext[labs[q][i]], static_cast<double>(d[i])); }
+            auto in_str = [](const std::string& s, char c) { return s.find(c) != std::string::npos; };
+            std::size_t sp = 0; for (std::size_t q = 0; q < tc.args.size(); ++q) if (tc.args[q].sparse) { sp = q; break; }
+            if (sp < labs.size() && labs.size() == tc.args.size()) {
+                const std::string& ls = labs[sp]; const Dims& dm = dimsof(sp);
+                double Zn = 1, Nc = 1, Cw = 1; std::set<char> seen;
+                for (char c : outl) if (!in_str(ls, c) && ext.count(c)) Zn *= ext[c];
+                for (std::size_t q = 0; q < labs.size(); ++q) for (char c : labs[q]) if (seen.insert(c).second && !in_str(outl, c) && !in_str(ls, c)) Nc *= ext[c];
+                for (char c : ls) if (in_str(outl, c)) { bool other = false; for (std::size_t q = 0; q < labs.size(); ++q) if (q != sp && in_str(labs[q], c)) other = true; if (!other) Cw *= ext[c]; }
+                // live: distinct projections of the sparse operand's entries on its axes that appear in the output (all of them for a dense operand)
+                double live = 1; bool live_ok = true;
+                std::vector<std::size_t> keep; for (std::size_t q = 0; q < ls.size() && q < dm.size(); ++q) if (in_str(outl, ls[q])) keep.push_back(q);
+                if (tc.args[sp].sparse) {
+                    const Coo& S = *tc.args[sp].sparse;
+                    if (S.nnz() > 60000000ull) live_ok = false;
+                    else {
+                        std::vector<std::uint64_t> stride(dm.size(), 1); for (std::size_t q = dm.size(); q-- > 1;) stride[q - 1] = stride[q] * static_cast<std::uint64_t>(dm[q]);
+                        std::vector<std::uint64_t> pk; pk.reserve(S.nnz());
+                        for (std::size_t i = 0; i < S.nnz(); ++i) { const std::uint64_t k = S.original_key(i); std::uint64_t pr = 0; for (std::size_t q : keep) pr = pr * static_cast<std::uint64_t>(dm[q]) + (k / stride[q]) % static_cast<std::uint64_t>(dm[q]); pk.push_back(pr); }
+                        std::sort(pk.begin(), pk.end()); live = static_cast<double>(std::unique(pk.begin(), pk.end()) - pk.begin());
+                    }
+                } else { for (std::size_t q : keep) live *= static_cast<double>(dm[q]); }
+                if (live_ok) {
+                    const double P = std::max(1.0, cells * 4.0 / 4096.0), H = std::max(1.0, P / 512.0), P4 = P * (1.0 - std::exp(-live / P)), H2 = H * (1.0 - std::exp(-live / H));
+                    canon["live"] = {live, 2}; canon["liveN"] = {live * Zn, 2}; canon["rowsZ"] = {live * Zn, 2}; canon["rowsNZ"] = {live * Nc * Zn, 2}; canon["P4"] = {P4, 2}; canon["H2"] = {H2, 2};
+                    std::map<std::string, double> fm = {{"P4", P4}, {"H2", H2}}; routes::derive(fm); canon["touch"] = {fm["touch"], 6};
+                }
+                canon["ws_cells"] = {Cw * Zn, 3};
+            }
+            // star-shaped statistics from the equation (labels in more than one operand) and the operands
+            { double nsh = 1, tcells = 0, red = 0; std::set<char> sh_l; for (std::size_t q = 0; q < labs.size(); ++q) for (char c : labs[q]) { int n = 0; for (auto& l : labs) if (in_str(l, c)) ++n; if (n > 1) sh_l.insert(c); }
+              for (char c : sh_l) nsh *= ext[c];
+              for (std::size_t q = 0; q < tc.args.size(); ++q) if (tc.args[q].sparse) { tcells += static_cast<double>(tc.args[q].sparse->numel()); red += nsh * (1.0 - std::exp(-static_cast<double>(tc.args[q].sparse->nnz()) / nsh)); }
+              canon["k"] = {static_cast<double>(tc.args.size()), 3}; canon["nsh"] = {nsh, 3}; canon["tcells"] = {tcells, 3}; canon["red"] = {red, 3}; }
+            for (const char* k : {"ndv_est", "ndv_dense"}) for (auto& [rn, pf] : probes) { const auto it = pf.find(k); if (it != pf.end() && it->second > 0) { canon[k] = {it->second, 6}; break; } }
+        }
         const double cyc_ms = cycles_per_ms();
         for (std::size_t i = first_row; i < out.rows.size(); ++i) {
             Row& row = out.rows[i]; const auto ac = actual.find(row.route);
@@ -442,6 +485,7 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                 }
                 if (have) { row.feat[k] = v; row.avail[k] = cls; }
             }
+            for (auto& [k, vc] : canon) { row.feat["case." + k] = vc.first; row.avail["case." + k] = vc.second; }
             for (const char* k : {"bwd", "nsp", "nde", "opat", "pin", "strm", "bind_ms", "conv_ms"}) if (!row.feat.count(k)) { row.feat[k] = 0.0; row.avail[k] = 3; }
             std::map<std::string, double> fm = row.feat; routes::derive(fm);
             if (!row.feat.count("out_far") && fm.count("out_far")) { row.feat["out_far"] = fm["out_far"]; row.avail["out_far"] = 3; }
