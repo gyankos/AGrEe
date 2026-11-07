@@ -3,6 +3,7 @@
 //   tune_routes measure <cases_dir> <table.csv> [--only substr] [--family f] [--reps N] [--routes a,b] [--wants dense,coo] [--threads 2]   append measurements (--wants: also time run + conversion into those formats) (run one process per case for clean timings)
 //   tune_routes refeat  <table.csv> <cases_dir[,dir...]>                                                    recompute the header features of every row from the case data (no timing)
 //   tune_routes prune   <table.csv> <models.txt> [--slack 0.05]                                              keep only the routes needed to stay within slack of the best on every case (the others: non-automatic)
+//   tune_routes estimate <table.csv> [--min-ms 0.05]                                                          per route: measured / estimated time of the installed cost model (the est_ms column written by measure / add-eq)
 //   tune_routes merge   <out.csv> <in.csv>...                                                                concatenate tables (duplicates dropped)
 //   tune_routes fit     <table.csv> <models.txt> [--max-terms N]                                           refit every route present in the table, save the models, print them
 //   (measure / add-eq) --bind native,dense:fresh,coo:pinned,SDS,all   re-bind every case's operands (dense = all dense, coo = all COO, SDS = per operand, all = every S/D assignment) once per entry; :fresh charges the per-call conversion in the row feature bind_ms, :pinned records it as free
@@ -16,6 +17,7 @@
 //   tune_routes emit    <models.txt>                                                                       print the models as C++ initialiser lines (src/backends/routes_defaults.inc)
 //   tune_routes conversions <models.txt>                                                                   measure the format conversions, store the conv.* parameters
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -268,6 +270,15 @@ int main(int argc, char** argv) {
         std::printf("kept %zu of %zu routes:\n", keep.size(), coo::routes::route_names().size());
         for (auto& k : keep) std::printf("  %s\n", k.c_str());
         coo::routes::save_models(argv[3], &why);
+        return 0;
+    }
+    if (cmd == "estimate" && argc >= 3) {   // tune_routes estimate <table.csv> [--min-ms 0.05]: per route and delivery, how far the installed cost model is from the measured time (ratio = measured / estimated)
+        coo::tune::Table t; std::string why; if (!t.read_csv(argv[2], &why)) { std::fprintf(stderr, "%s\n", why.c_str()); return 1; }
+        const double minms = std::atof(opt(argc, argv, "--min-ms", "0.05").c_str());
+        std::map<std::pair<std::string, std::string>, std::vector<double>> by;
+        for (const auto& r : t.rows) if (r.est_ms > 0 && r.ms > minms && !(r.feat.count("thr") && r.feat.at("thr") > 1)) by[{r.route, r.want}].push_back(r.ms / r.est_ms);
+        std::printf("%-44s %-6s %6s %8s %8s %8s %8s\n", "route", "want", "rows", "median", "p10", "p90", "|log2|");
+        for (auto& [k, v] : by) { std::sort(v.begin(), v.end()); double la = 0; for (double x : v) la += std::fabs(std::log2(x)); std::printf("%-44s %-6s %6zu %8.2f %8.2f %8.2f %8.2f\n", k.first.c_str(), k.second.c_str(), v.size(), v[v.size() / 2], v[v.size() / 10], v[(v.size() * 9) / 10], la / v.size()); }
         return 0;
     }
     if (cmd == "merge" && argc >= 4) {   // tune_routes merge <out.csv> <in1.csv> <in2.csv>...: concatenates tables (feature columns are united; the first row of a (case, route, want, threads) wins at fit time)

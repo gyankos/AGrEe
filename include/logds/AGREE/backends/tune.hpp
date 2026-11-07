@@ -9,7 +9,7 @@
 namespace logds::AGREE::coo::tune {
 
 // want: the format the time DELIVERS ("any" = the route'"'"'s native output, no conversion; "dense" / "coo" = run + conversion into it, measured end to end like run_routed does)
-struct Row { std::string case_name, group, route, want = "any"; double ms = 0, err = -1; std::map<std::string, double> feat; };
+struct Row { std::string case_name, group, route, want = "any"; double ms = 0, err = -1, est_ms = -1; /* est_ms: the installed cost model's estimate of ms (model + conversion for a delivery row); -1 = none */ std::map<std::string, double> feat; };
 struct Table {
     std::vector<Row> rows;
     void add(Row r) { rows.push_back(std::move(r)); }
