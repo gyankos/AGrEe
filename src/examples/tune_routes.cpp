@@ -4,6 +4,8 @@
 //   tune_routes refeat  <table.csv> <cases_dir[,dir...]>                                                    recompute the header features of every row from the case data (no timing)
 //   tune_routes prune   <table.csv> <models.txt> [--slack 0.05]                                              keep only the routes needed to stay within slack of the best on every case (the others: non-automatic)
 //   tune_routes estimate <table.csv> [--min-ms 0.05]                                                          per route: measured / estimated time of the installed cost model (the est_ms column written by measure / add-eq)
+//   tune_routes split <table.csv> <train.csv> <test.csv> [--test-frac 0.25] [--seed 1] [--by case|group]   train / test split, stratified by group, a case never straddles the two
+//   tune_routes estimate <table.csv> --models m.txt [--write out.csv]   re-estimate every row from its stored features with a fitted models file (no timing): run it on the TEST table
 //   tune_routes merge   <out.csv> <in.csv>...                                                                concatenate tables (duplicates dropped)
 //   tune_routes fit     <table.csv> <models.txt> [--max-terms N]                                           refit every route present in the table, save the models, print them
 //   (measure / add-eq) --bind native,dense:fresh,coo:pinned,SDS,all   re-bind every case's operands (dense = all dense, coo = all COO, SDS = per operand, all = every S/D assignment) once per entry; :fresh charges the per-call conversion in the row feature bind_ms, :pinned records it as free
@@ -28,6 +30,7 @@
 #include <random>
 #include <deque>
 #include <map>
+#include <set>
 #include "logds/AGREE/ops/einsum_equation.hpp"
 #include "logds/AGREE/backends/npy_io.hpp"
 #include "logds/AGREE/backends/learned_prior.hpp"
@@ -277,10 +280,36 @@ int main(int argc, char** argv) {
     if (cmd == "estimate" && argc >= 3) {   // tune_routes estimate <table.csv> [--min-ms 0.05]: per route and delivery, how far the installed cost model is from the measured time (ratio = measured / estimated)
         coo::tune::Table t; std::string why; if (!t.read_csv(argv[2], &why)) { std::fprintf(stderr, "%s\n", why.c_str()); return 1; }
         const double minms = std::atof(opt(argc, argv, "--min-ms", "0.05").c_str());
+        if (const std::string mf = opt(argc, argv, "--models"); !mf.empty()) {   // re-estimate every row from its stored features with the given models (no timing): the estimate of a fitted model on rows it was or was not fitted on
+            if (!coo::routes::load_models(mf, &why)) { std::fprintf(stderr, "%s\n", why.c_str()); return 1; }
+            int n = 0;
+            for (auto& r : t.rows) {
+                coo::routes::Route* rt = coo::routes::find_route(r.route); if (!rt) { r.est_ms = -1; continue; }
+                std::map<std::string, double> fm = r.feat; coo::routes::derive(fm);
+                coo::routes::Feat f; for (auto& [k, v] : fm) { const int id = coo::routes::feature_id(k); if (id < coo::routes::kMaxFeat) f.v[id] = v; }
+                coo::routes::Format w = coo::routes::Format::Any; coo::routes::parse_format(r.want.c_str(), w);
+                double cv = 0; r.est_ms = coo::routes::delivery_ms(*rt, w, f, &cv) + cv; ++n;
+            }
+            std::printf("re-estimated %d rows with %s\n", n, mf.c_str());
+            if (const std::string o = opt(argc, argv, "--write"); !o.empty()) t.write_csv(o, &why);
+        }
         std::map<std::pair<std::string, std::string>, std::vector<double>> by;
         for (const auto& r : t.rows) if (r.est_ms > 0 && r.ms > minms && !(r.feat.count("thr") && r.feat.at("thr") > 1)) by[{r.route, r.want}].push_back(r.ms / r.est_ms);
         std::printf("%-44s %-6s %6s %8s %8s %8s %8s\n", "route", "want", "rows", "median", "p10", "p90", "|log2|");
         for (auto& [k, v] : by) { std::sort(v.begin(), v.end()); double la = 0; for (double x : v) la += std::fabs(std::log2(x)); std::printf("%-44s %-6s %6zu %8.2f %8.2f %8.2f %8.2f\n", k.first.c_str(), k.second.c_str(), v.size(), v[v.size() / 2], v[v.size() / 10], v[(v.size() * 9) / 10], la / v.size()); }
+        return 0;
+    }
+    if (cmd == "split" && argc >= 5) {   // tune_routes split <table.csv> <train.csv> <test.csv> [--test-frac 0.25] [--seed 1] [--by case|group]: a train / test split of a table, stratified by the group column (family), all rows of a case (every route, binding, delivery) on the same side
+        coo::tune::Table t; std::string why; if (!t.read_csv(argv[2], &why)) { std::fprintf(stderr, "%s\n", why.c_str()); return 1; }
+        const double frac = std::atof(opt(argc, argv, "--test-frac", "0.25").c_str()); const bool by_group = opt(argc, argv, "--by", "case") == "group";
+        std::mt19937 g(static_cast<unsigned>(std::atoi(opt(argc, argv, "--seed", "1").c_str())));
+        std::map<std::string, std::vector<std::string>> units;   // group -> its units (case names, or the group itself)
+        { std::set<std::pair<std::string, std::string>> seen; for (auto& r : t.rows) { const std::string u = by_group ? r.group : r.case_name; if (seen.insert({r.group, u}).second) units[r.group].push_back(u); } }
+        std::set<std::string> test;
+        for (auto& [grp, v] : units) { std::sort(v.begin(), v.end()); std::shuffle(v.begin(), v.end(), g); std::size_t k = static_cast<std::size_t>(std::llround(frac * static_cast<double>(v.size()))); if (v.size() >= 2) k = std::max<std::size_t>(1, std::min(k, v.size() - 1)); else k = 0; for (std::size_t i = 0; i < k; ++i) test.insert(v[i]); }
+        coo::tune::Table a, b; for (auto& r : t.rows) (test.count(by_group ? r.group : r.case_name) ? b : a).rows.push_back(r);
+        if (!a.write_csv(argv[3], &why) || !b.write_csv(argv[4], &why)) { std::fprintf(stderr, "%s\n", why.c_str()); return 1; }
+        std::printf("train %zu rows, test %zu rows (%zu test %s of %zu)\n", a.rows.size(), b.rows.size(), test.size(), by_group ? "groups" : "cases", [&] { std::size_t n = 0; for (auto& [k2, v] : units) n += v.size(); return n; }());
         return 0;
     }
     if (cmd == "merge" && argc >= 4) {   // tune_routes merge <out.csv> <in1.csv> <in2.csv>...: concatenates tables (feature columns are united; the first row of a (case, route, want, threads) wins at fit time)
