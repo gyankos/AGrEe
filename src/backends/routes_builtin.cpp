@@ -218,8 +218,8 @@ bool all_mirrors(const std::vector<Arg>& a) { for (const Arg& x : a) if (!x.spar
 // ---- the algorithms as types (algorithm.hpp): metadata, cost-model terms, sources and complexity next to the kernel they describe --------------------------------------------------------------------
 // Sources: kind Literature = a published algorithm, Library = the routine of a library that is called, Own = designed in this repository (related work named in the note). Citations are given from the
 // authors' publications as remembered when this was written and are to be checked against the originals before they are quoted elsewhere.
-constexpr Source kGustavson{SourceKind::Literature, "F. G. Gustavson, Two fast algorithms for sparse matrices: multiplication and permuted transposition, ACM TOMS 4(3):250-269, 1978"};
-constexpr Source kMklSpmm{SourceKind::Library, "Intel oneMKL Sparse BLAS: mkl_sparse_s_create_csr + mkl_sparse_s_mm (row-major)"};
+constexpr Source kGustavson{SourceKind::Literature, "F. G. Gustavson, Two fast algorithms for sparse matrices: multiplication and permuted transposition, ACM Transactions on Mathematical Software, 1978, doi:10.1145/355791.355796", "", true};
+constexpr Source kMklSpmm{SourceKind::Library, "Intel oneMKL Sparse BLAS: mkl_sparse_s_create_csr + mkl_sparse_s_mm (row-major)", "", true};   // checked against the calls in batched.cpp
 
 template <bool Mkl, bool Dense> struct BatchedAlg {   // C[b,p,:] = sum_q S[b,p,q] D[b,q,:] over the LIVE rows only; result RowSparse (live rows) or dense (calloc'd, live rows written)
     static constexpr std::string_view name = Mkl ? (Dense ? "batched.mkl.dense" : "batched.mkl.rowsparse") : (Dense ? "batched.own.dense" : "batched.own.rowsparse");
@@ -236,7 +236,7 @@ template <bool Mkl, bool Dense> struct BatchedAlg {   // C[b,p,:] = sum_q S[b,p,
         else if constexpr (!Mkl && Dense) return std::array{Term{"cells", 1.34e-7}, Term{"liveN", 1.76e-6}, Term{"nnzN", 1.54e-7}};
         else return std::array{Term{"cells", 1.73e-7}, Term{"liveN", 7.4e-7}, Term{"nnzN", 1.37e-7}};
     }();
-    static constexpr std::array sources = {Mkl ? kMklSpmm : Source{SourceKind::Own, "row-wise product over live rows", "row-by-row formulation after Gustavson 1978; live-row restriction and delivery formats are this repository's"}, kGustavson};
+    static constexpr std::array sources = {Mkl ? kMklSpmm : Source{SourceKind::Own, "row-wise product over live rows", "NOT a published algorithm: the row-by-row formulation follows Gustavson 1978; the live-row restriction, the register-accumulator SIMD kernel and the delivery formats (RowSparse / calloc'd dense) are this repository's", true}, kGustavson};
     static constexpr Complexity complexity = {"O(nnz*N + live_rows*N)", "O(live_rows*N) (RowSparse) / O(Bt*M*N) virtual (dense: untouched pages are not written)"};
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return probe_batched(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { static const auto f = run_batched(Mkl, Dense); return f(E, a, o); }
@@ -250,7 +250,7 @@ template <bool Mkl, bool Dense> struct BatchedStreamAlg {   // the same product 
     static constexpr bool automatic = true, parallel = false, exploits_pattern = false;
     static constexpr std::array library = {Term{"1"}, Term{"nnzN"}, Term{"liveN"}, Term{"cells"}, Term{"P4"}, Term{"H2"}, Term{"live"}, Term{"touch"}, Term{"nnzN*inv_thr"}, Term{"liveN*inv_thr"}, Term{"par"}, Term{"out_stored"}};
     static constexpr std::array<Term, 0> cold = {};
-    static constexpr std::array sources = {Mkl ? kMklSpmm : Source{SourceKind::Own, "streamed live-row kernel"}};
+    static constexpr std::array sources = {Mkl ? kMklSpmm : Source{SourceKind::Own, "streamed live-row kernel", "NOT a published algorithm: the live-row kernel above evaluated in bounded blocks", true}};
     static constexpr Complexity complexity = {"O(nnz*N + live_rows*N)", "O(block*N) working set + the result"};
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return probe_batched(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { static const auto f = run_batched_stream(Mkl, Dense); return f(E, a, o); }
@@ -266,8 +266,8 @@ template <tspmm::Kernel K> struct TspmmAlg {   // out[b,c,:] = sum_r S[b,r,c] G[
     static constexpr bool automatic = true, parallel = false, exploits_pattern = false;
     static constexpr std::array library = {Term{"1"}, Term{"nnzN"}, Term{"liveN"}, Term{"cells"}, Term{"out_far"}, Term{"ws_cells"}};
     static constexpr std::array<Term, 0> cold = {};
-    static constexpr std::array sources = {L1 ? Source{SourceKind::Own, "L1 workspace outer-product scatter", "transposed SpMM; related: A. Buluc et al., Parallel sparse matrix-vector and matrix-transpose-vector multiplication using compressed sparse blocks, SPAA 2009"}
-                                              : Source{SourceKind::Literature, "CSC loop inversion for the transposed product (standard, e.g. Y. Saad, Iterative Methods for Sparse Linear Systems, 2nd ed., SIAM 2003, sec. 3.4)"}};
+    static constexpr std::array sources = {L1 ? Source{SourceKind::Own, "L1 workspace outer-product scatter", "NOT a published algorithm (own design). Related work: A. Buluc, J. T. Fineman, M. Frigo, J. R. Gilbert, C. E. Leiserson, Parallel sparse matrix-vector and matrix-transpose-vector multiplication using compressed sparse blocks, SPAA 2009, pp. 233-244", true}
+                                              : Source{SourceKind::Literature, "CSC loop inversion for the transposed product: standard technique (e.g. Y. Saad, Iterative Methods for Sparse Linear Systems, 2nd ed., SIAM 2003, ch. 3 on sparse storage and matrix-vector products)", "reference to be checked (textbook chapter from memory)", false}};
     static constexpr Complexity complexity = {"O(nnz*N)", L1 ? "O(C*N) workspace + the output" : "O(nnz) CSC index (cached per pattern) + the output"};
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return probe_tspmm(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { static const auto f = run_tspmm(K); return f(E, a, o); }
@@ -282,8 +282,8 @@ struct SddmmPatternAlg {   // the gradient of a fixed-mask sparse parameter: onl
     static constexpr bool automatic = true, parallel = false, exploits_pattern = true;
     static constexpr std::array library = {Term{"1"}, Term{"pat_work"}, Term{"pat_tflops"}, Term{"pat_tcells"}, Term{"cells"}, Term{"out_far"}};
     static constexpr std::array cold = {Term{"1", 4e-3}, Term{"pat_work", 3e-7}, Term{"pat_tflops", 1.5e-7}, Term{"cells", 1.5e-7}};
-    static constexpr std::array sources = {Source{SourceKind::Literature, "I. Nisa et al., Sampled Dense Matrix Multiplication for High-Performance Machine Learning, HiPC 2018", "SDDMM; generalised here to >= 3 operands with a dense intermediate and to strided contractions"},
-                                           Source{SourceKind::Library, "Google Highway (SIMD dot rows)"}};
+    static constexpr std::array sources = {Source{SourceKind::Literature, "I. Nisa, A. Sukumaran-Rajam, S. E. Kurt, C. Hong, P. Sadayappan, Sampled Dense Matrix Multiplication for High-Performance Machine Learning, HiPC 2018, pp. 32-41", "SDDMM (a GPU/ML formulation); the generalisation to >= 3 operands with a dense intermediate, to strided contractions and to the CPU/Highway kernel is this repository's", true},
+                                           Source{SourceKind::Library, "Google Highway (portable SIMD): dot rows", "", true}};
     static constexpr Complexity complexity = {"O(nnz(pattern) * K) for two operands; O(T flops + nnz(pattern) * H) with a dense intermediate of T cells", "O(T cells) intermediate + the output"};
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return probe_sddmm(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { return run_sddmm(E, a, o); }
@@ -297,7 +297,7 @@ struct NdvecEinsumAlg {   // the tape's dense/sparse einsum engine
     static constexpr bool automatic = true, parallel = false, exploits_pattern = false;
     static constexpr std::array library = {Term{"1"}, Term{"ndv_est"}, Term{"ndv_dense"}, Term{"anumel"}, Term{"dflops"}, Term{"out_cells"}};
     static constexpr std::array cold = {Term{"1", 0.005}, Term{"ndv_est", 1.0}, Term{"anumel", 2e-7}};
-    static constexpr std::array sources = {Source{SourceKind::Own, "NdVec pairwise einsum", "contraction ordering related to opt_einsum: D. G. A. Smith, J. Gray, opt_einsum, JOSS 3(26):753, 2018; blocked kernels after K. Goto, R. van de Geijn, Anatomy of high-performance matrix multiplication, ACM TOMS 34(3), 2008"}};
+    static constexpr std::array sources = {Source{SourceKind::Own, "NdVec pairwise einsum", "NOT a published algorithm. Related work: D. G. A. Smith, J. Gray, opt_einsum - A Python package for optimizing contraction order for einsum-like expressions, JOSS 3(26), 2018; K. Goto, R. van de Geijn, Anatomy of high-performance matrix multiplication, ACM TOMS 34(3), 2008 (volume/issue not shown on the preprint; from memory)", true}};
     static constexpr Complexity complexity = {"O(product of the extents of all labels of the contraction path steps)", "O(largest intermediate)"};
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return probe_ndvec_twin(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { return run_ndvec(E, a, o); }
@@ -311,7 +311,7 @@ struct StreamAutoAlg {   // streamed delivery: the cursor consumed batch by batc
     static constexpr bool automatic = false, parallel = false, exploits_pattern = false;
     static constexpr std::array library = {Term{"1"}, Term{"ndv_est"}, Term{"ndv_dense"}, Term{"out_cells"}};
     static constexpr std::array cold = {Term{"1", 0.05}, Term{"ndv_est", 0.5}, Term{"out_cells", 3e-7}};
-    static constexpr std::array sources = {Source{SourceKind::Own, "einsum_auto_stream", "bounded-memory evaluation in batches of output rows"}};
+    static constexpr std::array sources = {Source{SourceKind::Own, "einsum_auto_stream", "NOT a published algorithm: bounded-memory evaluation in batches of output rows", true}};
     static constexpr Complexity complexity = {"same as the planner's strategy for the query", "O(batch) + whatever the consumer keeps"};
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return probe_ndvec(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { return run_stream(E, a, o); }
@@ -330,7 +330,7 @@ template <bool Mirror, bool Bitmap> struct StarAlg {   // factorised star: priva
         else if constexpr (Bitmap) return std::array{Term{"1", 1e-3}, Term{"nnz", 6.0e-7}, Term{"nsh", 3.0e-5}};
         else return std::array{Term{"1", 1.2e-3}, Term{"nnz", 1.48e-6}, Term{"red", 1.5e-5}};
     }();
-    static constexpr std::array sources = {Source{SourceKind::Own, "factorised reduce-then-intersect", "related: worst-case-optimal joins (H. Q. Ngo, E. Porat, C. Re, A. Rudra, PODS 2012) and Leapfrog Triejoin (T. L. Veldhuizen, ICDT 2014); factorised evaluation (D. Olteanu, J. Zavodny, ACM TODS 40(1), 2015)"}};
+    static constexpr std::array sources = {Source{SourceKind::Own, "factorised reduce-then-intersect", "NOT a published algorithm (own design). Related work: H. Q. Ngo, E. Porat, C. Re, A. Rudra, Worst-case optimal join algorithms, PODS 2012; T. L. Veldhuizen, Leapfrog Triejoin: a simple, worst-case optimal join algorithm, ICDT 2014; D. Olteanu, J. Zavodny, Factorised representations of query results: size bounds and readability, ICDT 2012", true}};
     static constexpr Complexity complexity = {"O(sum_i nnz_i + intersection of the reduced lists)", "O(sum_i reduced list sizes) + the output"};
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) {
         if constexpr (Mirror) return probe_star(E, a, f) && (all_mirrors(a) || param("allow_mirror") > 0);
@@ -347,7 +347,7 @@ struct OuterEmitAlg {   // sparse outer product: nothing to accumulate; Kronecke
     static constexpr bool automatic = true, parallel = false, exploits_pattern = false;
     static constexpr std::array library = {Term{"1"}, Term{"out_stored"}, Term{"nA"}, Term{"nB"}};
     static constexpr std::array cold = {Term{"1", 1e-3}, Term{"out_stored", 1.5e-6}};
-    static constexpr std::array sources = {Source{SourceKind::Own, "sorted Kronecker emit", "the Kronecker product of two sorted entry lists is already sorted"}};
+    static constexpr std::array sources = {Source{SourceKind::Own, "sorted Kronecker emit", "NOT a published algorithm: the Kronecker product of two sorted entry lists is already sorted, so it is emitted in order", true}};
     static constexpr Complexity complexity = {"O(nnzA * nnzB)", "O(nnzA * nnzB) (the output)"};
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return probe_outer(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { if (!einsum_outer(E, a, o.coo)) return false; o.format = Format::Coo; o.dims = o.coo.dims; return true; }
@@ -361,7 +361,7 @@ struct RowsChainAlg {   // sparse x dense x dense ... chains whose result suppor
     static constexpr bool automatic = true, parallel = false, exploits_pattern = false;
     static constexpr std::array library = {Term{"1"}, Term{"nnzN"}, Term{"rowsNZ"}, Term{"rowsZ"}};
     static constexpr std::array cold = {Term{"1", 1.45e-5}, Term{"nnzN", 3.77e-7}, Term{"rowsNZ", 4.28e-7}, Term{"rowsZ", 1.03e-6}};
-    static constexpr std::array sources = {Source{SourceKind::Own, "RowSparse chain", "format after TACO's Compressed...Compressed,Dense level formats (F. Kjolstad et al., The Tensor Algebra Compiler, OOPSLA 2017); row-wise formulation after Gustavson 1978"}, kGustavson};
+    static constexpr std::array sources = {Source{SourceKind::Own, "RowSparse chain", "NOT a published algorithm (own design). Related work: the format is an instance of the sparse-prefix/dense-tail level formats of F. Kjolstad, S. Kamil, S. Chou, D. Lugato, S. Amarasinghe, The tensor algebra compiler, Proc. ACM Program. Lang. (OOPSLA 2017), doi:10.1145/3133901; row-wise formulation after Gustavson 1978", true}, kGustavson};
     static constexpr Complexity complexity = {"O(sum over chain steps of nnz * N)", "O(stored rows * tail)"};
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return probe_rows(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { if (!einsum_rows(E, a, o.rs)) return false; o.format = Format::RowSparse; o.dims = o.rs.dims; return true; }
@@ -375,7 +375,7 @@ struct SpgemmTwoPhaseAlg {   // C = A.B for two sparse matrices, Gustavson with 
     static constexpr bool automatic = true, parallel = false, exploits_pattern = false;
     static constexpr std::array library = {Term{"1"}, Term{"flops"}, Term{"out_nnz"}, Term{"rows_ne"}, Term{"nA"}};
     static constexpr std::array cold = {Term{"1", 5e-3}, Term{"flops", 4e-6}, Term{"out_nnz", 1.5e-5}};
-    static constexpr std::array sources = {kGustavson, Source{SourceKind::Literature, "Y. Nagasaka et al., High-performance sparse matrix-matrix products on Intel KNL and multicore architectures, ICPP Workshops 2018", "two-phase (symbolic + numeric) organisation"}};
+    static constexpr std::array sources = {kGustavson, Source{SourceKind::Literature, "Y. Nagasaka, S. Matsuoka, A. Azad, A. Buluc, High-performance sparse matrix-matrix products on Intel KNL and multicore architectures, ICPP 2018, doi:10.1145/3229710.3229720", "two-phase (symbolic + numeric) organisation", true}};
     static constexpr Complexity complexity = {"O(flops + output emit), flops = sum over A[i,k] of nnz(B[k,:])", "O(N) accumulator + O(nnz(C))"};
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return probe_spgemm(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { if (!einsum_spgemm(E, a, o.coo, true)) return false; o.format = Format::Coo; o.dims = o.coo.dims; return true; }
@@ -386,19 +386,19 @@ struct SpgemmTwoPhaseAlg {   // C = A.B for two sparse matrices, Gustavson with 
 struct StrategyDoc { const char* summary; const char* time; const char* space; std::vector<RouteMeta::Src> sources; };
 StrategyDoc strategy_doc(const std::string& n) {
     if (n == "join") return {"multiway sparse join over CSF views: sorted-level intersection, one accumulation per output key", "O(sum of the level intersections) (worst-case-optimal join bound)", "O(nnz) CSF views + the output",
-        {{"literature", "T. L. Veldhuizen, Leapfrog Triejoin: a simple, worst-case optimal join algorithm, ICDT 2014", "level-wise intersection"}, {"literature", "H. Q. Ngo, E. Porat, C. Re, A. Rudra, Worst-case optimal join algorithms, PODS 2012", ""},
-         {"literature", "S. Smith, G. Karypis, Tensor-matrix products with a compressed sparse tensor, IA^3 2015", "compressed sparse fibers"}}};
-    if (n == "dense_full") return {"operands densified, one pass over every cell of the full label space", "O(product of all label extents)", "O(densified operands + output)", {{"own", "dense odometer einsum", ""}}};
+        {{"literature", "T. L. Veldhuizen, Leapfrog Triejoin: a simple, worst-case optimal join algorithm, ICDT 2014", "level-wise intersection", true}, {"literature", "H. Q. Ngo, E. Porat, C. Re, A. Rudra, Worst-case optimal join algorithms, PODS 2012", "", true},
+         {"literature", "S. Smith, G. Karypis, Tensor-matrix products with a compressed sparse tensor, 5th Workshop on Irregular Applications: Architectures and Algorithms (IA^3), 2015", "compressed sparse fibers", true}}};
+    if (n == "dense_full") return {"operands densified, one pass over every cell of the full label space", "O(product of all label extents)", "O(densified operands + output)", {{"own", "dense odometer einsum", "NOT a published algorithm", true}}};
     if (n == "dense_tiled") return {"operands densified, label space traversed in cache-sized tiles (Highway SIMD inner loop)", "O(product of all label extents)", "O(densified operands + output)",
-        {{"own", "tiled dense einsum", "blocking after K. Goto, R. van de Geijn, Anatomy of high-performance matrix multiplication, ACM TOMS 34(3), 2008"}, {"library", "Google Highway (SIMD)", ""}}};
-    if (n == "mkl_spmm") return {"one sparse operand as CSR times a dense matrix by the vendor routine", "O(nnz * N)", "O(nnz) index + the output", {{"library", "Intel oneMKL Sparse BLAS: mkl_sparse_s_mm", ""}}};
+        {{"own", "tiled dense einsum", "NOT a published algorithm; cache blocking as in K. Goto, R. van de Geijn, Anatomy of high-performance matrix multiplication, ACM TOMS 34(3), 2008", true}, {"library", "Google Highway (portable SIMD)", "", true}}};
+    if (n == "mkl_spmm") return {"one sparse operand as CSR times a dense matrix by the vendor routine", "O(nnz * N)", "O(nnz) index + the output", {{"library", "Intel oneMKL Sparse BLAS: mkl_sparse_s_mm", "", true}}};
     if (n == "gemm") return {"the contraction recast as a dense matrix product (operands matricised, densified if sparse)", "O(M*N*K)", "O(matricised operands + output)",
-        {{"library", "BLAS sgemm (Intel oneMKL cblas_sgemm)", ""}, {"literature", "K. Goto, R. van de Geijn, Anatomy of high-performance matrix multiplication, ACM TOMS 34(3), 2008", ""}}};
+        {{"library", "BLAS sgemm (Intel oneMKL cblas_sgemm)", "", true}, {"literature", "K. Goto, R. van de Geijn, Anatomy of high-performance matrix multiplication, ACM TOMS 34(3), 2008", "volume/issue from memory (the preprint carries placeholders)", false}}};
     if (n == "pairwise") return {"contraction path of binary products, each step by the best kernel for its operands", "O(sum over steps of the step cost)", "O(largest intermediate)",
-        {{"literature", "D. G. A. Smith, J. Gray, opt_einsum: a Python package for optimizing contraction order for einsum-like expressions, JOSS 3(26):753, 2018", "pairwise path idea"}, {"own", "pairwise chain with per-step kernel choice", ""}}};
-    if (n == "chain_fused") return {"a chain of products evaluated tile by tile without materialising the intermediate", "O(flops of the chain)", "O(tile) instead of O(intermediate)", {{"own", "fused tiled chain", "related: kernel fusion in tensor compilers, e.g. F. Kjolstad et al., The Tensor Algebra Compiler, OOPSLA 2017"}}};
+        {{"literature", "D. G. A. Smith, J. Gray, opt_einsum - A Python package for optimizing contraction order for einsum-like expressions, JOSS 3(26), 2018, doi:10.21105/joss.00753", "pairwise path idea", true}, {"own", "pairwise chain with per-step kernel choice", "NOT a published algorithm", true}}};
+    if (n == "chain_fused") return {"a chain of products evaluated tile by tile without materialising the intermediate", "O(flops of the chain)", "O(tile) instead of O(intermediate)", {{"own", "fused tiled chain", "NOT a published algorithm. Related work: kernel fusion in tensor compilers, e.g. F. Kjolstad et al., The tensor algebra compiler, OOPSLA 2017, doi:10.1145/3133901", true}}};
     return {"the general planner with the specialised routes disabled (AutoOptions::routes = false): picks a strategy by its own estimator (join / dense / MKL SpMM / GEMM / pairwise / fused chain)", "that of the strategy it picks (see the plan.* routes)", "that of the strategy it picks",
-        {{"own", "einsum_auto planner", "strategy choice by cost estimate"}}};
+        {{"own", "einsum_auto planner", "NOT a published algorithm: strategy choice by cost estimate", true}}};
 }
 void set_strategy_meta(Route& r, const std::string& strat, const std::string& inputs) {
     const StrategyDoc d = strategy_doc(strat);

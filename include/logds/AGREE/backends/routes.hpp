@@ -87,7 +87,7 @@ void apply_pattern_mask(Output& o);                // dense image zeroed outside
 // documentation carried by every built-in route (see algorithm.hpp): what it does, what it takes, where it comes from, its complexity. `tune_routes docs` prints it.
 struct RouteMeta {
     std::string summary, inputs, backward_of, time, space;
-    struct Src { std::string kind, cite, note; };
+    struct Src { std::string kind, cite, note; bool verified = false; };
     std::vector<Src> sources;
 };
 struct Route {

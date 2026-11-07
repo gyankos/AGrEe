@@ -33,7 +33,8 @@ struct Term { std::string_view feature; double coef = 0; };   // a feature expre
 // where the algorithm comes from: Literature = a published algorithm (citation), Library = a routine of a library the route calls (name + function), Own = designed here (related work may be named in `note`)
 enum class SourceKind { Literature, Library, Own };
 constexpr std::string_view kind_label(SourceKind k) { return k == SourceKind::Literature ? "literature" : k == SourceKind::Library ? "library" : "own"; }
-struct Source { SourceKind kind; std::string_view cite; std::string_view note = ""; };
+// verified = the bibliographic data (authors, title, venue, year) was checked against the publisher's / author's / an index page (date in the note of the catalogue); false = written from memory, to be checked
+struct Source { SourceKind kind; std::string_view cite; std::string_view note = ""; bool verified = false; };
 struct Complexity { std::string_view time, space; };   // asymptotic, in the quantities the features measure (nnz, N, flops, ...)
 
 template <class A> concept Algorithm = requires {
@@ -69,7 +70,7 @@ template <Algorithm A> Route make_route() {
     } else r.model = make_model({{"1", 1e3}});   // no cold-start coefficients: never chosen before it is fitted (the fit, or feedback after exploration, replaces it)
     r.meta.summary = std::string(A::summary); r.meta.inputs = std::string(A::inputs); r.meta.backward_of = std::string(A::backward_of);
     r.meta.time = std::string(A::complexity.time); r.meta.space = std::string(A::complexity.space);
-    for (const Source& s : A::sources) r.meta.sources.push_back({std::string(kind_label(s.kind)), std::string(s.cite), std::string(s.note)});
+    for (const Source& s : A::sources) r.meta.sources.push_back({std::string(kind_label(s.kind)), std::string(s.cite), std::string(s.note), s.verified});
     return r;
 }
 template <Algorithm A> void register_algorithm() { register_route(make_route<A>()); }
