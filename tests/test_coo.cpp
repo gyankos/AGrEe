@@ -2472,3 +2472,20 @@ TEST_CASE("tune::measure re-binds operands (all S/D assignments, fresh/pinned) a
     }
     CHECK(saw_fresh_cost);   // the sparse operand was densified: the conversion has a measured cost
 }
+
+TEST_CASE("every registered route documents itself and has a cost model", "[coo][routes][meta]") {
+    using namespace logds::AGREE::coo::routes;
+    ensure_builtin_routes();
+    const std::set<std::string> builtin_families{"batched", "tspmm", "sddmm", "ndvec", "stream", "star", "outer", "chain", "spgemm"};   // other tests register ad-hoc routes in the same process
+    std::size_t checked = 0;
+    for (const std::string& n : route_names()) {
+        const Route* r = find_route(n); REQUIRE(r);
+        if (!builtin_families.count(r->family)) continue;
+        ++checked;
+        INFO(n);
+        CHECK(!r->meta.summary.empty()); CHECK(!r->meta.inputs.empty()); CHECK(!r->meta.time.empty()); CHECK(!r->meta.space.empty());
+        CHECK(!r->meta.sources.empty()); CHECK(!r->library.empty()); CHECK(!r->model.terms.empty()); CHECK(!r->family.empty());
+        for (const auto& s : r->meta.sources) { CHECK(!s.kind.empty()); CHECK(!s.cite.empty()); }
+    }
+    CHECK(checked >= 100);
+}

@@ -253,6 +253,8 @@ See **DISCREPANCIES.md**: corrected defects (Dâ€¦), proposals left untouched (Pâ
 
 **Defaults are every combination**: `--bind native,all:pinned,all:fresh --backward 1 --stream 1 --wants dense,coo`; opt out with `--bind native`, `--backward 0`, `--stream 0`, `--wants none`. Results are merged into the table after every case under a file lock (`<table>.lock`, atomic rewrite): several processes may share one table, a killed run keeps the cases already done, a case already present is skipped by `measure` (`--redo 1` measures it again) and `add-eq` replaces the rows of the same name.
 
+**Column `err`:** the maximum relative difference from the reference result (the first route that ran; it shows 0). Native rows, delivery rows (`want = dense|coo`, so the conversion is checked too) and thread rows are all compared. `-1` = not checked: `stream.auto` (nothing is materialised) or an output larger than the verification limit.
+
 **What `tune_routes measure` / `add-eq` can time** (one process per case; everything is recorded as extra columns of the table, so one fit can use it all):
 
 | option | meaning | table features |
@@ -269,3 +271,7 @@ Cold / warm auto: `bench_yaml --engine auto --cold` (models only, no feedback) /
 
 **Run parameters.** Every table carries the parameters it was taken under: `tune_routes` writes `<table>.params`; the `extra` column of `bench_yaml` (C++ and Python) carries the same keys (`machine`, `cpu_affinity`, `OMP_NUM_THREADS`, `MKL_NUM_THREADS`, `gemm`, `build`, `route_models` (hash of the models in force), `learned_prior`, `sparse_params`, `grad_pattern`, `forced_route`, `open_gate`, `min_time`). Two tables are comparable where the shared keys agree. Python cannot set what the library chooses (the torch dispatch, its sparse kernels); those keys are written as `n/a` and the library default is used.
 Backends: the C++ benchmarks use `StdBackend` (`--impl std`, default) or NumCpp (`--impl numcpp`); the Torch backend has no route registry (full gradient, no pattern gradient, no streaming) and is used only as the reference from Python.
+
+## Algorithms as types, and the route catalogue
+Every built-in kernel is a type (`include/logds/AGREE/backends/algorithm.hpp`): its name, family, phase (fwd / bwd / any), native result format, flags (automatic, parallel, exploits_pattern), what it takes, the library of cost-model terms, the cold-start coefficients, its sources (literature / library / own) and its time and space complexity are `constexpr` members next to the `probe` and `run` of the kernel, and `register_algorithm<A>()` does not compile when one is missing. A gradient kernel names the forward algorithm it is the gradient of. Planner routes (`legacy.*`, `plan.*`) get their metadata from the strategy they wrap. `tune_routes docs x > ALGORITHMS_ROUTES.md` regenerates the catalogue; the test `[routes][meta]` fails when a registered route lacks documentation, terms or a model; `tune_routes dump-routes x` prints every attribute the dispatcher reads (the golden file of the refactor: the 115 routes were identical before and after).
+New kernel checklist: write the type, `register_algorithm<A>()`, add it to a tune case, `tune_routes fit`, regenerate the catalogue.

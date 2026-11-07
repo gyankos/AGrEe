@@ -257,6 +257,16 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
         routes::RequestScope rscope(tc.out_pattern, tc.phase);
         routes::BindScope bscope(true, false);
         routes::Output ref; bool have_ref = false;
+        // maximum relative difference of an output (any format) from the reference route's dense result; -1 = not checked (no reference yet, streamed, or too many cells to densify)
+        auto err_vs_ref = [&](routes::Output d, double ncells) -> double {
+            if (!opt.verify || !have_ref || ncells > opt.verify_max_cells) return -1.0;
+            d.convert(routes::Format::Dense);
+            if (d.dense.size() != ref.dense.size()) return -1.0;
+            const std::size_t m = ref.dense.size(); double e = 0, mag = 1e-30; const float* a = ref.dense.data(); const float* b = d.dense.data();
+            for (std::size_t i = 0; i < m; ++i) mag = std::max(mag, static_cast<double>(std::fabs(a[i])));
+            for (std::size_t i = 0; i < m; ++i) e = std::max(e, static_cast<double>(std::fabs(a[i] - b[i])));
+            return e / mag;
+        };
         double cells = 1; { routes::Feat f; }
         for (const std::string& n : names) {
             routes::Route* r = routes::find_route(n);
@@ -296,9 +306,10 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                     routes::Output o3; auto t0 = clk::now();
                     if (!routes::run_at_threads(*r, *E, tc.args, o3, T)) continue;
                     const double cold = ms_since(t0);
+                    const double terr = is_stream ? -1.0 : err_vs_ref(std::move(o3), cells);
                     std::vector<double> t;
                     for (int i = 0, reps = cold > 500 ? 0 : opt.reps; i < reps; ++i) { routes::Output o4; const auto a = clk::now(); routes::run_at_threads(*r, *E, tc.args, o4, T); t.push_back(ms_since(a)); }
-                    Row tr = native_row; tr.feat["thr"] = T; tr.err = -1;
+                    Row tr = native_row; tr.feat["thr"] = T; tr.err = terr;
                     if (t.empty()) tr.ms = cold; else { std::sort(t.begin(), t.end()); tr.ms = t[t.size() / 2]; }
                     out.add(std::move(tr));
                     // delivery at T threads: the parallel kernel, then the (serial) conversion
@@ -306,10 +317,11 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                         if (w == routes::Format::Any || w == r->native || routes::conversion_ms(r->native, w, 1, 1) >= 1e29) continue;
                         const double cw = native_row.feat.count("out_cells") ? native_row.feat.at("out_cells") : 0;
                         if (w == routes::Format::Dense && !memory::fits(memory::dense_bytes(static_cast<unsigned long long>(cw)))) continue;
-                        auto once = [&]() { routes::Output o5; const auto a = clk::now(); if (!routes::run_at_threads(*r, *E, tc.args, o5, T)) return -1.0; o5.convert(w); return ms_since(a); };
+                        routes::Output keep5;
+                        auto once = [&]() { routes::Output o5; const auto a = clk::now(); if (!routes::run_at_threads(*r, *E, tc.args, o5, T)) return -1.0; o5.convert(w); const double ms = ms_since(a); keep5 = std::move(o5); return ms; };
                         const double c5 = once(); if (c5 < 0) continue;
                         std::vector<double> t5; for (int i = 0, reps = c5 > 500 ? 0 : opt.reps; i < reps; ++i) t5.push_back(once());
-                        Row dr = native_row; dr.want = routes::format_name(w); dr.err = -1; dr.feat["thr"] = T;
+                        Row dr = native_row; dr.want = routes::format_name(w); dr.err = is_stream ? -1.0 : err_vs_ref(std::move(keep5), cells); dr.feat["thr"] = T;
                         if (t5.empty()) dr.ms = c5; else { std::sort(t5.begin(), t5.end()); dr.ms = t5[t5.size() / 2]; }
                         out.add(std::move(dr));
                     }
@@ -322,11 +334,12 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                 const double cells_w = native_row.feat.count("out_cells") ? native_row.feat.at("out_cells") : 0;
                 if (w == routes::Format::Dense && !memory::fits(memory::dense_bytes(static_cast<unsigned long long>(cells_w)))) continue;
                 try {
-                    auto once = [&]() { routes::Output o3; const auto a = clk::now(); if (!r->run(*E, tc.args, o3)) return -1.0; o3.convert(w); return ms_since(a); };
+                    routes::Output keep;   // the delivered result of the last run: compared with the reference like a native row (checks the conversion too)
+                    auto once = [&]() { routes::Output o3; const auto a = clk::now(); if (!r->run(*E, tc.args, o3)) return -1.0; o3.convert(w); const double ms = ms_since(a); keep = std::move(o3); return ms; };
                     const double cold = once(); if (cold < 0) continue;
                     std::vector<double> t;
                     for (int i = 0, reps = cold > 500 ? 0 : opt.reps; i < reps; ++i) t.push_back(once());
-                    Row dr = native_row; dr.want = routes::format_name(w); dr.err = -1;
+                    Row dr = native_row; dr.want = routes::format_name(w); dr.err = is_stream ? -1.0 : err_vs_ref(std::move(keep), cells);
                     if (t.empty()) dr.ms = cold; else { std::sort(t.begin(), t.end()); dr.ms = t[t.size() / 2]; }
                     out.add(std::move(dr));
                 } catch (const std::exception&) { continue; }

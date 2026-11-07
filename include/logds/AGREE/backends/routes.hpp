@@ -84,7 +84,14 @@ bool request_stream();
 struct RequestScope { RequestScope(const Coo* pattern, int phase); ~RequestScope(); RequestScope(const RequestScope&) = delete; RequestScope& operator=(const RequestScope&) = delete; const Coo* prev_pat; int prev_phase; };
 void apply_pattern_mask(Output& o);                // dense image zeroed outside request_pattern() (no-op without a pattern)
 
+// documentation carried by every built-in route (see algorithm.hpp): what it does, what it takes, where it comes from, its complexity. `tune_routes docs` prints it.
+struct RouteMeta {
+    std::string summary, inputs, backward_of, time, space;
+    struct Src { std::string kind, cite, note; bool verified = false; };
+    std::vector<Src> sources;
+};
 struct Route {
+    RouteMeta meta;
     std::string name;                                     // unique, e.g. "batched.mkl.rowsparse"
     std::string family;                                   // the shape class the route belongs to (groups of the cross-validation, reports)
     Format native = Format::Dense;
