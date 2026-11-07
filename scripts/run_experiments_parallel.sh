@@ -53,6 +53,13 @@ fi
 [ -z "$MKL" ] || export LD_LIBRARY_PATH="$MKL/lib:$MKL/lib/intel64:${LD_LIBRARY_PATH:-}"
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1   # 1 thread per job, as in the reference runs
 
+# Ctrl-C / SIGTERM stops EVERYTHING in one shot: background workers ignore SIGINT in a non-interactive shell, so the parent kills the whole process tree itself.
+# From another terminal:  kill $(cat OUT/pid)   (the pid is written there)
+echo $$ > "$OUT/pid"
+killtree() { local c; for c in $(pgrep -P "$1" 2>/dev/null); do killtree "$c"; done; kill -TERM "$1" 2>/dev/null || true; }
+abort() { trap - INT TERM; echo; echo "aborting: killing all workers (partial CSVs stay in $OUT/parts)"; killtree $$; exit 130; }
+trap abort INT TERM
+
 # job list: "suite|case|rep"; reps are the OUTER loop so that a partial run still has complete repetitions
 JOBS="$OUT/jobs.txt"; : > "$JOBS"
 for rep in $(seq 1 "$REPS"); do for s in ${SUITES//,/ }; do
@@ -90,6 +97,7 @@ done
 ( while kill -0 "${pids[0]}" 2>/dev/null; do sleep 60; echo "$(date +%T) $(wc -l < "$OUT/progress.log" 2>/dev/null || echo 0)/$NJ jobs"; done ) &
 mon=$!
 fail=0; for p in "${pids[@]}"; do wait "$p" || fail=1; done; kill "$mon" 2>/dev/null || true
+trap - INT TERM
 
 # merge: same schema as run_experiments.sh (header once, one row per measurement)
 merge() { local out=$1; shift; local first=1; for f in "$@"; do [ -s "$f" ] || continue; if [ $first = 1 ]; then cat "$f"; first=0; else tail -n +2 "$f"; fi; done > "$out"; }
