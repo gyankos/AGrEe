@@ -41,7 +41,12 @@ FitResult refit_route(const Table& t, const std::string& route, const FitOptions
 FitResult refit_into(const Table& t, const std::string& route, routes::Format want, const FitOptions& opt = {}, bool install = true);
 
 struct TuneCase { std::string name, group, equation; std::vector<Arg> args; const Coo* out_pattern = nullptr; int phase = 0; };   // out_pattern: only those output cells are wanted (pattern-restricted gradient); phase: 0 forward, 1 backward   // args borrowed: the caller keeps the operands alive
+// how the operands of a case are bound: form native | dense | coo; fresh = the conversion is paid on every call (an unpinned operand), otherwise it was done once (pinned) and only recorded
+struct BindSpec { std::string form = "native"; bool fresh = false; };
 struct MeasureOptions {
+    std::vector<BindSpec> binds;               // each case is measured once per binding (empty = native only); non-native cases are named <case>@<form>.<fresh|pinned>
+    bool stream = false;                       // also time the streamed delivery (route "stream.auto": the cursor consumed batch by batch, nothing materialised)
+    double max_dense_cells = 3e7;              // never densify an operand beyond this (never OOM)
     int reps = 5;                              // warm repetitions (median); a route slower than 500 ms runs once
     std::vector<std::string> routes;           // empty = every registered route
     std::vector<int> threads;                  // thread counts to time parallel routes at, besides 1 (e.g. {2}); each becomes extra rows with feature "thr" set; empty = serial only

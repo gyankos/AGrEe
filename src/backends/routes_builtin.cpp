@@ -147,6 +147,14 @@ static bool probe_ndvec_impl(const Equation& E, const std::vector<Arg>& a, Feat&
 }
 bool probe_ndvec(const Equation& E, const std::vector<Arg>& a, Feat& f) { return probe_ndvec_impl(E, a, f, false); }
 bool probe_ndvec_twin(const Equation& E, const std::vector<Arg>& a, Feat& f) { return probe_ndvec_impl(E, a, f, true); }
+bool run_stream(const Equation& E, const std::vector<Arg>& a, Output& o) {   // the result consumed through the cursor, batch by batch, nothing kept (what a streaming consumer pays)
+    try {
+        auto cur = einsum_auto_stream(text_of(E), a);
+        Batch b; std::size_t cells = 0; while (cur->next(b)) cells += b.n;
+        o.format = Format::Coo; o.dims = cur->dims; (void)cells;
+        return true;
+    } catch (const std::exception&) { return false; }
+}
 bool run_ndvec(const Equation& E, const std::vector<Arg>& a, Output& o) {
     try {
         std::vector<NdVec> ops;
@@ -270,6 +278,11 @@ void ensure_builtin_routes() {
             r.model = make_model({{"1", 0.005}, {"ndv_est", 1.0}, {"anumel", 2e-7}}); r.library = {"1", "ndv_est", "ndv_dense", "anumel", "dflops", "out_cells"};
             register_route(std::move(r));
             // the planner (pairwise spmm / GEMM building blocks, chain, join) competes as a ranked candidate: cold-start models (a fraction of the engine's own estimate), replaced by the fit / feedback
+            {   // streamed delivery: bounded memory whatever the result size. Never automatic (the caller asks for a stream); measured and fitted like any route so its cost is known
+                Route r; r.name = "stream.auto"; r.family = "stream"; r.native = Format::Coo; r.probe = probe_ndvec; r.run = run_stream; r.automatic = false;
+                r.model = make_model({{"1", 0.05}, {"ndv_est", 0.5}, {"out_cells", 3e-7}}); r.library = {"1", "ndv_est", "ndv_dense", "out_cells"};
+                register_route(std::move(r));
+            }
             legacy("ndvec", probe_ndvec, make_model({{"1", 0.03}, {"ndv_est", 0.3}, {"out_cells", 2e-7}}), make_model({{"1", 0.05}, {"ndv_est", 0.5}, {"out_cells", 4e-7}}), {"1", "ndv_est", "ndv_dense", "out_cells"});
         }
         // star

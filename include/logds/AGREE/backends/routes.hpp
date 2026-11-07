@@ -76,6 +76,11 @@ struct PhaseScope { explicit PhaseScope(int phase); ~PhaseScope(); PhaseScope(co
 // What the request being processed on this thread carries (valid inside choose / probe / run / run_routed / tune::measure): the output pattern (or nullptr) and the phase.
 const Coo* request_pattern();
 int request_phase();
+// How the operands reach the route (structural features of the case, recorded with every measurement and available to the models / gate / prior): pinned = the operands are already in the form the route reads
+// (a pinned COO parameter, a cached view; the default), unpinned = the caller converts per call (its cost is charged separately, Row feature "bind_ms"); stream = the result is consumed through a cursor.
+struct BindScope { BindScope(bool pinned, bool stream); ~BindScope(); BindScope(const BindScope&) = delete; BindScope& operator=(const BindScope&) = delete; bool prev_pinned, prev_stream; };
+bool request_pinned();
+bool request_stream();
 struct RequestScope { RequestScope(const Coo* pattern, int phase); ~RequestScope(); RequestScope(const RequestScope&) = delete; RequestScope& operator=(const RequestScope&) = delete; const Coo* prev_pat; int prev_phase; };
 void apply_pattern_mask(Output& o);                // dense image zeroed outside request_pattern() (no-op without a pattern)
 

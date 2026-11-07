@@ -5,6 +5,9 @@
 //   tune_routes prune   <table.csv> <models.txt> [--slack 0.05]                                              keep only the routes needed to stay within slack of the best on every case (the others: non-automatic)
 //   tune_routes merge   <out.csv> <in.csv>...                                                                concatenate tables (duplicates dropped)
 //   tune_routes fit     <table.csv> <models.txt> [--max-terms N]                                           refit every route present in the table, save the models, print them
+//   (measure / add-eq) --bind native,dense:fresh,coo:pinned,SDS,all   re-bind every case's operands (dense = all dense, coo = all COO, SDS = per operand, all = every S/D assignment) once per entry; :fresh charges the per-call conversion in the row feature bind_ms, :pinned records it as free
+//   (measure / add-eq) --backward 1                            also measure the gradient einsum of every operand (phase bwd; a sparse operand's gradient restricted to its pattern)
+//   (measure / add-eq) --stream 1                              also time the streamed delivery (route stream.auto)
 //   tune_routes add-eq  <table.csv> "<einsum>" <operand specs...> [--group g] [--reps N] [--wants dense,coo] [--seed S] [--name n] [--models m.txt]
 //                                                                                                           ONE command for an unfamiliar equation: random operands from the specs, every applicable route measured and appended to the table.
 //                                                                                                           spec: S:<dims>:<density> (sparse, dims like 1000x1000x8) or D:<dims> (dense), e.g.  add-eq t.csv "bij,bjk->bik" S:8x500x500:0.01 D:8x500x64
@@ -20,9 +23,13 @@
 #include <iostream>
 #include <iterator>
 #include <random>
+#include <deque>
+#include <map>
+#include "logds/AGREE/ops/einsum_equation.hpp"
 #include "logds/AGREE/backends/npy_io.hpp"
 #include "logds/AGREE/backends/learned_prior.hpp"
 #include "logds/AGREE/backends/routes.hpp"
+#include "logds/AGREE/backends/run_params.hpp"
 #include "logds/AGREE/backends/tune.hpp"
 #include "logds/AGREE/memory_budget.hpp"
 using namespace logds::AGREE;
@@ -66,6 +73,20 @@ bool for_each_case(const std::string& dir, const std::string& only, const std::s
     return true;
 }
 std::vector<std::string> split(const std::string& r) { std::vector<std::string> v; std::size_t p = 0; while (!r.empty() && p <= r.size()) { auto c = r.find(',', p); v.push_back(r.substr(p, c == std::string::npos ? c : c - p)); if (c == std::string::npos) break; p = c + 1; } return v; }
+// --bind native,dense:fresh,coo:pinned,...  (form[:fresh|:pinned]; the default of a form is pinned)
+bool parse_binds(const std::string& list, coo::tune::MeasureOptions& mo) {
+    std::size_t p = 0;
+    while (!list.empty() && p <= list.size()) {
+        const auto c = list.find(',', p); const std::string tok = list.substr(p, c == std::string::npos ? c : c - p);
+        coo::tune::BindSpec b; const auto col = tok.find(':'); b.form = tok.substr(0, col); const std::string mode = col == std::string::npos ? "pinned" : tok.substr(col + 1);
+        const bool roles = !b.form.empty() && b.form.find_first_not_of("SDN") == std::string::npos;   // one letter per operand: S = COO, D = dense, N = as given
+        if ((b.form != "native" && b.form != "dense" && b.form != "coo" && b.form != "all" && !roles) || (mode != "fresh" && mode != "pinned")) { std::cerr << "bad --bind entry '" << tok << "' (form native|dense|coo|all|<letters S/D/N per operand>, optional :fresh|:pinned)\n"; return false; }
+        b.fresh = mode == "fresh"; mo.binds.push_back(b);
+        if (c == std::string::npos) break;
+        p = c + 1;
+    }
+    return true;
+}
 std::string opt(int argc, char** argv, const char* name, const char* def = "") { for (int i = 1; i + 1 < argc; ++i) if (std::string(argv[i]) == name) return argv[i + 1]; return def; }
 bool build_operands(Loaded& L, const std::vector<std::string>& specs, std::mt19937_64& rng) {
     L.sp.resize(specs.size()); L.dn.resize(specs.size()); L.tc.args.resize(specs.size());
@@ -91,6 +112,30 @@ bool build_operands(Loaded& L, const std::vector<std::string>& specs, std::mt199
     return true;
 }
 }  // namespace
+
+// the backward cases of a forward case: for every operand the gradient einsum (EinsumSpec::grad_plan: upstream gradient G, the other operands, ones for summed-out labels). A sparse operand's gradient is restricted to
+// its own pattern (fixed-mask parameter: the SDDMM family); a dense one is a full gradient (dD = X^T g, the tspmm family). phase = bwd. Cases that cannot be written (diagonal operand) or whose G would not fit are skipped.
+void measure_backward(Loaded& F, const coo::tune::MeasureOptions& mo, coo::tune::Table& out, std::mt19937_64& rng) {
+    using logds::AGREE::EinsumSpec;
+    EinsumSpec sp; try { sp = EinsumSpec::parse(F.tc.equation, F.tc.args.size()); } catch (...) { return; }
+    std::map<char, std::int64_t> ext;
+    for (std::size_t k = 0; k < F.tc.args.size(); ++k) { const auto& d = F.tc.args[k].sparse ? F.tc.args[k].sparse->dims : F.tc.args[k].dense_dims; for (std::size_t j = 0; j < sp.inputs[k].size() && j < d.size(); ++j) ext[sp.inputs[k][j]] = d[j]; }
+    std::size_t gcells = 1; coo::Dims gd; for (char c : sp.output) { gd.push_back(ext[c]); gcells *= static_cast<std::size_t>(ext[c]); }
+    if (static_cast<double>(gcells) > g_twin_max) return;
+    std::vector<float> G(gcells); { std::uniform_real_distribution<float> u(-1.f, 1.f); for (float& x : G) x = u(rng); }
+    for (std::size_t i = 0; i < F.tc.args.size(); ++i) {
+        EinsumSpec::GradPlan plan; try { plan = sp.grad_plan(i); } catch (...) { continue; }
+        Loaded B; B.tc.equation = plan.equation; B.tc.group = F.tc.group + "-bwd"; B.tc.phase = 1; B.tc.name = F.tc.name + ":bwd" + std::to_string(i);
+        coo::Arg g; g.dense = G.data(); g.dense_dims = gd; B.tc.args.push_back(g);
+        for (std::size_t j = 0; j < F.tc.args.size(); ++j) if (j != i) B.tc.args.push_back(F.tc.args[j]);
+        std::deque<std::vector<float>> ones;
+        for (char lab : plan.ones_labels) { ones.emplace_back(static_cast<std::size_t>(ext[lab]), 1.f); coo::Arg o; o.dense = ones.back().data(); o.dense_dims = {ext[lab]}; B.tc.args.push_back(o); }
+        if (F.tc.args[i].sparse) B.tc.out_pattern = F.tc.args[i].sparse;
+        coo::tune::Table one; coo::tune::measure({B.tc}, mo, one);
+        for (auto& r : one.rows) out.add(r);
+        std::cerr << B.tc.name << ": " << one.rows.size() << " rows\n";
+    }
+}
 int main(int argc, char** argv) {
     if (argc < 3) { std::cerr << "usage: see the header of tune_routes.cpp\n"; return 2; }
     const std::string cmd = argv[1];
@@ -105,15 +150,22 @@ int main(int argc, char** argv) {
         { std::string r = opt(argc, argv, "--routes"); std::size_t p = 0; while (!r.empty() && p <= r.size()) { auto c = r.find(',', p); mo.routes.push_back(r.substr(p, c == std::string::npos ? c : c - p)); if (c == std::string::npos) break; p = c + 1; } }
         for (const std::string& w : split(opt(argc, argv, "--wants"))) { coo::routes::Format f; if (coo::routes::parse_format(w, f)) mo.wants.push_back(f); else { std::cerr << "unknown format " << w << "\n"; return 2; } }
         for (const std::string& w : split(opt(argc, argv, "--threads"))) mo.threads.push_back(std::atoi(w.c_str()));
+        if (!parse_binds(opt(argc, argv, "--bind"), mo)) return 2;
+        mo.stream = opt(argc, argv, "--stream", "0") == "1";
+        const bool backward = opt(argc, argv, "--backward", "0") == "1";
         coo::tune::Table t; std::string why; { std::ifstream e(argv[3]); if (e) t.read_csv(argv[3], &why); }
-        const bool ok = for_each_case(argv[2], opt(argc, argv, "--only"), opt(argc, argv, "--family"), [&](Loaded& L) { coo::tune::Table one; coo::tune::measure({L.tc}, mo, one); for (auto& r : one.rows) { std::cerr << L.tc.name << " " << r.route << (r.want == "any" ? "" : "->" + r.want) << (r.feat.count("thr") && r.feat.at("thr") > 1 ? "@" + std::to_string(static_cast<int>(r.feat.at("thr"))) : "") << " " << r.ms << " ms\n"; t.add(r); } });
+        const bool ok = for_each_case(argv[2], opt(argc, argv, "--only"), opt(argc, argv, "--family"), [&](Loaded& L) { coo::tune::Table one; coo::tune::measure({L.tc}, mo, one); if (backward) { std::mt19937_64 brng(7); measure_backward(L, mo, one, brng); } for (auto& r : one.rows) { std::cerr << L.tc.name << " " << r.route << (r.want == "any" ? "" : "->" + r.want) << (r.feat.count("thr") && r.feat.at("thr") > 1 ? "@" + std::to_string(static_cast<int>(r.feat.at("thr"))) : "") << " " << r.ms << " ms\n"; t.add(r); } });
         if (!ok || !t.write_csv(argv[3], &why)) { std::cerr << why << "\n"; return 1; }
+        { auto pl = coo::run_parameters("tune_routes measure", "std"); coo::add_param(pl, "reps", std::to_string(mo.reps)); coo::add_param(pl, "bind", opt(argc, argv, "--bind", "native")); coo::add_param(pl, "stream", mo.stream ? "1" : "0");
+          coo::add_param(pl, "threads", opt(argc, argv, "--threads", "1")); coo::add_param(pl, "wants", opt(argc, argv, "--wants", "any")); coo::write_params_sidecar(argv[3], pl); }
         return 0;
     }
     if (cmd == "add-eq" && argc >= 5) {
         coo::tune::MeasureOptions mo; mo.reps = std::atoi(opt(argc, argv, "--reps", "5").c_str());
         if (opt(argc, argv, "--allow-mirror", "1") == "1") coo::routes::set_param("allow_mirror", 1.0);
         for (const std::string& w : split(opt(argc, argv, "--wants"))) { coo::routes::Format f; if (coo::routes::parse_format(w, f)) mo.wants.push_back(f); }
+        if (!parse_binds(opt(argc, argv, "--bind"), mo)) return 2;
+        mo.stream = opt(argc, argv, "--stream", "0") == "1";
         std::mt19937_64 rng(static_cast<std::uint64_t>(std::atoll(opt(argc, argv, "--seed", "1").c_str())));
         Loaded L; L.tc.equation = argv[3]; L.tc.group = opt(argc, argv, "--group", "user");
         std::vector<std::string> specs;
@@ -126,8 +178,10 @@ int main(int argc, char** argv) {
         }
         add_twins(L);
         L.tc.name = opt(argc, argv, "--name", ("eq:" + L.tc.equation + ":" + (specs.empty() ? "" : specs[0])).c_str());
+        for (char& ch : L.tc.name) if (ch == ',') ch = ';';   // the table is a CSV
         coo::tune::Table t; std::string why; { std::ifstream e(argv[2]); if (e) t.read_csv(argv[2], &why); }
         coo::tune::Table one; coo::tune::measure({L.tc}, mo, one);
+        if (opt(argc, argv, "--backward", "0") == "1") { std::mt19937_64 brng(7); measure_backward(L, mo, one, brng); }
         double conv_ms = 0;   // time to build the COO views from the dense images (what an UNPINNED sparse operand pays before any COO route can run; a pinned one pays nothing)
         for (std::size_t k = 0; k < L.tc.args.size(); ++k) if (L.tc.args[k].sparse && !L.tw.empty() && !L.tw[k].empty()) {
             std::vector<double> ts; for (int q = 0; q < 3; ++q) { const auto t0 = std::chrono::steady_clock::now(); coo::Coo c = coo::Coo::from_dense(L.tw[k].data(), L.tc.args[k].sparse->dims); ts.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()); if (c.nnz() == 0) break; }
@@ -140,6 +194,7 @@ int main(int argc, char** argv) {
             std::printf("plan memory: %zu cases (%s)\n", coo::routes::memory_size(), mf.c_str());
         }
         if (!t.write_csv(argv[2], &why)) { std::cerr << why << "\n"; return 1; }
+        if (cmd == "add-eq") { auto pl = coo::run_parameters("tune_routes add-eq", "std"); coo::add_param(pl, "reps", std::to_string(mo.reps)); coo::add_param(pl, "bind", opt(argc, argv, "--bind", "native")); coo::add_param(pl, "stream", mo.stream ? "1" : "0"); coo::write_params_sidecar(argv[2], pl); }
         return 0;
     }
     if (cmd == "pick-table" && argc >= 4) {   // tune_routes pick-table <table.csv> <out.csv> [--models m.txt] [--want dense|any]: what `choose` ranks first (and second, third) on every query of a table written by add-eq

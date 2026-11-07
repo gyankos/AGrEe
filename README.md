@@ -248,3 +248,22 @@ with OpenMP over depth-0 matches but the dense-target scatter serially, competit
 ## Differences from Python
 
 See **DISCREPANCIES.md**: corrected defects (D…), proposals left untouched (P…), stabilisers/surrogate gradients preserved (KEPT). Runtime messages copied from Python stay in Italian; comments are in English.
+
+## Measurement protocol: bindings, backward cases, streaming and the run parameters
+
+**What `tune_routes measure` / `add-eq` can time** (one process per case; everything is recorded as extra columns of the table, so one fit can use it all):
+
+| option | meaning | table features |
+|---|---|---|
+| (default) | every registered route whose probe accepts the case, **including the legacy planner (`legacy.*`) and its kernels (`plan.*`)**, median of `--reps` | `nsp`, `nde` (sparse / dense operands), `bwd`, `opat` (pattern-restricted output), `pin`, `strm`, `bind_ms` |
+| `--wants dense,coo` | also run + convert into those output formats, end to end (delivery rows, column `want`) | `want` |
+| `--bind native,dense,coo,all,SDS,...[:fresh|:pinned]` | the case re-bound: `dense` = every operand a dense buffer, `coo` = every operand COO, a letter string = one role per operand (`S` COO, `D` dense, `N` as given), `all` = every S/D assignment (2^n, n ≤ 5). Case name gets `@<roles>.<fresh|pinned>`. `:fresh` = the conversion is paid per call (an unpinned operand): its measured cost is the feature `bind_ms` (total = `ms + bind_ms`); `:pinned` = converted once, `bind_ms = 0` | `pin`, `bind_ms`, `nsp`, `nde` |
+| `--backward 1` | also the gradient einsum of every operand (`EinsumSpec::grad_plan`: upstream gradient, the other operands, ones for summed-out labels); a sparse operand's gradient is restricted to its pattern (SDDMM family), a dense one is a full gradient (`tspmm` family); `bwd = 1` | `bwd`, `opat` |
+| `--stream 1` | also the streamed delivery (`stream.auto`: the cursor consumed batch by batch, nothing kept; not automatic) | `strm` |
+| `--threads 2` | parallel routes at that many threads | `thr` |
+
+`gen_structural_dataset.py` passes `--bind`, `--backward`, `--stream`, `--wants` through. The tensors written by `gen_workloads.py` / `gen_spgemm.py` need no regeneration for the role combinations: roles are a property of the binding, applied when measuring.
+Cold / warm auto: `bench_yaml --engine auto --cold` (models only, no feedback) / `--engine auto` (feedback converges after a few calls). Forcing one algorithm: `tune_routes --routes a,b`, `bench_yaml --force-route r`.
+
+**Run parameters.** Every table carries the parameters it was taken under: `tune_routes` writes `<table>.params`; the `extra` column of `bench_yaml` (C++ and Python) carries the same keys (`machine`, `cpu_affinity`, `OMP_NUM_THREADS`, `MKL_NUM_THREADS`, `gemm`, `build`, `route_models` (hash of the models in force), `learned_prior`, `sparse_params`, `grad_pattern`, `forced_route`, `open_gate`, `min_time`). Two tables are comparable where the shared keys agree. Python cannot set what the library chooses (the torch dispatch, its sparse kernels); those keys are written as `n/a` and the library default is used.
+Backends: the C++ benchmarks use `StdBackend` (`--impl std`, default) or NumCpp (`--impl numcpp`); the Torch backend has no route registry (full gradient, no pattern gradient, no streaming) and is used only as the reference from Python.
