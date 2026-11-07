@@ -105,9 +105,9 @@ bool Table::write_csv(const std::string& path, std::string* why) const {
     std::set<std::string> fn; for (const Row& r : rows) for (auto& [k, v] : r.feat) fn.insert(k);
     std::ofstream f(path, std::ios::trunc);
     if (!f) { if (why) *why = "cannot open " + path; return false; }
-    f << "case,group,route,want,ms,err"; for (auto& n : fn) f << ',' << n; f << '\n';
+    f << "case,group,route,want,ms,est_ms,err"; for (auto& n : fn) f << ',' << n; f << '\n';
     f.precision(10);
-    for (const Row& r : rows) { f << r.case_name << ',' << r.group << ',' << r.route << ',' << r.want << ',' << r.ms << ',' << r.err; for (auto& n : fn) { f << ','; const auto it = r.feat.find(n); if (it != r.feat.end()) f << it->second; } f << '\n'; }
+    for (const Row& r : rows) { f << r.case_name << ',' << r.group << ',' << r.route << ',' << r.want << ',' << r.ms << ',' << r.est_ms << ',' << r.err; for (auto& n : fn) { f << ','; const auto it = r.feat.find(n); if (it != r.feat.end()) f << it->second; } f << '\n'; }
     return static_cast<bool>(f);
 }
 bool Table::read_csv(const std::string& path, std::string* why) {
@@ -116,14 +116,14 @@ bool Table::read_csv(const std::string& path, std::string* why) {
     std::string line; if (!std::getline(f, line)) { if (why) *why = "empty file"; return false; }
     const auto hdr = split_csv(line);
     auto col = [&](const char* n) { for (std::size_t i = 0; i < hdr.size(); ++i) if (hdr[i] == n) return static_cast<int>(i); return -1; };
-    const int ci = col("case"), gi = col("group"), ri = col("route"), mi = col("ms"), ei = col("err"), wi = col("want");
+    const int ci = col("case"), gi = col("group"), ri = col("route"), mi = col("ms"), ei = col("err"), si = col("est_ms"), wi = col("want");
     if (ci < 0 || ri < 0 || mi < 0) { if (why) *why = "missing case / route / ms column"; return false; }
     while (std::getline(f, line)) {
         const auto c = split_csv(line); if (c.size() < hdr.size()) continue;
         Row r; r.case_name = c[static_cast<std::size_t>(ci)]; r.route = c[static_cast<std::size_t>(ri)]; if (gi >= 0) r.group = c[static_cast<std::size_t>(gi)];
         if (wi >= 0 && !c[static_cast<std::size_t>(wi)].empty()) r.want = c[static_cast<std::size_t>(wi)];
-        try { r.ms = std::stod(c[static_cast<std::size_t>(mi)]); if (ei >= 0 && !c[static_cast<std::size_t>(ei)].empty()) r.err = std::stod(c[static_cast<std::size_t>(ei)]); } catch (...) { continue; }
-        for (std::size_t i = 0; i < hdr.size(); ++i) { if (static_cast<int>(i) == ci || static_cast<int>(i) == gi || static_cast<int>(i) == ri || static_cast<int>(i) == wi || static_cast<int>(i) == mi || static_cast<int>(i) == ei || c[i].empty()) continue; try { r.feat[hdr[i]] = std::stod(c[i]); } catch (...) {} }
+        try { r.ms = std::stod(c[static_cast<std::size_t>(mi)]); if (si >= 0 && !c[static_cast<std::size_t>(si)].empty()) r.est_ms = std::stod(c[static_cast<std::size_t>(si)]); if (ei >= 0 && !c[static_cast<std::size_t>(ei)].empty()) r.err = std::stod(c[static_cast<std::size_t>(ei)]); } catch (...) { continue; }
+        for (std::size_t i = 0; i < hdr.size(); ++i) { if (static_cast<int>(i) == ci || static_cast<int>(i) == gi || static_cast<int>(i) == ri || static_cast<int>(i) == wi || static_cast<int>(i) == mi || static_cast<int>(i) == ei || static_cast<int>(i) == si || c[i].empty()) continue; try { r.feat[hdr[i]] = std::stod(c[i]); } catch (...) {} }
         rows.push_back(std::move(r));
     }
     return true;
@@ -279,7 +279,9 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
             routes::Feat hf; routes::header_features(*E, tc.args, hf);
             feat.v[routes::feature_id("dflops")] = hf.v[routes::feature_id("dflops")]; feat.v[routes::feature_id("anumel")] = hf.v[routes::feature_id("anumel")];
             routes::finalize(feat);
-            Row row; row.case_name = tc.name; row.group = tc.group; row.route = n; row.feat["work"] = routes::header_work(tc.args);
+            double conv0 = 0; const double est_native = routes::delivery_ms(*r, routes::Format::Any, feat, &conv0);
+            auto est_for = [&](routes::Format w) { double cv = 0; const double m = routes::delivery_ms(*r, w, feat, &cv); return m + cv; };
+            Row row; row.est_ms = est_native; row.case_name = tc.name; row.group = tc.group; row.route = n; row.feat["work"] = routes::header_work(tc.args);
             for (int i = 0; i < routes::feature_count(); ++i) if (feat.v[i] != 0.0) row.feat[routes::feature_name(i)] = feat.v[i];
             try {
                 routes::Output o;
@@ -321,7 +323,7 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                         auto once = [&]() { routes::Output o5; const auto a = clk::now(); if (!routes::run_at_threads(*r, *E, tc.args, o5, T)) return -1.0; o5.convert(w); const double ms = ms_since(a); keep5 = std::move(o5); return ms; };
                         const double c5 = once(); if (c5 < 0) continue;
                         std::vector<double> t5; for (int i = 0, reps = c5 > 500 ? 0 : opt.reps; i < reps; ++i) t5.push_back(once());
-                        Row dr = native_row; dr.want = routes::format_name(w); dr.err = is_stream ? -1.0 : err_vs_ref(std::move(keep5), cells); dr.feat["thr"] = T;
+                        Row dr = native_row; dr.want = routes::format_name(w); dr.est_ms = est_for(w); dr.err = is_stream ? -1.0 : err_vs_ref(std::move(keep5), cells); dr.feat["thr"] = T;
                         if (t5.empty()) dr.ms = c5; else { std::sort(t5.begin(), t5.end()); dr.ms = t5[t5.size() / 2]; }
                         out.add(std::move(dr));
                     }
@@ -339,7 +341,7 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                     const double cold = once(); if (cold < 0) continue;
                     std::vector<double> t;
                     for (int i = 0, reps = cold > 500 ? 0 : opt.reps; i < reps; ++i) t.push_back(once());
-                    Row dr = native_row; dr.want = routes::format_name(w); dr.err = is_stream ? -1.0 : err_vs_ref(std::move(keep), cells);
+                    Row dr = native_row; dr.want = routes::format_name(w); dr.est_ms = est_for(w); dr.err = is_stream ? -1.0 : err_vs_ref(std::move(keep), cells);
                     if (t.empty()) dr.ms = cold; else { std::sort(t.begin(), t.end()); dr.ms = t[t.size() / 2]; }
                     out.add(std::move(dr));
                 } catch (const std::exception&) { continue; }
