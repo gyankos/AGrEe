@@ -9,3 +9,7 @@ sudo apt update
 sudo apt install intel-oneapi-toolkit
 sudo apt install libomp-dev
 sudo apt install doxygen
+sudo apt install python3-pip python3-venv
+python3 -m venv pyenv
+source pyenv/bin/activate
+pip install torch numpy  pyyaml scipy tqdm

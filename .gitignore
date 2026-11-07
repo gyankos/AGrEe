@@ -1,4 +1,13 @@
-experiments/*
-results/*
-build/*
-cases/*
+experiments/
+results/
+build/
+cases/
+data/newexp/
+pyenv/
+__pycache__/
+*.py[cod]
+
+# C extensions
+*.so
+ __pycache__/
+*.pyc
