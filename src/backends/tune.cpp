@@ -111,6 +111,7 @@ int feature_class(const std::string& n) {
     if (n == "bind_ms" || n == "conv_ms" || n == "out_conv_ms") return 1;   // measured costs of the input / output transformation
     if (n == "out_conv_est_ms") return 6;
     if (n == "touch" || n == "ndv_est" || n == "ndv_dense" || n == "case.touch" || n == "case.ndv_est" || n == "case.ndv_dense") return 6;   // predicted times of cost models
+    if (n.rfind("q.", 0) == 0) return 3;   // properties of the equation text
     if (n.rfind("case.", 0) == 0) return feature_class(n.substr(5));
     return free_at_load.count(n) ? 3 : 2;   // live / liveN / P4 / H2 / touch / flops / rows_ne / out_nnz / out_rows / out_stored / rowsZ / rowsNZ / red: an extra counting pass over the operands (or a symbolic phase)
 }
@@ -146,7 +147,7 @@ bool Table::write_csv(const std::string& path, std::string* why) const {
     f.precision(10);
     for (const Row& r : rows) {
         f << r.case_name << ',' << r.group << ',' << r.route << ',' << r.want << ',' << r.ms << ',' << r.est_ms << ',' << r.err;
-        for (auto& n : fn) { const auto it = r.feat.find(n); f << ',' << (it != r.feat.end() ? it->second : 0.0); }   // every column is filled: 0 with avail 0 = not applicable to this row
+        for (auto& n : fn) { const auto it = r.feat.find(n); const double v = it != r.feat.end() ? it->second : 0.0; if (n == "q.id") f << ',' << static_cast<long long>(v); else f << ',' << v; }   // the query id is a 52-bit integer: all digits   // every column is filled: 0 with avail 0 = not applicable to this row
         for (auto& n : fn) { const auto it = r.feat.find(n); const auto a = r.avail.find(n); f << ',' << (it == r.feat.end() ? 5 : (a != r.avail.end() ? a->second : feature_class(n))); }
         const auto req = required_set(r.route, r.want); for (auto& n : fn) f << ',' << (req.count(n) ? 1 : 0);
         f << '\n';
@@ -467,6 +468,17 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                 }
                 canon["ws_cells"] = {Cw * Zn, 3};
             }
+            {   // the structure of the query itself (route-independent): q.nops, q.nlabels, q.ncontr, q.out_rank, q.nbatch, q.nrep, q.id (hash of the equation with its labels renamed by first appearance)
+                std::set<char> distinct; int nrep = 0, nbatch = 0, ncontr = 0;
+                for (auto& l : labs) { std::set<char> own; for (char c : l) { if (!own.insert(c).second) ++nrep; distinct.insert(c); } }
+                for (char c : distinct) { int n = 0; for (auto& l : labs) if (in_str(l, c)) ++n; if (!in_str(outl, c)) ++ncontr; else if (n >= 2) ++nbatch; }
+                std::map<char, char> ren; auto rn = [&](char c) { auto it = ren.find(c); if (it == ren.end()) it = ren.emplace(c, static_cast<char>('a' + ren.size())).first; return it->second; };
+                std::string canon_eq; for (auto& l : labs) { for (char c : l) canon_eq += rn(c); canon_eq += ','; } canon_eq += "->"; for (char c : outl) canon_eq += rn(c);
+                std::uint64_t h = 1469598103934665603ull; for (char c : canon_eq) { h ^= static_cast<unsigned char>(c); h *= 1099511628211ull; }
+                canon["q.nops"] = {static_cast<double>(labs.size()), 3}; canon["q.nlabels"] = {static_cast<double>(distinct.size()), 3}; canon["q.ncontr"] = {static_cast<double>(ncontr), 3};
+                canon["q.out_rank"] = {static_cast<double>(outl.size()), 3}; canon["q.nbatch"] = {static_cast<double>(nbatch), 3}; canon["q.nrep"] = {static_cast<double>(nrep), 3};
+                canon["q.id"] = {static_cast<double>(h & ((1ull << 52) - 1)), 3};
+            }
             // star-shaped statistics from the equation (labels in more than one operand) and the operands
             { double nsh = 1, tcells = 0, red = 0; std::set<char> sh_l; for (std::size_t q = 0; q < labs.size(); ++q) for (char c : labs[q]) { int n = 0; for (auto& l : labs) if (in_str(l, c)) ++n; if (n > 1) sh_l.insert(c); }
               for (char c : sh_l) nsh *= ext[c];
@@ -504,7 +516,7 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                 if (rt && w != routes::Format::Any && w != rt->native) v = std::min(conversion_cost_of(row), 1e29);
                 row.feat["out_conv_est_ms"] = v; row.avail["out_conv_est_ms"] = 6;
             }
-            for (auto& [k, vc] : canon) { row.feat["case." + k] = vc.first; row.avail["case." + k] = vc.second; }
+            for (auto& [k, vc] : canon) { const std::string cn = k.rfind("q.", 0) == 0 ? k : "case." + k; row.feat[cn] = vc.first; row.avail[cn] = vc.second; }
             for (const char* k : {"bwd", "nsp", "nde", "opat", "pin", "strm"}) if (!row.feat.count(k)) { row.feat[k] = 0.0; row.avail[k] = 3; }
             for (const char* k : {"bind_ms", "conv_ms"}) if (!row.feat.count(k)) { row.feat[k] = 0.0; row.avail[k] = 1; }
             std::map<std::string, double> fm = row.feat; routes::derive(fm);
