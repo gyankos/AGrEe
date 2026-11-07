@@ -1,4 +1,5 @@
 // sddmm_routed.cpp - einsum restricted to a pattern, decided by the route registry (see sddmm.hpp)
+#include <chrono>
 #include <cstring>
 #include "logds/AGREE/backends/routes.hpp"
 #include "logds/AGREE/backends/sddmm.hpp"
@@ -13,12 +14,14 @@ NdVec einsum_at_pattern_routed(std::string_view equation, const std::vector<NdVe
     routes::Output o; routes::RouteInfo info;
     if (routes::run_routed(*E, args, rq, o, &info)) { o.convert(routes::Format::Dense); return NdVec(IntShape(pattern.dims.begin(), pattern.dims.end()), o.dense); }
     if (info.route.rfind("legacy.", 0) == 0) {   // the dense engine is the cheapest (high density): full einsum, then keep the pattern cells
+        const auto t0 = std::chrono::steady_clock::now();
         NdVec full = NdVec::einsum(equation, ops);
         float* d = full.values().data(); const std::size_t n = full.size(), m = pattern.nnz();
         std::vector<float> keep(m); std::vector<std::uint64_t> at(m);
         for (std::size_t e = 0; e < m; ++e) { at[e] = pattern.original_key(e); keep[e] = at[e] < n ? d[at[e]] : 0.f; }
         std::memset(d, 0, n * sizeof(float));
         for (std::size_t e = 0; e < m; ++e) if (at[e] < n) d[at[e]] = keep[e];
+        routes::record(info.qkey, info.route, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());   // the planner's measured time competes with the pattern route's
         return full;
     }
     return einsum_at_pattern(equation, ops, pattern);

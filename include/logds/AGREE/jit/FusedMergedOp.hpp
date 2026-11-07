@@ -34,6 +34,8 @@
 #include "../ops/einsum_equation.hpp"
 #include "../ops/ew_fused.hpp"
 #include "../ops/op_node.hpp"
+#include "../ops/grad_pattern.hpp"
+#include "../backends/routes.hpp"
 #include "einsum_path.hpp"
 
 namespace logds::AGREE {
@@ -102,7 +104,11 @@ public:
             case Kind::Einsum: {
                 std::vector<A> ops;
                 for (std::size_t i = 0; i < n; ++i) ops.push_back(x(i));
-                r = einsum_planned<A>(b, equation_, ops, sparse_mask_);
+                if (n <= 2 || b.plans_einsum()) {   // the operands' caches reach the registry: a pinned COO parameter is read as it is (no nnz scan / conversion per call)
+                    std::vector<OperandCache*> caches;
+                    for (std::size_t i = 0; i < n; ++i) caches.push_back(this->inputs_[i]->cache.get());
+                    r = b.einsum_ctx(equation_, ops, sparse_mask_, caches);
+                } else r = einsum_planned<A>(b, equation_, ops, sparse_mask_);
                 break;
             }
             case Kind::Identity: break;
@@ -186,7 +192,8 @@ public:
                 if (in[0]->requires_grad) acc(*in[0], b.mul(up, alive));
                 break;
             }
-            case Kind::Einsum:
+            case Kind::Einsum: {
+                const coo::routes::PhaseScope bwd_phase(1);   // gradient einsums: a backward case for the registry
                 for (std::size_t i = 0; i < n; ++i) {
                     if (!in[i]->requires_grad) continue;
                     const auto plan = spec_->grad_plan(i);
@@ -195,9 +202,18 @@ public:
                         if (j != i) operands.push_back(val(j));
                     const IntShape target_shape = b.shape(val(i));
                     for (char label : plan.ones_labels) operands.push_back(b.adds(b.zeros({target_shape[spec_->inputs[i].find(label)]}), 1.0));
-                    acc(*in[i], einsum_planned<A>(b, plan.equation, operands, einsum_grad_mask(sparse_mask_, i, in.size())));
+                    if (grad_pattern_ && b.has_einsum_pattern()) {   // a fixed-mask parameter: its gradient only at the stored cells (see EinsteinSumOp param grad_pattern)
+                        if (const coo::Coo* pat = grad_pattern_of(*in[i], target_shape)) { acc(*in[i], b.einsum_pattern(plan.equation, operands, *pat)); continue; }
+                    }
+                    if (operands.size() <= 2 || b.plans_einsum()) {
+                        std::vector<OperandCache*> caches{nullptr};   // the upstream gradient is never cached
+                        for (std::size_t j = 0; j < n; ++j) if (j != i) caches.push_back(in[j]->cache.get());
+                        caches.resize(operands.size(), nullptr);
+                        acc(*in[i], b.einsum_ctx(plan.equation, operands, einsum_grad_mask(sparse_mask_, i, in.size()), caches));
+                    } else acc(*in[i], einsum_planned<A>(b, plan.equation, operands, einsum_grad_mask(sparse_mask_, i, in.size())));
                 }
                 break;
+            }
         }
     }
 
@@ -212,6 +228,7 @@ public:
         return r;
     }
     Kind kind() const { return kind_; }
+    void set_grad_pattern(bool on) { grad_pattern_ = on; }   // the JIT copies the flag of the absorbed EinsteinSum nodes
     const std::string& equation() const { return equation_; }
 
     static constexpr std::string_view kind_name(Kind k) {
@@ -238,6 +255,7 @@ private:
 
     Kind kind_;
     std::uint32_t sparse_mask_ = ~0u;
+    bool grad_pattern_ = false;
     std::string equation_;
     std::vector<OpPtr> originals_;
     std::string type_;

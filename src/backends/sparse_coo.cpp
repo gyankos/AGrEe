@@ -1060,6 +1060,7 @@ Coo join_once(const ParsedEq& P, const std::vector<Arg>& args, EinsumStats* stat
     for (const Arg& a : args) n_sparse += (a.sparse || a.nc_sparse) ? 1 : 0;
     for (std::size_t k = 0; k < nops; ++k)
         if (args[k].sparse) reorders_before += args[k].sparse->reorders();
+    std::vector<const Coo*> seen_coo;
     for (std::size_t k = 0; k < nops; ++k) {
         const std::string& l = P.in[k];
         const Arg& a = args[k];
@@ -1071,7 +1072,11 @@ Coo join_once(const ParsedEq& P, const std::vector<Arg>& args, EinsumStats* stat
             std::sort(level_axis.begin(), level_axis.end(), [&](int x, int y) { return order.find(l[static_cast<std::size_t>(x)]) < order.find(l[static_cast<std::size_t>(y)]); });
             if (a.sparse) {
                 const Coo& C = *a.sparse;
-                if (a.derived || a.ones) {
+                // the same tensor bound to two operands (a fixed-mask parameter used twice in one merged equation): the first operand may re-store it in place, a later one
+                // needing another level order must not (that would invalidate the first operand's view, which points into the shared index block): it reads a derived index
+                const bool shared_again = std::find(seen_coo.begin(), seen_coo.end(), &C) != seen_coo.end();
+                seen_coo.push_back(&C);
+                if (a.derived || a.ones || shared_again) {
                     // read-only access (backward): the tensor is never re-stored; another order is served by the derived index (values read live)
                     if (n_sparse >= 2 && level_axis == C.order()) C.build_bitmaps();
                     views[k] = level_axis == C.order() ? C.csf_view() : C.derived_view(level_axis, algo);

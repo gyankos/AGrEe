@@ -2421,3 +2421,32 @@ TEST_CASE("pattern requests: the SDDMM route and the masked full routes deliver 
         ++ci;
     }
 }
+
+TEST_CASE("one sparse operand bound twice in a multiway equation (merged memory block)", "[coo][twice]") {
+    using namespace logds::AGREE::coo;
+    const std::vector<std::int64_t> pd{16384, 64};
+    const Triplets T = make_triplets(pd, 0.02, 0.0, 0.0, 77);
+    const Coo P = Coo::from_triplets(pd, T.coords.data(), T.vals.data(), T.vals.size());
+    std::vector<float> dp(16384 * 64, 0.f); P.to_dense(dp.data());
+    std::vector<float> g(32 * 64); for (std::size_t i = 0; i < g.size(); ++i) g[i] = 0.1f * static_cast<float>(i % 11) - 0.3f;
+    for (const char* eq : {"ba,ka,kh->bh", "bh,kh,kh->bh"}) {
+        INFO(eq);
+        std::vector<NdVec> ops{NdVec(IntShape{32, 64}, g), NdVec(IntShape{16384, 64}, dp), NdVec(IntShape{16384, 64}, dp)};
+        const NdVec ref = NdVec::einsum(eq, ops);
+        std::vector<Arg> args(3);
+        args[0].dense = g.data(); args[0].dense_dims = {32, 64};
+        for (int k = 1; k < 3; ++k) { args[k].sparse = &P; args[k].twin = dp.data(); }   // the SAME Coo bound to two operands
+        const NdVec got = einsum_auto_dense(eq, args);
+        REQUIRE(got.size() == ref.size());
+        for (std::size_t i = 0; i < got.size(); ++i) CHECK(std::fabs(got.values().data()[i] - ref.values().data()[i]) <= 1e-3f * (1.f + std::fabs(ref.values().data()[i])));
+    }
+}
+
+TEST_CASE("dense 3-operand dP timing (legacy NdVec::einsum vs pairwise)", "[.][dp3_bench]") {
+    using namespace logds::AGREE;
+    auto mk = [](std::vector<std::int64_t> d) { std::size_t n = 1; for (auto x : d) n *= static_cast<std::size_t>(x); std::vector<float> v(n); for (std::size_t j = 0; j < n; ++j) v[j] = 0.01f * static_cast<float>(j % 13); return NdVec(IntShape(d.begin(), d.end()), v); };
+    const NdVec g = mk({32, 64}), a = mk({32, 64}), P = mk({16384, 64});
+    auto t = [&](auto&& f) { f(); double best = 1e9; for (int i = 0; i < 5; ++i) { auto t0 = std::chrono::steady_clock::now(); f(); best = std::min(best, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()); } return best; };
+    std::printf("3-op einsum bh,ba,kh->ka: %.3f ms\n", t([&] { auto r = NdVec::einsum("bh,ba,kh->ka", {g, a, P}); (void)r; }));
+    std::printf("pairwise (bh,ba->ha ; ha,kh->ka): %.3f ms\n", t([&] { auto T = NdVec::einsum("bh,ba->ha", {g, a}); auto r = NdVec::einsum("ha,kh->ka", {T, P}); (void)r; }));
+}
