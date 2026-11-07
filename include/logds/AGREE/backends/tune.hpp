@@ -20,6 +20,10 @@ struct Table {
     // long format: case,group,route,want,ms,err,<feature columns...> (a file without the want column reads as "any"); features are the remaining columns (empty cell = absent)
     bool write_csv(const std::string& path, std::string* why = nullptr) const;
     bool read_csv(const std::string& path, std::string* why = nullptr);
+    // adds `rows` to the CSV at `path` under an exclusive file lock (path + ".lock"): the file is re-read, the rows of `replace_cases` (case names; a case name also covers its "@..." bindings and ":bwd<i>" cases) are dropped,
+    // the new rows are appended and the file is rewritten atomically (temp + rename). Safe from several processes at once; a kill between cases loses nothing already merged.
+    static bool merge_into_file(const std::string& path, const std::vector<Row>& rows, const std::vector<std::string>& replace_cases = {}, std::string* why = nullptr);
+    bool has_case(const std::string& name) const;   // any row of that case (or of its bindings / backward cases)
     // wide format (one row per case, <route>_ms and <route>_status columns, as written by the bench tools and the Python experiments): every route with status "ok" becomes a row.
     // `group_col` (optional, e.g. "family" or "rank") fills Row::group.
     bool read_wide(const std::string& path, const std::string& case_col = "case", const std::string& group_col = "", std::string* why = nullptr);

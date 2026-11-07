@@ -73,6 +73,8 @@ bool for_each_case(const std::string& dir, const std::string& only, const std::s
     return true;
 }
 std::vector<std::string> split(const std::string& r) { std::vector<std::string> v; std::size_t p = 0; while (!r.empty() && p <= r.size()) { auto c = r.find(',', p); v.push_back(r.substr(p, c == std::string::npos ? c : c - p)); if (c == std::string::npos) break; p = c + 1; } return v; }
+// DEFAULT = EVERY COMBINATION: all operand roles (S/D per operand), each pinned and fresh, forward + backward, streamed delivery, delivery into dense and coo. Opt-outs: --bind native, --backward 0, --stream 0, --wants none.
+static const char* kAllBinds = "native,all:pinned,all:fresh";
 // --bind native,dense:fresh,coo:pinned,...  (form[:fresh|:pinned]; the default of a form is pinned)
 bool parse_binds(const std::string& list, coo::tune::MeasureOptions& mo) {
     std::size_t p = 0;
@@ -148,24 +150,32 @@ int main(int argc, char** argv) {
         if (opt(argc, argv, "--allow-mirror", "0") == "1") coo::routes::set_param("allow_mirror", 1.0);   // mirror routes build their dense mirror on the probe run (outside the timed repetitions)
         coo::tune::MeasureOptions mo; mo.reps = std::atoi(opt(argc, argv, "--reps", "5").c_str());
         { std::string r = opt(argc, argv, "--routes"); std::size_t p = 0; while (!r.empty() && p <= r.size()) { auto c = r.find(',', p); mo.routes.push_back(r.substr(p, c == std::string::npos ? c : c - p)); if (c == std::string::npos) break; p = c + 1; } }
-        for (const std::string& w : split(opt(argc, argv, "--wants"))) { coo::routes::Format f; if (coo::routes::parse_format(w, f)) mo.wants.push_back(f); else { std::cerr << "unknown format " << w << "\n"; return 2; } }
+        for (const std::string& w : split(opt(argc, argv, "--wants", "dense,coo"))) { if (w == "none") continue; coo::routes::Format f; if (coo::routes::parse_format(w, f)) mo.wants.push_back(f); else { std::cerr << "unknown format " << w << "\n"; return 2; } }
         for (const std::string& w : split(opt(argc, argv, "--threads"))) mo.threads.push_back(std::atoi(w.c_str()));
-        if (!parse_binds(opt(argc, argv, "--bind"), mo)) return 2;
-        mo.stream = opt(argc, argv, "--stream", "0") == "1";
-        const bool backward = opt(argc, argv, "--backward", "0") == "1";
-        coo::tune::Table t; std::string why; { std::ifstream e(argv[3]); if (e) t.read_csv(argv[3], &why); }
-        const bool ok = for_each_case(argv[2], opt(argc, argv, "--only"), opt(argc, argv, "--family"), [&](Loaded& L) { coo::tune::Table one; coo::tune::measure({L.tc}, mo, one); if (backward) { std::mt19937_64 brng(7); measure_backward(L, mo, one, brng); } for (auto& r : one.rows) { std::cerr << L.tc.name << " " << r.route << (r.want == "any" ? "" : "->" + r.want) << (r.feat.count("thr") && r.feat.at("thr") > 1 ? "@" + std::to_string(static_cast<int>(r.feat.at("thr"))) : "") << " " << r.ms << " ms\n"; t.add(r); } });
-        if (!ok || !t.write_csv(argv[3], &why)) { std::cerr << why << "\n"; return 1; }
-        { auto pl = coo::run_parameters("tune_routes measure", "std"); coo::add_param(pl, "reps", std::to_string(mo.reps)); coo::add_param(pl, "bind", opt(argc, argv, "--bind", "native")); coo::add_param(pl, "stream", mo.stream ? "1" : "0");
-          coo::add_param(pl, "threads", opt(argc, argv, "--threads", "1")); coo::add_param(pl, "wants", opt(argc, argv, "--wants", "any")); coo::write_params_sidecar(argv[3], pl); }
+        if (!parse_binds(opt(argc, argv, "--bind", kAllBinds), mo)) return 2;
+        mo.stream = opt(argc, argv, "--stream", "1") == "1";
+        const bool backward = opt(argc, argv, "--backward", "1") == "1";
+        coo::tune::Table t; std::string why; { std::ifstream e(argv[3]); if (e) t.read_csv(argv[3], &why); }   // only to skip the cases already measured
+        const bool redo = opt(argc, argv, "--redo", "0") == "1";
+        bool merge_ok = true;
+        const bool ok = for_each_case(argv[2], opt(argc, argv, "--only"), opt(argc, argv, "--family"), [&](Loaded& L) {
+            if (!redo && t.has_case(L.tc.name)) { std::cerr << L.tc.name << ": already in " << argv[3] << " (--redo 1 to measure again)\n"; return; }
+            coo::tune::Table one; coo::tune::measure({L.tc}, mo, one);
+            if (backward) { std::mt19937_64 brng(7); measure_backward(L, mo, one, brng); }
+            for (auto& r : one.rows) std::cerr << r.case_name << " " << r.route << (r.want == "any" ? "" : "->" + r.want) << " " << r.ms << " ms\n";
+            std::string w2; if (!coo::tune::Table::merge_into_file(argv[3], one.rows, redo ? std::vector<std::string>{L.tc.name} : std::vector<std::string>{}, &w2)) { std::cerr << w2 << "\n"; merge_ok = false; }
+        });
+        if (!ok || !merge_ok) { std::cerr << why << "\n"; return 1; }
+        { auto pl = coo::run_parameters("tune_routes measure", "std"); coo::add_param(pl, "reps", std::to_string(mo.reps)); coo::add_param(pl, "bind", opt(argc, argv, "--bind", kAllBinds)); coo::add_param(pl, "stream", mo.stream ? "1" : "0");
+          coo::add_param(pl, "threads", opt(argc, argv, "--threads", "1")); coo::add_param(pl, "wants", opt(argc, argv, "--wants", "dense,coo")); coo::write_params_sidecar(argv[3], pl); }
         return 0;
     }
     if (cmd == "add-eq" && argc >= 5) {
         coo::tune::MeasureOptions mo; mo.reps = std::atoi(opt(argc, argv, "--reps", "5").c_str());
         if (opt(argc, argv, "--allow-mirror", "1") == "1") coo::routes::set_param("allow_mirror", 1.0);
-        for (const std::string& w : split(opt(argc, argv, "--wants"))) { coo::routes::Format f; if (coo::routes::parse_format(w, f)) mo.wants.push_back(f); }
-        if (!parse_binds(opt(argc, argv, "--bind"), mo)) return 2;
-        mo.stream = opt(argc, argv, "--stream", "0") == "1";
+        for (const std::string& w : split(opt(argc, argv, "--wants", "dense,coo"))) { if (w == "none") continue; coo::routes::Format f; if (coo::routes::parse_format(w, f)) mo.wants.push_back(f); }
+        if (!parse_binds(opt(argc, argv, "--bind", kAllBinds), mo)) return 2;
+        mo.stream = opt(argc, argv, "--stream", "1") == "1";
         std::mt19937_64 rng(static_cast<std::uint64_t>(std::atoll(opt(argc, argv, "--seed", "1").c_str())));
         Loaded L; L.tc.equation = argv[3]; L.tc.group = opt(argc, argv, "--group", "user");
         std::vector<std::string> specs;
@@ -181,7 +191,7 @@ int main(int argc, char** argv) {
         for (char& ch : L.tc.name) if (ch == ',') ch = ';';   // the table is a CSV
         coo::tune::Table t; std::string why; { std::ifstream e(argv[2]); if (e) t.read_csv(argv[2], &why); }
         coo::tune::Table one; coo::tune::measure({L.tc}, mo, one);
-        if (opt(argc, argv, "--backward", "0") == "1") { std::mt19937_64 brng(7); measure_backward(L, mo, one, brng); }
+        if (opt(argc, argv, "--backward", "1") == "1") { std::mt19937_64 brng(7); measure_backward(L, mo, one, brng); }
         double conv_ms = 0;   // time to build the COO views from the dense images (what an UNPINNED sparse operand pays before any COO route can run; a pinned one pays nothing)
         for (std::size_t k = 0; k < L.tc.args.size(); ++k) if (L.tc.args[k].sparse && !L.tw.empty() && !L.tw[k].empty()) {
             std::vector<double> ts; for (int q = 0; q < 3; ++q) { const auto t0 = std::chrono::steady_clock::now(); coo::Coo c = coo::Coo::from_dense(L.tw[k].data(), L.tc.args[k].sparse->dims); ts.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()); if (c.nnz() == 0) break; }
@@ -193,8 +203,8 @@ int main(int argc, char** argv) {
             std::string w2; coo::routes::load_models(mf, &w2); coo::tune::memorise(L.tc, one); coo::routes::save_models(mf, &w2);
             std::printf("plan memory: %zu cases (%s)\n", coo::routes::memory_size(), mf.c_str());
         }
-        if (!t.write_csv(argv[2], &why)) { std::cerr << why << "\n"; return 1; }
-        if (cmd == "add-eq") { auto pl = coo::run_parameters("tune_routes add-eq", "std"); coo::add_param(pl, "reps", std::to_string(mo.reps)); coo::add_param(pl, "bind", opt(argc, argv, "--bind", "native")); coo::add_param(pl, "stream", mo.stream ? "1" : "0"); coo::write_params_sidecar(argv[2], pl); }
+        if (!coo::tune::Table::merge_into_file(argv[2], one.rows, {L.tc.name}, &why)) { std::cerr << why << "\n"; return 1; }   // locked, atomic; a rerun of the same query replaces its rows
+        if (cmd == "add-eq") { auto pl = coo::run_parameters("tune_routes add-eq", "std"); coo::add_param(pl, "reps", std::to_string(mo.reps)); coo::add_param(pl, "bind", opt(argc, argv, "--bind", kAllBinds)); coo::add_param(pl, "stream", mo.stream ? "1" : "0"); coo::write_params_sidecar(argv[2], pl); }
         return 0;
     }
     if (cmd == "pick-table" && argc >= 4) {   // tune_routes pick-table <table.csv> <out.csv> [--models m.txt] [--want dense|any]: what `choose` ranks first (and second, third) on every query of a table written by add-eq

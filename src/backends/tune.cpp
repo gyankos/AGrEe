@@ -1,4 +1,8 @@
 #include <deque>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+#include <cstdio>
 #include "logds/AGREE/backends/tune.hpp"
 #include <algorithm>
 #include "logds/AGREE/memory_budget.hpp"
@@ -390,6 +394,29 @@ void measure(const std::vector<TuneCase>& cases, const MeasureOptions& opt, Tabl
       }
     }
 }
+namespace {
+bool covers(const std::string& name, const std::string& row_case) {   // row_case is `name`, `name@...` or `name:bwd<i>...`
+    if (row_case.compare(0, name.size(), name) != 0) return false;
+    return row_case.size() == name.size() || row_case[name.size()] == '@' || row_case.compare(name.size(), 4, ":bwd") == 0;
+}
+}
+bool Table::has_case(const std::string& name) const { for (const Row& r : rows) if (covers(name, r.case_name)) return true; return false; }
+bool Table::merge_into_file(const std::string& path, const std::vector<Row>& add, const std::vector<std::string>& replace_cases, std::string* why) {
+    const int lk = ::open((path + ".lock").c_str(), O_CREAT | O_RDWR, 0644);
+    if (lk < 0) { if (why) *why = "cannot create " + path + ".lock"; return false; }
+    ::flock(lk, LOCK_EX);
+    Table t; { std::ifstream e(path); if (e) { std::string w; if (!t.read_csv(path, &w)) { if (why) *why = w; ::close(lk); return false; } } }
+    if (!replace_cases.empty()) {
+        std::vector<Row> keep; for (Row& r : t.rows) { bool drop = false; for (const auto& c : replace_cases) if (covers(c, r.case_name)) { drop = true; break; } if (!drop) keep.push_back(std::move(r)); }
+        t.rows = std::move(keep);
+    }
+    for (const Row& r : add) t.rows.push_back(r);
+    const std::string tmp = path + ".tmp." + std::to_string(::getpid());
+    const bool ok = t.write_csv(tmp, why) && std::rename(tmp.c_str(), path.c_str()) == 0;
+    ::flock(lk, LOCK_UN); ::close(lk);
+    return ok;
+}
+
 void measure_conversions(int reps) {
     struct Pt { double cells, stored, ms; };
     auto best = [&](auto&& f) { std::vector<double> t; for (int i = 0; i < reps; ++i) { const auto a = clk::now(); f(); t.push_back(ms_since(a)); } std::sort(t.begin(), t.end()); return t[t.size() / 2]; };
