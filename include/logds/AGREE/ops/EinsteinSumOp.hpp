@@ -4,6 +4,7 @@
 #include "einsum_equation.hpp"
 #include "../jit/einsum_path.hpp"
 #include "../backends/einsum_engine.hpp"
+#include "../backends/sparse_coo.hpp"
 
 namespace logds::AGREE {
 
@@ -25,6 +26,8 @@ public:
     static inline const OpParams kDefaults{
         {"equation", ""},
         {"engine", "default"},   // auto | legacy | default (the process-wide setting, einsum_engine.hpp)
+        {"grad_pattern", "off"}, // on: the gradient of an operand whose sparse pattern is known (bound sparse input, or the non-zeros of the step's COO view) is computed ONLY at the stored cells
+                                 // (SDDMM, cost nnz*N instead of rows*cols*N); the other cells get gradient 0 = training with a fixed mask. off (default): the full dense gradient.
     };
     static constexpr std::array<std::string_view, 1> kRequired{"equation"};
     using Base = OpCRTP<EinsteinSumOp<A>, A>;
@@ -37,6 +40,7 @@ public:
           spec_(EinsumSpec::parse(this->params_.get_string("equation", ""), this->inputs_.size())) {
         EinsumEngine e;
         if (parse_einsum_engine(this->params_.get_string("engine", "default"), e)) engine_ = static_cast<int>(e);
+        grad_pattern_ = this->params_.get_string("grad_pattern", "off") == "on";
     }
 
     static Shape static_shape_inference([[maybe_unused]] const std::vector<Shape>& s, [[maybe_unused]] const OpParams& P) {
@@ -78,6 +82,9 @@ public:
                 operands.push_back(b.adds(b.zeros({target_shape[spec_.inputs[i].find(label)]}), 1.0));
                 caches.push_back(nullptr);
             }
+            if (grad_pattern_ && this->b().has_einsum_pattern()) {
+                if (const coo::Coo* pat = pattern_of(*in[i], b.shape(val(i)))) { acc(*in[i], this->b().einsum_pattern(plan.equation, operands, *pat)); continue; }
+            }
             acc(*in[i], scoped_einsum(plan.equation, operands, einsum_grad_mask(sparse_mask_, i, in.size()), &caches));
         }
     }
@@ -87,6 +94,15 @@ public:
     const std::string& equation() const { return equation_; }
 
 private:
+    // the stored pattern of an operand for this step: a bound sparse input, else the COO view the forward pass built (valid in the current step epoch); nullptr = unknown
+    static const coo::Coo* pattern_of(const Tensor<A>& t, const IntShape& shape) {
+        const OperandCache* c = t.cache.get(); if (!c) return nullptr;
+        const coo::Coo* p = c->pinned ? c->pinned.get() : (c->coo && c->coo_epoch == step_epoch() ? c->coo.get() : nullptr);
+        if (!p || p->dims.size() != shape.size()) return nullptr;
+        for (std::size_t a = 0; a < shape.size(); ++a) if (p->dims[a] != shape[a]) return nullptr;
+        return p;
+    }
+    bool grad_pattern_ = false;
     // the node's engine (param `engine`) applies to the forward einsum and to every gradient einsum of the backward pass
     A scoped_einsum(const std::string& eq, const std::vector<A>& operands, std::uint32_t mask, const std::vector<OperandCache*>* caches) const {
         if (engine_ < 0) return this->b().einsum_ctx(eq, operands, mask, *caches);

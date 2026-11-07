@@ -100,6 +100,14 @@ public:
         return einsum_hinted(equation, operands, sparse_candidates);
     }
 
+    // Einsum evaluated ONLY at the stored cells of a sparse pattern (the gradient of a sparse parameter with a fixed mask): every other cell of the result is 0. Backends that do not
+    // implement it report false and the caller computes the full einsum.
+    virtual bool has_einsum_pattern() const { return false; }
+    virtual A einsum_pattern(std::string_view equation, const std::vector<A>& operands, const coo::Coo& pattern) const {
+        (void)equation; (void)operands; (void)pattern;
+        throw std::logic_error("einsum_pattern: not implemented by this backend");
+    }
+
     // ---------------------------------------------------------------------------------------------------------------
     // In-place / buffer-reuse layer (switched on by the JIT: build(optimize=true) calls set_inplace(true)).
     //

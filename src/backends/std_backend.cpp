@@ -1,3 +1,4 @@
+#include "logds/AGREE/backends/sddmm.hpp"
 #include "logds/AGREE/backends/std_backend.hpp"
 #include "logds/AGREE/backends/einsum_engine.hpp"
 
@@ -82,6 +83,8 @@ A StdBackend::scatter_add_nd(const A& like, const A& indices, const A& updates) 
 A StdBackend::einsum(std::string_view equation, const std::vector<A>& operands) const { return A::einsum(equation, operands); }
 A StdBackend::einsum_hinted(std::string_view equation, const std::vector<A>& operands, std::uint32_t cand) const { return einsum_engine_run(equation, operands, cand); }
 A StdBackend::einsum_ctx(std::string_view equation, const std::vector<A>& operands, std::uint32_t cand, const std::vector<OperandCache*>& caches) const { return einsum_engine_run(equation, operands, cand, &caches); }
+
+A StdBackend::einsum_pattern(std::string_view equation, const std::vector<A>& operands, const coo::Coo& pattern) const { return coo::einsum_at_pattern(equation, operands, pattern); }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // In-place layer

@@ -4,6 +4,7 @@
 // OUTPUT PATTERN is checked: every cell outside the pattern is exactly 0 in the reference (nothing is lost), every cell in it matches.
 #include "jit_harness.hpp"
 
+#include <chrono>
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -21,6 +22,7 @@
 #include "logds/AGREE/backends/mkl_route.hpp"
 #include "logds/AGREE/backends/profile.hpp"
 #include "logds/AGREE/backends/canon.hpp"
+#include "logds/AGREE/backends/sddmm.hpp"
 #include <fstream>
 #include <sstream>
 #include "logds/AGREE/memory_budget.hpp"
@@ -2307,5 +2309,55 @@ TEST_CASE("tspmm routes (L1 workspace, CSC loop inversion) equal the dense refer
             REQUIRE(o.dense.size() == ref.size());
             for (std::size_t i = 0; i < ref.size(); ++i) CHECK(std::fabs(o.dense.data()[i] - ref.values().data()[i]) <= 2e-4f * (1.f + std::fabs(ref.values().data()[i])));
         }
+    }
+}
+
+TEST_CASE("einsum_at_pattern (SDDMM) equals the dense einsum restricted to the stored cells", "[coo][sddmm]") {
+    using namespace logds::AGREE::coo;
+    struct C { const char* eq; std::vector<std::vector<std::int64_t>> d; std::vector<std::int64_t> pat; double dens; };
+    const std::vector<C> cases = {
+        {"bn,kn->bk", {{9, 37}, {50, 37}}, {9, 50}, 0.1},              // dX = g D^T : contiguous contracted label -> Highway dot
+        {"bn,kn->bk", {{4, 8}, {6, 8}}, {4, 6}, 1.0},                  // full pattern
+        {"bh,bk->kh", {{12, 20}, {12, 33}}, {33, 20}, 0.05},           // dP of the memory block: strided contracted label
+        {"bij,bjk->bik", {{3, 5, 7}, {3, 7, 4}}, {3, 5, 4}, 0.4},      // batched
+        {"bn,kn,n->bk", {{5, 11}, {7, 11}, {11}}, {5, 7}, 0.3},        // three operands: general odometer
+        {"ab,cd->abcd", {{3, 4}, {2, 5}}, {3, 4, 2, 5}, 0.2},          // no contracted label
+        {"abc,cd->abd", {{2, 3, 6}, {6, 5}}, {2, 3, 5}, 0.5},
+    };
+    int ci = 0;
+    for (const auto& c : cases) {
+        std::vector<NdVec> ops;
+        for (std::size_t i = 0; i < c.d.size(); ++i) {
+            std::size_t n = 1; for (auto x : c.d[i]) n *= static_cast<std::size_t>(x);
+            std::vector<float> v(n); for (std::size_t j = 0; j < n; ++j) v[j] = 0.05f * static_cast<float>((j * 7 + i * 3 + static_cast<std::size_t>(ci)) % 17) - 0.4f;
+            ops.emplace_back(IntShape(c.d[i].begin(), c.d[i].end()), v);
+        }
+        const Triplets T = make_triplets(c.pat, c.dens, 0.0, 0.0, 4000 + static_cast<unsigned>(ci));
+        const Coo P = Coo::from_triplets(c.pat, T.coords.data(), T.vals.data(), T.vals.size());
+        std::size_t cells = 1; for (auto x : c.pat) cells *= static_cast<std::size_t>(x);
+        std::vector<float> mask(cells, 0.f); { std::vector<float> ones(P.nnz(), 1.f); Coo M = P; for (auto& x : M.val) x = 1.f; M.to_dense(mask.data()); }
+        INFO(c.eq);
+        const NdVec ref = NdVec::einsum(c.eq, ops);
+        const NdVec got = einsum_at_pattern(c.eq, ops, P);
+        REQUIRE(got.size() == cells); REQUIRE(ref.size() == cells);
+        for (std::size_t i = 0; i < cells; ++i) CHECK(std::fabs(got.values().data()[i] - ref.values().data()[i] * mask[i]) <= 1e-4f * (1.f + std::fabs(ref.values().data()[i])));
+        ++ci;
+    }
+}
+
+TEST_CASE("sddmm timing (dX = g D^T at the stored cells vs the full dense einsum)", "[.][sddmm_bench]") {
+    using namespace logds::AGREE::coo;
+    using clk = std::chrono::steady_clock;
+    for (std::int64_t n : {2048, 8192, 32768}) for (double dens : {0.001, 0.01, 0.1}) {
+        const std::int64_t B = 64, H = 128;
+        std::vector<float> gv(B * H), dv(n * H); for (std::size_t i = 0; i < gv.size(); ++i) gv[i] = 0.01f * static_cast<float>(i % 17);
+        for (std::size_t i = 0; i < dv.size(); ++i) dv[i] = 0.01f * static_cast<float>(i % 13);
+        std::vector<NdVec> ops; ops.emplace_back(IntShape{B, H}, gv); ops.emplace_back(IntShape{n, H}, dv);
+        const Triplets T = make_triplets({B, n}, dens, 0.0, 0.0, 77);
+        const Coo P = Coo::from_triplets({B, n}, T.coords.data(), T.vals.data(), T.vals.size());
+        auto med = [&](auto f) { std::vector<double> t; for (int r = 0; r < 9; ++r) { const auto a = clk::now(); auto o = f(); (void)o; t.push_back(std::chrono::duration<double, std::milli>(clk::now() - a).count()); } std::sort(t.begin(), t.end()); return t[4]; };
+        const double td = med([&] { return NdVec::einsum("bh,nh->bn", ops); });
+        const double tp = med([&] { return einsum_at_pattern("bh,nh->bn", ops, P); });
+        std::printf("n=%6lld dens=%.3f nnz=%7zu  dense %.3f ms   pattern %.3f ms   x%.1f\n", static_cast<long long>(n), dens, P.nnz(), td, tp, td / tp);
     }
 }

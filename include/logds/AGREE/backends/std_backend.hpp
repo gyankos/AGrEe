@@ -58,6 +58,8 @@ public:
     A einsum_hinted(std::string_view equation, const std::vector<A>& operands, std::uint32_t sparse_candidates) const override;
     A einsum_ctx(std::string_view equation, const std::vector<A>& operands, std::uint32_t sparse_candidates, const std::vector<OperandCache*>& caches) const override;
     bool plans_einsum() const override { return true; }
+    bool has_einsum_pattern() const override { return true; }
+    A einsum_pattern(std::string_view equation, const std::vector<A>& operands, const coo::Coo& pattern) const override;
     // ---- in-place layer (see Backend): OpenMP / SIMD kernels on the contiguous buffer ----
     void add_(A& x, const A& y) const override;
     void sub_(A& x, const A& y) const override;
