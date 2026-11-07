@@ -97,6 +97,41 @@ double mean_rel_err(const Design& D, const std::vector<int>& cols, const std::ve
 }
 }  // namespace
 
+double cycles_per_ms() {   // clock ticks per millisecond of the core this process runs on: a chain of 3e8 dependent additions (one cycle each)
+    static const double v = [] { std::uint64_t x = 0; const auto a = clk::now(); for (std::uint64_t i = 0; i < 300000000ull; ++i) { x += 1; asm volatile("" : "+r"(x)); } const double ms = ms_since(a); return x > 0 && ms > 0 ? 3e8 / ms : 3e6; }();
+    return v;
+}
+bool algorithm_dependent(const std::string& n) {
+    static const std::set<std::string> a = {"live", "liveN", "P4", "H2", "touch", "ws_cells", "rowsZ", "rowsNZ", "red", "tcells", "nsh", "k", "pat_tflops", "pat_tcells", "ndv_est", "ndv_dense"};
+    return a.count(n) > 0;
+}
+int feature_class(const std::string& n) {
+    static const std::set<std::string> free_at_load = {"N", "nnz", "nA", "nB", "cells", "out_cells", "out_far", "anumel", "dflops", "k", "nsh", "tcells", "nnzN", "ws_cells", "pat_nnz", "pat_work", "pat_tflops", "pat_tcells",
+        "nsp", "nde", "opat", "pin", "strm", "bwd", "thr", "inv_thr", "par", "work", "bind_ms", "conv_ms"};
+    if (n == "touch" || n == "ndv_est" || n == "ndv_dense" || n == "case.touch" || n == "case.ndv_est" || n == "case.ndv_dense") return 6;   // predicted times of cost models
+    if (n.rfind("case.", 0) == 0) return feature_class(n.substr(5));
+    return free_at_load.count(n) ? 3 : 2;   // live / liveN / P4 / H2 / touch / flops / rows_ne / out_nnz / out_rows / out_stored / rowsZ / rowsNZ / red: an extra counting pass over the operands (or a symbolic phase)
+}
+namespace {
+// the feature columns a route's fit can use: the factors of every term of its library (and of its per-delivery models), with the derived features expanded to what they are computed from
+std::set<std::string> required_set(const std::string& route, const std::string& want) {
+    std::set<std::string> s; const routes::Route* r = routes::find_route(route); if (!r) return s;
+    auto add = [&](const std::string& term) {
+        std::size_t pos = 0;
+        while (pos <= term.size()) {
+            const auto q = term.find('*', pos); const std::string n = term.substr(pos, q == std::string::npos ? q : q - pos);
+            if (!n.empty() && n != "1") { s.insert(n); if (n == "out_far") s.insert("out_cells"); else if (n == "touch") { s.insert("P4"); s.insert("H2"); } else if (n == "inv_thr" || n == "par") s.insert("thr"); }
+            if (q == std::string::npos) break;
+            pos = q + 1;
+        }
+    };
+    for (const auto& t : r->library) add(t);
+    for (const auto& t : r->model.terms) add(t);
+    routes::Format w = routes::Format::Any; routes::parse_format(want, w);
+    const auto it = r->into.find(w); if (it != r->into.end()) for (const auto& t : it->second.terms) add(t);
+    return s;
+}
+}  // namespace
 void Table::dedupe() { std::set<std::tuple<std::string, std::string, std::string>> seen; std::vector<Row> keep; for (Row& r : rows) if (seen.insert({r.case_name, r.route + (r.feat.count("thr") && r.feat.at("thr") > 1 ? "@" + std::to_string(static_cast<int>(r.feat.at("thr"))) : std::string()), r.want}).second) keep.push_back(std::move(r)); rows = std::move(keep); }
 std::vector<Row> Table::of_route(const std::string& route, const std::string& want) const { std::vector<Row> v; for (const Row& r : rows) if (r.route == route && r.want == want) v.push_back(r); return v; }
 std::vector<std::string> Table::wants() const { std::set<std::string> s; for (const Row& r : rows) s.insert(r.want); std::vector<std::string> v; if (s.erase("any")) v.push_back("any"); v.insert(v.end(), s.begin(), s.end()); return v; }
@@ -105,9 +140,15 @@ bool Table::write_csv(const std::string& path, std::string* why) const {
     std::set<std::string> fn; for (const Row& r : rows) for (auto& [k, v] : r.feat) fn.insert(k);
     std::ofstream f(path, std::ios::trunc);
     if (!f) { if (why) *why = "cannot open " + path; return false; }
-    f << "case,group,route,want,ms,est_ms,err"; for (auto& n : fn) f << ',' << n; f << '\n';
+    f << "case,group,route,want,ms,est_ms,err"; for (auto& n : fn) f << ',' << n; for (auto& n : fn) f << ',' << n << ".avail"; for (auto& n : fn) f << ',' << n << ".required"; f << '\n';
     f.precision(10);
-    for (const Row& r : rows) { f << r.case_name << ',' << r.group << ',' << r.route << ',' << r.want << ',' << r.ms << ',' << r.est_ms << ',' << r.err; for (auto& n : fn) { f << ','; const auto it = r.feat.find(n); if (it != r.feat.end()) f << it->second; } f << '\n'; }
+    for (const Row& r : rows) {
+        f << r.case_name << ',' << r.group << ',' << r.route << ',' << r.want << ',' << r.ms << ',' << r.est_ms << ',' << r.err;
+        for (auto& n : fn) { const auto it = r.feat.find(n); f << ',' << (it != r.feat.end() ? it->second : 0.0); }   // every column is filled: 0 with avail 0 = not applicable to this row
+        for (auto& n : fn) { const auto it = r.feat.find(n); const auto a = r.avail.find(n); f << ',' << (it == r.feat.end() ? 5 : (a != r.avail.end() ? a->second : feature_class(n))); }
+        const auto req = required_set(r.route, r.want); for (auto& n : fn) f << ',' << (req.count(n) ? 1 : 0);
+        f << '\n';
+    }
     return static_cast<bool>(f);
 }
 bool Table::read_csv(const std::string& path, std::string* why) {
@@ -123,7 +164,10 @@ bool Table::read_csv(const std::string& path, std::string* why) {
         Row r; r.case_name = c[static_cast<std::size_t>(ci)]; r.route = c[static_cast<std::size_t>(ri)]; if (gi >= 0) r.group = c[static_cast<std::size_t>(gi)];
         if (wi >= 0 && !c[static_cast<std::size_t>(wi)].empty()) r.want = c[static_cast<std::size_t>(wi)];
         try { r.ms = std::stod(c[static_cast<std::size_t>(mi)]); if (si >= 0 && !c[static_cast<std::size_t>(si)].empty()) r.est_ms = std::stod(c[static_cast<std::size_t>(si)]); if (ei >= 0 && !c[static_cast<std::size_t>(ei)].empty()) r.err = std::stod(c[static_cast<std::size_t>(ei)]); } catch (...) { continue; }
-        for (std::size_t i = 0; i < hdr.size(); ++i) { if (static_cast<int>(i) == ci || static_cast<int>(i) == gi || static_cast<int>(i) == ri || static_cast<int>(i) == wi || static_cast<int>(i) == mi || static_cast<int>(i) == ei || static_cast<int>(i) == si || c[i].empty()) continue; try { r.feat[hdr[i]] = std::stod(c[i]); } catch (...) {} }
+        for (std::size_t i = 0; i < hdr.size(); ++i) {   // availability first: a feature with avail 0 is not applicable to the row = absent
+            const std::string& h = hdr[i]; if (h.size() > 6 && h.compare(h.size() - 6, 6, ".avail") == 0 && !c[i].empty()) { try { r.avail[h.substr(0, h.size() - 6)] = static_cast<int>(std::lround(std::stod(c[i]))); } catch (...) {} }
+        }
+        for (std::size_t i = 0; i < hdr.size(); ++i) { if (hdr[i].size() > 6 && (hdr[i].compare(hdr[i].size() - 6, 6, ".avail") == 0 || (hdr[i].size() > 9 && hdr[i].compare(hdr[i].size() - 9, 9, ".required") == 0))) continue; if (const auto a = r.avail.find(hdr[i]); a != r.avail.end() && a->second == 0) continue; if (static_cast<int>(i) == ci || static_cast<int>(i) == gi || static_cast<int>(i) == ri || static_cast<int>(i) == wi || static_cast<int>(i) == mi || static_cast<int>(i) == ei || static_cast<int>(i) == si || c[i].empty()) continue; try { r.feat[hdr[i]] = std::stod(c[i]); } catch (...) {} }
         rows.push_back(std::move(r));
     }
     return true;
@@ -164,7 +208,8 @@ FitResult fit(const std::vector<Row>& rows, const std::vector<std::string>& libr
     for (const Row& r : rows) {
         if (r.ms <= opt.min_ms || r.ms <= 0) continue;
         std::vector<double> x(library.size()); bool ok = true;
-        std::map<std::string, double> fm = r.feat; routes::derive(fm);
+        std::map<std::string, double> fm; for (auto& [k, v] : r.feat) { const auto a = r.avail.find(k); if (a == r.avail.end() || fit_usable(a->second)) fm[k] = v; }   // only values knowable before the run: classes 1 (counted on the output), 4 (derived from the time) and 5 (not defined for the route) are not predictors
+        routes::derive(fm);
         for (std::size_t j = 0; j < library.size(); ++j) x[j] = term_value(library[j], fm, &ok);
         if (!ok) continue;
         D.X.push_back(std::move(x)); D.y.push_back(r.ms); D.group.push_back(r.group);
@@ -268,6 +313,10 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
             return e / mag;
         };
         double cells = 1; { routes::Feat f; }
+        const std::size_t first_row = out.rows.size();
+        std::map<std::string, std::map<std::string, double>> probes;   // route -> its own (non-zero) probe features on this case
+        struct Actual { double nnz = -1, rows = -1, stored = -1; };
+        std::map<std::string, Actual> actual;                          // route -> counts of its actual output
         for (const std::string& n : names) {
             routes::Route* r = routes::find_route(n);
             if (!r || !r->probe) continue;
@@ -282,7 +331,8 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
             double conv0 = 0; const double est_native = routes::delivery_ms(*r, routes::Format::Any, feat, &conv0);
             auto est_for = [&](routes::Format w) { double cv = 0; const double m = routes::delivery_ms(*r, w, feat, &cv); return m + cv; };
             Row row; row.est_ms = est_native; row.case_name = tc.name; row.group = tc.group; row.route = n; row.feat["work"] = routes::header_work(tc.args);
-            for (int i = 0; i < routes::feature_count(); ++i) if (feat.v[i] != 0.0) row.feat[routes::feature_name(i)] = feat.v[i];
+            for (int i = 0; i < routes::feature_count(); ++i) if (feat.v[i] != 0.0) { row.feat[routes::feature_name(i)] = feat.v[i]; row.avail[routes::feature_name(i)] = feature_class(routes::feature_name(i)); }
+            row.avail["work"] = 3; probes[n] = row.feat;
             try {
                 routes::Output o;
                 auto t0 = clk::now();
@@ -294,6 +344,19 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                 if (t.empty()) { routes::Output o2; const auto a = clk::now(); r->run(*E, tc.args, o2); row.ms = std::min(cold, ms_since(a)); }   // a slow route runs twice, the faster counts (the first call may include one-time library start-up)
                 else { std::sort(t.begin(), t.end()); row.ms = t[t.size() / 2]; }
                 std::size_t numel = 1; for (auto d : o.dims) numel *= static_cast<std::size_t>(d); cells = static_cast<double>(numel);
+                {   // counts of the actual output (untimed): non-zero cells, non-empty rows (slices of the last axis), stored entries
+                    Actual ac; const std::size_t last = o.dims.empty() ? 1 : static_cast<std::size_t>(std::max<std::int64_t>(1, o.dims.back()));
+                    if (o.format == routes::Format::Dense && numel <= 50000000ull && o.dense.size() == numel) {
+                        const float* p = o.dense.data(); double nz = 0, nr = 0; for (std::size_t b = 0; b + last <= numel; b += last) { double c = 0; for (std::size_t j = 0; j < last; ++j) c += p[b + j] != 0.0f; nz += c; nr += c > 0; }
+                        ac.nnz = nz; ac.rows = nr; ac.stored = nz;
+                    } else if (o.format == routes::Format::Coo) {
+                        ac.nnz = static_cast<double>(o.coo.nnz()); ac.stored = ac.nnz; ac.rows = -1;
+                        const auto ord = o.coo.order(); bool ident = true; for (std::size_t q = 0; q < ord.size(); ++q) if (ord[q] != static_cast<int>(q)) ident = false;
+                        if (ident && !o.coo.dims.empty() && o.coo.dims.back() > 0) { const std::uint64_t le = static_cast<std::uint64_t>(o.coo.dims.back()); double nr = 0; std::uint64_t prev = ~0ull; for (std::size_t q = 0; q < o.coo.key.size(); ++q) { const std::uint64_t rk = o.coo.key[q] / le; if (rk != prev) { ++nr; prev = rk; } } ac.rows = nr; }
+                    }
+                    else if (o.format == routes::Format::RowSparse) { ac.rows = static_cast<double>(o.rs.rows()); ac.stored = ac.rows * static_cast<double>(o.rs.tail); ac.nnz = ac.stored; }
+                    if (!is_stream) actual[n] = ac;
+                }
                 if (opt.verify && !is_stream && cells <= opt.verify_max_cells) {
                     routes::Output d = std::move(o); d.convert(routes::Format::Dense);
                     if (!have_ref) { ref = std::move(d); have_ref = true; row.err = 0; }
@@ -346,6 +409,86 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                     out.add(std::move(dr));
                 } catch (const std::exception&) { continue; }
             }
+        }
+        // every feature column on every row: the route's own probe value; else (output counts) the counts of its actual output; else a case-level value another route's probe computed or one computed here from the
+        // operands; flops from the measured time; the features that only exist inside one algorithm stay 0 (avail 5). Explicit zeros carry the class of the feature (the value is known to be 0).
+        std::set<std::string> all; for (auto& [rn, pf] : probes) for (auto& [k, v] : pf) all.insert(k);
+        for (const char* k : {"out_nnz", "out_rows", "out_stored", "rows_ne", "flops", "nnz", "nA", "nB", "N", "nnzN", "cells", "out_cells", "pat_nnz", "pat_work"}) all.insert(k);
+        double nnz_all = 0, nA = 0, nB = 0, Nw = 1; bool any_sp = false;
+        {   // case-level values from the operands and the equation
+            for (std::size_t q = 0; q < tc.args.size(); ++q) { const auto& x = tc.args[q]; double v = 1; if (x.sparse) { v = static_cast<double>(x.sparse->nnz()); nnz_all += v; any_sp = true; } else { for (auto d : x.dense_dims) v *= static_cast<double>(d); } if (q == 0) nA = v; if (q == 1) nB = v; }
+            const std::string t(E->text.data(), E->text_len); const auto arrow = t.find("->"); const std::string outl = arrow == std::string::npos ? "" : t.substr(arrow + 2);
+            std::vector<std::string> labs; { std::size_t pp = 0; const std::string in = t.substr(0, arrow == std::string::npos ? t.size() : arrow); while (pp <= in.size()) { const auto q = in.find(',', pp); labs.push_back(in.substr(pp, q == std::string::npos ? q : q - pp)); if (q == std::string::npos) break; pp = q + 1; } }
+            std::map<char, double> ext; for (std::size_t q = 0; q < labs.size() && q < tc.args.size(); ++q) { const Dims& d = tc.args[q].sparse ? tc.args[q].sparse->dims : tc.args[q].dense_dims; for (std::size_t i = 0; i < labs[q].size() && i < d.size(); ++i) ext[labs[q][i]] = std::max(ext[labs[q][i]], static_cast<double>(d[i])); }
+            std::size_t sp = labs.size(); for (std::size_t q = 0; q < tc.args.size(); ++q) if (tc.args[q].sparse) { sp = q; break; }
+            if (sp < labs.size()) { Nw = 1; for (char c : outl) if (labs[sp].find(c) == std::string::npos && ext.count(c)) Nw *= ext[c]; }   // the free width the dense side adds to each sparse entry
+            else Nw = std::max(1.0, cells);
+        }
+        std::map<std::string, std::pair<double, int>> canon;   // case.<f>: route-independent definition (value, avail code)
+        {
+            const std::string t(E->text.data(), E->text_len); const auto arrow = t.find("->"); const std::string outl = arrow == std::string::npos ? "" : t.substr(arrow + 2);
+            std::vector<std::string> labs; { std::size_t pp = 0; const std::string in = t.substr(0, arrow == std::string::npos ? t.size() : arrow); while (pp <= in.size()) { const auto q = in.find(',', pp); labs.push_back(in.substr(pp, q == std::string::npos ? q : q - pp)); if (q == std::string::npos) break; pp = q + 1; } }
+            auto dimsof = [&](std::size_t q) -> const Dims& { return tc.args[q].sparse ? tc.args[q].sparse->dims : tc.args[q].dense_dims; };
+            std::map<char, double> ext; for (std::size_t q = 0; q < labs.size() && q < tc.args.size(); ++q) { const Dims& d = dimsof(q); for (std::size_t i = 0; i < labs[q].size() && i < d.size(); ++i) ext[labs[q][i]] = std::max(ext[labs[q][i]], static_cast<double>(d[i])); }
+            auto in_str = [](const std::string& s, char c) { return s.find(c) != std::string::npos; };
+            std::size_t sp = 0; for (std::size_t q = 0; q < tc.args.size(); ++q) if (tc.args[q].sparse) { sp = q; break; }
+            if (sp < labs.size() && labs.size() == tc.args.size()) {
+                const std::string& ls = labs[sp]; const Dims& dm = dimsof(sp);
+                double Zn = 1, Nc = 1, Cw = 1; std::set<char> seen;
+                for (char c : outl) if (!in_str(ls, c) && ext.count(c)) Zn *= ext[c];
+                for (std::size_t q = 0; q < labs.size(); ++q) for (char c : labs[q]) if (seen.insert(c).second && !in_str(outl, c) && !in_str(ls, c)) Nc *= ext[c];
+                for (char c : ls) if (in_str(outl, c)) { bool other = false; for (std::size_t q = 0; q < labs.size(); ++q) if (q != sp && in_str(labs[q], c)) other = true; if (!other) Cw *= ext[c]; }
+                // live: distinct projections of the sparse operand's entries on its axes that appear in the output (all of them for a dense operand)
+                double live = 1; bool live_ok = true;
+                std::vector<std::size_t> keep; for (std::size_t q = 0; q < ls.size() && q < dm.size(); ++q) if (in_str(outl, ls[q])) keep.push_back(q);
+                if (tc.args[sp].sparse) {
+                    const Coo& S = *tc.args[sp].sparse;
+                    if (S.nnz() > 60000000ull) live_ok = false;
+                    else {
+                        std::vector<std::uint64_t> stride(dm.size(), 1); for (std::size_t q = dm.size(); q-- > 1;) stride[q - 1] = stride[q] * static_cast<std::uint64_t>(dm[q]);
+                        std::vector<std::uint64_t> pk; pk.reserve(S.nnz());
+                        for (std::size_t i = 0; i < S.nnz(); ++i) { const std::uint64_t k = S.original_key(i); std::uint64_t pr = 0; for (std::size_t q : keep) pr = pr * static_cast<std::uint64_t>(dm[q]) + (k / stride[q]) % static_cast<std::uint64_t>(dm[q]); pk.push_back(pr); }
+                        std::sort(pk.begin(), pk.end()); live = static_cast<double>(std::unique(pk.begin(), pk.end()) - pk.begin());
+                    }
+                } else { for (std::size_t q : keep) live *= static_cast<double>(dm[q]); }
+                if (live_ok) {
+                    const double P = std::max(1.0, cells * 4.0 / 4096.0), H = std::max(1.0, P / 512.0), P4 = P * (1.0 - std::exp(-live / P)), H2 = H * (1.0 - std::exp(-live / H));
+                    canon["live"] = {live, 2}; canon["liveN"] = {live * Zn, 2}; canon["rowsZ"] = {live * Zn, 2}; canon["rowsNZ"] = {live * Nc * Zn, 2}; canon["P4"] = {P4, 2}; canon["H2"] = {H2, 2};
+                    std::map<std::string, double> fm = {{"P4", P4}, {"H2", H2}}; routes::derive(fm); canon["touch"] = {fm["touch"], 6};
+                }
+                canon["ws_cells"] = {Cw * Zn, 3};
+            }
+            // star-shaped statistics from the equation (labels in more than one operand) and the operands
+            { double nsh = 1, tcells = 0, red = 0; std::set<char> sh_l; for (std::size_t q = 0; q < labs.size(); ++q) for (char c : labs[q]) { int n = 0; for (auto& l : labs) if (in_str(l, c)) ++n; if (n > 1) sh_l.insert(c); }
+              for (char c : sh_l) nsh *= ext[c];
+              for (std::size_t q = 0; q < tc.args.size(); ++q) if (tc.args[q].sparse) { tcells += static_cast<double>(tc.args[q].sparse->numel()); red += nsh * (1.0 - std::exp(-static_cast<double>(tc.args[q].sparse->nnz()) / nsh)); }
+              canon["k"] = {static_cast<double>(tc.args.size()), 3}; canon["nsh"] = {nsh, 3}; canon["tcells"] = {tcells, 3}; canon["red"] = {red, 3}; }
+            for (const char* k : {"ndv_est", "ndv_dense"}) for (auto& [rn, pf] : probes) { const auto it = pf.find(k); if (it != pf.end() && it->second > 0) { canon[k] = {it->second, 6}; break; } }
+        }
+        const double cyc_ms = cycles_per_ms();
+        for (std::size_t i = first_row; i < out.rows.size(); ++i) {
+            Row& row = out.rows[i]; const auto ac = actual.find(row.route);
+            for (const std::string& k : all) {
+                if (row.feat.count(k)) continue;
+                double v = 0; int cls = feature_class(k); bool have = false;
+                if (k == "out_nnz" || k == "out_rows" || k == "out_stored" || k == "rows_ne") {
+                    auto pick = [&](const Actual& q) { return k == "out_nnz" ? q.nnz : (k == "out_stored" ? q.stored : q.rows); };
+                    double a = ac != actual.end() ? pick(ac->second) : -1;
+                    if (a < 0) for (auto& [rn, q] : actual) if (pick(q) >= 0) { a = pick(q); break; }   // a route without its own count (streamed, too large to count): the case's output is the same
+                    if (a >= 0) { v = a; have = true; cls = 1; }
+                } else if (algorithm_dependent(k)) { continue; }
+                else if (k == "flops") { if (row.ms > 0) { v = row.ms * cyc_ms; have = true; cls = 4; } }   // cycles of the measured time: no operation count exists for this route
+                else {
+                    for (auto& [rn, pf] : probes) { const auto it = pf.find(k); if (it != pf.end() && it->second > 0) { v = it->second; have = true; break; } }
+                    if (!have) { if (k == "nnz") { v = nnz_all; have = true; } else if (k == "nA") { v = nA; have = true; } else if (k == "nB") { v = nB; have = true; } else if (k == "N") { v = Nw; have = true; } else if (k == "nnzN") { v = nnz_all * Nw; have = true; }
+                        else if (k == "cells" || k == "out_cells") { v = cells; have = true; } else if (k == "pat_nnz" || k == "pat_work") { v = 0; have = true; } }   // no pattern bound: a true zero
+                }
+                if (have) { row.feat[k] = v; row.avail[k] = cls; }
+            }
+            for (auto& [k, vc] : canon) { row.feat["case." + k] = vc.first; row.avail["case." + k] = vc.second; }
+            for (const char* k : {"bwd", "nsp", "nde", "opat", "pin", "strm", "bind_ms", "conv_ms"}) if (!row.feat.count(k)) { row.feat[k] = 0.0; row.avail[k] = 3; }
+            std::map<std::string, double> fm = row.feat; routes::derive(fm);
+            if (!row.feat.count("out_far") && fm.count("out_far")) { row.feat["out_far"] = fm["out_far"]; row.avail["out_far"] = 3; }
         }
     }
 }

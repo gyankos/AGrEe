@@ -9,7 +9,13 @@
 namespace logds::AGREE::coo::tune {
 
 // want: the format the time DELIVERS ("any" = the route'"'"'s native output, no conversion; "dense" / "coo" = run + conversion into it, measured end to end like run_routed does)
-struct Row { std::string case_name, group, route, want = "any"; double ms = 0, err = -1, est_ms = -1; /* est_ms: the installed cost model's estimate of ms (model + conversion for a delivery row); -1 = none */ std::map<std::string, double> feat; };
+struct Row { std::string case_name, group, route, want = "any"; double ms = 0, err = -1, est_ms = -1; /* est_ms: the installed cost model's estimate of ms (model + conversion for a delivery row); -1 = none */ std::map<std::string, double> feat; std::map<std::string, int> avail; /* per feature, how the value can be obtained: 3 = free at load time (shapes / nnz metadata), 2 = needs a counting pass over the operands, 1 = known only after the run (counted on the actual output), 4 = ESTIMATED from the measured time (cycles = ms x clock rate; derived from the label: never a model input), 5 = defined by the algorithm only (no case-level value: 0 where the route does not define it), 6 = a PREDICTED TIME of a cost model (touch, ndv_est, ndv_dense): usable by a route's own fit, never a structural input of the gate / prior. Columns `case.<f>` hold the canonical, route-independent definition of f; the plain column holds what the route's own probe computed */ };
+/* availability class (3 or 2, see Row::avail) of a value the route's own probe computed for a feature of that name; unknown names count as 2 */
+int feature_class(const std::string& name);
+/* true for the features that only exist inside one algorithm (live rows, page counts, workspace blocks, estimator outputs): another route's value is not this route's value */
+bool algorithm_dependent(const std::string& name);
+/* the availability codes whose values a route's cost model may be fitted on (before the run, from the operands, or a cost-model estimate) */
+inline bool fit_usable(int avail_code) { return avail_code == 2 || avail_code == 3 || avail_code == 6; }
 struct Table {
     std::vector<Row> rows;
     void add(Row r) { rows.push_back(std::move(r)); }
