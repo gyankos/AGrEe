@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -78,14 +79,32 @@ double touch_us_per_page(std::size_t bytes, std::size_t stride, bool huge, bool*
 }
 }  // namespace
 
+// A timing of page faults is noisy upwards (interrupts, a busy neighbour): the estimate is the lower quartile of a batch of fresh mappings, and batches are repeated, after a warm-up, until two consecutive batches
+// agree within `tol` (at most `max_batches`); the agreement reached is written next to the value, so a file never holds a number that was not reproduced.
+namespace {
+struct Est { double v = 0, spread = 1; int batches = 0; bool ok = false; };
+template <class F> Est stable(F&& one, int per_batch, int max_batches, double tol) {
+    Est e; double prev = 0; one();   // warm-up: the first mapping pays the allocator and the page-table growth
+    for (int b = 1; b <= max_batches; ++b) {
+        std::vector<double> v; for (int i = 0; i < per_batch; ++i) { const double x = one(); if (x > 0) v.push_back(x); }
+        if (v.empty()) return e;
+        std::sort(v.begin(), v.end()); const double q = v[v.size() / 4]; e.batches = b;
+        if (b > 1) { e.spread = std::abs(q - prev) / std::max(q, prev); if (e.spread <= tol) { e.v = std::min(q, prev); e.ok = true; return e; } }
+        prev = q; e.v = q;
+    }
+    return e;   // not reproduced within tol: the last batch, flagged
+}
+}  // namespace
+
 Machine calibrate_machine(const std::string& path, std::string* note) {
     Machine m; std::ostringstream acc;
-    // 4 KiB pages: 64 MiB, one touch per page, median of 7 fresh mappings
-    { std::vector<double> v; for (int i = 0; i < 7; ++i) { const double x = touch_us_per_page(std::size_t(64) << 20, 4096, false, nullptr); if (x > 0) v.push_back(x); }
-      if (!v.empty()) { m.hp4_us = median(v); acc << "hp4_us measured (" << m.hp4_us << "); "; } else acc << "hp4_us default (mmap failed); "; }
+    const double tol = 0.05; bool huge_all = true;
+    // 4 KiB pages: 64 MiB, one touch per page
+    { const Est e = stable([] { return touch_us_per_page(std::size_t(64) << 20, 4096, false, nullptr); }, 9, 8, tol);
+      if (e.v > 0) { m.hp4_us = e.v; acc << "hp4_us " << e.v << (e.ok ? " (reproduced to " : " (NOT reproduced: ") << e.spread * 100 << "% over " << e.batches << " batches); "; } else acc << "hp4_us default (mmap failed); "; }
     // 2 MiB pages: 128 MiB = 64 huge pages per mapping, one touch each, only if the kernel really gives huge pages
-    { std::vector<double> v; bool used = true; for (int i = 0; i < 7; ++i) { bool u = false; const double x = touch_us_per_page(std::size_t(128) << 20, std::size_t(2) << 20, true, &u); used = used && u; if (x > 0) v.push_back(x); }
-      if (!v.empty() && used) { m.hp2_us = median(v); acc << "hp2_us measured (" << m.hp2_us << "); "; }
+    { const Est e = stable([&] { bool u = false; const double x = touch_us_per_page(std::size_t(128) << 20, std::size_t(2) << 20, true, &u); huge_all = huge_all && u; return x; }, 9, 8, tol);
+      if (e.v > 0 && huge_all) { m.hp2_us = e.v; acc << "hp2_us " << e.v << (e.ok ? " (reproduced to " : " (NOT reproduced: ") << e.spread * 100 << "% over " << e.batches << " batches); "; }
       else { m.hp2_us = std::max(m.hp2_us, 512.0 * m.hp4_us * 0.25); acc << "hp2_us NOT measurable (no transparent huge pages here): estimated as a quarter of 512 small-page touches (" << m.hp2_us << "); "; } }
     // last-level cache
 #ifdef _SC_LEVEL3_CACHE_SIZE
