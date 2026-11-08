@@ -3,6 +3,8 @@
 // install and save it, and compare against any other table - e.g. a CSV written by a Python experiment. No Python is needed anywhere in the loop; CSV is only an exchange format.
 #pragma once
 #include <functional>
+#include <memory>
+#include <deque>
 #include <map>
 #include <string>
 #include <vector>
@@ -90,4 +92,15 @@ void memorise(const TuneCase& tc, const Table& t);
 // ours-best vs another table's best (e.g. Python): per case the fastest row of each; counts and totals
 struct Comparison { int cases = 0, wins = 0, losses = 0; double ours_total = 0, other_total = 0; std::vector<std::pair<std::string, double>> worst; };
 Comparison compare_best(const Table& ours, const Table& other, const std::string& ours_prefix = "", const std::string& other_prefix = "");
+
+// ---- witnesses: every registered route runs on the smallest query it must handle (RouteMeta::witness_*, declared by the algorithm type) and is compared with a brute-force dense reference ------------
+struct WitnessCase {   // the operands of a witness query (owned) and the TuneCase that points at them
+    std::deque<std::vector<float>> dense; std::deque<Coo> coos; Coo pattern; TuneCase tc;
+};
+std::unique_ptr<WitnessCase> build_witness(const std::string& equation, const std::string& operands, bool bwd, bool pattern, const std::string& name);
+struct WitnessResult { std::string route, status, note; double err = -1; };   // status: ok | declined (ran, returned false) | rejected (probe refused the query) | wrong (error above tol) | error | no_witness
+std::vector<WitnessResult> run_witnesses(const std::vector<std::string>& only = {}, double tol = 2e-4);
+// per registered route, from a measured table: rows by status, distinct cases with an ok row, and whether the route is fittable / selectable (a route whose model is still the placeholder is never chosen by `auto`)
+struct RouteCoverage { std::string route; int ok_rows = 0, failed_rows = 0, ok_cases = 0; bool placeholder_model = false; };
+std::vector<RouteCoverage> coverage(const Table& t);
 }  // namespace logds::AGREE::coo::tune

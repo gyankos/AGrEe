@@ -7,6 +7,8 @@
 //   tune_routes split <table.csv> <train.csv> <test.csv> [--test-frac 0.25] [--seed 1] [--by case|group]   train / test split, stratified by group, a case never straddles the two
 //   tune_routes estimate <table.csv> --models m.txt [--write out.csv]   re-estimate every row from its stored features with a fitted models file (no timing): run it on the TEST table
 //   (measure / add-eq) --isolate 1 [--mem-limit-gb G] [--case-timeout S]   every case runs in a child process: a run that kills it (OOM killer, crash) or exceeds the time limit is recorded with status killed / timeout and skipped, and the case is measured again; 0 = in-process
+//   tune_routes witnesses [table.csv]       every route runs on the witness query its algorithm declares, checked against a brute-force dense reference (exit 1 if one does not); with a table the witnesses are measured into it
+//   tune_routes coverage <table.csv> [--min-cases 6] [--strict 1]   per route: ok rows, failed rows, ok cases, and whether `auto` can ever choose it (placeholder models are never chosen)
 //   tune_routes merge   <out.csv> <in.csv>...                                                                concatenate tables (duplicates dropped)
 //   tune_routes fit     <table.csv> <models.txt> [--max-terms N]                                           refit every route present in the table, save the models, print them
 //   (measure / add-eq) --bind native,dense:fresh,coo:pinned,SDS,all   re-bind every case's operands (dense = all dense, coo = all COO, SDS = per operand, all = every S/D assignment) once per entry; :fresh charges the per-call conversion in the row feature bind_ms, :pinned records it as free
@@ -200,7 +202,7 @@ void measure_backward(Loaded& F, const coo::tune::MeasureOptions& mo, coo::tune:
     }
 }
 int main(int argc, char** argv) {
-    if (argc < 3) { std::cerr << "usage: see the header of tune_routes.cpp\n"; return 2; }
+    if (argc < 3 && !(argc == 2 && std::string(argv[1]) == "witnesses")) { std::cerr << "usage: see the header of tune_routes.cpp\n"; return 2; }
     const std::string cmd = argv[1];
     coo::routes::ensure_builtin_routes();
     // --param name=value (any command; for `report` it is applied after the models file, so it wins for that run)
@@ -371,6 +373,36 @@ int main(int argc, char** argv) {
         if (!a.write_csv(argv[3], &why) || !b.write_csv(argv[4], &why)) { std::fprintf(stderr, "%s\n", why.c_str()); return 1; }
         std::printf("train %zu rows, test %zu rows (%zu test %s of %zu)\n", a.rows.size(), b.rows.size(), test.size(), by_group ? "groups" : "cases", [&] { std::size_t n = 0; for (auto& [k2, v] : units) n += v.size(); return n; }());
         return 0;
+    }
+    if (cmd == "witnesses") {   // tune_routes witnesses [table.csv]: every registered route runs on the witness query its algorithm declares and is compared with a brute-force dense reference; with a table, the witness queries are also measured into it
+        const auto res = coo::tune::run_witnesses(); int bad = 0;
+        for (const auto& r : res) { const bool ok = r.status == "ok" || (r.status == "declined" && r.route.rfind("plan.", 0) == 0); if (!ok) ++bad; std::printf("%-34s %-10s err=%-10.3g %s%s\n", r.route.c_str(), r.status.c_str(), r.err, ok ? "" : "<-- ", r.note.c_str()); }
+        std::printf("%zu routes, %d without a correct run on their witness (a planner route may decline a query its strategy does not apply to)\n", res.size(), bad);
+        if (argc >= 3) {
+            coo::tune::MeasureOptions mo; mo.reps = std::atoi(opt(argc, argv, "--reps", "3").c_str()); mo.stream = true; mo.verify = true;
+            std::set<std::string> done;
+            for (const std::string& n : coo::routes::route_names()) { const coo::routes::Route* r = coo::routes::find_route(n); if (!r || r->meta.witness_eq.empty()) continue;
+                const std::string key = r->meta.witness_eq + "|" + r->meta.witness_ops + (r->meta.witness_bwd ? "|b" : "") + (r->meta.witness_pattern ? "|p" : ""); if (!done.insert(key).second) continue;
+                auto w = coo::tune::build_witness(r->meta.witness_eq, r->meta.witness_ops, r->meta.witness_bwd, r->meta.witness_pattern, "witness:" + r->meta.witness_eq + ":" + r->meta.witness_ops);
+                for (char& ch : w->tc.name) if (ch == ',' || ch == ' ') ch = ';';
+                coo::tune::Table one; coo::tune::measure({w->tc}, mo, one); std::string why;
+                if (!coo::tune::Table::merge_into_file(argv[2], one.rows, {w->tc.name}, &why)) { std::cerr << why << "\n"; return 1; } }
+        }
+        return bad ? 1 : 0;
+    }
+    if (cmd == "coverage" && argc >= 3) {   // tune_routes coverage <table.csv> [--min-cases 6] [--strict 1]: per registered route, the cases with an ok row and whether it can be fitted and chosen. A route that no training case reaches keeps its placeholder model and `auto` never picks it
+        coo::tune::Table t; std::string why; if (!t.read_csv(argv[2], &why, true)) { std::cerr << why << "\n"; return 1; }
+        const int minc = std::atoi(opt(argc, argv, "--min-cases", "6").c_str()); int lacking = 0;
+        std::printf("%-34s %8s %8s %9s  %s\n", "route", "ok rows", "failed", "ok cases", "state");
+        for (const auto& c : coo::tune::coverage(t)) {
+            const bool builtin_family = c.route.rfind("t.", 0) != 0 && c.route.rfind("test.", 0) != 0;
+            if (!builtin_family) continue;
+            const char* st = c.ok_cases == 0 ? "NEVER MEASURED: cannot be fitted or chosen" : c.ok_cases < minc ? "too few cases to fit" : c.placeholder_model ? "measured enough, model still the placeholder: run fit + emit" : "fitted";
+            if (c.ok_cases < minc || c.placeholder_model) ++lacking;
+            std::printf("%-34s %8d %8d %9d  %s\n", c.route.c_str(), c.ok_rows, c.failed_rows, c.ok_cases, st);
+        }
+        std::printf("%d routes would not (yet) take part in `auto`\n", lacking);
+        return opt(argc, argv, "--strict", "0") == "1" && lacking ? 1 : 0;
     }
     if (cmd == "merge" && argc >= 4) {   // tune_routes merge <out.csv> <in1.csv> <in2.csv>...: concatenates tables (feature columns are united; the first row of a (case, route, want, threads) wins at fit time)
         coo::tune::Table t; std::string why;
