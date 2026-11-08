@@ -764,6 +764,27 @@ std::unique_ptr<WitnessCase> build_witness(const std::string& equation, const st
     if (pattern) w->tc.out_pattern = &w->pattern;
     return w;
 }
+std::vector<std::unique_ptr<WitnessCase>> cover_cases(const std::vector<int>& scales, const std::vector<double>& densities) {
+    routes::ensure_builtin_routes();
+    std::vector<std::unique_ptr<WitnessCase>> out; std::set<std::string> seen;
+    for (const std::string& n : routes::route_names()) {
+        const routes::Route* r = routes::find_route(n); if (!r || r->meta.witness_eq.empty()) continue;
+        const std::string key = r->meta.witness_eq + "|" + r->meta.witness_ops + "|" + std::to_string(r->meta.witness_bwd) + std::to_string(r->meta.witness_pattern);
+        if (!seen.insert(key).second) continue;
+        for (int sc : scales) for (double df : densities) {
+            std::string ops;
+            for (const std::string& tok : split_ws(r->meta.witness_ops)) {
+                const auto c1 = tok.find(':'), c2 = tok.find(':', c1 + 1); const Dims dims = parse_dims(tok.substr(c1 + 1, c2 == std::string::npos ? c2 : c2 - c1 - 1));
+                std::string t(1, tok[0]); t += ':'; for (std::size_t i = 0; i < dims.size(); ++i) t += (i ? "x" : "") + std::to_string(dims[i] * sc);
+                if (c2 != std::string::npos) { char b[32]; std::snprintf(b, sizeof b, ":%.6g", std::min(0.95, std::atof(tok.substr(c2 + 1).c_str()) * df)); t += b; }
+                ops += (ops.empty() ? "" : " ") + t;
+            }
+            char nm[160]; std::snprintf(nm, sizeof nm, "cover.%s.s%d.d%.3g", n.c_str(), sc, df);
+            auto w = build_witness(r->meta.witness_eq, ops, r->meta.witness_bwd, r->meta.witness_pattern, nm); w->tc.group = "cover"; out.push_back(std::move(w));
+        }
+    }
+    return out;
+}
 std::vector<WitnessResult> run_witnesses(const std::vector<std::string>& only, double tol) {
     routes::ensure_builtin_routes(); routes::set_param("allow_mirror", 1.0);
     std::vector<WitnessResult> res;
@@ -777,8 +798,9 @@ std::vector<WitnessResult> run_witnesses(const std::vector<std::string>& only, d
         routes::RequestScope rscope(w->tc.out_pattern, w->tc.phase); routes::BindScope bscope(true, r->family == "stream");
         try {
             routes::Feat f; if (!r->probe || !r->probe(*E, w->tc.args, f)) { wr.status = "rejected"; res.push_back(wr); continue; }
-            routes::Output o; if (!r->run(*E, w->tc.args, o)) { wr.status = "declined"; res.push_back(wr); continue; }
-            if (r->family == "stream") { wr.status = "ok"; wr.note = "streamed: ran to completion; the output is the cursor's tail, not the whole result, so it is not compared"; res.push_back(wr); continue; }
+            routes::Output o; routes::set_param("stream_verify", r->family == "stream" ? 1.0 : 0.0);   // a streamed route scatters every batch into a dense result so that it is compared like the others
+            const bool ran = r->run(*E, w->tc.args, o); routes::set_param("stream_verify", 0.0);
+            if (!ran) { wr.status = "declined"; res.push_back(wr); continue; }
             o.convert(routes::Format::Dense);
             std::vector<const float*> in; std::vector<Dims> dims;
             for (const Arg& a : w->tc.args) { in.push_back(a.sparse ? a.twin : a.dense); dims.push_back(a.sparse ? a.sparse->dims : a.dense_dims); }

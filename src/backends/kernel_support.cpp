@@ -142,7 +142,15 @@ bool probe_ndvec_twin(const Equation& E, const std::vector<Arg>& a, Feat& f) { r
 bool run_stream(const Equation& E, const std::vector<Arg>& a, Output& o) {   // the result consumed through the cursor, batch by batch, nothing kept (what a streaming consumer pays)
     try {
         auto cur = einsum_auto_stream(text_of(E), a);
-        Batch b; std::size_t cells = 0; while (cur->next(b)) cells += b.n;
+        Batch b; std::size_t cells = 0;
+        if (param("stream_verify") > 0) {   // correctness check (witnesses): every batch is scattered into a dense result, which is then compared with the reference like any other route
+            std::size_t n = 1; for (auto d : cur->dims) n *= static_cast<std::size_t>(d);
+            std::vector<float> y(n, 0.f);
+            while (cur->next(b)) for (std::size_t i = 0; i < b.n; ++i) y[static_cast<std::size_t>(b.keys[i])] += b.vals[i];
+            o.format = Format::Dense; o.dims = cur->dims; o.dense = FloatBuf::adopt(std::move(y));
+            return true;
+        }
+        while (cur->next(b)) cells += b.n;
         o.format = Format::Coo; o.dims = cur->dims; (void)cells;
         return true;
     } catch (const std::exception&) { return false; }

@@ -8,6 +8,7 @@
 //   tune_routes estimate <table.csv> --models m.txt [--write out.csv]   re-estimate every row from its stored features with a fitted models file (no timing): run it on the TEST table
 //   (measure / add-eq) --isolate 1 [--mem-limit-gb G] [--case-timeout S]   every case runs in a child process: a run that kills it (OOM killer, crash) or exceeds the time limit is recorded with status killed / timeout and skipped, and the case is measured again; 0 = in-process
 //   tune_routes witnesses [table.csv]       every route runs on the witness query its algorithm declares, checked against a brute-force dense reference (exit 1 if one does not); with a table the witnesses are measured into it
+//   tune_routes cover <table.csv> [--scales 1,2,4,8] [--densities 0.5,1,2] [--bind native] [--reps 5]   measures every registered algorithm on its witness query at several sizes and densities (cases cover.<route>.s<k>.d<f>)
 //   tune_routes coverage <table.csv> [--min-cases 6] [--strict 1]   per route: ok rows, failed rows, ok cases, and whether `auto` can ever choose it (placeholder models are never chosen)
 //   tune_routes merge   <out.csv> <in.csv>...                                                                concatenate tables (duplicates dropped)
 //   tune_routes fit     <table.csv> <models.txt> [--max-terms N]                                           refit every route present in the table, save the models, print them
@@ -389,6 +390,29 @@ int main(int argc, char** argv) {
                 if (!coo::tune::Table::merge_into_file(argv[2], one.rows, {w->tc.name}, &why)) { std::cerr << why << "\n"; return 1; } }
         }
         return bad ? 1 : 0;
+    }
+    if (cmd == "cover" && argc >= 3) {   // tune_routes cover <table.csv>: every registered algorithm gets cases (its witness query at several sizes and densities), whatever the workload manifest contains
+        if (opt(argc, argv, "--allow-mirror", "1") == "1") coo::routes::set_param("allow_mirror", 1.0);
+        coo::tune::MeasureOptions mo; mo.reps = std::atoi(opt(argc, argv, "--reps", "5").c_str());
+        for (const std::string& w : split(opt(argc, argv, "--wants", "dense,coo"))) { coo::routes::Format f; if (coo::routes::parse_format(w, f)) mo.wants.push_back(f); }
+        if (!parse_binds(opt(argc, argv, "--bind", "native"), mo)) return 2;
+        mo.stream = opt(argc, argv, "--stream", "1") == "1";
+        std::vector<int> scales; for (const std::string& x : split(opt(argc, argv, "--scales", "1,2,4,8"))) scales.push_back(std::atoi(x.c_str()));
+        std::vector<double> dens; for (const std::string& x : split(opt(argc, argv, "--densities", "0.5,1,2"))) dens.push_back(std::atof(x.c_str()));
+        const bool isolate = opt(argc, argv, "--isolate", "1") == "1"; const double mem_gb = std::atof(opt(argc, argv, "--mem-limit-gb", "0").c_str()), case_timeout = std::atof(opt(argc, argv, "--case-timeout", "0").c_str());
+        coo::tune::Table t; std::string why; { std::ifstream e(argv[2]); if (e) t.read_csv(argv[2], &why); }
+        auto cases = coo::tune::cover_cases(scales, dens); int done = 0;
+        for (auto& w : cases) {
+            if (t.has_case(w->tc.name)) continue;
+            coo::tune::Table one;
+            auto work = [&](const coo::tune::MeasureOptions& m, coo::tune::Table& o) { coo::tune::measure({w->tc}, m, o); };
+            if (isolate) run_isolated(w->tc.name, mo, work, one, mem_gb, case_timeout); else work(mo, one);
+            std::string w2; if (!coo::tune::Table::merge_into_file(argv[2], one.rows, {}, &w2)) { std::cerr << w2 << "\n"; return 1; }
+            ++done;
+        }
+        std::cerr << "cover: " << done << " new cases of " << cases.size() << "\n";
+        coo::tune::Table t2; if (t2.read_csv(argv[2], &why)) for (const auto& c : coo::tune::coverage(t2)) if (c.ok_cases < 3 && c.route.rfind("test", 0) != 0) std::cerr << "  few cases: " << c.route << " (" << c.ok_cases << " ok)\n";
+        return 0;
     }
     if (cmd == "coverage" && argc >= 3) {   // tune_routes coverage <table.csv> [--min-cases 6] [--strict 1]: per registered route, the cases with an ok row and whether it can be fitted and chosen. A route that no training case reaches keeps its placeholder model and `auto` never picks it
         coo::tune::Table t; std::string why; if (!t.read_csv(argv[2], &why, true)) { std::cerr << why << "\n"; return 1; }
