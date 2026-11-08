@@ -1,0 +1,32 @@
+// machine.hpp - the constants of the machine the library runs on (cache size, cost of first-touching a page), kept in ONE configuration file instead of in the code.
+//
+// Machine() - the default constructor - starts from the built-in defaults and then reads the file, so every field is always what the file says, wherever it is read (the route parameters llc_cells / hp4_us /
+// hp2_us, batched::prefer_huge, the sparse-dispatch default): no call site passes them around. `tune_routes measure` (and cover, add-eq, conversions) creates the file the first time it runs, by measuring them
+// (calibrate_machine); `--recalibrate-machine 1` measures again, `--machine <path>` (or $LOGDS_MACHINE) picks another file. They are properties of the machine, not of an experiment, so they are not columns of table.csv.
+//
+// File: one "param <name> <value>" line per constant (the format of the models file), '#' starts a comment. Default path: $LOGDS_MACHINE, else $HOME/.config/logds/machine.conf.
+#pragma once
+#include <string>
+
+namespace logds::AGREE::coo::machine {
+
+struct Machine {
+    double llc_cells = 8e6;     // last-level cache, in 4-byte cells: above this size a dense image is written "far" (out_far); from sysconf, or the compiled-in guess
+    double hp4_us = 2.2;        // microseconds to first-touch one 4 KiB page of a lazily-zeroed buffer
+    double hp2_us = 500.0;      // ... one 2 MiB transparent huge page (the kernel zeroes all of it)
+    Machine();                  // defaults, then the configuration file when it exists
+    bool from_file = false;     // true when the values were read from the configuration file
+};
+
+std::string config_path();                                   // $LOGDS_MACHINE, else $HOME/.config/logds/machine.conf
+void set_config_path(const std::string& path);               // before the first use of current(): another file (the --machine option)
+const Machine& current();                                    // the process-wide machine, read once
+bool is_machine_param(const std::string& name);              // llc_cells, hp4_us, hp2_us: owned by the configuration file, never taken from a models file
+bool parse_text(const std::string& text, Machine& m);       // the file format, from memory
+bool load(const std::string& path, Machine& m);              // false when the file does not exist
+// Measures the constants on this machine (pin the process to one core first, as for any timing) and writes `path` atomically; returns the values. `note` receives a one-line account (what was measured, what fell back to the default).
+Machine calibrate_machine(const std::string& path, std::string* note = nullptr);
+// Makes sure the file exists (measuring when it does not, or when `force`), and returns it; prints nothing.
+Machine ensure_machine(bool force = false, std::string* note = nullptr);
+
+}  // namespace logds::AGREE::coo::machine

@@ -21,6 +21,7 @@
 // The dense strategies keep only NON-ZERO cells; the sparse join keeps the structural pattern (cells with an empty join are absent in both; cells
 // whose terms cancel to exactly 0 are present in the join result and absent in the extracted one). Compare as dense tensors.
 #pragma once
+#include "logds/AGREE/backends/machine.hpp"
 #include "logds/AGREE/backends/equation.hpp"
 #include <memory>
 #include <string>
@@ -68,7 +69,7 @@ struct DispatchConstants {   // ns; zero / scatter / out_cell fitted, extract_* 
     double dense_alloc_ns = 0.194;    // dense route: per element of every dense tensor it produces (densified copy, GEMM product, permuted copy): fresh pages, first touch
     double dense_alloc_far_ns = 0.419;   // ... extra per element beyond llc_cells of one tensor (DRAM / page-fault bound)
     double zero_far = 0.0;          // extra ns per cell of a dense image beyond llc_cells (fresh pages / DRAM: a 400 MB image cost ~2x the in-cache estimate)
-    double llc_cells = 8e6;         // ... the image size (cells) above which zero_far applies; fitted by calibrate()
+    double llc_cells = machine::current().llc_cells;         // ... the image size (cells) above which zero_far applies; fitted by calibrate()
     double stats_min_nnz = 20000;   // ingest statistics (prefix_counts / axis_distinct) are consulted by the join planner only for operands with at least this many non-zeros; calibrate(): smallest size where they cost <= 10% of the load
     double join_fixed_us = 2.0;     // multiway join: fixed cost per call (plan, view lookup, output set-up)
     double join_visit_ns = 6.0;     // multiway join, per visited node (9 -> 6: routing-regret grid search over the 448 workload cases, see DISCREPANCIES.md) (sum over depths of the tuple count; plan_einsum predicts it from the operands' statistics)

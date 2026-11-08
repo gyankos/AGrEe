@@ -25,6 +25,6 @@ bool run(const std::string& eq, const std::vector<Arg>& args, bool mkl_kernel, R
 using BlockSink = std::function<void(const std::uint64_t* rows, std::size_t nrows, const float* block)>;
 bool run_stream(const std::string& eq, const std::vector<Arg>& args, bool mkl_kernel, const BlockSink& sink, Stats* st = nullptr, std::size_t block_rows = 0);
 // Page model of a lazily-zeroed dense result: the live rows land at (nearly) random places, a first touch costs ~hp4_us per 4 KiB page or ~hp2_us per 2 MiB huge page (the kernel zeroes
-// the whole huge page). Huge pages win when most of the buffer is touched anyway (d >= ~1e-3 here), lose when few rows are live. Constants measured on the dev box (re-fit by the profile).
-bool prefer_huge(double live_rows, double rows_total, double N, double hp4_us = 2.2, double hp2_us = 500.0);
+// the whole huge page). Huge pages win when most of the buffer is touched anyway (d >= ~1e-3 here), lose when few rows are live. The two costs come from the machine configuration file (machine.hpp), measured by `tune_routes measure` on first use.
+bool prefer_huge(double live_rows, double rows_total, double N, double hp4_us = -1.0, double hp2_us = -1.0);   // < 0: the machine file (machine.hpp)
 }  // namespace logds::AGREE::coo::batched

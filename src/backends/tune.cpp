@@ -145,10 +145,10 @@ bool Table::write_csv(const std::string& path, std::string* why) const {
     std::set<std::string> fn; for (const Row& r : rows) for (auto& [k, v] : r.feat) fn.insert(k);
     std::ofstream f(path, std::ios::trunc);
     if (!f) { if (why) *why = "cannot open " + path; return false; }
-    f << "case,group,route,want,ms,est_ms,err,status"; for (auto& n : fn) f << ',' << n; for (auto& n : fn) f << ',' << n << ".avail"; for (auto& n : fn) f << ',' << n << ".required"; f << '\n';
+    f << "case,group,route,alg.id,want,ms,est_ms,err,status"; for (auto& n : fn) f << ',' << n; for (auto& n : fn) f << ',' << n << ".avail"; for (auto& n : fn) f << ',' << n << ".required"; f << '\n';
     f.precision(10);
     for (const Row& r : rows) {
-        f << r.case_name << ',' << r.group << ',' << r.route << ',' << r.want << ',' << r.ms << ',' << r.est_ms << ',' << r.err << ',' << r.status;
+        f << r.case_name << ',' << r.group << ',' << r.route << ',' << static_cast<long long>(routes::alg_id(r.route)) << ',' << r.want << ',' << r.ms << ',' << r.est_ms << ',' << r.err << ',' << r.status;
         for (auto& n : fn) { const auto it = r.feat.find(n); const double v = it != r.feat.end() ? it->second : 0.0; if (n == "q.id") f << ',' << static_cast<long long>(v); else f << ',' << v; }   // the query id is a 52-bit integer: all digits   // every column is filled: 0 with avail 0 = not applicable to this row
         for (auto& n : fn) { const auto it = r.feat.find(n); const auto a = r.avail.find(n); f << ',' << (it == r.feat.end() ? 5 : (a != r.avail.end() ? a->second : feature_class(n))); }
         const auto req = required_set(r.route, r.want); for (auto& n : fn) f << ',' << (req.count(n) ? 1 : 0);
@@ -172,7 +172,8 @@ bool Table::read_csv(const std::string& path, std::string* why, bool keep_failed
         for (std::size_t i = 0; i < hdr.size(); ++i) {   // availability first: a feature with avail 0 is not applicable to the row = absent
             const std::string& h = hdr[i]; if (h.size() > 6 && h.compare(h.size() - 6, 6, ".avail") == 0 && !c[i].empty()) { try { r.avail[h.substr(0, h.size() - 6)] = static_cast<int>(std::lround(std::stod(c[i]))); } catch (...) {} }
         }
-        for (std::size_t i = 0; i < hdr.size(); ++i) { if (hdr[i].size() > 6 && (hdr[i].compare(hdr[i].size() - 6, 6, ".avail") == 0 || (hdr[i].size() > 9 && hdr[i].compare(hdr[i].size() - 9, 9, ".required") == 0))) continue; if (const auto a = r.avail.find(hdr[i]); a != r.avail.end() && a->second == 0) continue; if (static_cast<int>(i) == ci || static_cast<int>(i) == gi || static_cast<int>(i) == ri || static_cast<int>(i) == wi || static_cast<int>(i) == mi || static_cast<int>(i) == ei || static_cast<int>(i) == si || static_cast<int>(i) == sti || c[i].empty()) continue; try { r.feat[hdr[i]] = std::stod(c[i]); } catch (...) {} }
+        for (std::size_t i = 0; i < hdr.size(); ++i) { if (hdr[i] == "alg.id") continue;   // derived from the route name, not a feature
+            if (hdr[i].size() > 6 && (hdr[i].compare(hdr[i].size() - 6, 6, ".avail") == 0 || (hdr[i].size() > 9 && hdr[i].compare(hdr[i].size() - 9, 9, ".required") == 0))) continue; if (const auto a = r.avail.find(hdr[i]); a != r.avail.end() && a->second == 0) continue; if (static_cast<int>(i) == ci || static_cast<int>(i) == gi || static_cast<int>(i) == ri || static_cast<int>(i) == wi || static_cast<int>(i) == mi || static_cast<int>(i) == ei || static_cast<int>(i) == si || static_cast<int>(i) == sti || c[i].empty()) continue; try { r.feat[hdr[i]] = std::stod(c[i]); } catch (...) {} }
         if (!keep_failed && r.status != "ok") continue;
         rows.push_back(std::move(r));
     }
@@ -348,7 +349,7 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                 auto set = [&](const char* k, double v) { row.feat[k] = v; row.avail[k] = 3; };
                 set("r.family", routes::algo::family_id(r->family)); set("r.native", static_cast<double>(r->native));
                 set("r.phase", r->phase == "fwd" ? 1 : r->phase == "bwd" ? 2 : 0); set("r.parallel", r->parallel ? 1 : 0); set("r.pattern", r->exploits_pattern ? 1 : 0);
-                set("r.auto", r->automatic ? 1 : 0); set("r.strategy", routes::algo::strategy_id(r->name));
+                set("r.auto", r->automatic ? 1 : 0);
             }
             auto failed = [&](Row base, const std::string& want, const std::string& status) { base.want = want; base.ms = -1; base.err = -1; base.status = status; out.add(std::move(base)); };   // a recorded failure keeps the features of the probe
             if (const auto it = opt.skip.find(tc.name + "|" + n + "|any"); it != opt.skip.end()) { failed(row, "any", it->second); continue; }

@@ -2498,7 +2498,7 @@ TEST_CASE("every self-registered algorithm is a route and correct on its witness
     std::set<std::string> names;
     for (const auto& e : R::algorithm_entries()) {
         INFO(e.name); CHECK(names.insert(std::string(e.name)).second);   // names are unique
-        const R::Route* r = R::find_route(std::string(e.name)); REQUIRE(r != nullptr); CHECK(r->family == e.family); CHECK(!r->meta.witness_eq.empty()); CHECK(e.taken);
+        const R::Route* r = R::find_route(std::string(e.name)); REQUIRE(r != nullptr); CHECK(r->family == e.family); CHECK(!r->meta.witness_eq.empty()); CHECK(e.taken); CHECK(r->id == R::alg_id(e.name)); const R::Route* by_id = R::find_route_by_id(r->id); REQUIRE(by_id != nullptr); CHECK(by_id->name == e.name);
     }
     // the reverse: a route of a built-in family that is neither a planner route nor registered by an algorithm
     for (const std::string& n : R::route_names()) {
@@ -2514,4 +2514,20 @@ TEST_CASE("every self-registered algorithm is a route and correct on its witness
         CHECK(w.status == "ok"); ++ran;
     }
     CHECK(ran >= 100);
+}
+
+// the machine constants come from one configuration file: parse, round trip through calibrate_machine, and a models file can neither carry them nor override them
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include "logds/AGREE/backends/machine.hpp"
+TEST_CASE("machine constants: configuration file", "[coo][machine]") {
+    namespace M = logds::AGREE::coo::machine;
+    M::Machine m; REQUIRE(M::parse_text("# c\nparam hp4_us 3.5\nparam llc_cells 1e6 # x\nparam other 9\n", m));
+    CHECK(m.hp4_us == 3.5); CHECK(m.llc_cells == 1e6); CHECK(m.hp2_us == M::Machine().hp2_us);
+    CHECK(!M::parse_text("nothing here\n", m));
+    const std::string path = "/tmp/logds_machine_test.conf"; std::remove(path.c_str());
+    std::string note; const M::Machine c = M::calibrate_machine(path, &note);
+    CHECK(c.hp4_us > 0); CHECK(c.hp2_us > 0); CHECK(c.llc_cells > 0);
+    M::Machine back; REQUIRE(M::load(path, back)); CHECK_THAT(back.hp4_us, Catch::Matchers::WithinRel(c.hp4_us, 1e-4)); CHECK_THAT(back.hp2_us, Catch::Matchers::WithinRel(c.hp2_us, 1e-4));
+    CHECK(M::is_machine_param("hp4_us")); CHECK(!M::is_machine_param("conv.dense_to_coo_cell"));
+    std::remove(path.c_str());
 }

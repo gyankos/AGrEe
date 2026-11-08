@@ -6,6 +6,7 @@
 // routes (routes_builtin.cpp) are registered like user routes: a new kernel is one `register_route` call, a new decision rule is a new Model - nothing else in the dispatcher changes.
 // Retuning needs no Python: tune.hpp measures routes on cases, fits the models (term selection + non-negative least squares + leave-one-group-out validation) and saves them.
 #pragma once
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <string>
@@ -91,8 +92,12 @@ struct RouteMeta {
     struct Src { std::string kind, cite, note; bool verified = false; };
     std::vector<Src> sources;
 };
+// the id of an algorithm: FNV-1a (64 bit) of its name, cut to 52 bits so it survives a double (the feature maps and the CSV); computed at compile time from the name, so it is a constant of the algorithm type.
+// Uniqueness: checked at compile time over the registered algorithms (generated algorithms/wiring.hpp) and again, with the name compared, whenever a route is registered or looked up by id.
+constexpr std::uint64_t alg_id(std::string_view name) noexcept { std::uint64_t h = 14695981039346656037ULL; for (unsigned char c : name) { h ^= c; h *= 1099511628211ULL; } return h & ((1ULL << 52) - 1); }
 struct Route {
     RouteMeta meta;
+    std::uint64_t id = 0;                                 // alg_id(name), set at registration (the table column alg.id; what a trained gate returns)
     std::string name;                                     // unique, e.g. "batched.mkl.rowsparse"
     std::string family;                                   // the shape class the route belongs to (groups of the cross-validation, reports)
     Format native = Format::Dense;
@@ -117,6 +122,7 @@ std::string route_key(const std::string& name, int threads);        // "name" fo
 std::string base_route(const std::string& key, int* threads = nullptr);
 void register_route(Route r);                             // replaces a route of the same name
 Route* find_route(std::string_view name);
+Route* find_route_by_id(std::uint64_t id);               // the route whose alg_id is `id` (nullptr when none); ids are unique, registration refuses a clash between two different names
 std::vector<std::string> route_names();
 void set_model(std::string_view route, Model m);
 void set_range(std::string_view route, std::string_view feature, double lo, double hi);

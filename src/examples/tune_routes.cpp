@@ -8,6 +8,7 @@
 //   tune_routes estimate <table.csv> --models m.txt [--write out.csv]   re-estimate every row from its stored features with a fitted models file (no timing): run it on the TEST table
 //   (measure / add-eq) --isolate 1 [--mem-limit-gb G] [--case-timeout S]   every case runs in a child process: a run that kills it (OOM killer, crash) or exceeds the time limit is recorded with status killed / timeout and skipped, and the case is measured again; 0 = in-process
 //   tune_routes witnesses [table.csv]       every route runs on the witness query its algorithm declares, checked against a brute-force dense reference (exit 1 if one does not); with a table the witnesses are measured into it
+//   (measure, cover, add-eq, conversions: the machine constants llc_cells / hp4_us / hp2_us are measured into $LOGDS_MACHINE or ~/.config/logds/machine.conf the first time; --machine <file>, --recalibrate-machine 1)
 //   tune_routes cover <table.csv> [--scales 1,2,4,8] [--densities 0.5,1,2] [--bind native] [--reps 5]   measures every registered algorithm on its witness query at several sizes and densities (cases cover.<route>.s<k>.d<f>)
 //   tune_routes coverage <table.csv> [--min-cases 6] [--strict 1]   per route: ok rows, failed rows, ok cases, and whether `auto` can ever choose it (placeholder models are never chosen)
 //   tune_routes merge   <out.csv> <in.csv>...                                                                concatenate tables (duplicates dropped)
@@ -48,6 +49,7 @@
 #include "logds/AGREE/backends/routes.hpp"
 #include "logds/AGREE/backends/run_params.hpp"
 #include "logds/AGREE/backends/tune.hpp"
+#include "logds/AGREE/backends/machine.hpp"
 #include "logds/AGREE/memory_budget.hpp"
 using namespace logds::AGREE;
 namespace {
@@ -205,6 +207,13 @@ void measure_backward(Loaded& F, const coo::tune::MeasureOptions& mo, coo::tune:
 int main(int argc, char** argv) {
     if (argc < 3 && !(argc == 2 && std::string(argv[1]) == "witnesses")) { std::cerr << "usage: see the header of tune_routes.cpp\n"; return 2; }
     const std::string cmd = argv[1];
+    {   // the machine constants (cache size, page-touch costs) live in ONE file: measured the first time a measuring command runs (or with --recalibrate-machine 1), read by every program afterwards
+        if (const std::string mp = opt(argc, argv, "--machine", ""); !mp.empty()) coo::machine::set_config_path(mp);
+        if (cmd == "measure" || cmd == "cover" || cmd == "add-eq" || cmd == "conversions" || opt(argc, argv, "--recalibrate-machine", "0") == "1") {
+            std::string note; const auto m = coo::machine::ensure_machine(opt(argc, argv, "--recalibrate-machine", "0") == "1", &note);
+            std::cerr << "machine: " << coo::machine::config_path() << " - " << note << " (llc_cells " << m.llc_cells << ", hp4_us " << m.hp4_us << ", hp2_us " << m.hp2_us << ")\n";
+        }
+    }
     coo::routes::ensure_builtin_routes();
     // --param name=value (any command; for `report` it is applied after the models file, so it wins for that run)
     auto apply_params = [&] { for (int i = 1; i + 1 < argc; ++i) if (std::string(argv[i]) == "--param") { const std::string kv = argv[i + 1]; const auto e = kv.find('='); if (e != std::string::npos) coo::routes::set_param(kv.substr(0, e), std::atof(kv.c_str() + e + 1)); } };

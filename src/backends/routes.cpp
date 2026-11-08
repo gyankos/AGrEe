@@ -1,5 +1,7 @@
+#include <stdexcept>
 #include <atomic>
 #include "logds/AGREE/backends/routes.hpp"
+#include "logds/AGREE/backends/machine.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cctype>
@@ -25,7 +27,7 @@ struct FeatTable { std::mutex mu; std::unordered_map<std::string, int> id; std::
 FeatTable& ft() { static FeatTable t; return t; }
 struct Reg { std::mutex mu; std::vector<std::unique_ptr<Route>> routes; std::map<std::string, double> params; };
 Reg& reg() { static Reg r; return r; }
-const std::map<std::string, double>& param_defaults() {
+const std::map<std::string, double>& base_defaults() {
     // conversion costs (ns): named, tunable (tune::measure_conversions refits them), persisted with the models
     static const std::map<std::string, double> d = {
         {"conv.dense_to_coo_cell", 0.35}, {"conv.dense_to_coo_nnz", 4.0},      // scan of the dense image + emit of each non-zero
@@ -34,6 +36,13 @@ const std::map<std::string, double>& param_defaults() {
         {"conv.rs_to_coo_stored", 2.5},
         {"allow_mirror", 0.0}, {"routes.canon", 1.0}, {"routes.mask_ns_cell", 0.3}, {"routes.prior", 0.0}, {"rank.risk", 0.0}, {"threads.max", 0.0}, {"mem.near", 0.6}, {"mem.k", 3.0}, {"mem.beta", 1.0}, {"range.slack", 4.0}, {"routes.explore_unreliable", 1.0}, {"routes.min_work", 3e5}, {"rule.planner_density", 0.05}, {"routes.overhead_ms", 0.06}, {"llc_cells", 8e6}, {"hp4_us", 2.2}, {"hp2_us", 500.0},                                                  // 1: routes that need a dense mirror of a sparse operand may build it
     };
+    return d;
+}
+// the defaults, with the machine constants from the machine configuration file (machine.hpp) - never from a models file
+const std::map<std::string, double>& param_defaults() {
+    static const std::map<std::string, double> d = [] {
+        auto m = base_defaults(); const machine::Machine& mc = machine::current();
+        m["llc_cells"] = mc.llc_cells; m["hp4_us"] = mc.hp4_us; m["hp2_us"] = mc.hp2_us; return m; }();
     return d;
 }
 }  // namespace
@@ -183,9 +192,16 @@ void register_route(Route rt) {
     if (!rt.exploits_pattern && rt.run) { auto inner = rt.run; rt.run = [inner](const Equation& E, const std::vector<Arg>& a, Output& o) { if (!inner(E, a, o)) return false; if (g_pat) { if (o.format != Format::Dense && o.dims.size() != g_pat->dims.size()) return false; apply_pattern_mask(o); if (o.dims != g_pat->dims) return false; } return true; }; }
     rt.model.compile();
     if (std::find(rt.library.begin(), rt.library.end(), "out_far") == rt.library.end()) rt.library.push_back("out_far");
+    rt.id = alg_id(rt.name);
     Reg& r = reg(); std::lock_guard<std::mutex> lk(r.mu);
+    for (auto& p : r.routes) if (p->id == rt.id && p->name != rt.name) throw std::logic_error("routes: algorithm id clash between '" + p->name + "' and '" + rt.name + "'");
     for (auto& p : r.routes) if (p->name == rt.name) { *p = std::move(rt); return; }
     r.routes.push_back(std::make_unique<Route>(std::move(rt)));
+}
+Route* find_route_by_id(std::uint64_t id) {
+    Reg& r = reg(); std::lock_guard<std::mutex> lk(r.mu);
+    for (auto& p : r.routes) if (p->id == id) return p.get();
+    return nullptr;
 }
 Route* find_route(std::string_view name) {
     Reg& r = reg(); std::lock_guard<std::mutex> lk(r.mu);
@@ -525,7 +541,7 @@ bool save_models(const std::string& path, std::string* why) {
             for (std::size_t i = 0; i < m.terms.size(); ++i) o << "  iterm " << m.terms[i] << " " << num(m.coef[i]) << "\n";
         }
     }
-    for (auto& [k, v] : all_params()) o << "param " << k << " " << num(v) << "\n";
+    for (auto& [k, v] : all_params()) if (!machine::is_machine_param(k)) o << "param " << k << " " << num(v) << "\n";   // the machine constants live in the machine file only
     const std::string tmp = path + ".tmp";
     { std::ofstream f(tmp, std::ios::trunc); if (!f) { if (why) *why = "cannot open " + tmp; return false; } f << o.str(); if (!f) { if (why) *why = "write failed"; return false; } }
     if (std::rename(tmp.c_str(), path.c_str()) != 0) { if (why) *why = "rename failed"; return false; }
@@ -555,7 +571,7 @@ bool load_models_stream(std::istream& f, std::string* why) {
         else if (kw == "mem") { MemEntry e; std::size_t n; s >> e.name >> e.sig >> e.lw >> e.lc >> e.ld >> n; if (!s) { if (why) *why = "bad mem line"; return false; } for (std::size_t i = 0; i < n; ++i) { std::string kv; s >> kv; const auto eq = kv.rfind('='); if (eq == std::string::npos) break; e.ms[kv.substr(0, eq)] = std::atof(kv.c_str() + eq + 1); } mems.push_back(std::move(e)); }
         else if (kw == "range") { std::string rn, fn; double lo, hi; s >> rn >> fn >> lo >> hi; if (!s) { if (why) *why = "bad range line"; return false; } ranges.push_back({rn, fn, lo, hi}); }
         else if (kw == "term" || kw == "iterm") { std::string t; double c; s >> t >> c; if (!s || routes.empty()) { if (why) *why = "bad term line"; return false; } routes.back().tc.push_back({t, c}); }
-        else if (kw == "param") { std::string k; double v; s >> k >> v; if (!s) { if (why) *why = "bad param line"; return false; } params.push_back({k, v}); }
+        else if (kw == "param") { std::string k; double v; s >> k >> v; if (!s) { if (why) *why = "bad param line"; return false; } if (!machine::is_machine_param(k)) params.push_back({k, v}); }   // a models file never overrides the machine file
     }
     for (auto& p : routes) if (Route* r = find_route(p.name)) { if (p.into) { Model m = make_model(p.tc); m.cv_error = p.cv; set_into_model(p.name, p.want, std::move(m)); } else { r->model = make_model(p.tc); r->model.cv_error = p.cv; } }   // unknown routes are ignored (forward compatible)
     for (auto& g : ranges) set_range(g.route, g.feat, g.lo, g.hi);

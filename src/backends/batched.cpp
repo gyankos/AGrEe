@@ -1,3 +1,4 @@
+#include "logds/AGREE/backends/machine.hpp"
 #include "logds/AGREE/backends/batched.hpp"
 #include <algorithm>
 #include <cmath>
@@ -75,6 +76,8 @@ bool shape(const std::string& eq, const std::vector<Arg>& args, Shape& sh) {
 }
 std::size_t live_rows(const Coo& S, std::int64_t M, std::int64_t K) { return live_of(S, M, K, false)->rows.size(); }
 bool prefer_huge(double live, double rows, double N, double c4, double c2) {
+    if (c4 < 0) c4 = machine::current().hp4_us;
+    if (c2 < 0) c2 = machine::current().hp2_us;
     const double P = std::max(1.0, rows * N * 4.0 / 4096.0), H = std::max(1.0, P / 512.0);
     const double t4 = P * (1.0 - std::exp(-live / P)) * c4, t2 = H * (1.0 - std::exp(-live / H)) * c2;
     return t2 < t4;
