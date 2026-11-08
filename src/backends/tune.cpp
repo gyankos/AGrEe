@@ -143,10 +143,10 @@ bool Table::write_csv(const std::string& path, std::string* why) const {
     std::set<std::string> fn; for (const Row& r : rows) for (auto& [k, v] : r.feat) fn.insert(k);
     std::ofstream f(path, std::ios::trunc);
     if (!f) { if (why) *why = "cannot open " + path; return false; }
-    f << "case,group,route,want,ms,est_ms,err"; for (auto& n : fn) f << ',' << n; for (auto& n : fn) f << ',' << n << ".avail"; for (auto& n : fn) f << ',' << n << ".required"; f << '\n';
+    f << "case,group,route,want,ms,est_ms,err,status"; for (auto& n : fn) f << ',' << n; for (auto& n : fn) f << ',' << n << ".avail"; for (auto& n : fn) f << ',' << n << ".required"; f << '\n';
     f.precision(10);
     for (const Row& r : rows) {
-        f << r.case_name << ',' << r.group << ',' << r.route << ',' << r.want << ',' << r.ms << ',' << r.est_ms << ',' << r.err;
+        f << r.case_name << ',' << r.group << ',' << r.route << ',' << r.want << ',' << r.ms << ',' << r.est_ms << ',' << r.err << ',' << r.status;
         for (auto& n : fn) { const auto it = r.feat.find(n); const double v = it != r.feat.end() ? it->second : 0.0; if (n == "q.id") f << ',' << static_cast<long long>(v); else f << ',' << v; }   // the query id is a 52-bit integer: all digits   // every column is filled: 0 with avail 0 = not applicable to this row
         for (auto& n : fn) { const auto it = r.feat.find(n); const auto a = r.avail.find(n); f << ',' << (it == r.feat.end() ? 5 : (a != r.avail.end() ? a->second : feature_class(n))); }
         const auto req = required_set(r.route, r.want); for (auto& n : fn) f << ',' << (req.count(n) ? 1 : 0);
@@ -154,23 +154,24 @@ bool Table::write_csv(const std::string& path, std::string* why) const {
     }
     return static_cast<bool>(f);
 }
-bool Table::read_csv(const std::string& path, std::string* why) {
+bool Table::read_csv(const std::string& path, std::string* why, bool keep_failed) {
     std::ifstream f(path);
     if (!f) { if (why) *why = "cannot open " + path; return false; }
     std::string line; if (!std::getline(f, line)) { if (why) *why = "empty file"; return false; }
     const auto hdr = split_csv(line);
     auto col = [&](const char* n) { for (std::size_t i = 0; i < hdr.size(); ++i) if (hdr[i] == n) return static_cast<int>(i); return -1; };
-    const int ci = col("case"), gi = col("group"), ri = col("route"), mi = col("ms"), ei = col("err"), si = col("est_ms"), wi = col("want");
+    const int ci = col("case"), gi = col("group"), ri = col("route"), mi = col("ms"), ei = col("err"), si = col("est_ms"), sti = col("status"), wi = col("want");
     if (ci < 0 || ri < 0 || mi < 0) { if (why) *why = "missing case / route / ms column"; return false; }
     while (std::getline(f, line)) {
         const auto c = split_csv(line); if (c.size() < hdr.size()) continue;
         Row r; r.case_name = c[static_cast<std::size_t>(ci)]; r.route = c[static_cast<std::size_t>(ri)]; if (gi >= 0) r.group = c[static_cast<std::size_t>(gi)];
         if (wi >= 0 && !c[static_cast<std::size_t>(wi)].empty()) r.want = c[static_cast<std::size_t>(wi)];
-        try { r.ms = std::stod(c[static_cast<std::size_t>(mi)]); if (si >= 0 && !c[static_cast<std::size_t>(si)].empty()) r.est_ms = std::stod(c[static_cast<std::size_t>(si)]); if (ei >= 0 && !c[static_cast<std::size_t>(ei)].empty()) r.err = std::stod(c[static_cast<std::size_t>(ei)]); } catch (...) { continue; }
+        try { r.ms = std::stod(c[static_cast<std::size_t>(mi)]); if (sti >= 0 && !c[static_cast<std::size_t>(sti)].empty()) r.status = c[static_cast<std::size_t>(sti)]; if (si >= 0 && !c[static_cast<std::size_t>(si)].empty()) r.est_ms = std::stod(c[static_cast<std::size_t>(si)]); if (ei >= 0 && !c[static_cast<std::size_t>(ei)].empty()) r.err = std::stod(c[static_cast<std::size_t>(ei)]); } catch (...) { continue; }
         for (std::size_t i = 0; i < hdr.size(); ++i) {   // availability first: a feature with avail 0 is not applicable to the row = absent
             const std::string& h = hdr[i]; if (h.size() > 6 && h.compare(h.size() - 6, 6, ".avail") == 0 && !c[i].empty()) { try { r.avail[h.substr(0, h.size() - 6)] = static_cast<int>(std::lround(std::stod(c[i]))); } catch (...) {} }
         }
-        for (std::size_t i = 0; i < hdr.size(); ++i) { if (hdr[i].size() > 6 && (hdr[i].compare(hdr[i].size() - 6, 6, ".avail") == 0 || (hdr[i].size() > 9 && hdr[i].compare(hdr[i].size() - 9, 9, ".required") == 0))) continue; if (const auto a = r.avail.find(hdr[i]); a != r.avail.end() && a->second == 0) continue; if (static_cast<int>(i) == ci || static_cast<int>(i) == gi || static_cast<int>(i) == ri || static_cast<int>(i) == wi || static_cast<int>(i) == mi || static_cast<int>(i) == ei || static_cast<int>(i) == si || c[i].empty()) continue; try { r.feat[hdr[i]] = std::stod(c[i]); } catch (...) {} }
+        for (std::size_t i = 0; i < hdr.size(); ++i) { if (hdr[i].size() > 6 && (hdr[i].compare(hdr[i].size() - 6, 6, ".avail") == 0 || (hdr[i].size() > 9 && hdr[i].compare(hdr[i].size() - 9, 9, ".required") == 0))) continue; if (const auto a = r.avail.find(hdr[i]); a != r.avail.end() && a->second == 0) continue; if (static_cast<int>(i) == ci || static_cast<int>(i) == gi || static_cast<int>(i) == ri || static_cast<int>(i) == wi || static_cast<int>(i) == mi || static_cast<int>(i) == ei || static_cast<int>(i) == si || static_cast<int>(i) == sti || c[i].empty()) continue; try { r.feat[hdr[i]] = std::stod(c[i]); } catch (...) {} }
+        if (!keep_failed && r.status != "ok") continue;
         rows.push_back(std::move(r));
     }
     return true;
@@ -341,6 +342,11 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
             Row row; row.est_ms = est_native; row.case_name = tc.name; row.group = tc.group; row.route = n; row.feat["work"] = routes::header_work(tc.args);
             for (int i = 0; i < routes::feature_count(); ++i) if (feat.v[i] != 0.0) { row.feat[routes::feature_name(i)] = feat.v[i]; row.avail[routes::feature_name(i)] = feature_class(routes::feature_name(i)); }
             row.avail["work"] = 3; probes[n] = row.feat;
+            auto failed = [&](Row base, const std::string& want, const std::string& status) { base.want = want; base.ms = -1; base.err = -1; base.status = status; out.add(std::move(base)); };   // a recorded failure keeps the features of the probe
+            if (const auto it = opt.skip.find(tc.name + "|" + n + "|any"); it != opt.skip.end()) { failed(row, "any", it->second); continue; }
+            { static const int ioc = routes::feature_id("out_cells"); const double oc = feat.v[ioc];
+              if (r->native == routes::Format::Dense && oc > 0 && !memory::fits(memory::dense_bytes(static_cast<unsigned long long>(oc)))) { failed(row, "any", "skipped_mem"); continue; } }   // the dense output alone does not fit the budget
+            if (opt.marker) opt.marker(tc.name + "|" + n + "|any");
             try {
                 routes::Output o;
                 auto t0 = clk::now();
@@ -370,13 +376,17 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                     if (!have_ref) { ref = std::move(d); have_ref = true; row.err = 0; }
                     else { double e = 0, mag = 1e-30; const float* a = ref.dense.data(); const float* b = d.dense.data(); for (std::size_t i = 0; i < numel; ++i) mag = std::max(mag, static_cast<double>(std::fabs(a[i]))); for (std::size_t i = 0; i < numel; ++i) e = std::max(e, static_cast<double>(std::fabs(a[i] - b[i]))); row.err = e / mag; }
                 }
-            } catch (const std::exception&) { continue; }
+            } catch (const memory::OutOfBudget&) { failed(row, "any", "skipped_mem"); continue; }
+            catch (const std::bad_alloc&) { failed(row, "any", "oom"); continue; }
+            catch (const std::exception&) { failed(row, "any", "error"); continue; }
             const Row native_row = row;
             out.add(std::move(row));
             if (r->parallel) for (int T : opt.threads) {   // the same route at T threads: native output only (the conversions are serial)
                 if (T <= 1) continue;
                 try {
                     routes::Output o3; auto t0 = clk::now();
+                    if (const auto it = opt.skip.find(tc.name + "|" + n + "|any#" + std::to_string(T)); it != opt.skip.end()) { Row fr = native_row; fr.feat["thr"] = T; failed(fr, "any", it->second); continue; }
+                    if (opt.marker) opt.marker(tc.name + "|" + n + "|any#" + std::to_string(T));
                     if (!routes::run_at_threads(*r, *E, tc.args, o3, T)) continue;
                     const double cold = ms_since(t0);
                     const double terr = is_stream ? -1.0 : err_vs_ref(std::move(o3), cells);
@@ -398,14 +408,18 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                         if (t5.empty()) dr.ms = c5; else { std::sort(t5.begin(), t5.end()); dr.ms = t5[t5.size() / 2]; }
                         out.add(std::move(dr));
                     }
-                } catch (const std::exception&) { continue; }
+                } catch (const memory::OutOfBudget&) { Row fr = native_row; fr.feat["thr"] = T; failed(fr, "any", "skipped_mem"); continue; }
+                catch (const std::bad_alloc&) { Row fr = native_row; fr.feat["thr"] = T; failed(fr, "any", "oom"); continue; }
+                catch (const std::exception&) { Row fr = native_row; fr.feat["thr"] = T; failed(fr, "any", "error"); continue; }
             }
             // delivery rows: run + convert into each requested format, timed end to end (what run_routed charges). Same repetition rule as the native row.
             for (routes::Format w : opt.wants) {
                 if (w == routes::Format::Any || w == r->native) continue;
                 if (routes::conversion_ms(r->native, w, 1, 1) >= 1e29) continue;
                 const double cells_w = native_row.feat.count("out_cells") ? native_row.feat.at("out_cells") : 0;
-                if (w == routes::Format::Dense && !memory::fits(memory::dense_bytes(static_cast<unsigned long long>(cells_w)))) continue;
+                if (w == routes::Format::Dense && !memory::fits(memory::dense_bytes(static_cast<unsigned long long>(cells_w)))) { failed(native_row, routes::format_name(w), "skipped_mem"); continue; }
+                if (const auto it = opt.skip.find(tc.name + "|" + n + "|" + routes::format_name(w)); it != opt.skip.end()) { failed(native_row, routes::format_name(w), it->second); continue; }
+                if (opt.marker) opt.marker(tc.name + "|" + n + "|" + routes::format_name(w));
                 try {
                     routes::Output keep;   // the delivered result of the last run: compared with the reference like a native row (checks the conversion too)
                     std::vector<double> convs;   // the conversion alone (native output -> delivered format), per repetition
@@ -417,7 +431,9 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                     Row dr = native_row; dr.want = routes::format_name(w); dr.est_ms = est_for(w); dr.feat["out_conv_ms"] = convs[convs.size() / 2]; dr.avail["out_conv_ms"] = 1; dr.err = is_stream ? -1.0 : err_vs_ref(std::move(keep), cells);
                     if (t.empty()) dr.ms = cold; else { std::sort(t.begin(), t.end()); dr.ms = t[t.size() / 2]; }
                     out.add(std::move(dr));
-                } catch (const std::exception&) { continue; }
+                } catch (const memory::OutOfBudget&) { failed(native_row, routes::format_name(w), "skipped_mem"); continue; }
+                catch (const std::bad_alloc&) { failed(native_row, routes::format_name(w), "oom"); continue; }
+                catch (const std::exception&) { failed(native_row, routes::format_name(w), "error"); continue; }
             }
         }
         // every feature column on every row: the route's own probe value; else (output counts) the counts of its actual output; else a case-level value another route's probe computed or one computed here from the
@@ -595,7 +611,7 @@ bool Table::merge_into_file(const std::string& path, const std::vector<Row>& add
     const int lk = ::open((path + ".lock").c_str(), O_CREAT | O_RDWR, 0644);
     if (lk < 0) { if (why) *why = "cannot create " + path + ".lock"; return false; }
     ::flock(lk, LOCK_EX);
-    Table t; { std::ifstream e(path); if (e) { std::string w; if (!t.read_csv(path, &w)) { if (why) *why = w; ::close(lk); return false; } } }
+    Table t; { std::ifstream e(path); if (e) { std::string w; if (!t.read_csv(path, &w, true)) { if (why) *why = w; ::close(lk); return false; } } }
     if (!replace_cases.empty()) {
         std::vector<Row> keep; for (Row& r : t.rows) { bool drop = false; for (const auto& c : replace_cases) if (covers(c, r.case_name)) { drop = true; break; } if (!drop) keep.push_back(std::move(r)); }
         t.rows = std::move(keep);
@@ -704,7 +720,7 @@ std::vector<std::string> prune(const Table& t, double slack, double abs_ms, bool
 void memorise(const TuneCase& tc, const Table& t) {
     const Equation* E = compile_equation(tc.equation); if (!E) return;
     std::map<std::string, double> ms; double cells = 0;
-    for (const Row& r : t.rows) if (r.case_name == tc.name && r.want == "any" && !(r.feat.count("thr") && r.feat.at("thr") > 1)) { ms[r.route] = r.ms; if (r.feat.count("out_cells")) cells = std::max(cells, r.feat.at("out_cells")); }
+    for (const Row& r : t.rows) if (r.status == "ok" && r.case_name == tc.name && r.want == "any" && !(r.feat.count("thr") && r.feat.at("thr") > 1)) { ms[r.route] = r.ms; if (r.feat.count("out_cells")) cells = std::max(cells, r.feat.at("out_cells")); }
     if (ms.empty()) return;
     routes::add_memory(routes::make_mem_entry(tc.name, *E, tc.args, cells, std::move(ms)));
 }

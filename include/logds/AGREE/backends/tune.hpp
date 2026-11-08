@@ -2,6 +2,7 @@
 // time), fit the predictor of each route (term selection from the route's library by forward selection, non-negative least squares on RELATIVE error, leave-one-group-out cross-validation),
 // install and save it, and compare against any other table - e.g. a CSV written by a Python experiment. No Python is needed anywhere in the loop; CSV is only an exchange format.
 #pragma once
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -9,7 +10,7 @@
 namespace logds::AGREE::coo::tune {
 
 // want: the format the time DELIVERS ("any" = the route'"'"'s native output, no conversion; "dense" / "coo" = run + conversion into it, measured end to end like run_routed does)
-struct Row { std::string case_name, group, route, want = "any"; double ms = 0, err = -1, est_ms = -1; /* est_ms: the installed cost model's estimate of ms (model + conversion for a delivery row); -1 = none */ std::map<std::string, double> feat; std::map<std::string, int> avail; /* per feature, how the value can be obtained: 3 = free at load time (shapes / nnz metadata), 2 = needs a counting pass over the operands, 1 = known only after the run (counted on the actual output), 4 = ESTIMATED from the measured time (cycles = ms x clock rate; derived from the label: never a model input), 5 = defined by the algorithm only (no case-level value: 0 where the route does not define it), 6 = a PREDICTED TIME of a cost model (touch, ndv_est, ndv_dense): usable by a route's own fit, never a structural input of the gate / prior. Columns `case.<f>` hold the canonical, route-independent definition of f; the plain column holds what the route's own probe computed */ };
+struct Row { std::string case_name, group, route, want = "any"; std::string status = "ok"; /* ok | skipped_mem (the memory gate refused: the estimate of the dense bytes does not fit) | oom (std::bad_alloc) | error (an exception) | killed (the process died: signal, OOM killer) | timeout */ double ms = 0, err = -1, est_ms = -1; /* est_ms: the installed cost model's estimate of ms (model + conversion for a delivery row); -1 = none */ std::map<std::string, double> feat; std::map<std::string, int> avail; /* per feature, how the value can be obtained: 3 = free at load time (shapes / nnz metadata), 2 = needs a counting pass over the operands, 1 = known only after the run (counted on the actual output), 4 = ESTIMATED from the measured time (cycles = ms x clock rate; derived from the label: never a model input), 5 = defined by the algorithm only (no case-level value: 0 where the route does not define it), 6 = a PREDICTED TIME of a cost model (touch, ndv_est, ndv_dense): usable by a route's own fit, never a structural input of the gate / prior. Columns `case.<f>` hold the canonical, route-independent definition of f; the plain column holds what the route's own probe computed */ };
 /* availability class (3 or 2, see Row::avail) of a value the route's own probe computed for a feature of that name; unknown names count as 2 */
 int feature_class(const std::string& name);
 /* true for the features that only exist inside one algorithm (live rows, page counts, workspace blocks, estimator outputs): another route's value is not this route's value */
@@ -25,7 +26,8 @@ struct Table {
     std::vector<std::string> route_names() const;
     // long format: case,group,route,want,ms,err,<feature columns...> (a file without the want column reads as "any"); features are the remaining columns (empty cell = absent)
     bool write_csv(const std::string& path, std::string* why = nullptr) const;
-    bool read_csv(const std::string& path, std::string* why = nullptr);
+    /* keep_failed = false drops the rows whose status is not ok (the analyses: fit, prune, gate, estimate, report); true keeps them (merge, split, annotate) */
+    bool read_csv(const std::string& path, std::string* why = nullptr, bool keep_failed = false);
     // adds `rows` to the CSV at `path` under an exclusive file lock (path + ".lock"): the file is re-read, the rows of `replace_cases` (case names; a case name also covers its "@..." bindings and ":bwd<i>" cases) are dropped,
     // the new rows are appended and the file is rewritten atomically (temp + rename). Safe from several processes at once; a kill between cases loses nothing already merged.
     static bool merge_into_file(const std::string& path, const std::vector<Row>& rows, const std::vector<std::string>& replace_cases = {}, std::string* why = nullptr);
@@ -56,6 +58,8 @@ struct BindSpec { std::string form = "native"; bool fresh = false; };
 struct MeasureOptions {
     std::vector<BindSpec> binds;               // each case is measured once per binding (empty = native only); non-native cases are named <case>@<form>.<fresh|pinned>
     bool stream = false;                       // also time the streamed delivery (route "stream.auto": the cursor consumed batch by batch, nothing materialised)
+    std::map<std::string, std::string> skip;   // "<case>|<route>|<want>" -> status: not run, a failure row with that status is recorded instead (set by the isolating parent after a crash)
+    std::function<void(const std::string&)> marker;   // called with "<case>|<route>|<want>" before every run: the isolating child records what it is about to run
     double max_dense_cells = 3e7;              // never densify an operand beyond this (never OOM)
     int reps = 5;                              // warm repetitions (median); a route slower than 500 ms runs once
     std::vector<std::string> routes;           // empty = every registered route

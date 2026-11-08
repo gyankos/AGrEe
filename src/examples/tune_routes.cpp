@@ -6,6 +6,7 @@
 //   tune_routes estimate <table.csv> [--min-ms 0.05]                                                          per route: measured / estimated time of the installed cost model (the est_ms column written by measure / add-eq)
 //   tune_routes split <table.csv> <train.csv> <test.csv> [--test-frac 0.25] [--seed 1] [--by case|group]   train / test split, stratified by group, a case never straddles the two
 //   tune_routes estimate <table.csv> --models m.txt [--write out.csv]   re-estimate every row from its stored features with a fitted models file (no timing): run it on the TEST table
+//   (measure / add-eq) --isolate 1 [--mem-limit-gb G] [--case-timeout S]   every case runs in a child process: a run that kills it (OOM killer, crash) or exceeds the time limit is recorded with status killed / timeout and skipped, and the case is measured again; 0 = in-process
 //   tune_routes merge   <out.csv> <in.csv>...                                                                concatenate tables (duplicates dropped)
 //   tune_routes fit     <table.csv> <models.txt> [--max-terms N]                                           refit every route present in the table, save the models, print them
 //   (measure / add-eq) --bind native,dense:fresh,coo:pinned,SDS,all   re-bind every case's operands (dense = all dense, coo = all COO, SDS = per operand, all = every S/D assignment) once per entry; :fresh charges the per-call conversion in the row feature bind_ms, :pinned records it as free
@@ -30,6 +31,13 @@
 #include <random>
 #include <deque>
 #include <map>
+#include <new>
+#include <functional>
+#include <csignal>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
 #include <set>
 #include "logds/AGREE/ops/einsum_equation.hpp"
 #include "logds/AGREE/backends/npy_io.hpp"
@@ -123,6 +131,53 @@ bool build_operands(Loaded& L, const std::vector<std::string>& specs, std::mt199
 
 // the backward cases of a forward case: for every operand the gradient einsum (EinsumSpec::grad_plan: upstream gradient G, the other operands, ones for summed-out labels). A sparse operand's gradient is restricted to
 // its own pattern (fixed-mask parameter: the SDDMM family); a dense one is a full gradient (dD = X^T g, the tspmm family). phase = bwd. Cases that cannot be written (diagonal operand) or whose G would not fit are skipped.
+// One case in its own child process. The child measures into a table and writes it to a part file; before every run it records "<case>|<route>|<want>" in a marker file. When the child dies
+// (the OOM killer, a segfault in a library, abort, the time limit) the parent reads the marker, records that run as a failure row (status killed / timeout), and measures the case again with that
+// run skipped, so a single configuration never stops the table. mem_gb > 0 also sets RLIMIT_AS in the child (allocations fail with bad_alloc instead of the OOM killer); the address space the child
+// inherited counts too, so give it room.
+bool run_isolated(const std::string& label, coo::tune::MeasureOptions mo, const std::function<void(const coo::tune::MeasureOptions&, coo::tune::Table&)>& work, coo::tune::Table& out, double mem_gb, double timeout_s) {
+    for (int attempt = 0; attempt < 64; ++attempt) {
+        const std::string part = "/tmp/tune_part." + std::to_string(::getpid()) + "." + std::to_string(attempt) + ".csv", cur = part + ".cur";
+        { std::ofstream(cur).put(' '); }
+        const pid_t pid = ::fork();
+        if (pid < 0) { std::cerr << "fork failed: measuring " << label << " in-process\n"; work(mo, out); return true; }
+        if (pid == 0) {
+            if (mem_gb > 0) { rlimit rl; rl.rlim_cur = rl.rlim_max = static_cast<rlim_t>(mem_gb * 1073741824.0); ::setrlimit(RLIMIT_AS, &rl); }
+            const int fd = ::open(cur.c_str(), O_WRONLY | O_TRUNC);
+            coo::tune::MeasureOptions m2 = mo; m2.marker = [fd](const std::string& k) {
+                if (fd >= 0 && ::ftruncate(fd, 0) == 0) { const ssize_t w = ::pwrite(fd, k.data(), k.size(), 0); (void)w; }   // first record what is about to run ...
+                if (const char* t = std::getenv("TUNE_TEST_KILL")) if (k.find(t) != std::string::npos) ::raise(SIGKILL);   // ... then (test hook) die like the OOM killer would
+            };
+            int code = 0;
+            try { coo::tune::Table one; work(m2, one); std::string w; if (!one.write_csv(part, &w)) code = 3; }
+            catch (const std::bad_alloc&) { code = 4; } catch (const std::exception&) { code = 5; }
+            ::_exit(code);
+        }
+        int st = 0; bool timed_out = false; const auto t0 = std::chrono::steady_clock::now();
+        for (;;) {
+            const pid_t r = ::waitpid(pid, &st, WNOHANG);
+            if (r == pid) break;
+            if (timeout_s > 0 && std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() > timeout_s && !timed_out) { ::kill(pid, SIGKILL); timed_out = true; }
+            ::usleep(20000);
+        }
+        std::string key; { std::ifstream c(cur); std::getline(c, key); } while (!key.empty() && key.back() == ' ') key.pop_back(); while (!key.empty() && key.front() == ' ') key.erase(key.begin());
+        std::remove(cur.c_str());
+        if (!timed_out && WIFEXITED(st) && WEXITSTATUS(st) == 0) {
+            coo::tune::Table one; std::string w; const bool ok = one.read_csv(part, &w, true); std::remove(part.c_str());
+            if (!ok) { std::cerr << label << ": " << w << "\n"; return false; }
+            for (auto& r : one.rows) out.add(r);
+            return true;
+        }
+        std::remove(part.c_str());
+        std::string status = timed_out ? "timeout" : WIFSIGNALED(st) ? "killed" : (WIFEXITED(st) && WEXITSTATUS(st) == 4) ? "oom" : "error";
+        std::cerr << label << ": child " << (timed_out ? "timed out" : WIFSIGNALED(st) ? "killed by signal " + std::to_string(WTERMSIG(st)) : "exited with code " + std::to_string(WEXITSTATUS(st))) << " while running [" << (key.empty() ? "?" : key) << "] -> recorded as " << status << "; measuring the case again without it\n";
+        if (key.empty() || mo.skip.count(key)) {   // died outside any run (loading, set-up) or on a run already skipped: the whole case fails
+            coo::tune::Row r; r.case_name = label; r.route = "-"; r.want = "any"; r.ms = -1; r.status = status; out.add(r); return false;
+        }
+        mo.skip[key] = status;
+    }
+    return false;
+}
 void measure_backward(Loaded& F, const coo::tune::MeasureOptions& mo, coo::tune::Table& out, std::mt19937_64& rng) {
     using logds::AGREE::EinsumSpec;
     EinsumSpec sp; try { sp = EinsumSpec::parse(F.tc.equation, F.tc.args.size()); } catch (...) { return; }
@@ -164,11 +219,13 @@ int main(int argc, char** argv) {
         const bool backward = opt(argc, argv, "--backward", "1") == "1";
         coo::tune::Table t; std::string why; { std::ifstream e(argv[3]); if (e) t.read_csv(argv[3], &why); }   // only to skip the cases already measured
         const bool redo = opt(argc, argv, "--redo", "0") == "1";
+        const bool isolate = opt(argc, argv, "--isolate", "1") == "1"; const double mem_gb = std::atof(opt(argc, argv, "--mem-limit-gb", "0").c_str()), case_timeout = std::atof(opt(argc, argv, "--case-timeout", "0").c_str());
         bool merge_ok = true;
         const bool ok = for_each_case(argv[2], opt(argc, argv, "--only"), opt(argc, argv, "--family"), [&](Loaded& L) {
             if (!redo && t.has_case(L.tc.name)) { std::cerr << L.tc.name << ": already in " << argv[3] << " (--redo 1 to measure again)\n"; return; }
-            coo::tune::Table one; coo::tune::measure({L.tc}, mo, one);
-            if (backward) { std::mt19937_64 brng(7); measure_backward(L, mo, one, brng); }
+            coo::tune::Table one;
+            auto work = [&](const coo::tune::MeasureOptions& m, coo::tune::Table& o) { coo::tune::measure({L.tc}, m, o); if (backward) { std::mt19937_64 brng(7); measure_backward(L, m, o, brng); } };
+            if (isolate) run_isolated(L.tc.name, mo, work, one, mem_gb, case_timeout); else work(mo, one);
             for (auto& r : one.rows) std::cerr << r.case_name << " " << r.route << (r.want == "any" ? "" : "->" + r.want) << " " << r.ms << " ms\n";
             std::string w2; if (!coo::tune::Table::merge_into_file(argv[3], one.rows, redo ? std::vector<std::string>{L.tc.name} : std::vector<std::string>{}, &w2)) { std::cerr << w2 << "\n"; merge_ok = false; }
         });
@@ -197,8 +254,10 @@ int main(int argc, char** argv) {
         L.tc.name = opt(argc, argv, "--name", ("eq:" + L.tc.equation + ":" + (specs.empty() ? "" : specs[0])).c_str());
         for (char& ch : L.tc.name) if (ch == ',') ch = ';';   // the table is a CSV
         coo::tune::Table t; std::string why; { std::ifstream e(argv[2]); if (e) t.read_csv(argv[2], &why); }
-        coo::tune::Table one; coo::tune::measure({L.tc}, mo, one);
-        if (opt(argc, argv, "--backward", "1") == "1") { std::mt19937_64 brng(7); measure_backward(L, mo, one, brng); }
+        coo::tune::Table one;
+        { const bool bw = opt(argc, argv, "--backward", "1") == "1";
+          auto work = [&](const coo::tune::MeasureOptions& m, coo::tune::Table& o) { coo::tune::measure({L.tc}, m, o); if (bw) { std::mt19937_64 brng(7); measure_backward(L, m, o, brng); } };
+          if (opt(argc, argv, "--isolate", "1") == "1") run_isolated(L.tc.name, mo, work, one, std::atof(opt(argc, argv, "--mem-limit-gb", "0").c_str()), std::atof(opt(argc, argv, "--case-timeout", "0").c_str())); else work(mo, one); }
         double conv_ms = 0;   // time to build the COO views from the dense images (what an UNPINNED sparse operand pays before any COO route can run; a pinned one pays nothing)
         for (std::size_t k = 0; k < L.tc.args.size(); ++k) if (L.tc.args[k].sparse && !L.tw.empty() && !L.tw[k].empty()) {
             std::vector<double> ts; for (int q = 0; q < 3; ++q) { const auto t0 = std::chrono::steady_clock::now(); coo::Coo c = coo::Coo::from_dense(L.tw[k].data(), L.tc.args[k].sparse->dims); ts.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()); if (c.nnz() == 0) break; }
