@@ -144,6 +144,7 @@ std::vector<std::string> Table::wants() const { std::set<std::string> s; for (co
 std::vector<std::string> Table::route_names() const { std::set<std::string> s; for (const Row& r : rows) s.insert(r.route); return {s.begin(), s.end()}; }
 bool Table::write_csv(const std::string& path, std::string* why) const {
     std::set<std::string> fn; for (const Row& r : rows) for (auto& [k, v] : r.feat) fn.insert(k);
+    fn.erase("cells");   // identical to out_cells in every row (the output cell count): one column; read_csv gives the models their `cells` back from out_cells
     std::ofstream f(path, std::ios::trunc);
     if (!f) { if (why) *why = "cannot open " + path; return false; }
     f << "case,group,route,alg.id,want,ms,est_ms,err,status"; for (auto& n : fn) f << ',' << n; for (auto& n : fn) f << ',' << n << ".avail"; for (auto& n : fn) f << ',' << n << ".required"; f << '\n';
@@ -152,7 +153,7 @@ bool Table::write_csv(const std::string& path, std::string* why) const {
         f << r.case_name << ',' << r.group << ',' << r.route << ',' << static_cast<long long>(routes::alg_id(r.route)) << ',' << r.want << ',' << r.ms << ',' << r.est_ms << ',' << r.err << ',' << r.status;
         for (auto& n : fn) { const auto it = r.feat.find(n); const double v = it != r.feat.end() ? it->second : 0.0; if (n == "q.id") f << ',' << static_cast<long long>(v); else f << ',' << v; }   // the query id is a 52-bit integer: all digits   // every column is filled: 0 with avail 0 = not applicable to this row
         for (auto& n : fn) { const auto it = r.feat.find(n); const auto a = r.avail.find(n); f << ',' << (it == r.feat.end() ? 5 : (a != r.avail.end() ? a->second : feature_class(n))); }
-        const auto req = required_set(r.route, r.want); for (auto& n : fn) f << ',' << (req.count(n) ? 1 : 0);
+        auto req = required_set(r.route, r.want); if (req.count("cells")) req.insert("out_cells"); for (auto& n : fn) f << ',' << (req.count(n) ? 1 : 0);
         f << '\n';
     }
     return static_cast<bool>(f);
@@ -175,6 +176,7 @@ bool Table::read_csv(const std::string& path, std::string* why, bool keep_failed
         }
         for (std::size_t i = 0; i < hdr.size(); ++i) { if (hdr[i] == "alg.id") continue;   // derived from the route name, not a feature
             if (hdr[i].size() > 6 && (hdr[i].compare(hdr[i].size() - 6, 6, ".avail") == 0 || (hdr[i].size() > 9 && hdr[i].compare(hdr[i].size() - 9, 9, ".required") == 0))) continue; if (const auto a = r.avail.find(hdr[i]); a != r.avail.end() && a->second == 0) continue; if (static_cast<int>(i) == ci || static_cast<int>(i) == gi || static_cast<int>(i) == ri || static_cast<int>(i) == wi || static_cast<int>(i) == mi || static_cast<int>(i) == ei || static_cast<int>(i) == si || static_cast<int>(i) == sti || c[i].empty()) continue; try { r.feat[hdr[i]] = std::stod(c[i]); } catch (...) {} }
+        if (!r.feat.count("cells") && r.feat.count("out_cells")) { r.feat["cells"] = r.feat["out_cells"]; if (r.avail.count("out_cells")) r.avail["cells"] = r.avail["out_cells"]; }   // the models' `cells` term is the output cell count
         if (!keep_failed && r.status != "ok") continue;
         rows.push_back(std::move(r));
     }
@@ -290,7 +292,7 @@ FitResult refit_into(const Table& t, const std::string& route, routes::Format wa
         if (row.ms <= 0) continue;
         std::map<std::string, double> fm = row.feat; routes::derive(fm);
         routes::Feat ft; bool ok = true;
-        for (const auto& [k, v] : fm) { if (routes::feature_count() > 0) { const int id = routes::feature_id(k); ft.v[id] = v; } }
+        for (const auto& [k, v] : fm) { const int id = routes::feature_id_if(k); if (id >= 0) ft.v[id] = v; }   // only the features a model or a probe knows
         (void)ok;
         const double p = r->model.eval(ft) + routes::conversion_ms(r->native, want, fm["out_cells"], fm["out_stored"], fm.count("out_rows") ? fm["out_rows"] : 0.0);
         e += std::fabs(p / row.ms - 1.0); ++n;
@@ -556,7 +558,7 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
             }
             // X.real: the exact value of X for this case, in every row, whatever a route's probe or model estimated for its own X (the CART trains on these; the plain X are what the route models use at decision time).
             // The canonical features that are exact keep their value under the name X.real; the predictions of a model (touch, ndv_est, ndv_dense) stay case.X. The output counts are the measured ones (avail 1).
-            for (auto& [k, vc] : canon) { const bool pred = k == "touch" || k == "ndv_est" || k == "ndv_dense"; const std::string cn = k.rfind("q.", 0) == 0 ? k : (pred ? "case." + k : k + ".real"); row.feat[cn] = vc.first; row.avail[cn] = vc.second; }
+            for (auto& [k, vc] : canon) { const bool pred = k == "touch" || k == "ndv_est" || k == "ndv_dense"; const std::string cn = k.rfind("q.", 0) == 0 ? k : (pred ? "case." + k : k + ".real"); if (k == "rowsZ") continue;   /* rowsZ = liveN by definition: liveN.real is its exact value */ row.feat[cn] = vc.first; row.avail[cn] = vc.second; }
             for (const char* k : {"out_nnz", "out_stored", "out_rows", "rows_ne"}) {
                 auto pick = [&](const Actual& q) { return std::string(k) == "out_nnz" ? q.nnz : (std::string(k) == "out_stored" ? q.stored : q.rows); };
                 double a = ac != actual.end() ? pick(ac->second) : -1;
