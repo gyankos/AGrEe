@@ -242,6 +242,7 @@ if(Python3_Interpreter_FOUND)
   add_custom_target(RunAlgorithmWiring DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/logds/AGREE/backends/algorithms/wiring.hpp")
 endif()
 add_library(logds_agree STATIC ${LOGDS_SOURCES})
+target_compile_definitions(logds_agree PRIVATE LOGDS_PROJECT_DIR="${CMAKE_CURRENT_SOURCE_DIR}")   # machine::config_path(): <project>/config/machine.conf
 if(Python3_Interpreter_FOUND)
   add_dependencies(logds_agree RunAlgorithmWiring)
 endif()

@@ -25,8 +25,11 @@ double median(std::vector<double> v) { std::sort(v.begin(), v.end()); return v.e
 std::string config_path() {
     { std::lock_guard<std::mutex> lk(g_mu); if (!g_path_override.empty()) return g_path_override; }
     if (const char* e = std::getenv("LOGDS_MACHINE"); e && *e) return e;
-    const char* h = std::getenv("HOME");
-    return std::string(h && *h ? h : ".") + "/.config/logds/machine.conf";
+#ifdef LOGDS_PROJECT_DIR
+    return std::string(LOGDS_PROJECT_DIR) + "/config/machine.conf";   // inside the project (set by CMake): the same file for every program built from this tree
+#else
+    return "config/machine.conf";
+#endif
 }
 void set_config_path(const std::string& path) { std::lock_guard<std::mutex> lk(g_mu); g_path_override = path; }
 
