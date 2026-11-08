@@ -58,6 +58,7 @@ int feature_id(std::string_view name) {
     t.id[k] = id; t.name.push_back(k);
     return id;
 }
+int feature_id_if(std::string_view name) { FeatTable& t = ft(); std::lock_guard<std::mutex> lk(t.mu); const auto it = t.id.find(std::string(name)); return it == t.id.end() ? -1 : it->second; }
 const std::string& feature_name(int id) { FeatTable& t = ft(); std::lock_guard<std::mutex> lk(t.mu); return t.name.at(static_cast<std::size_t>(id)); }
 int feature_count() { FeatTable& t = ft(); std::lock_guard<std::mutex> lk(t.mu); return static_cast<int>(t.name.size()); }
 

@@ -22,6 +22,7 @@ namespace logds::AGREE::coo::routes {
 constexpr int kMaxFeat = 64;
 struct Feat { double v[kMaxFeat] = {}; };
 int feature_id(std::string_view name);                    // interned, thread-safe; ids are stable within a process
+int feature_id_if(std::string_view name);              // the id of a feature that some model or probe has already registered, -1 otherwise (never creates one: table-only columns such as the X.real stay outside the Feat vector)
 const std::string& feature_name(int id);
 int feature_count();
 inline double& at(Feat& f, std::string_view name) { return f.v[feature_id(name)]; }

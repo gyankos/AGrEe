@@ -108,13 +108,14 @@ bool algorithm_dependent(const std::string& n) {
     return a.count(n) > 0;
 }
 int feature_class(const std::string& n) {
-    static const std::set<std::string> free_at_load = {"N", "nnz", "nA", "nB", "cells", "out_cells", "out_far", "anumel", "dflops", "k", "nsh", "tcells", "nnzN", "ws_cells", "pat_nnz", "pat_work", "pat_tflops", "pat_tcells",
+    static const std::set<std::string> free_at_load = {"N", "nnz", "nA", "nB", "cA", "cB", "cells", "out_cells", "out_far", "anumel", "dflops", "k", "nsh", "tcells", "nnzN", "ws_cells", "pat_nnz", "pat_work", "pat_tflops", "pat_tcells",
         "nsp", "nde", "opat", "pin", "strm", "bwd", "thr", "inv_thr", "par", "work"};
     if (n == "bind_ms" || n == "conv_ms" || n == "out_conv_ms") return 1;   // measured costs of the input / output transformation
     if (n == "out_conv_est_ms") return 6;
     if (n == "touch" || n == "ndv_est" || n == "ndv_dense" || n == "case.touch" || n == "case.ndv_est" || n == "case.ndv_dense") return 6;   // predicted times of cost models
     if (n.rfind("q.", 0) == 0 || n.rfind("r.", 0) == 0) return 3;   // equation / route properties   // properties of the equation text
     if (n.rfind("case.", 0) == 0) return feature_class(n.substr(5));
+    if (n.size() > 5 && n.compare(n.size() - 5, 5, ".real") == 0) return feature_class(n.substr(0, n.size() - 5));   // X.real: the exact value of X, whatever a route estimated
     return free_at_load.count(n) ? 3 : 2;   // live / liveN / P4 / H2 / touch / flops / rows_ne / out_nnz / out_rows / out_stored / rowsZ / rowsNZ / red: an extra counting pass over the operands (or a symbolic phase)
 }
 namespace {
@@ -143,6 +144,7 @@ std::vector<std::string> Table::wants() const { std::set<std::string> s; for (co
 std::vector<std::string> Table::route_names() const { std::set<std::string> s; for (const Row& r : rows) s.insert(r.route); return {s.begin(), s.end()}; }
 bool Table::write_csv(const std::string& path, std::string* why) const {
     std::set<std::string> fn; for (const Row& r : rows) for (auto& [k, v] : r.feat) fn.insert(k);
+    fn.erase("cells");   // identical to out_cells in every row (the output cell count): one column; read_csv gives the models their `cells` back from out_cells
     std::ofstream f(path, std::ios::trunc);
     if (!f) { if (why) *why = "cannot open " + path; return false; }
     f << "case,group,route,alg.id,want,ms,est_ms,err,status"; for (auto& n : fn) f << ',' << n; for (auto& n : fn) f << ',' << n << ".avail"; for (auto& n : fn) f << ',' << n << ".required"; f << '\n';
@@ -151,7 +153,7 @@ bool Table::write_csv(const std::string& path, std::string* why) const {
         f << r.case_name << ',' << r.group << ',' << r.route << ',' << static_cast<long long>(routes::alg_id(r.route)) << ',' << r.want << ',' << r.ms << ',' << r.est_ms << ',' << r.err << ',' << r.status;
         for (auto& n : fn) { const auto it = r.feat.find(n); const double v = it != r.feat.end() ? it->second : 0.0; if (n == "q.id") f << ',' << static_cast<long long>(v); else f << ',' << v; }   // the query id is a 52-bit integer: all digits   // every column is filled: 0 with avail 0 = not applicable to this row
         for (auto& n : fn) { const auto it = r.feat.find(n); const auto a = r.avail.find(n); f << ',' << (it == r.feat.end() ? 5 : (a != r.avail.end() ? a->second : feature_class(n))); }
-        const auto req = required_set(r.route, r.want); for (auto& n : fn) f << ',' << (req.count(n) ? 1 : 0);
+        auto req = required_set(r.route, r.want); if (req.count("cells")) req.insert("out_cells"); for (auto& n : fn) f << ',' << (req.count(n) ? 1 : 0);
         f << '\n';
     }
     return static_cast<bool>(f);
@@ -174,6 +176,7 @@ bool Table::read_csv(const std::string& path, std::string* why, bool keep_failed
         }
         for (std::size_t i = 0; i < hdr.size(); ++i) { if (hdr[i] == "alg.id") continue;   // derived from the route name, not a feature
             if (hdr[i].size() > 6 && (hdr[i].compare(hdr[i].size() - 6, 6, ".avail") == 0 || (hdr[i].size() > 9 && hdr[i].compare(hdr[i].size() - 9, 9, ".required") == 0))) continue; if (const auto a = r.avail.find(hdr[i]); a != r.avail.end() && a->second == 0) continue; if (static_cast<int>(i) == ci || static_cast<int>(i) == gi || static_cast<int>(i) == ri || static_cast<int>(i) == wi || static_cast<int>(i) == mi || static_cast<int>(i) == ei || static_cast<int>(i) == si || static_cast<int>(i) == sti || c[i].empty()) continue; try { r.feat[hdr[i]] = std::stod(c[i]); } catch (...) {} }
+        if (!r.feat.count("cells") && r.feat.count("out_cells")) { r.feat["cells"] = r.feat["out_cells"]; if (r.avail.count("out_cells")) r.avail["cells"] = r.avail["out_cells"]; }   // the models' `cells` term is the output cell count
         if (!keep_failed && r.status != "ok") continue;
         rows.push_back(std::move(r));
     }
@@ -289,7 +292,7 @@ FitResult refit_into(const Table& t, const std::string& route, routes::Format wa
         if (row.ms <= 0) continue;
         std::map<std::string, double> fm = row.feat; routes::derive(fm);
         routes::Feat ft; bool ok = true;
-        for (const auto& [k, v] : fm) { if (routes::feature_count() > 0) { const int id = routes::feature_id(k); ft.v[id] = v; } }
+        for (const auto& [k, v] : fm) { const int id = routes::feature_id_if(k); if (id >= 0) ft.v[id] = v; }   // only the features a model or a probe knows
         (void)ok;
         const double p = r->model.eval(ft) + routes::conversion_ms(r->native, want, fm["out_cells"], fm["out_stored"], fm.count("out_rows") ? fm["out_rows"] : 0.0);
         e += std::fabs(p / row.ms - 1.0); ++n;
@@ -448,14 +451,23 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
         // every feature column on every row: the route's own probe value; else (output counts) the counts of its actual output; else a case-level value another route's probe computed or one computed here from the
         // operands; flops from the measured time; the features that only exist inside one algorithm stay 0 (avail 5). Explicit zeros carry the class of the feature (the value is known to be 0).
         std::set<std::string> all; for (auto& [rn, pf] : probes) for (auto& [k, v] : pf) all.insert(k);
-        for (const char* k : {"out_nnz", "out_rows", "out_stored", "rows_ne", "flops", "nnz", "nA", "nB", "N", "nnzN", "cells", "out_cells", "pat_nnz", "pat_work"}) all.insert(k);
-        double nnz_all = 0, nA = 0, nB = 0, Nw = 1; bool any_sp = false;
+        for (const char* k : {"out_nnz", "out_rows", "out_stored", "rows_ne", "flops", "nnz", "nA", "nB", "cA", "cB", "N", "nnzN", "cells", "out_cells", "pat_nnz", "pat_work"}) all.insert(k);
+        double nnz_all = 0, nA = 0, nB = 0, cA = 0, cB = 0, Nw = 1; bool any_sp = false, nA_sparse = true, nB_sparse = true;
         {   // case-level values from the operands and the equation
-            for (std::size_t q = 0; q < tc.args.size(); ++q) { const auto& x = tc.args[q]; double v = 1; if (x.sparse) { v = static_cast<double>(x.sparse->nnz()); nnz_all += v; any_sp = true; } else { for (auto d : x.dense_dims) v *= static_cast<double>(d); } if (q == 0) nA = v; if (q == 1) nB = v; }
+            // per operand, whatever its representation: the TRUE number of non-zeros (nA, nB; a dense operand is scanned - here, off-line; at decision time that scan is a pass, avail 2) and its cell count (cA, cB).
+            // nnz: the entries of the operands stored sparse; when no operand is stored sparse, the true non-zeros of the first operand (the one a sparse algorithm would read as its sparse input): one column, one meaning.
+            for (std::size_t q = 0; q < tc.args.size(); ++q) {
+                const auto& x = tc.args[q]; double nz = 0, ce = 1;
+                if (x.sparse) { nz = static_cast<double>(x.sparse->nnz()); nnz_all += nz; any_sp = true; for (auto d : x.sparse->dims) ce *= static_cast<double>(d); }
+                else { for (auto d : x.dense_dims) ce *= static_cast<double>(d); if (x.dense) { std::size_t c = 0; const std::size_t n = static_cast<std::size_t>(ce); for (std::size_t i = 0; i < n; ++i) c += x.dense[i] != 0.f; nz = static_cast<double>(c); } }
+                if (q == 0) { nA = nz; cA = ce; nA_sparse = x.sparse != nullptr; }
+                if (q == 1) { nB = nz; cB = ce; nB_sparse = x.sparse != nullptr; }
+            }
+            if (!any_sp) nnz_all = nA;   // all operands dense: the sparse input is the first operand
             const std::string t(E->text.data(), E->text_len); const auto arrow = t.find("->"); const std::string outl = arrow == std::string::npos ? "" : t.substr(arrow + 2);
             std::vector<std::string> labs; { std::size_t pp = 0; const std::string in = t.substr(0, arrow == std::string::npos ? t.size() : arrow); while (pp <= in.size()) { const auto q = in.find(',', pp); labs.push_back(in.substr(pp, q == std::string::npos ? q : q - pp)); if (q == std::string::npos) break; pp = q + 1; } }
             std::map<char, double> ext; for (std::size_t q = 0; q < labs.size() && q < tc.args.size(); ++q) { const Dims& d = tc.args[q].sparse ? tc.args[q].sparse->dims : tc.args[q].dense_dims; for (std::size_t i = 0; i < labs[q].size() && i < d.size(); ++i) ext[labs[q][i]] = std::max(ext[labs[q][i]], static_cast<double>(d[i])); }
-            std::size_t sp = labs.size(); for (std::size_t q = 0; q < tc.args.size(); ++q) if (tc.args[q].sparse) { sp = q; break; }
+            std::size_t sp = 0; for (std::size_t q = 0; q < tc.args.size(); ++q) if (tc.args[q].sparse) { sp = q; break; }   // the first operand stored sparse, else the first operand
             if (sp < labs.size()) { Nw = 1; for (char c : outl) if (labs[sp].find(c) == std::string::npos && ext.count(c)) Nw *= ext[c]; }   // the free width the dense side adds to each sparse entry
             else Nw = std::max(1.0, cells);
         }
@@ -525,8 +537,11 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                 } else if (algorithm_dependent(k)) { continue; }
                 else if (k == "flops") { if (row.ms > 0) { v = row.ms * cyc_ms; have = true; cls = 4; } }   // cycles of the measured time: no operation count exists for this route
                 else {
-                    for (auto& [rn, pf] : probes) { const auto it = pf.find(k); if (it != pf.end() && it->second > 0) { v = it->second; have = true; break; } }
-                    if (!have) { if (k == "nnz") { v = nnz_all; have = true; } else if (k == "nA") { v = nA; have = true; } else if (k == "nB") { v = nB; have = true; } else if (k == "N") { v = Nw; have = true; } else if (k == "nnzN") { v = nnz_all * Nw; have = true; }
+                    const bool operand_level = k == "nnz" || k == "nA" || k == "nB" || k == "cA" || k == "cB" || k == "N" || k == "nnzN";   // the same definition for every route: the true value from the operands
+                    if (!operand_level) for (auto& [rn, pf] : probes) { const auto it = pf.find(k); if (it != pf.end() && it->second > 0) { v = it->second; have = true; break; } }
+                    if (!have) { if (k == "nnz") { v = nnz_all; have = true; if (!any_sp) cls = 2; } else if (k == "nA") { v = nA; have = true; if (!nA_sparse) cls = 2; } else if (k == "nB") { v = nB; have = true; if (!nB_sparse) cls = 2; }
+                        else if (k == "cA") { v = cA; have = true; } else if (k == "cB") { v = cB; have = true; }
+                        else if (k == "N") { v = Nw; have = true; } else if (k == "nnzN") { v = nnz_all * Nw; have = true; if (!any_sp) cls = 2; }
                         else if (k == "cells" || k == "out_cells") { v = cells; have = true; } else if (k == "pat_nnz" || k == "pat_work") { v = 0; have = true; } }   // no pattern bound: a true zero
                 }
                 if (have) { row.feat[k] = v; row.avail[k] = cls; }
@@ -541,7 +556,15 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                 if (rt && w != routes::Format::Any && w != rt->native) v = std::min(conversion_cost_of(row), 1e29);
                 row.feat["out_conv_est_ms"] = v; row.avail["out_conv_est_ms"] = 6;
             }
-            for (auto& [k, vc] : canon) { const std::string cn = k.rfind("q.", 0) == 0 ? k : "case." + k; row.feat[cn] = vc.first; row.avail[cn] = vc.second; }
+            // X.real: the exact value of X for this case, in every row, whatever a route's probe or model estimated for its own X (the CART trains on these; the plain X are what the route models use at decision time).
+            // The canonical features that are exact keep their value under the name X.real; the predictions of a model (touch, ndv_est, ndv_dense) stay case.X. The output counts are the measured ones (avail 1).
+            for (auto& [k, vc] : canon) { const bool pred = k == "touch" || k == "ndv_est" || k == "ndv_dense"; const std::string cn = k.rfind("q.", 0) == 0 ? k : (pred ? "case." + k : k + ".real"); if (k == "rowsZ") continue;   /* rowsZ = liveN by definition: liveN.real is its exact value */ row.feat[cn] = vc.first; row.avail[cn] = vc.second; }
+            for (const char* k : {"out_nnz", "out_stored", "out_rows", "rows_ne"}) {
+                auto pick = [&](const Actual& q) { return std::string(k) == "out_nnz" ? q.nnz : (std::string(k) == "out_stored" ? q.stored : q.rows); };
+                double a = ac != actual.end() ? pick(ac->second) : -1;
+                if (a < 0) for (auto& [rn, q] : actual) if (pick(q) >= 0) { a = pick(q); break; }
+                row.feat[std::string(k) + ".real"] = a >= 0 ? a : 0.0; row.avail[std::string(k) + ".real"] = a >= 0 ? 1 : 5;
+            }
             for (const char* k : {"bwd", "nsp", "nde", "opat", "pin", "strm"}) if (!row.feat.count(k)) { row.feat[k] = 0.0; row.avail[k] = 3; }
             for (const char* k : {"bind_ms", "conv_ms"}) if (!row.feat.count(k)) { row.feat[k] = 0.0; row.avail[k] = 1; }
             std::map<std::string, double> fm = row.feat; routes::derive(fm);
