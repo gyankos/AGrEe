@@ -108,7 +108,7 @@ bool algorithm_dependent(const std::string& n) {
     return a.count(n) > 0;
 }
 int feature_class(const std::string& n) {
-    static const std::set<std::string> free_at_load = {"N", "nnz", "nA", "nB", "cells", "out_cells", "out_far", "anumel", "dflops", "k", "nsh", "tcells", "nnzN", "ws_cells", "pat_nnz", "pat_work", "pat_tflops", "pat_tcells",
+    static const std::set<std::string> free_at_load = {"N", "nnz", "nA", "nB", "cA", "cB", "cells", "out_cells", "out_far", "anumel", "dflops", "k", "nsh", "tcells", "nnzN", "ws_cells", "pat_nnz", "pat_work", "pat_tflops", "pat_tcells",
         "nsp", "nde", "opat", "pin", "strm", "bwd", "thr", "inv_thr", "par", "work"};
     if (n == "bind_ms" || n == "conv_ms" || n == "out_conv_ms") return 1;   // measured costs of the input / output transformation
     if (n == "out_conv_est_ms") return 6;
@@ -448,10 +448,18 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
         // every feature column on every row: the route's own probe value; else (output counts) the counts of its actual output; else a case-level value another route's probe computed or one computed here from the
         // operands; flops from the measured time; the features that only exist inside one algorithm stay 0 (avail 5). Explicit zeros carry the class of the feature (the value is known to be 0).
         std::set<std::string> all; for (auto& [rn, pf] : probes) for (auto& [k, v] : pf) all.insert(k);
-        for (const char* k : {"out_nnz", "out_rows", "out_stored", "rows_ne", "flops", "nnz", "nA", "nB", "N", "nnzN", "cells", "out_cells", "pat_nnz", "pat_work"}) all.insert(k);
-        double nnz_all = 0, nA = 0, nB = 0, Nw = 1; bool any_sp = false;
+        for (const char* k : {"out_nnz", "out_rows", "out_stored", "rows_ne", "flops", "nnz", "nA", "nB", "cA", "cB", "dnz", "N", "nnzN", "cells", "out_cells", "pat_nnz", "pat_work"}) all.insert(k);
+        double nnz_all = 0, nA = 0, nB = 0, cA = 0, cB = 0, dnz_all = 0, Nw = 1; bool any_sp = false, any_dense = false, nA_sparse = true, nB_sparse = true;
         {   // case-level values from the operands and the equation
-            for (std::size_t q = 0; q < tc.args.size(); ++q) { const auto& x = tc.args[q]; double v = 1; if (x.sparse) { v = static_cast<double>(x.sparse->nnz()); nnz_all += v; any_sp = true; } else { for (auto d : x.dense_dims) v *= static_cast<double>(d); } if (q == 0) nA = v; if (q == 1) nB = v; }
+            // per operand, whatever its representation: the TRUE number of non-zeros (nA, nB; a dense operand is scanned - here, off-line; at decision time that scan is a pass, avail 2) and its cell count (cA, cB).
+            // nnz keeps its meaning: the entries held by the operands stored sparse; dnz: the non-zeros held by the operands stored dense.
+            for (std::size_t q = 0; q < tc.args.size(); ++q) {
+                const auto& x = tc.args[q]; double nz = 0, ce = 1;
+                if (x.sparse) { nz = static_cast<double>(x.sparse->nnz()); nnz_all += nz; any_sp = true; for (auto d : x.sparse->dims) ce *= static_cast<double>(d); }
+                else { for (auto d : x.dense_dims) ce *= static_cast<double>(d); if (x.dense) { std::size_t c = 0; const std::size_t n = static_cast<std::size_t>(ce); for (std::size_t i = 0; i < n; ++i) c += x.dense[i] != 0.f; nz = static_cast<double>(c); } dnz_all += nz; any_dense = true; }
+                if (q == 0) { nA = nz; cA = ce; nA_sparse = x.sparse != nullptr; }
+                if (q == 1) { nB = nz; cB = ce; nB_sparse = x.sparse != nullptr; }
+            }
             const std::string t(E->text.data(), E->text_len); const auto arrow = t.find("->"); const std::string outl = arrow == std::string::npos ? "" : t.substr(arrow + 2);
             std::vector<std::string> labs; { std::size_t pp = 0; const std::string in = t.substr(0, arrow == std::string::npos ? t.size() : arrow); while (pp <= in.size()) { const auto q = in.find(',', pp); labs.push_back(in.substr(pp, q == std::string::npos ? q : q - pp)); if (q == std::string::npos) break; pp = q + 1; } }
             std::map<char, double> ext; for (std::size_t q = 0; q < labs.size() && q < tc.args.size(); ++q) { const Dims& d = tc.args[q].sparse ? tc.args[q].sparse->dims : tc.args[q].dense_dims; for (std::size_t i = 0; i < labs[q].size() && i < d.size(); ++i) ext[labs[q][i]] = std::max(ext[labs[q][i]], static_cast<double>(d[i])); }
@@ -525,8 +533,11 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                 } else if (algorithm_dependent(k)) { continue; }
                 else if (k == "flops") { if (row.ms > 0) { v = row.ms * cyc_ms; have = true; cls = 4; } }   // cycles of the measured time: no operation count exists for this route
                 else {
-                    for (auto& [rn, pf] : probes) { const auto it = pf.find(k); if (it != pf.end() && it->second > 0) { v = it->second; have = true; break; } }
-                    if (!have) { if (k == "nnz") { v = nnz_all; have = true; } else if (k == "nA") { v = nA; have = true; } else if (k == "nB") { v = nB; have = true; } else if (k == "N") { v = Nw; have = true; } else if (k == "nnzN") { v = nnz_all * Nw; have = true; }
+                    const bool operand_level = k == "nnz" || k == "nA" || k == "nB" || k == "cA" || k == "cB" || k == "dnz" || k == "N" || k == "nnzN";   // the same definition for every route: the true value from the operands
+                    if (!operand_level) for (auto& [rn, pf] : probes) { const auto it = pf.find(k); if (it != pf.end() && it->second > 0) { v = it->second; have = true; break; } }
+                    if (!have) { if (k == "nnz") { v = nnz_all; have = true; } else if (k == "nA") { v = nA; have = true; if (!nA_sparse) cls = 2; } else if (k == "nB") { v = nB; have = true; if (!nB_sparse) cls = 2; }
+                        else if (k == "cA") { v = cA; have = true; } else if (k == "cB") { v = cB; have = true; } else if (k == "dnz") { v = dnz_all; have = true; if (any_dense) cls = 2; }   // counting the non-zeros of a dense operand is a pass over it
+                        else if (k == "N") { v = Nw; have = true; } else if (k == "nnzN") { v = nnz_all * Nw; have = true; }
                         else if (k == "cells" || k == "out_cells") { v = cells; have = true; } else if (k == "pat_nnz" || k == "pat_work") { v = 0; have = true; } }   // no pattern bound: a true zero
                 }
                 if (have) { row.feat[k] = v; row.avail[k] = cls; }
