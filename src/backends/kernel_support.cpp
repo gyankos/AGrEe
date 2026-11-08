@@ -1,0 +1,216 @@
+// kernel_support.cpp - the probes and run helpers the algorithm kernels call (declared in algorithms/support.hpp). Moved out of routes_builtin.cpp so the kernels can live in headers, one per family.
+#include <atomic>
+#include <fstream>
+#include <map>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <cstdlib>
+#include <mutex>
+#include "logds/AGREE/backends/batched.hpp"
+#include "logds/AGREE/backends/tspmm.hpp"
+#include "logds/AGREE/backends/sddmm.hpp"
+#include "logds/AGREE/backends/learned_prior.hpp"
+#include "logds/AGREE/backends/nd_vec.hpp"
+#include "logds/AGREE/backends/outer.hpp"
+#include "logds/AGREE/backends/routes.hpp"
+#include "logds/AGREE/backends/row_sparse.hpp"
+#include "logds/AGREE/backends/sparse_dispatch.hpp"
+#include "logds/AGREE/backends/spgemm.hpp"
+#include "logds/AGREE/backends/star.hpp"
+#include "logds/AGREE/backends/algorithms/support.hpp"
+namespace logds::AGREE::coo::routes::kernels {
+std::string text_of(const Equation& E) { return std::string(E.text.data(), E.text_len); }
+struct Ids { int out_cells = feature_id("out_cells"), out_stored = feature_id("out_stored"), nnz = feature_id("nnz"), N = feature_id("N"), live = feature_id("live"), cells = feature_id("cells"), P4 = feature_id("P4"), H2 = feature_id("H2"), touch = feature_id("touch"),
+    nnzN = feature_id("nnzN"), liveN = feature_id("liveN"), k = feature_id("k"), nsh = feature_id("nsh"), red = feature_id("red"), tcells = feature_id("tcells"), flops = feature_id("flops"), out_nnz = feature_id("out_nnz"),
+    rows_ne = feature_id("rows_ne"), rowsNZ = feature_id("rowsNZ"), rowsZ = feature_id("rowsZ"), nA = feature_id("nA"), nB = feature_id("nB"); };
+const Ids& I() { static const Ids i; return i; }
+
+// ---- probes -----------------------------------------------------------------------------------------------------------------------------------
+bool probe_batched(const Equation& E, const std::vector<Arg>& a, Feat& f) {
+    batched::Shape sh;
+    if (!E.valid || !batched::shape(text_of(E), a, sh) || sh.Bt <= 1) return false;
+    const double rows = static_cast<double>(sh.Bt * sh.M), N = static_cast<double>(sh.N);
+    const double live = static_cast<double>(batched::live_rows(*a[static_cast<std::size_t>(sh.si)].sparse, sh.M, sh.K)), nnz = static_cast<double>(a[static_cast<std::size_t>(sh.si)].sparse->nnz());
+    const double P = std::max(1.0, rows * N * 4.0 / 4096.0), H = std::max(1.0, P / 512.0);
+    f.v[I().nnz] = nnz; f.v[I().N] = N; f.v[I().live] = live; f.v[I().cells] = rows * N; f.v[I().nnzN] = nnz * N; f.v[I().liveN] = live * N;
+    f.v[I().P4] = P * (1.0 - std::exp(-live / P)); f.v[I().H2] = H * (1.0 - std::exp(-live / H));
+    f.v[I().out_cells] = rows * N; f.v[I().out_stored] = live * N; f.v[feature_id("out_rows")] = live;
+    return true;
+}
+bool probe_tspmm(const Equation& E, const std::vector<Arg>& a, Feat& f) {
+    tspmm::Shape sh;
+    if (!E.valid || !tspmm::shape(text_of(E), a, sh)) { if (std::getenv("LOGDS_DEBUG_TSPMM")) std::fprintf(stderr, "tspmm probe: no (%s)\n", text_of(E).c_str()); return false; }
+    const double nnz = static_cast<double>(a[static_cast<std::size_t>(sh.si)].sparse->nnz()), N = static_cast<double>(sh.N), rows = static_cast<double>(sh.Bt) * static_cast<double>(sh.C);
+    const double live = std::min(nnz, rows);
+    f.v[I().nnz] = nnz; f.v[I().N] = N; f.v[I().nnzN] = nnz * N; f.v[I().live] = live; f.v[I().liveN] = live * N; f.v[I().cells] = rows * N;
+    f.v[I().out_cells] = rows * N; f.v[I().out_stored] = live * N; f.v[feature_id("out_rows")] = live;
+    f.v[feature_id("ws_cells")] = static_cast<double>(sh.C) * N;   // the L1Workspace block of one batch
+    return true;
+}
+// pattern-restricted einsum (the gradient of a sparse parameter with a fixed mask): only for a request that carries an output pattern, all operands dense
+std::vector<IntShape> dense_shapes(const std::vector<Arg>& a) { std::vector<IntShape> v; for (const Arg& x : a) v.emplace_back(x.dense_dims.begin(), x.dense_dims.end()); return v; }
+bool probe_sddmm(const Equation& E, const std::vector<Arg>& a, Feat& f) {
+    const Coo* pat = request_pattern();
+    if (!pat || !E.valid || a.size() < 2) return false;
+    for (const Arg& x : a) if (x.sparse || !x.dense) return false;
+    PatternCost pc; if (!pattern_cost(text_of(E), dense_shapes(a), *pat, pc)) return false;
+    f.v[feature_id("pat_nnz")] = pc.nnz; f.v[feature_id("pat_work")] = pc.nnz * pc.contracted; f.v[feature_id("pat_tflops")] = pc.t_flops; f.v[feature_id("pat_tcells")] = pc.t_cells;
+    f.v[I().cells] = pc.cells; f.v[I().out_cells] = pc.cells; f.v[I().out_stored] = pc.nnz;
+    return true;
+}
+bool run_sddmm(const Equation& E, const std::vector<Arg>& a, Output& o) {
+    const Coo* pat = request_pattern(); if (!pat) return false;
+    std::vector<NdVec> ops;
+    for (const Arg& x : a) { IntShape sh(x.dense_dims.begin(), x.dense_dims.end()); std::size_t n = 1; for (auto d : sh) n *= static_cast<std::size_t>(d); ops.emplace_back(sh, FloatBuf::view(x.dense, n, nullptr)); }
+    NdVec r = einsum_at_pattern(text_of(E), ops, *pat);
+    o.format = Format::Dense; o.dims = pat->dims; o.dense = r.values();
+    return true;
+}
+std::function<bool(const Equation&, const std::vector<Arg>&, Output&)> run_tspmm(tspmm::Kernel k) {
+    return [k](const Equation& E, const std::vector<Arg>& a, Output& o) {
+        tspmm::Shape sh; const std::string eq = text_of(E);
+        if (!tspmm::shape(eq, a, sh)) return false;
+        o.dims = sh.out_dims; o.format = Format::Dense;
+        const double rows = static_cast<double>(sh.Bt) * static_cast<double>(sh.C), N = static_cast<double>(sh.N);
+        const double live = std::min(static_cast<double>(a[static_cast<std::size_t>(sh.si)].sparse->nnz()), rows);
+        o.dense = FloatBuf::zeroed(static_cast<std::size_t>(rows * N), batched::prefer_huge(live, rows, N));
+        return tspmm::run(eq, a, k, o.dense.data());
+    };
+}
+bool probe_star(const Equation& E, const std::vector<Arg>& a, Feat& f) {
+    star::Shape sh;
+    if (!E.valid || !star::shape(text_of(E), a, sh)) return false;
+    f.v[I().k] = sh.k; f.v[I().nnz] = sh.nnz; f.v[I().tcells] = sh.cells; f.v[I().nsh] = sh.nsh; f.v[I().red] = sh.red_est;
+    f.v[I().out_cells] = sh.outer; f.v[I().out_stored] = sh.outer;
+    return true;
+}
+bool probe_outer(const Equation& E, const std::vector<Arg>& a, Feat& f) {
+    Dims od;
+    if (!outer_shape(E, a, od)) return false;
+    const double nA = static_cast<double>(a[0].sparse->nnz()), nB = static_cast<double>(a[1].sparse->nnz());
+    double cells = 1; for (auto d : od) cells *= static_cast<double>(d);
+    f.v[I().nA] = nA; f.v[I().nB] = nB; f.v[I().out_stored] = nA * nB; f.v[I().out_cells] = cells;
+    return true;
+}
+bool probe_rows(const Equation& E, const std::vector<Arg>& a, Feat& f) {
+    RowsShape sh;
+    if (!rows_probe(E, a, sh)) return false;
+    f.v[I().nnz] = sh.nnz; f.v[I().N] = sh.N; f.v[I().nnzN] = sh.nnz * sh.N; f.v[I().rowsNZ] = sh.rows * sh.N * sh.Zn; f.v[I().rowsZ] = sh.rows * sh.Zn; f.v[I().live] = sh.rows;
+    f.v[I().out_cells] = sh.out_cells; f.v[I().out_stored] = sh.rows * sh.Zn; f.v[feature_id("out_rows")] = sh.rows;
+    return true;
+}
+bool probe_spgemm(const Equation& E, const std::vector<Arg>& a, Feat& f) {
+    if (!E.valid || E.nin != 2 || a.size() != 2) return false;
+    for (const Arg& x : a) if (!x.sparse || x.derived || x.ones || x.nc_sparse) return false;
+    PairCls R;
+    if (!classify_pair(E, 0, 1, -1, a[0].sparse->dims, a[1].sparse->dims, R) || R.nb != 0 || !pair_out_matches(E, R)) return false;
+    spgemm::Stats st;
+    if (!spgemm::analyse(*a[0].sparse, R.M, R.K, *a[1].sparse, R.N, st)) return false;
+    f.v[I().flops] = st.flops; f.v[I().out_nnz] = st.out_nnz; f.v[I().rows_ne] = st.rows_nonempty; f.v[I().nA] = static_cast<double>(a[0].sparse->nnz()); f.v[I().nB] = static_cast<double>(a[1].sparse->nnz());
+    f.v[I().out_cells] = static_cast<double>(R.M) * static_cast<double>(R.N); f.v[I().out_stored] = st.out_nnz;
+    return true;
+}
+
+
+// ---- the tape's own engine (NdVec::einsum: pairwise dense GEMM / CSF multiway join / factorised, picked by a measured density) as one more route ----
+// Applicable when every operand is available as a dense buffer (a dense Arg, or a sparse one with a dense twin: what the tape holds). Its predictor is the engine's own header-only cost estimate
+// (estimate_einsum_cost) scaled by a fitted coefficient, plus the scan of the operands; native output Dense.
+static bool probe_ndvec_impl(const Equation& E, const std::vector<Arg>& a, Feat& f, bool need_twin) {
+    if (!E.valid || a.empty() || a.size() > 8) return false;
+    std::vector<IntShape> shapes; std::vector<double> rho; std::vector<bool> mask;
+    for (const Arg& x : a) {
+        if (x.derived || x.ones || x.nc_sparse) return false;
+        const float* p = x.sparse ? x.twin : x.dense;
+        if (!p && (need_twin || !x.sparse)) return false;   // the planner routes (legacy.* / plan.*) work from the COO: a sparse operand without a dense twin (e.g. a permuted view) is fine for them
+        const Dims& d = x.sparse ? x.sparse->dims : x.dense_dims;
+        shapes.emplace_back(d.begin(), d.end());
+        double n = 1; for (auto s : d) n *= static_cast<double>(s);
+        const double r = (x.sparse && n > 0) ? static_cast<double>(x.sparse->nnz()) / n : 1.0;
+        rho.push_back(r); mask.push_back(x.sparse != nullptr && r <= 0.5);
+    }
+    NdVec::EinsumCost c;
+    try { c = NdVec::estimate_einsum_cost(text_of(E), shapes, rho, mask, false); } catch (...) { return false; }
+    const double best = std::min({c.dense_ns, c.sparse_ns, c.factorised_ns});
+    if (!(best < 1e299)) return false;
+    static const int ie = feature_id("ndv_est"), id = feature_id("ndv_dense"), ic = feature_id("out_cells");
+    f.v[ie] = best * 1e-6; f.v[id] = std::min(c.dense_ns, 1e299) * 1e-6; f.v[ic] = c.out_elems;
+    return true;
+}
+bool probe_ndvec(const Equation& E, const std::vector<Arg>& a, Feat& f) { return probe_ndvec_impl(E, a, f, false); }
+bool probe_ndvec_twin(const Equation& E, const std::vector<Arg>& a, Feat& f) { return probe_ndvec_impl(E, a, f, true); }
+bool run_stream(const Equation& E, const std::vector<Arg>& a, Output& o) {   // the result consumed through the cursor, batch by batch, nothing kept (what a streaming consumer pays)
+    try {
+        auto cur = einsum_auto_stream(text_of(E), a);
+        Batch b; std::size_t cells = 0;
+        if (param("stream_verify") > 0) {   // correctness check (witnesses): every batch is scattered into a dense result, which is then compared with the reference like any other route
+            std::size_t n = 1; for (auto d : cur->dims) n *= static_cast<std::size_t>(d);
+            std::vector<float> y(n, 0.f);
+            while (cur->next(b)) for (std::size_t i = 0; i < b.n; ++i) y[static_cast<std::size_t>(b.keys[i])] += b.vals[i];
+            o.format = Format::Dense; o.dims = cur->dims; o.dense = FloatBuf::adopt(std::move(y));
+            return true;
+        }
+        while (cur->next(b)) cells += b.n;
+        o.format = Format::Coo; o.dims = cur->dims; (void)cells;
+        return true;
+    } catch (const std::exception&) { return false; }
+}
+bool run_ndvec(const Equation& E, const std::vector<Arg>& a, Output& o) {
+    try {
+        std::vector<NdVec> ops;
+        for (const Arg& x : a) {
+            const float* p = x.sparse ? x.twin : x.dense;
+            const Dims& d = x.sparse ? x.sparse->dims : x.dense_dims;
+            IntShape sh(d.begin(), d.end()); std::size_t n = 1; for (auto q : sh) n *= static_cast<std::size_t>(q);
+            ops.emplace_back(sh, FloatBuf::view(p, n, nullptr));
+        }
+        NdVec y = NdVec::einsum(text_of(E), ops, ~0u);
+        o.format = Format::Dense; o.dims.assign(y.shape().begin(), y.shape().end()); o.dense = y.values();
+        return true;
+    } catch (const std::exception&) { return false; }
+}
+
+// ---- runs -------------------------------------------------------------------------------------------------------------------------------------
+std::function<bool(const Equation&, const std::vector<Arg>&, Output&)> run_batched(bool mkl_kernel, bool dense) {
+    return [=](const Equation& E, const std::vector<Arg>& a, Output& o) {
+        batched::Shape sh; const std::string eq = text_of(E);
+        if (!batched::shape(eq, a, sh)) return false;
+        batched::Stats st;
+        o.dims = sh.out_dims;
+        if (!dense) { o.format = Format::RowSparse; return batched::run(eq, a, mkl_kernel, &o.rs, nullptr, &st, current_threads()); }
+        const double rows = static_cast<double>(sh.Bt * sh.M), N = static_cast<double>(sh.N);
+        const double live = static_cast<double>(batched::live_rows(*a[static_cast<std::size_t>(sh.si)].sparse, sh.M, sh.K));
+        o.format = Format::Dense;
+        o.dense = FloatBuf::zeroed(static_cast<std::size_t>(rows * N), batched::prefer_huge(live, rows, N));
+        return batched::run(eq, a, mkl_kernel, nullptr, o.dense.data(), &st, current_threads());
+    };
+}
+// stream routes: the product is produced block by block (cache-resident) and delivered straight into the exit - no RowSparse intermediate, no full-size compact buffer
+std::function<bool(const Equation&, const std::vector<Arg>&, Output&)> run_batched_stream(bool mkl_kernel, bool dense) {
+    return [=](const Equation& E, const std::vector<Arg>& a, Output& o) {
+        batched::Shape sh; const std::string eq = text_of(E);
+        if (!batched::shape(eq, a, sh)) return false;
+        o.dims = sh.out_dims; const std::size_t N = static_cast<std::size_t>(sh.N);
+        if (dense) {
+            const double rows = static_cast<double>(sh.Bt * sh.M), live = static_cast<double>(batched::live_rows(*a[static_cast<std::size_t>(sh.si)].sparse, sh.M, sh.K));
+            o.format = Format::Dense; o.dense = FloatBuf::zeroed(static_cast<std::size_t>(rows) * N, batched::prefer_huge(live, rows, static_cast<double>(N)));
+            float* out = o.dense.data();
+            return batched::run_stream(eq, a, mkl_kernel, [&](const std::uint64_t* rows_id, std::size_t nr, const float* blk) { for (std::size_t i = 0; i < nr; ++i) std::memcpy(out + static_cast<std::size_t>(rows_id[i]) * N, blk + i * N, N * sizeof(float)); });
+        }
+        std::vector<std::uint64_t> keys; std::vector<float> vals;
+        const bool ok = batched::run_stream(eq, a, mkl_kernel, [&](const std::uint64_t* rows_id, std::size_t nr, const float* blk) {
+            for (std::size_t i = 0; i < nr; ++i) { const std::uint64_t base = rows_id[i] * N; const float* row = blk + i * N; for (std::size_t n = 0; n < N; ++n) if (row[n] != 0.f) { keys.push_back(base + n); vals.push_back(row[n]); } }
+        });
+        if (!ok) return false;
+        o.format = Format::Coo; o.coo = Coo::from_sorted_unique(o.dims, keys, vals);
+        return true;
+    };
+}
+bool run_star(const Equation& E, const std::vector<Arg>& a, Output& o, bool mirror, bool bitmap) {
+    std::vector<float> y; std::vector<std::int64_t> od;
+    if (!star::run(text_of(E), a, y, &od, nullptr, mirror, bitmap)) return false;
+    o.format = Format::Dense; o.dims = od; o.dense = FloatBuf::adopt(std::move(y));
+    return true;
+}
+bool all_mirrors(const std::vector<Arg>& a) { for (const Arg& x : a) if (!x.sparse || !x.sparse->has_dense_mirror()) return false; return true; }
+}  // namespace logds::AGREE::coo::routes::kernels

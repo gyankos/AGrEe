@@ -2489,3 +2489,29 @@ TEST_CASE("every registered route documents itself and has a cost model", "[coo]
     }
     CHECK(checked >= 100);
 }
+
+// every algorithm that publishes itself (AutoRegisterAlgorithm, no central list) is a route, declares a witness query, and runs correctly on it (checked against a brute-force dense einsum)
+#include "logds/AGREE/backends/algorithms.hpp"
+TEST_CASE("every self-registered algorithm is a route and correct on its witness", "[coo][routes][coverage]") {
+    namespace R = logds::AGREE::coo::routes;
+    R::ensure_builtin_routes();
+    std::set<std::string> names;
+    for (const auto& e : R::algorithm_entries()) {
+        INFO(e.name); CHECK(names.insert(std::string(e.name)).second);   // names are unique
+        const R::Route* r = R::find_route(std::string(e.name)); REQUIRE(r != nullptr); CHECK(r->family == e.family); CHECK(!r->meta.witness_eq.empty()); CHECK(e.taken);
+    }
+    // the reverse: a route of a built-in family that is neither a planner route nor registered by an algorithm
+    for (const std::string& n : R::route_names()) {
+        if (n.rfind("legacy.", 0) == 0 || n.rfind("plan.", 0) == 0) continue;
+        const R::Route* r = R::find_route(n); bool builtin = false; for (std::size_t i = 0; i + 1 < R::algo::kFamilies.size(); ++i) if (R::algo::kFamilies[i] == r->family) builtin = true;
+        if (builtin) { INFO(n); CHECK(names.count(n) == 1); }
+    }
+    int ran = 0;
+    for (const auto& w : logds::AGREE::coo::tune::run_witnesses()) {
+        if (w.route.rfind("plan.", 0) == 0 && (w.status == "declined" || w.status == "rejected")) continue;   // a forced planner strategy may not apply to the family's smallest query
+        if (w.status == "no_witness" && names.count(w.route) == 0) continue;   // a route another test registered (no algorithm behind it)
+        INFO(w.route << " " << w.status << " " << w.note << " err=" << w.err);
+        CHECK(w.status == "ok"); ++ran;
+    }
+    CHECK(ran >= 100);
+}

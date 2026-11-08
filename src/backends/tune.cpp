@@ -6,6 +6,7 @@
 #include "logds/AGREE/backends/tune.hpp"
 #include <algorithm>
 #include "logds/AGREE/memory_budget.hpp"
+#include "logds/AGREE/backends/algorithms.hpp"
 #include "logds/AGREE/backends/sparse_dispatch.hpp"
 #include <chrono>
 #include <cmath>
@@ -13,6 +14,7 @@
 #include <fstream>
 #include <set>
 #include <tuple>
+#include <random>
 #include <sstream>
 namespace logds::AGREE::coo::tune {
 namespace {
@@ -111,7 +113,7 @@ int feature_class(const std::string& n) {
     if (n == "bind_ms" || n == "conv_ms" || n == "out_conv_ms") return 1;   // measured costs of the input / output transformation
     if (n == "out_conv_est_ms") return 6;
     if (n == "touch" || n == "ndv_est" || n == "ndv_dense" || n == "case.touch" || n == "case.ndv_est" || n == "case.ndv_dense") return 6;   // predicted times of cost models
-    if (n.rfind("q.", 0) == 0) return 3;   // properties of the equation text
+    if (n.rfind("q.", 0) == 0 || n.rfind("r.", 0) == 0) return 3;   // equation / route properties   // properties of the equation text
     if (n.rfind("case.", 0) == 0) return feature_class(n.substr(5));
     return free_at_load.count(n) ? 3 : 2;   // live / liveN / P4 / H2 / touch / flops / rows_ne / out_nnz / out_rows / out_stored / rowsZ / rowsNZ / red: an extra counting pass over the operands (or a symbolic phase)
 }
@@ -342,6 +344,12 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
             Row row; row.est_ms = est_native; row.case_name = tc.name; row.group = tc.group; row.route = n; row.feat["work"] = routes::header_work(tc.args);
             for (int i = 0; i < routes::feature_count(); ++i) if (feat.v[i] != 0.0) { row.feat[routes::feature_name(i)] = feat.v[i]; row.avail[routes::feature_name(i)] = feature_class(routes::feature_name(i)); }
             row.avail["work"] = 3; probes[n] = row.feat;
+            {   // what the route is (algorithms.hpp): the traits that tell routes apart, as numbers a CART / gate can use
+                auto set = [&](const char* k, double v) { row.feat[k] = v; row.avail[k] = 3; };
+                set("r.family", routes::algo::family_id(r->family)); set("r.native", static_cast<double>(r->native));
+                set("r.phase", r->phase == "fwd" ? 1 : r->phase == "bwd" ? 2 : 0); set("r.parallel", r->parallel ? 1 : 0); set("r.pattern", r->exploits_pattern ? 1 : 0);
+                set("r.auto", r->automatic ? 1 : 0); set("r.strategy", routes::algo::strategy_id(r->name));
+            }
             auto failed = [&](Row base, const std::string& want, const std::string& status) { base.want = want; base.ms = -1; base.err = -1; base.status = status; out.add(std::move(base)); };   // a recorded failure keeps the features of the probe
             if (const auto it = opt.skip.find(tc.name + "|" + n + "|any"); it != opt.skip.end()) { failed(row, "any", it->second); continue; }
             { static const int ioc = routes::feature_id("out_cells"); const double oc = feat.v[ioc];
@@ -716,6 +724,101 @@ std::vector<std::string> prune(const Table& t, double slack, double abs_ms, bool
     }
     if (apply) for (const std::string& n : routes_seen) if (routes::Route* r = routes::find_route(n)) r->automatic = keep.count(n) > 0;
     return {keep.begin(), keep.end()};
+}
+
+// ---- witnesses -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+namespace {
+std::vector<std::string> split_ws(const std::string& s) { std::vector<std::string> v; std::istringstream is(s); std::string t; while (is >> t) v.push_back(t); return v; }
+Dims parse_dims(const std::string& s) { Dims d; std::size_t p = 0; while (p <= s.size()) { const auto q = s.find('x', p); d.push_back(std::atoll(s.substr(p, q == std::string::npos ? q : q - p).c_str())); if (q == std::string::npos) break; p = q + 1; } return d; }
+// brute force: every assignment of the labels, accumulated in double
+std::vector<float> naive_einsum(const std::string& eq, const std::vector<const float*>& in, const std::vector<Dims>& dims) {
+    const auto arrow = eq.find("->"); std::vector<std::string> labs; { const std::string lhs = eq.substr(0, arrow); std::size_t p = 0; while (p <= lhs.size()) { const auto q = lhs.find(',', p); labs.push_back(lhs.substr(p, q == std::string::npos ? q : q - p)); if (q == std::string::npos) break; p = q + 1; } }
+    const std::string outl = eq.substr(arrow + 2); std::map<char, std::int64_t> ext; std::string all;
+    for (std::size_t k = 0; k < labs.size(); ++k) for (std::size_t i = 0; i < labs[k].size(); ++i) { if (!ext.count(labs[k][i])) all += labs[k][i]; ext[labs[k][i]] = dims[k][i]; }
+    auto stride_of = [&](const std::string& l) { std::map<char, std::int64_t> st; std::int64_t s = 1; for (std::size_t i = l.size(); i-- > 0;) { st[l[i]] += s; s *= ext[l[i]]; } return st; };
+    std::vector<std::map<char, std::int64_t>> sts; for (auto& l : labs) sts.push_back(stride_of(l)); const auto ost = stride_of(outl);
+    std::int64_t ocells = 1; for (char c : outl) ocells *= ext[c]; std::vector<double> acc(static_cast<std::size_t>(ocells), 0.0);
+    std::vector<std::int64_t> idx(all.size(), 0);
+    for (;;) {
+        double prod = 1; for (std::size_t k = 0; k < labs.size(); ++k) { std::int64_t off = 0; for (std::size_t j = 0; j < all.size(); ++j) { const auto it = sts[k].find(all[j]); if (it != sts[k].end()) off += idx[j] * it->second; } prod *= in[k][off]; }
+        std::int64_t oo = 0; for (std::size_t j = 0; j < all.size(); ++j) { const auto it = ost.find(all[j]); if (it != ost.end()) oo += idx[j] * it->second; }
+        acc[static_cast<std::size_t>(oo)] += prod;
+        std::size_t j = 0; while (j < all.size()) { if (++idx[j] < ext[all[j]]) break; idx[j] = 0; ++j; } if (j == all.size()) break;
+    }
+    std::vector<float> r(acc.size()); for (std::size_t i = 0; i < acc.size(); ++i) r[i] = static_cast<float>(acc[i]); return r;
+}
+}  // namespace
+std::unique_ptr<WitnessCase> build_witness(const std::string& equation, const std::string& operands, bool bwd, bool pattern, const std::string& name) {
+    auto w = std::make_unique<WitnessCase>(); w->tc.name = name; w->tc.group = "witness"; w->tc.equation = equation; w->tc.phase = bwd ? 1 : 0;
+    std::mt19937_64 rng(11); std::uniform_real_distribution<float> U(-1.f, 1.f), P(0.f, 1.f);
+    for (const std::string& tok : split_ws(operands)) {
+        const auto c1 = tok.find(':'), c2 = tok.find(':', c1 + 1); const char kind = tok[0]; const Dims dims = parse_dims(tok.substr(c1 + 1, c2 == std::string::npos ? c2 : c2 - c1 - 1));
+        const double dens = c2 == std::string::npos ? 1.0 : std::atof(tok.substr(c2 + 1).c_str()); std::size_t n = 1; for (auto d : dims) n *= static_cast<std::size_t>(d);
+        std::vector<float> v(n); for (float& x : v) x = (kind == 'D' || P(rng) < dens) ? U(rng) : 0.f; if (kind != 'D') v[0] = 0.5f;
+        if (kind == 'O') { for (float& x : v) x = x != 0.f ? 1.f : 0.f; w->pattern = Coo::from_dense(v.data(), dims); continue; }
+        w->dense.push_back(std::move(v)); Arg a;
+        if (kind == 'S') { w->coos.push_back(Coo::from_dense(w->dense.back().data(), dims)); a.sparse = &w->coos.back(); a.twin = w->dense.back().data(); }
+        else { a.dense = w->dense.back().data(); a.dense_dims = dims; }
+        w->tc.args.push_back(a);
+    }
+    if (pattern) w->tc.out_pattern = &w->pattern;
+    return w;
+}
+std::vector<std::unique_ptr<WitnessCase>> cover_cases(const std::vector<int>& scales, const std::vector<double>& densities) {
+    routes::ensure_builtin_routes();
+    std::vector<std::unique_ptr<WitnessCase>> out; std::set<std::string> seen;
+    for (const std::string& n : routes::route_names()) {
+        const routes::Route* r = routes::find_route(n); if (!r || r->meta.witness_eq.empty()) continue;
+        const std::string key = r->meta.witness_eq + "|" + r->meta.witness_ops + "|" + std::to_string(r->meta.witness_bwd) + std::to_string(r->meta.witness_pattern);
+        if (!seen.insert(key).second) continue;
+        for (int sc : scales) for (double df : densities) {
+            std::string ops;
+            for (const std::string& tok : split_ws(r->meta.witness_ops)) {
+                const auto c1 = tok.find(':'), c2 = tok.find(':', c1 + 1); const Dims dims = parse_dims(tok.substr(c1 + 1, c2 == std::string::npos ? c2 : c2 - c1 - 1));
+                std::string t(1, tok[0]); t += ':'; for (std::size_t i = 0; i < dims.size(); ++i) t += (i ? "x" : "") + std::to_string(dims[i] * sc);
+                if (c2 != std::string::npos) { char b[32]; std::snprintf(b, sizeof b, ":%.6g", std::min(0.95, std::atof(tok.substr(c2 + 1).c_str()) * df)); t += b; }
+                ops += (ops.empty() ? "" : " ") + t;
+            }
+            char nm[160]; std::snprintf(nm, sizeof nm, "cover.%s.s%d.d%.3g", n.c_str(), sc, df);
+            auto w = build_witness(r->meta.witness_eq, ops, r->meta.witness_bwd, r->meta.witness_pattern, nm); w->tc.group = "cover"; out.push_back(std::move(w));
+        }
+    }
+    return out;
+}
+std::vector<WitnessResult> run_witnesses(const std::vector<std::string>& only, double tol) {
+    routes::ensure_builtin_routes(); routes::set_param("allow_mirror", 1.0);
+    std::vector<WitnessResult> res;
+    for (const std::string& n : routes::route_names()) {
+        if (!only.empty() && std::find(only.begin(), only.end(), n) == only.end()) continue;
+        routes::Route* r = routes::find_route(n); if (!r) continue;
+        WitnessResult wr; wr.route = n;
+        if (r->meta.witness_eq.empty()) { wr.status = "no_witness"; res.push_back(wr); continue; }
+        auto w = build_witness(r->meta.witness_eq, r->meta.witness_ops, r->meta.witness_bwd, r->meta.witness_pattern, "witness:" + n);
+        const Equation* E = compile_equation(w->tc.equation); if (!E) { wr.status = "error"; wr.note = "witness equation does not compile"; res.push_back(wr); continue; }
+        routes::RequestScope rscope(w->tc.out_pattern, w->tc.phase); routes::BindScope bscope(true, r->family == "stream");
+        try {
+            routes::Feat f; if (!r->probe || !r->probe(*E, w->tc.args, f)) { wr.status = "rejected"; res.push_back(wr); continue; }
+            routes::Output o; routes::set_param("stream_verify", r->family == "stream" ? 1.0 : 0.0);   // a streamed route scatters every batch into a dense result so that it is compared like the others
+            const bool ran = r->run(*E, w->tc.args, o); routes::set_param("stream_verify", 0.0);
+            if (!ran) { wr.status = "declined"; res.push_back(wr); continue; }
+            o.convert(routes::Format::Dense);
+            std::vector<const float*> in; std::vector<Dims> dims;
+            for (const Arg& a : w->tc.args) { in.push_back(a.sparse ? a.twin : a.dense); dims.push_back(a.sparse ? a.sparse->dims : a.dense_dims); }
+            std::vector<float> ref = naive_einsum(w->tc.equation, in, dims);
+            std::vector<float> mask; if (w->tc.out_pattern) { mask.assign(ref.size(), 0.f); w->tc.out_pattern->to_dense(mask.data()); }
+            if (o.dense.size() != ref.size()) { wr.status = "wrong"; wr.note = "output size " + std::to_string(o.dense.size()) + " != " + std::to_string(ref.size()); res.push_back(wr); continue; }
+            double e = 0, mag = 1e-30; for (std::size_t i = 0; i < ref.size(); ++i) { if (!mask.empty() && mask[i] == 0.f) continue; mag = std::max(mag, static_cast<double>(std::fabs(ref[i]))); e = std::max(e, static_cast<double>(std::fabs(ref[i] - o.dense[i]))); }
+            wr.err = e / mag; wr.status = wr.err <= tol ? "ok" : "wrong";
+        } catch (const std::exception& ex) { wr.status = "error"; wr.note = ex.what(); }
+        res.push_back(wr);
+    }
+    return res;
+}
+std::vector<RouteCoverage> coverage(const Table& t) {
+    routes::ensure_builtin_routes(); std::map<std::string, RouteCoverage> m; std::map<std::string, std::set<std::string>> cases;
+    for (const std::string& n : routes::route_names()) { RouteCoverage c; c.route = n; if (const routes::Route* r = routes::find_route(n)) { const auto& terms = r->model.terms; c.placeholder_model = terms.size() == 1 && terms[0] == "1" && r->model.coef.size() == 1 && r->model.coef[0] >= 999.0; } m[n] = c; }
+    for (const Row& r : t.rows) { const std::string base = r.route.substr(0, r.route.find('@')); auto it = m.find(base); if (it == m.end()) continue; if (r.status == "ok") { ++it->second.ok_rows; cases[base].insert(r.case_name); } else ++it->second.failed_rows; }
+    std::vector<RouteCoverage> v; for (auto& [n, c] : m) { c.ok_cases = static_cast<int>(cases[n].size()); v.push_back(c); } return v;
 }
 void memorise(const TuneCase& tc, const Table& t) {
     const Equation* E = compile_equation(tc.equation); if (!E) return;

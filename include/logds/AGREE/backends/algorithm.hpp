@@ -19,6 +19,7 @@
 // The fitted models (routes_defaults.inc) and the per-machine model files still override the cold-start coefficients by route name; the names, the model file format and the dispatcher are unchanged. Nothing here is
 // on the hot path: the types are turned into the type-erased Route once, at registration.
 #pragma once
+#include <algorithm>
 #include <array>
 #include <concepts>
 #include <string>
@@ -35,7 +36,10 @@ enum class SourceKind { Literature, Library, Own };
 constexpr std::string_view kind_label(SourceKind k) { return k == SourceKind::Literature ? "literature" : k == SourceKind::Library ? "library" : "own"; }
 // verified = the bibliographic data (authors, title, venue, year) was checked against the publisher's / author's / an index page (date in the note of the catalogue); false = written from memory, to be checked
 struct Source { SourceKind kind; std::string_view cite; std::string_view note = ""; bool verified = false; };
-struct Complexity { std::string_view time, space; };   // asymptotic, in the quantities the features measure (nnz, N, flops, ...)
+struct Complexity { std::string_view time, space; };
+// the smallest query the algorithm must run correctly on: tune_routes and the coverage test run every registered route on its witness and compare the result with a brute-force dense reference, so an algorithm that no case ever reaches
+// is still exercised. operands: space-separated  S:<dims>:<density> (sparse, with its dense twin) | D:<dims> (dense) | O:<dims>:<density> (output pattern); dims joined by 'x'.
+struct Witness { std::string_view equation, operands; bool bwd = false, pattern = false, mirror = false; };   // asymptotic, in the quantities the features measure (nnz, N, flops, ...)
 
 template <class A> concept Algorithm = requires {
     { A::name } -> std::convertible_to<std::string_view>;
@@ -49,6 +53,7 @@ template <class A> concept Algorithm = requires {
     { A::parallel } -> std::convertible_to<bool>;
     { A::exploits_pattern } -> std::convertible_to<bool>;
     { A::complexity } -> std::convertible_to<Complexity>;
+    { A::witness } -> std::convertible_to<Witness>;
     A::library.size(); A::cold.size(); A::sources.size();
     { A::probe(std::declval<const Equation&>(), std::declval<const std::vector<Arg>&>(), std::declval<Feat&>()) } -> std::same_as<bool>;
     { A::run(std::declval<const Equation&>(), std::declval<const std::vector<Arg>&>(), std::declval<Output&>()) } -> std::same_as<bool>;
@@ -58,6 +63,7 @@ template <Algorithm A> Route make_route() {
     static_assert(!A::name.empty() && !A::family.empty() && !A::summary.empty() && !A::inputs.empty(), "an algorithm names itself, its family, what it does and what it takes");
     static_assert(A::library.size() > 0, "an algorithm declares the candidate terms of its cost model");
     static_assert(A::sources.size() > 0, "an algorithm names where it comes from (literature, library or own)");
+    static_assert(!A::witness.equation.empty() && !A::witness.operands.empty(), "an algorithm names a witness query it must run on");
     static_assert(!A::complexity.time.empty() && !A::complexity.space.empty(), "an algorithm states its time and space complexity");
     Route r;
     r.name = std::string(A::name); r.family = std::string(A::family); r.native = A::native; r.phase = std::string(phase_label(A::phase));
@@ -69,9 +75,20 @@ template <Algorithm A> Route make_route() {
         r.model = make_model(c);
     } else r.model = make_model({{"1", 1e3}});   // no cold-start coefficients: never chosen before it is fitted (the fit, or feedback after exploration, replaces it)
     r.meta.summary = std::string(A::summary); r.meta.inputs = std::string(A::inputs); r.meta.backward_of = std::string(A::backward_of);
+    r.meta.witness_eq = std::string(A::witness.equation); r.meta.witness_ops = std::string(A::witness.operands); r.meta.witness_bwd = A::witness.bwd; r.meta.witness_pattern = A::witness.pattern; r.meta.witness_mirror = A::witness.mirror;
     r.meta.time = std::string(A::complexity.time); r.meta.space = std::string(A::complexity.space);
     for (const Source& s : A::sources) r.meta.sources.push_back({std::string(kind_label(s.kind)), std::string(s.cite), std::string(s.note), s.verified});
     return r;
 }
 template <Algorithm A> void register_algorithm() { register_route(make_route<A>()); }
+
+// ---- self-registration (the pattern of registry.hpp): no list of the algorithms exists anywhere --------------------------------------------------------------------------------------------------------
+// Every kernel publishes itself with ONE plain inline variable next to its definition:   inline const AutoRegisterAlgorithm<MyAlg> auto_register_my_alg{};
+// During static initialisation it appends {name, family, maker} to a Meyers-singleton list; ensure_builtin_routes() turns the entries into routes. Within one translation unit the entries keep the order of the
+// definitions, which is the registration order the route registry relies on (first route that ran = reference of err).
+struct AlgorithmEntry { std::string_view name, family; int priority; Route (*make)(); mutable bool taken = false; };
+inline std::vector<AlgorithmEntry>& algorithm_entries() { static std::vector<AlgorithmEntry> v; return v; }
+// Priority is a template parameter: it is part of the type (a constant), the entries are ordered by it once at start-up, so the registration order does not depend on the order of static initialisation.
+template <Algorithm A, int Priority = 0> struct AutoRegisterAlgorithm { static constexpr int priority = Priority; AutoRegisterAlgorithm() { algorithm_entries().push_back({A::name, A::family, Priority, &make_route<A>}); } };
+inline void sort_algorithm_entries() { auto& v = algorithm_entries(); std::stable_sort(v.begin(), v.end(), [](const AlgorithmEntry& a, const AlgorithmEntry& b) { return a.priority < b.priority; }); }
 }  // namespace logds::AGREE::coo::routes
