@@ -113,7 +113,7 @@ int feature_class(const std::string& n) {
     if (n == "bind_ms" || n == "conv_ms" || n == "out_conv_ms") return 1;   // measured costs of the input / output transformation
     if (n == "out_conv_est_ms") return 6;
     if (n == "touch" || n == "ndv_est" || n == "ndv_dense" || n == "case.touch" || n == "case.ndv_est" || n == "case.ndv_dense") return 6;   // predicted times of cost models
-    if (n.rfind("q.", 0) == 0 || n.rfind("r.", 0) == 0) return 3;   // equation / route properties   // properties of the equation text
+    if (n.rfind("q.", 0) == 0 || n.rfind("r.", 0) == 0 || n.rfind("p.", 0) == 0) return 3;   // p.*: global parameters in effect (machine constants and switches)   // equation / route properties   // properties of the equation text
     if (n.rfind("case.", 0) == 0) return feature_class(n.substr(5));
     return free_at_load.count(n) ? 3 : 2;   // live / liveN / P4 / H2 / touch / flops / rows_ne / out_nnz / out_rows / out_stored / rowsZ / rowsNZ / red: an extra counting pass over the operands (or a symbolic phase)
 }
@@ -349,7 +349,8 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                 auto set = [&](const char* k, double v) { row.feat[k] = v; row.avail[k] = 3; };
                 set("r.family", routes::algo::family_id(r->family)); set("r.native", static_cast<double>(r->native));
                 set("r.phase", r->phase == "fwd" ? 1 : r->phase == "bwd" ? 2 : 0); set("r.parallel", r->parallel ? 1 : 0); set("r.pattern", r->exploits_pattern ? 1 : 0);
-                set("r.auto", r->automatic ? 1 : 0); set("r.strategy", routes::algo::strategy_id(r->name));
+                set("r.auto", r->automatic ? 1 : 0);
+                for (const char* g : {"allow_mirror", "llc_cells", "hp4_us", "hp2_us"}) set((std::string("p.") + g).c_str(), routes::param(g));   // the global parameters this measurement ran with: constant on one machine and setting, they tell tables apart when several are merged set("r.strategy", routes::algo::strategy_id(r->name));
             }
             auto failed = [&](Row base, const std::string& want, const std::string& status) { base.want = want; base.ms = -1; base.err = -1; base.status = status; out.add(std::move(base)); };   // a recorded failure keeps the features of the probe
             if (const auto it = opt.skip.find(tc.name + "|" + n + "|any"); it != opt.skip.end()) { failed(row, "any", it->second); continue; }
