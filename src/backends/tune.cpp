@@ -448,22 +448,23 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
         // every feature column on every row: the route's own probe value; else (output counts) the counts of its actual output; else a case-level value another route's probe computed or one computed here from the
         // operands; flops from the measured time; the features that only exist inside one algorithm stay 0 (avail 5). Explicit zeros carry the class of the feature (the value is known to be 0).
         std::set<std::string> all; for (auto& [rn, pf] : probes) for (auto& [k, v] : pf) all.insert(k);
-        for (const char* k : {"out_nnz", "out_rows", "out_stored", "rows_ne", "flops", "nnz", "nA", "nB", "cA", "cB", "dnz", "N", "nnzN", "cells", "out_cells", "pat_nnz", "pat_work"}) all.insert(k);
-        double nnz_all = 0, nA = 0, nB = 0, cA = 0, cB = 0, dnz_all = 0, Nw = 1; bool any_sp = false, any_dense = false, nA_sparse = true, nB_sparse = true;
+        for (const char* k : {"out_nnz", "out_rows", "out_stored", "rows_ne", "flops", "nnz", "nA", "nB", "cA", "cB", "N", "nnzN", "cells", "out_cells", "pat_nnz", "pat_work"}) all.insert(k);
+        double nnz_all = 0, nA = 0, nB = 0, cA = 0, cB = 0, Nw = 1; bool any_sp = false, nA_sparse = true, nB_sparse = true;
         {   // case-level values from the operands and the equation
             // per operand, whatever its representation: the TRUE number of non-zeros (nA, nB; a dense operand is scanned - here, off-line; at decision time that scan is a pass, avail 2) and its cell count (cA, cB).
-            // nnz keeps its meaning: the entries held by the operands stored sparse; dnz: the non-zeros held by the operands stored dense.
+            // nnz: the entries of the operands stored sparse; when no operand is stored sparse, the true non-zeros of the first operand (the one a sparse algorithm would read as its sparse input): one column, one meaning.
             for (std::size_t q = 0; q < tc.args.size(); ++q) {
                 const auto& x = tc.args[q]; double nz = 0, ce = 1;
                 if (x.sparse) { nz = static_cast<double>(x.sparse->nnz()); nnz_all += nz; any_sp = true; for (auto d : x.sparse->dims) ce *= static_cast<double>(d); }
-                else { for (auto d : x.dense_dims) ce *= static_cast<double>(d); if (x.dense) { std::size_t c = 0; const std::size_t n = static_cast<std::size_t>(ce); for (std::size_t i = 0; i < n; ++i) c += x.dense[i] != 0.f; nz = static_cast<double>(c); } dnz_all += nz; any_dense = true; }
+                else { for (auto d : x.dense_dims) ce *= static_cast<double>(d); if (x.dense) { std::size_t c = 0; const std::size_t n = static_cast<std::size_t>(ce); for (std::size_t i = 0; i < n; ++i) c += x.dense[i] != 0.f; nz = static_cast<double>(c); } }
                 if (q == 0) { nA = nz; cA = ce; nA_sparse = x.sparse != nullptr; }
                 if (q == 1) { nB = nz; cB = ce; nB_sparse = x.sparse != nullptr; }
             }
+            if (!any_sp) nnz_all = nA;   // all operands dense: the sparse input is the first operand
             const std::string t(E->text.data(), E->text_len); const auto arrow = t.find("->"); const std::string outl = arrow == std::string::npos ? "" : t.substr(arrow + 2);
             std::vector<std::string> labs; { std::size_t pp = 0; const std::string in = t.substr(0, arrow == std::string::npos ? t.size() : arrow); while (pp <= in.size()) { const auto q = in.find(',', pp); labs.push_back(in.substr(pp, q == std::string::npos ? q : q - pp)); if (q == std::string::npos) break; pp = q + 1; } }
             std::map<char, double> ext; for (std::size_t q = 0; q < labs.size() && q < tc.args.size(); ++q) { const Dims& d = tc.args[q].sparse ? tc.args[q].sparse->dims : tc.args[q].dense_dims; for (std::size_t i = 0; i < labs[q].size() && i < d.size(); ++i) ext[labs[q][i]] = std::max(ext[labs[q][i]], static_cast<double>(d[i])); }
-            std::size_t sp = labs.size(); for (std::size_t q = 0; q < tc.args.size(); ++q) if (tc.args[q].sparse) { sp = q; break; }
+            std::size_t sp = 0; for (std::size_t q = 0; q < tc.args.size(); ++q) if (tc.args[q].sparse) { sp = q; break; }   // the first operand stored sparse, else the first operand
             if (sp < labs.size()) { Nw = 1; for (char c : outl) if (labs[sp].find(c) == std::string::npos && ext.count(c)) Nw *= ext[c]; }   // the free width the dense side adds to each sparse entry
             else Nw = std::max(1.0, cells);
         }
@@ -533,11 +534,11 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                 } else if (algorithm_dependent(k)) { continue; }
                 else if (k == "flops") { if (row.ms > 0) { v = row.ms * cyc_ms; have = true; cls = 4; } }   // cycles of the measured time: no operation count exists for this route
                 else {
-                    const bool operand_level = k == "nnz" || k == "nA" || k == "nB" || k == "cA" || k == "cB" || k == "dnz" || k == "N" || k == "nnzN";   // the same definition for every route: the true value from the operands
+                    const bool operand_level = k == "nnz" || k == "nA" || k == "nB" || k == "cA" || k == "cB" || k == "N" || k == "nnzN";   // the same definition for every route: the true value from the operands
                     if (!operand_level) for (auto& [rn, pf] : probes) { const auto it = pf.find(k); if (it != pf.end() && it->second > 0) { v = it->second; have = true; break; } }
-                    if (!have) { if (k == "nnz") { v = nnz_all; have = true; } else if (k == "nA") { v = nA; have = true; if (!nA_sparse) cls = 2; } else if (k == "nB") { v = nB; have = true; if (!nB_sparse) cls = 2; }
-                        else if (k == "cA") { v = cA; have = true; } else if (k == "cB") { v = cB; have = true; } else if (k == "dnz") { v = dnz_all; have = true; if (any_dense) cls = 2; }   // counting the non-zeros of a dense operand is a pass over it
-                        else if (k == "N") { v = Nw; have = true; } else if (k == "nnzN") { v = nnz_all * Nw; have = true; }
+                    if (!have) { if (k == "nnz") { v = nnz_all; have = true; if (!any_sp) cls = 2; } else if (k == "nA") { v = nA; have = true; if (!nA_sparse) cls = 2; } else if (k == "nB") { v = nB; have = true; if (!nB_sparse) cls = 2; }
+                        else if (k == "cA") { v = cA; have = true; } else if (k == "cB") { v = cB; have = true; }
+                        else if (k == "N") { v = Nw; have = true; } else if (k == "nnzN") { v = nnz_all * Nw; have = true; if (!any_sp) cls = 2; }
                         else if (k == "cells" || k == "out_cells") { v = cells; have = true; } else if (k == "pat_nnz" || k == "pat_work") { v = 0; have = true; } }   // no pattern bound: a true zero
                 }
                 if (have) { row.feat[k] = v; row.avail[k] = cls; }
