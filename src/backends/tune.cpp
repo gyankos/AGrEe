@@ -115,6 +115,7 @@ int feature_class(const std::string& n) {
     if (n == "touch" || n == "ndv_est" || n == "ndv_dense" || n == "case.touch" || n == "case.ndv_est" || n == "case.ndv_dense") return 6;   // predicted times of cost models
     if (n.rfind("q.", 0) == 0 || n.rfind("r.", 0) == 0) return 3;   // equation / route properties   // properties of the equation text
     if (n.rfind("case.", 0) == 0) return feature_class(n.substr(5));
+    if (n.size() > 5 && n.compare(n.size() - 5, 5, ".real") == 0) return feature_class(n.substr(0, n.size() - 5));   // X.real: the exact value of X, whatever a route estimated
     return free_at_load.count(n) ? 3 : 2;   // live / liveN / P4 / H2 / touch / flops / rows_ne / out_nnz / out_rows / out_stored / rowsZ / rowsNZ / red: an extra counting pass over the operands (or a symbolic phase)
 }
 namespace {
@@ -553,7 +554,15 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                 if (rt && w != routes::Format::Any && w != rt->native) v = std::min(conversion_cost_of(row), 1e29);
                 row.feat["out_conv_est_ms"] = v; row.avail["out_conv_est_ms"] = 6;
             }
-            for (auto& [k, vc] : canon) { const std::string cn = k.rfind("q.", 0) == 0 ? k : "case." + k; row.feat[cn] = vc.first; row.avail[cn] = vc.second; }
+            // X.real: the exact value of X for this case, in every row, whatever a route's probe or model estimated for its own X (the CART trains on these; the plain X are what the route models use at decision time).
+            // The canonical features that are exact keep their value under the name X.real; the predictions of a model (touch, ndv_est, ndv_dense) stay case.X. The output counts are the measured ones (avail 1).
+            for (auto& [k, vc] : canon) { const bool pred = k == "touch" || k == "ndv_est" || k == "ndv_dense"; const std::string cn = k.rfind("q.", 0) == 0 ? k : (pred ? "case." + k : k + ".real"); row.feat[cn] = vc.first; row.avail[cn] = vc.second; }
+            for (const char* k : {"out_nnz", "out_stored", "out_rows", "rows_ne"}) {
+                auto pick = [&](const Actual& q) { return std::string(k) == "out_nnz" ? q.nnz : (std::string(k) == "out_stored" ? q.stored : q.rows); };
+                double a = ac != actual.end() ? pick(ac->second) : -1;
+                if (a < 0) for (auto& [rn, q] : actual) if (pick(q) >= 0) { a = pick(q); break; }
+                row.feat[std::string(k) + ".real"] = a >= 0 ? a : 0.0; row.avail[std::string(k) + ".real"] = a >= 0 ? 1 : 5;
+            }
             for (const char* k : {"bwd", "nsp", "nde", "opat", "pin", "strm"}) if (!row.feat.count(k)) { row.feat[k] = 0.0; row.avail[k] = 3; }
             for (const char* k : {"bind_ms", "conv_ms"}) if (!row.feat.count(k)) { row.feat[k] = 0.0; row.avail[k] = 1; }
             std::map<std::string, double> fm = row.feat; routes::derive(fm);
