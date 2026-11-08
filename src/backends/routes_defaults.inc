@@ -1247,9 +1247,6 @@ param conv.dense_to_coo_nnz 4
 param conv.rs_to_coo_stored 2.5
 param conv.rs_to_dense_cell 0.42999999999999999
 param conv.rs_to_dense_stored 0.29999999999999999
-param hp2_us 500
-param hp4_us 2.2000000000000002
-param llc_cells 8000000
 param mem.beta 1
 param mem.k 3
 param mem.near 0.59999999999999998
