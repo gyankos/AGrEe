@@ -2498,7 +2498,7 @@ TEST_CASE("every self-registered algorithm is a route and correct on its witness
     std::set<std::string> names;
     for (const auto& e : R::algorithm_entries()) {
         INFO(e.name); CHECK(names.insert(std::string(e.name)).second);   // names are unique
-        const R::Route* r = R::find_route(std::string(e.name)); REQUIRE(r != nullptr); CHECK(r->family == e.family); CHECK(!r->meta.witness_eq.empty()); CHECK(e.taken);
+        const R::Route* r = R::find_route(std::string(e.name)); REQUIRE(r != nullptr); CHECK(r->family == e.family); CHECK(!r->meta.witness_eq.empty()); CHECK(e.taken); CHECK(r->id == R::alg_id(e.name)); const R::Route* by_id = R::find_route_by_id(r->id); REQUIRE(by_id != nullptr); CHECK(by_id->name == e.name);
     }
     // the reverse: a route of a built-in family that is neither a planner route nor registered by an algorithm
     for (const std::string& n : R::route_names()) {

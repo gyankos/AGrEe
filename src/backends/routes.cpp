@@ -1,3 +1,4 @@
+#include <stdexcept>
 #include <atomic>
 #include "logds/AGREE/backends/routes.hpp"
 #include <algorithm>
@@ -183,9 +184,16 @@ void register_route(Route rt) {
     if (!rt.exploits_pattern && rt.run) { auto inner = rt.run; rt.run = [inner](const Equation& E, const std::vector<Arg>& a, Output& o) { if (!inner(E, a, o)) return false; if (g_pat) { if (o.format != Format::Dense && o.dims.size() != g_pat->dims.size()) return false; apply_pattern_mask(o); if (o.dims != g_pat->dims) return false; } return true; }; }
     rt.model.compile();
     if (std::find(rt.library.begin(), rt.library.end(), "out_far") == rt.library.end()) rt.library.push_back("out_far");
+    rt.id = alg_id(rt.name);
     Reg& r = reg(); std::lock_guard<std::mutex> lk(r.mu);
+    for (auto& p : r.routes) if (p->id == rt.id && p->name != rt.name) throw std::logic_error("routes: algorithm id clash between '" + p->name + "' and '" + rt.name + "'");
     for (auto& p : r.routes) if (p->name == rt.name) { *p = std::move(rt); return; }
     r.routes.push_back(std::make_unique<Route>(std::move(rt)));
+}
+Route* find_route_by_id(std::uint64_t id) {
+    Reg& r = reg(); std::lock_guard<std::mutex> lk(r.mu);
+    for (auto& p : r.routes) if (p->id == id) return p.get();
+    return nullptr;
 }
 Route* find_route(std::string_view name) {
     Reg& r = reg(); std::lock_guard<std::mutex> lk(r.mu);

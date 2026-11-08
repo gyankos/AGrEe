@@ -8,3 +8,32 @@
 #include "logds/AGREE/backends/algorithms/spgemm.hpp"
 #include "logds/AGREE/backends/algorithms/star.hpp"
 #include "logds/AGREE/backends/algorithms/tspmm.hpp"
+#include <cstdint>
+#include <iterator>
+
+namespace logds::AGREE::coo::routes::algo {
+// every registered algorithm has its own id (alg_id of the name): a clash is a compile error, not a run-time surprise
+inline constexpr std::uint64_t kRegisteredIds[] = {
+    alg_id(BatchedAlg<false, false>::name),
+    alg_id(BatchedAlg<true, false>::name),
+    alg_id(BatchedAlg<false, true>::name),
+    alg_id(BatchedAlg<true, true>::name),
+    alg_id(BatchedStreamAlg<false, false>::name),
+    alg_id(BatchedStreamAlg<false, true>::name),
+    alg_id(BatchedStreamAlg<true, false>::name),
+    alg_id(BatchedStreamAlg<true, true>::name),
+    alg_id(NdvecEinsumAlg::name),
+    alg_id(StreamAutoAlg::name),
+    alg_id(OuterEmitAlg::name),
+    alg_id(RowsChainAlg::name),
+    alg_id(SddmmPatternAlg::name),
+    alg_id(SpgemmTwoPhaseAlg::name),
+    alg_id(StarAlg<false, false>::name),
+    alg_id(StarAlg<true, false>::name),
+    alg_id(StarAlg<false, true>::name),
+    alg_id(TspmmAlg<tspmm::Kernel::L1Workspace>::name),
+    alg_id(TspmmAlg<tspmm::Kernel::Csc>::name)
+};
+constexpr bool ids_distinct() { for (std::size_t i = 0; i < std::size(kRegisteredIds); ++i) for (std::size_t j = i + 1; j < std::size(kRegisteredIds); ++j) if (kRegisteredIds[i] == kRegisteredIds[j]) return false; return true; }
+static_assert(ids_distinct(), "two registered algorithms have the same alg_id (rename one)");
+}  // namespace
