@@ -649,3 +649,20 @@ Status (std, geometric mean vs Python variants that must convert dense data; "pr
 - batched: fwd 1.28x, fwd_bwd 0.89x vs fair (5 of 9 points >10% slower). NOT solved; vs pre-built 0.6x.
 - jit (exp 1): C++ 2.8x / 5.1x / 3.7x faster than Python (batch/depth/width sweeps), numcpp even faster (2.8-5.2x).
 - jit_memory (exp 2): C++ is SLOWER than Python at depth/small batch (0.43x depth sweep, 0.71x batch sweep), faster only at B>=512. Warm auto = Legacy: the dense memory einsums (bh,kh->bk / bk,kh->bh with K up to 16384) are ~4x slower than torch's dense path and the gate does not route them to the sparse routes. OPEN.
+
+### Correction of the ablation above (same day): the "total ms" columns were dominated by my failure penalty
+A pick that FAILS (the route timed out or ran out of memory in the table) has no measured time; the script charged it 10x the slowest route that ran + 1 ms. Those penalties, not measurements, were 92-99% of the regret of L2 and L3 reported above
+(e.g. the "6979 ms" pick `legacy.outer.dense` on `outer2_r7_n4_d0.1` is a timed-out route: 10 x 698 + 1; the `plan.ndvec.join.coo` pick on `batched_r4_n56_d0.0001:bwd1` is a timed-out route as well). The table now reports failing picks and the picks that ran
+separately (`data/route_tree/ablation_summary.md`, last column). On the 5696 queries where no level picked a failing route (3 splits; picked ms / oracle 238 ms):
+| level | regret ms | regret % |
+|---|---|---|
+| constant route | 573 | +241% |
+| L0 fitted cost models | 2246 | +945% |
+| L1 CART dense/sparse + cost models (old / all columns) | 763 / 747 | +321% / +314% |
+| L2 CART over routes (old / +q.* / all columns) | 212 / 314 / 306 | +89% / +132% / +129% |
+| L3 expert stack | 90 | +38% |
+| L3b power-law baseline + forest residual | 77 | +32% |
+| L3 risk-aware (+1 sd) | 39 | +16% |
+So, on real measurements, the order is L3 < L2 < L1 < L0 < constant, and "L1 has the best total ms" was an artifact. What remains for L3: 3 failing picks out of 5826 queries (two of the same case), all timed-out routes
+(`plan.ndvec.join.coo` on a batched bwd query, `legacy.outer.dense` at 2.7e8 cells); L0 and L1 have none, L2 has 3-7. A failing pick costs at least the case timeout (8-30 s here), which is more than the whole regret of any level, so the ok head
+(and a hard rule for the largest outputs) is where the remaining work is, not the time models. The decision-time table given in the conversation used the penalized totals and is superseded by this one.

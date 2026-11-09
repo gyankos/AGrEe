@@ -20,9 +20,10 @@ import numpy as np, pandas as pd
 from sklearn.tree import DecisionTreeRegressor
 from sklearn.ensemble import RandomForestRegressor, RandomForestClassifier
 from sklearn.model_selection import GroupKFold, cross_val_predict
+from sklearn.linear_model import Ridge
 warnings.filterwarnings('ignore')
 ap = argparse.ArgumentParser(); ap.add_argument('table'); ap.add_argument('test'); ap.add_argument('test_est')
-ap.add_argument('--out', default=None); ap.add_argument('--dump', default=None); ap.add_argument('--seed', type=int, default=0); ap.add_argument('--trees', type=int, default=150)
+ap.add_argument('--out', default=None); ap.add_argument('--dump', default=None); ap.add_argument('--student', type=int, default=0, help='hidden width of the distilled student (0: off)'); ap.add_argument('--student-out', default=None); ap.add_argument('--seed', type=int, default=0); ap.add_argument('--trees', type=int, default=150)
 a = ap.parse_args()
 rng = np.random.RandomState(a.seed)
 
@@ -78,16 +79,18 @@ print(f'{R.case.nunique()} cases ({test.base.nunique()} base cases held out), {R
 
 PER = {}
 def evaluate(name, picks):                                                                                  # picks: sample -> chosen cand
-    tot = orc = 0.0; ratios = []; exact = w5 = n = nfail = 0
+    tot = orc = 0.0; ratios = []; exact = w5 = n = nfail = 0; ran_ms = ran_orc = 0.0
     for s, g in test.groupby('sample'):
         c = picks.get(s)
         if c is None: continue
-        row = g[g.cand == c]
-        if row.empty or row.ok.iloc[0] == 0: ms = float(g.ms.max()) * 10 + 1.0; nfail += 1               # a pick that fails costs 10x the slowest route that ran, + 1 ms
+        row = g[g.cand == c]; failed_pick = False
+        if row.empty or row.ok.iloc[0] == 0: ms = float(g.ms.max()) * 10 + 1.0; nfail += 1; failed_pick = True               # a pick that fails costs 10x the slowest route that ran, + 1 ms
         else: ms = float(row.ms.iloc[0])
-        PER.setdefault(name.split(' (')[0].split(':')[0][:40] + ('' if 'F' not in name else name[name.index('(') + 1:name.index('(') + 3]), {})[s] = (ms, float(g.best.iloc[0]), c, float(g.out_cells.iloc[0]) if 'out_cells' in g else 0)
-        b = float(g.best.iloc[0]); n += 1; tot += ms; orc += b; ratios.append(min(10.0, (ms + 0.02) / (b + 0.02))); exact += ms <= b * 1.0000001; w5 += ms <= 1.05 * b + 0.02
-    return dict(level=name, n=n, picked_ms=tot, oracle_ms=orc, regret=100 * (tot / orc - 1), mean_ratio=float(np.mean(ratios)), best_pct=100 * exact / n, within5=100 * w5 / n, failed=nfail)
+        PER.setdefault(name.split(' (')[0].split(':')[0][:40] + ('' if 'F' not in name else name[name.index('(') + 1:name.index('(') + 3]), {})[s] = (ms, float(g.best.iloc[0]), c, float(g.out_cells.iloc[0]) if 'out_cells' in g else 0, int(failed_pick))
+        b = float(g.best.iloc[0]); n += 1
+        if not failed_pick: ran_ms += ms; ran_orc += b
+        tot += ms; orc += b; ratios.append(min(10.0, (ms + 0.02) / (b + 0.02))); exact += ms <= b * 1.0000001; w5 += ms <= 1.05 * b + 0.02
+    return dict(level=name, n=n, picked_ms=tot, oracle_ms=orc, regret=100 * (tot / orc - 1), mean_ratio=float(np.mean(ratios)), best_pct=100 * exact / n, within5=100 * w5 / n, failed=nfail, ran_ms=ran_ms, ran_orc=ran_orc)
 
 def argmin_by(df, col):
     d = df[df[col].notna()]
@@ -168,41 +171,54 @@ def expert_inputs(df):
 for c in ('nnzN',):
     if c not in R.columns: R[c] = 0.0
 R[['nnzN', 'nA', 'nB']] = R[['nnzN', 'nA', 'nB']].fillna(0)
+def fit_experts(train, test, trees=None):
+    """one expert per (algorithm, forward/backward) fitted on `train` rows; returns `test` with the columns pred (ms), pok, pa/pc/sa (log kernel/conversion us, tree spread)"""
+    Xtr, Xte = expert_inputs(train), expert_inputs(test)
+    train = train.copy(); test = test.copy(); train['key'] = train.algo + '|' + train.bwd.astype(int).astype(str); test['key'] = test.algo + '|' + test.bwd.astype(int).astype(str)
+    def lg(v): return np.log1p(np.maximum(v, 0) * 1e3)                                                           # microseconds, log
+    def rf(): return RandomForestRegressor(n_estimators=trees or a.trees, min_samples_leaf=1, max_features=0.6, n_jobs=1, random_state=a.seed)
+    pred = pd.Series(np.nan, index=test.index); predb = pd.Series(np.nan, index=test.index); sa_s = pd.Series(0.0, index=test.index); pa_s = pd.Series(0.0, index=test.index); pc_s = pd.Series(0.0, index=test.index); pok = pd.Series(1.0, index=test.index)
+    sizes = {}
+    for key, g in train.groupby('key'):
+        idx_te = test.index[test.key == key]
+        if len(idx_te) == 0: continue
+        X = Xtr.loc[g.index]; gr = g.base.values; sizes[key] = len(g)
+        okm = (g.ok == 1).values
+        # stage 1: intermediate outputs (known after the run) from the inputs, out-of-fold on the training rows
+        inter_tr = np.zeros((len(g), len(INTERMEDIATE_OUT))); inter_te = np.zeros((len(idx_te), len(INTERMEDIATE_OUT)))
+        if okm.sum() >= 6:
+            nf = min(3, len(set(gr[okm])))
+            for j, c in enumerate(INTERMEDIATE_OUT):
+                y = np.log1p(np.maximum(g[c].values, 0))
+                if nf >= 2: inter_tr[okm, j] = cross_val_predict(rf(), X[okm], y[okm], groups=gr[okm], cv=GroupKFold(n_splits=nf))
+                m = rf().fit(X[okm], y[okm]); inter_te[:, j] = m.predict(Xte.loc[idx_te])
+                if not okm.all(): inter_tr[~okm, j] = m.predict(X[~okm])
+        X2 = np.hstack([X.values, inter_tr]); X2te = np.hstack([Xte.loc[idx_te].values, inter_te])
+        # stage 2: kernel ms and conversion ms (ok rows only), ok (all rows)
+        if okm.sum() >= 1:
+            ya, yc = lg(g.algo_ms.values), lg(g.out_conv_ms.fillna(0).values)
+            sa = np.zeros(len(idx_te))
+            if okm.sum() >= 2:
+                ma = rf().fit(X2[okm], ya[okm]); pa = ma.predict(X2te); pc = rf().fit(X2[okm], yc[okm]).predict(X2te)
+                sa = np.std([t.predict(X2te) for t in ma.estimators_], axis=0)                                   # spread of the trees = how sure the expert is of its kernel time
+            else: pa, pc = np.full(len(idx_te), ya[okm][0]), np.full(len(idx_te), yc[okm][0])
+            tot = (np.expm1(pa) + np.expm1(pc)) * 1e-3
+            pred.loc[idx_te] = tot; sa_s.loc[idx_te] = sa; pa_s.loc[idx_te] = pa; pc_s.loc[idx_te] = pc
+            # L3b: a power law per expert (ridge in log space on cells / non-zeros / work) carries the scale, the forest learns only the residual: a forest alone is flat beyond the largest training size
+            PH = ['out_cells', 'nnzN', 'liveN.real', 'dflops', 'nnz']
+            Ltr = np.log1p(np.maximum(g[PH].values, 0)); Lte = np.log1p(np.maximum(test.loc[idx_te, PH].values, 0))
+            if okm.sum() >= 2:
+                rd = Ridge(alpha=1.0).fit(Ltr[okm], ya[okm]); btr, bte = rd.predict(Ltr), rd.predict(Lte)
+                pb = bte + rf().fit(np.hstack([X2, btr[:, None]])[okm], (ya - btr)[okm]).predict(np.hstack([X2te, bte[:, None]]))
+            else: pb = pa
+            predb.loc[idx_te] = (np.expm1(pb) + np.expm1(pc)) * 1e-3
+        if len(set(okm)) == 2:
+            pok.loc[idx_te] = RandomForestClassifier(n_estimators=trees or a.trees, min_samples_leaf=1, class_weight='balanced', n_jobs=1, random_state=a.seed).fit(X2, okm).predict_proba(X2te)[:, 1]
+
+    test['pred'] = pred; test['predb'] = predb; test['pok'] = pok; test['sa'] = sa_s; test['pa'] = pa_s; test['pc'] = pc_s
+    return test, sizes
 train, test = R[~R.test].copy(), R[R.test].copy()
-Xtr, Xte = expert_inputs(train), expert_inputs(test)
-train['key'] = train.algo + '|' + train.bwd.astype(int).astype(str); test['key'] = test.algo + '|' + test.bwd.astype(int).astype(str)
-def lg(v): return np.log1p(np.maximum(v, 0) * 1e3)                                                           # microseconds, log
-def rf(): return RandomForestRegressor(n_estimators=a.trees, min_samples_leaf=1, max_features=0.6, n_jobs=1, random_state=a.seed)
-pred = pd.Series(np.nan, index=test.index); sa_s = pd.Series(0.0, index=test.index); pa_s = pd.Series(0.0, index=test.index); pc_s = pd.Series(0.0, index=test.index); pok = pd.Series(1.0, index=test.index)
-sizes = {}
-for key, g in train.groupby('key'):
-    idx_te = test.index[test.key == key]
-    if len(idx_te) == 0: continue
-    X = Xtr.loc[g.index]; gr = g.base.values; sizes[key] = len(g)
-    okm = (g.ok == 1).values
-    # stage 1: intermediate outputs (known after the run) from the inputs, out-of-fold on the training rows
-    inter_tr = np.zeros((len(g), len(INTERMEDIATE_OUT))); inter_te = np.zeros((len(idx_te), len(INTERMEDIATE_OUT)))
-    if okm.sum() >= 6:
-        nf = min(3, len(set(gr[okm])))
-        for j, c in enumerate(INTERMEDIATE_OUT):
-            y = np.log1p(np.maximum(g[c].values, 0))
-            if nf >= 2: inter_tr[okm, j] = cross_val_predict(rf(), X[okm], y[okm], groups=gr[okm], cv=GroupKFold(n_splits=nf))
-            m = rf().fit(X[okm], y[okm]); inter_te[:, j] = m.predict(Xte.loc[idx_te])
-            if not okm.all(): inter_tr[~okm, j] = m.predict(X[~okm])
-    X2 = np.hstack([X.values, inter_tr]); X2te = np.hstack([Xte.loc[idx_te].values, inter_te])
-    # stage 2: kernel ms and conversion ms (ok rows only), ok (all rows)
-    if okm.sum() >= 1:
-        ya, yc = lg(g.algo_ms.values), lg(g.out_conv_ms.fillna(0).values)
-        sa = np.zeros(len(idx_te))
-        if okm.sum() >= 2:
-            ma = rf().fit(X2[okm], ya[okm]); pa = ma.predict(X2te); pc = rf().fit(X2[okm], yc[okm]).predict(X2te)
-            sa = np.std([t.predict(X2te) for t in ma.estimators_], axis=0)                                   # spread of the trees = how sure the expert is of its kernel time
-        else: pa, pc = np.full(len(idx_te), ya[okm][0]), np.full(len(idx_te), yc[okm][0])
-        tot = (np.expm1(pa) + np.expm1(pc)) * 1e-3
-        pred.loc[idx_te] = tot; sa_s.loc[idx_te] = sa; pa_s.loc[idx_te] = pa; pc_s.loc[idx_te] = pc
-    if len(set(okm)) == 2:
-        pok.loc[idx_te] = RandomForestClassifier(n_estimators=a.trees, min_samples_leaf=1, class_weight='balanced', n_jobs=1, random_state=a.seed).fit(X2, okm).predict_proba(X2te)[:, 1]
-test['pred'] = pred; test['pok'] = pok; test['sa'] = sa_s; test['pa'] = pa_s; test['pc'] = pc_s
+test, sizes = fit_experts(train, test)
 # an expert that never saw this algorithm/phase (no training rows) has no prediction: it cannot be chosen; its absence is counted
 missing = int(test.pred.isna().sum())
 t3 = test[test.pred.notna()].copy(); t3['score'] = t3.pred.where(t3.pok >= 0.5, np.inf)
@@ -211,6 +227,11 @@ picks = argmin_by(t3, 'score')
 for s, g in test.groupby('sample'):                                                                          # no expert says ok: the least risky one
     if s not in picks and g.pred.notna().any(): picks[s] = g.loc[g.pok.idxmax()].cand
 results.append(evaluate(f'L3 expert stack ({len(sizes)} experts; {missing} test rows without an expert)', picks))
+t6 = test[test.pred.notna()].copy(); t6['score'] = t6.predb.where(t6.pok >= 0.5)
+pk6 = argmin_by(t6, 'score')
+for s_, g in test.groupby('sample'):
+    if s_ not in pk6 and g.pred.notna().any(): pk6[s_] = g.loc[g.pok.idxmax()].cand
+results.append(evaluate('L3b expert stack, power-law baseline + forest residual', pk6))
 # L3 without the OK head / without the intermediates (what each stage buys)
 t4 = test[test.pred.notna()].copy(); results.append(evaluate('L3 without the ok head', argmin_by(t4, 'pred')))
 
@@ -222,15 +243,71 @@ for lam in (1.0, 2.0):
     for s_, g in test.groupby('sample'):
         if s_ not in pk and g.pred.notna().any(): pk[s_] = g.loc[g.pok.idxmax()].cand
     results.append(evaluate(f'L3 expert stack, risk-aware (lambda {lam:g})', pk))
+
+# ---- L4: the amortised student of the expert stack. A tiny MLP  query features -> (log ms, ok logit) for EVERY route; the applicability mask (the gate / in-domain candidates) is applied to its outputs; argmin.
+# Teacher labels on the training queries are out-of-fold (3 grouped folds) predictions of the expert stack (the experts would otherwise just replay their training rows); "direct" trains the same network on the measured times.
+if a.student:
+    from sklearn.model_selection import GroupKFold as _GKF
+    allc = sorted(set(train.cand) | set(test.cand)); cid = {c: i for i, c in enumerate(allc)}; C = len(allc)
+    def qmatrix(df):
+        smp = {s_: i for i, s_ in enumerate(df['sample'].unique())}
+        first = df.drop_duplicates('sample').set_index('sample').loc[list(smp)]
+        X = np.log1p(np.abs(first[F2 + ['dense_out']].values.astype(float)))                                         # sizes span 10 decades: log scale
+        return smp, X, first.base.values
+    def cube(df, smp, col, fill=np.nan):
+        M = np.full((len(smp), C), fill); M[df['sample'].map(smp).values, df.cand.map(cid).values] = df[col].values; return M
+    tr_oof = []
+    for tr_i, te_i in _GKF(n_splits=3).split(train, groups=train.base.values):
+        t_, _ = fit_experts(train.iloc[tr_i], train.iloc[te_i], trees=max(20, a.trees // 3)); tr_oof.append(t_)
+    teach = pd.concat(tr_oof).loc[train.index]
+    smp_tr, Xtr_q, g_tr = qmatrix(train); smp_te, Xte_q, g_te = qmatrix(test)
+    mu, sd = Xtr_q.mean(0), Xtr_q.std(0) + 1e-6; Xtr_q = (Xtr_q - mu) / sd; Xte_q = (Xte_q - mu) / sd
+    mask_tr = ~np.isnan(cube(teach, smp_tr, 'pred')); mask_te = ~np.isnan(cube(test, smp_te, 'ms'))                   # test mask = the candidates present (what the gate lets through)
+    def train_student(Y, O, M, H, seed, epochs=1500, lr=3e-3, wd=1e-4):
+        r = np.random.RandomState(seed); d = Xtr_q.shape[1]
+        W1 = r.randn(d, H) * np.sqrt(2 / d); b1 = np.zeros(H); W2 = r.randn(H, H) * np.sqrt(2 / H); b2 = np.zeros(H); W3 = r.randn(H, 2 * C) * 0.1; b3 = np.zeros(2 * C)
+        P = [W1, b1, W2, b2, W3, b3]; m_ = [np.zeros_like(x) for x in P]; v_ = [np.zeros_like(x) for x in P]
+        Yl = np.where(M, Y, 0.0); Mf = M.astype(float); cnt = Mf.sum() + 1
+        for ep in range(1, epochs + 1):
+            h1 = np.maximum(0, Xtr_q @ P[0] + P[1]); h2 = np.maximum(0, h1 @ P[2] + P[3]); out = h2 @ P[4] + P[5]
+            yh, ol = out[:, :C], out[:, C:]; pr = 1 / (1 + np.exp(-ol))
+            gy = 2 * Mf * (yh - Yl) / cnt; go = 0.3 * Mf * (pr - O) / cnt
+            gout = np.hstack([gy, go]); g4 = h2.T @ gout; gb3 = gout.sum(0); gh2 = (gout @ P[4].T) * (h2 > 0)
+            g2 = h1.T @ gh2; gb2 = gh2.sum(0); gh1 = (gh2 @ P[2].T) * (h1 > 0); g1 = Xtr_q.T @ gh1; gb1 = gh1.sum(0)
+            gr_ = [g1 + wd * P[0], gb1, g2 + wd * P[2], gb2, g4 + wd * P[4], gb3]
+            for k in range(6):
+                m_[k] = 0.9 * m_[k] + 0.1 * gr_[k]; v_[k] = 0.999 * v_[k] + 0.001 * gr_[k] ** 2
+                P[k] -= lr * (m_[k] / (1 - 0.9 ** ep)) / (np.sqrt(v_[k] / (1 - 0.999 ** ep)) + 1e-8)
+        return P
+    def student_pick(P, Xq, M, smp):
+        h = np.maximum(0, np.maximum(0, Xq @ P[0] + P[1]) @ P[2] + P[3]) @ P[4] + P[5]; yh, ol = h[:, :C], h[:, C:]
+        score = np.where(M & (ol >= 0), yh, np.inf); score = np.where(np.isinf(score).all(1, keepdims=True), np.where(M, -ol, np.inf), score)   # no route says ok: the most likely one
+        inv = {i: s_ for s_, i in smp.items()}; return {inv[i]: allc[int(score[i].argmin())] for i in range(len(inv))}, P
+    # teacher targets: log of the predicted total ms, ok = teacher p(ok) >= 0.5
+    Yt = np.log(np.maximum(cube(teach, smp_tr, 'pred'), 1e-6)); Ot = (cube(teach, smp_tr, 'pok', 1.0) >= 0.5).astype(float)
+    # direct targets: the measured times (ok rows) and the measured ok flag
+    dm = train.copy(); dm['lms'] = np.log(np.maximum(dm.ms, 1e-6)); Yd = cube(dm.assign(lms=dm.lms.where(dm.ok == 1, np.nan)), smp_tr, 'lms'); Od = cube(dm, smp_tr, 'ok', 1.0)
+    Md = ~np.isnan(Yd) | (cube(dm, smp_tr, 'ok', 1.0) == 0)
+    tp = {}
+    for kind, (Y, O, M) in (('distilled from the experts', (Yt, Ot, mask_tr)), ('direct on the measured times', (Yd, Od, Md))):
+        for H in (a.student,):
+            P_, = [train_student(Y, O, M, H, a.seed)]
+            pk, _ = student_pick(P_, Xte_q, mask_te, smp_te)
+            res = evaluate(f'L4 student {H}x{H} {kind}', pk); results.append(res)
+            if kind.startswith('distilled'):
+                tp['P'] = P_; tp['H'] = H; tp['mu'] = mu; tp['sd'] = sd; tp['cands'] = allc
+                tpk = argmin_by(t3.assign(score=t3.score), 'score'); agree = np.mean([tpk.get(s_) == c_ for s_, c_ in pk.items() if s_ in tpk]); print(f'  student agrees with the expert stack on {100 * agree:.1f}% of the held-out queries', file=sys.stderr)
+    if a.student_out:
+        np.savez(a.student_out, W1=tp['P'][0], b1=tp['P'][1], W2=tp['P'][2], b2=tp['P'][3], W3=tp['P'][4], b3=tp['P'][5], mu=tp['mu'], sd=tp['sd'], cands=np.array(tp['cands']), feats=np.array(F2 + ['dense_out']))
 df = pd.DataFrame(results)
 pd.set_option('display.width', 250); pd.set_option('display.max_colwidth', 90)
 print(df.round(3).to_string(index=False))
 if a.out:
     with open(a.out, 'w') as f:
-        f.write('| level | samples | picked ms | oracle ms | regret | mean ratio | best pick | within 5% | failing picks |\n|---|---|---|---|---|---|---|---|---|\n')
-        for r in results: f.write(f"| {r['level']} | {r['n']} | {r['picked_ms']:.1f} | {r['oracle_ms']:.1f} | {r['regret']:+.1f}% | x{r['mean_ratio']:.3f} | {r['best_pct']:.1f}% | {r['within5']:.1f}% | {r['failed']} |\n")
+        f.write('| level | samples | picked ms | oracle ms | regret | mean ratio | best pick | within 5% | failing picks | picks that ran: ms / oracle ms |\n|---|---|---|---|---|---|---|---|---|---|\n')
+        for r in results: f.write(f"| {r['level']} | {r['n']} | {r['picked_ms']:.1f} | {r['oracle_ms']:.1f} | {r['regret']:+.1f}% | x{r['mean_ratio']:.3f} | {r['best_pct']:.1f}% | {r['within5']:.1f}% | {r['failed']} | {r['ran_ms']:.1f} / {r['ran_orc']:.1f} |\n")
     print('->', a.out)
 if a.dump:
-    pd.DataFrame([(lv, smp, *v) for lv, d in PER.items() for smp, v in d.items()], columns=['level', 'sample', 'ms', 'best', 'pick', 'out_cells']).to_csv(a.dump, index=False)
+    pd.DataFrame([(lv, smp, *v) for lv, d in PER.items() for smp, v in d.items()], columns=['level', 'sample', 'ms', 'best', 'pick', 'out_cells', 'failed']).to_csv(a.dump, index=False)
 small = sorted(sizes.items(), key=lambda kv: kv[1])[:5]
 print('smallest experts (rows):', small, '| median rows per expert:', int(np.median(list(sizes.values()))))
