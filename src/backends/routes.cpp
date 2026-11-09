@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <limits>
 #include <mutex>
 #include <set>
 #include <sstream>
@@ -19,6 +20,7 @@
 #include "logds/AGREE/backends/batched.hpp"
 #include "logds/AGREE/backends/canon.hpp"
 #include "logds/AGREE/backends/learned_prior.hpp"
+#include "logds/AGREE/backends/case_features.hpp"
 #include <cstring>
 namespace logds::AGREE::coo::routes { namespace { thread_local const Coo* g_pat = nullptr; thread_local int g_phase = 0, g_phase_default = 0; thread_local bool g_pinned = true, g_stream = false; } }
 namespace logds::AGREE::coo::routes {
@@ -34,7 +36,7 @@ const std::map<std::string, double>& base_defaults() {
         {"conv.coo_to_dense_cell", 0.43}, {"conv.coo_to_dense_nnz", 2.0},      // zero / first touch of the image + scatter
         {"conv.rs_to_dense_cell", 0.43}, {"conv.rs_to_dense_stored", 0.3},
         {"conv.rs_to_coo_stored", 2.5},
-        {"allow_mirror", 0.0}, {"routes.canon", 1.0}, {"routes.mask_ns_cell", 0.3}, {"routes.prior", 0.0}, {"rank.risk", 0.0}, {"threads.max", 0.0}, {"mem.near", 0.6}, {"mem.k", 3.0}, {"mem.beta", 1.0}, {"range.slack", 4.0}, {"routes.explore_unreliable", 1.0}, {"routes.min_work", 3e5}, {"rule.planner_density", 0.05}, {"routes.overhead_ms", 0.06}, {"llc_cells", 8e6}, {"hp4_us", 2.2}, {"hp2_us", 500.0},                                                  // 1: routes that need a dense mirror of a sparse operand may build it
+        {"allow_mirror", 0.0}, {"routes.canon", 1.0}, {"routes.mask_ns_cell", 0.3}, {"routes.prior", 0.0}, {"routes.tree", 1.0}, {"rank.risk", 0.0}, {"threads.max", 0.0}, {"mem.near", 0.6}, {"mem.k", 3.0}, {"mem.beta", 1.0}, {"range.slack", 4.0}, {"routes.explore_unreliable", 1.0}, {"routes.min_work", 3e5}, {"rule.planner_density", 0.05}, {"routes.overhead_ms", 0.06}, {"llc_cells", 8e6}, {"hp4_us", 2.2}, {"hp2_us", 500.0},                                                  // 1: routes that need a dense mirror of a sparse operand may build it
     };
     return d;
 }
@@ -384,6 +386,25 @@ void assimilate(const Equation& E, const std::vector<Arg>& args, std::vector<Can
     }
 }
 }  // namespace
+namespace {
+struct TreeHolder { std::mutex mu; std::shared_ptr<const meta::RouteTree> t; };
+TreeHolder& th() { static TreeHolder h; return h; }
+}  // namespace
+void set_route_tree(std::shared_ptr<const meta::RouteTree> t) { TreeHolder& h = th(); std::lock_guard<std::mutex> lk(h.mu); h.t = std::move(t); }
+std::shared_ptr<const meta::RouteTree> route_tree() { TreeHolder& h = th(); std::lock_guard<std::mutex> lk(h.mu); return h.t; }
+bool load_route_tree(const std::string& path, std::string* why) {
+    try { auto t = std::make_shared<meta::RouteTree>(); t->load(path); set_route_tree(std::move(t)); return true; }
+    catch (const std::exception& e) { if (why) *why = e.what(); return false; }
+}
+std::vector<double> tree_row(const meta::RouteTree& t, const Equation& E, const std::vector<Arg>& args, Format want) {
+    const CaseFeatures cf = case_features(E, args, true);
+    std::vector<double> x(t.features.size(), std::numeric_limits<double>::quiet_NaN());
+    for (std::size_t i = 0; i < t.features.size(); ++i) {
+        if (t.features[i] == "want") { x[i] = static_cast<double>(static_cast<int>(want)); continue; }
+        const auto it = cf.find(t.features[i]); if (it != cf.end()) x[i] = it->second.v;
+    }
+    return x;
+}
 static std::vector<Candidate> choose_inner(const Equation& E, const std::vector<Arg>& args, const Request& req);
 std::vector<Candidate> choose(const Equation& E, const std::vector<Arg>& args, const Request& req) {
     RequestScope rs(req.out_pattern, req.phase);
@@ -444,6 +465,20 @@ static std::vector<Candidate> choose_inner(const Equation& E, const std::vector<
                 double ms; if (prior::predict_ms(base_route(c.route), x, &ms)) { c.predicted_ms = ms; c.conversion_ms = 0; c.reliable = true; c.basis = "prior"; }
             }
     }
+    // route tree: every pre-run variable of the query decides which class of routes wins in its leaf. The candidates the tree knows take the leaf's mean cost of their class (a ratio to the best, not ms) and rank
+    // by it; candidates it does not know rank behind them by their cost model; a measured time (feedback) is exact and stays first.
+    bool tree_used = false;
+    if (req.force.empty() && param("routes.tree") != 0) if (const auto tree = route_tree(); tree && !tree->empty() && !out.empty()) {
+        try {
+            const std::vector<double> x = tree_row(*tree, E, args, req.want);
+            const meta::RouteTree::Node& leaf = tree->node(tree->leaf_of(x));
+            for (Candidate& c : out) {
+                if (c.measured) continue;
+                const int k = tree->class_index(c.route); if (k < 0) { c.reliable = false; c.basis = "extrapolated"; continue; }
+                c.predicted_ms = leaf.score[static_cast<std::size_t>(k)]; c.conversion_ms = 0; c.reliable = true; c.basis = "tree"; tree_used = true;
+            }
+        } catch (const std::exception&) {}
+    }
     // unreliable (extrapolated) specialised routes rank behind everything trusted; within a group by predicted time inflated by the model's own cross-validated error (rank.risk x cv_error): the minimum over
     // many noisy predictions is biased low (winner's curse), so a route whose model is poor must look that much faster to win. A measured time is exact and is not inflated.
     const double risk = param("rank.risk");
@@ -452,10 +487,15 @@ static std::vector<Candidate> choose_inner(const Equation& E, const std::vector<
         if (risk > 0 && !c.measured && c.basis != "prior") { const Route* r = find_route(base_route(c.route)); const auto it = r ? r->into.find(req.want) : decltype(r->into.end()){}; double cv = r ? r->model.cv_error : -1; if (r && req.want != Format::Any && req.want != r->native && it != r->into.end()) cv = it->second.cv_error; infl += risk * (cv >= 0 ? cv : 0.5); }
         return (c.predicted_ms + c.conversion_ms) * infl;
     };
-    std::stable_sort(out.begin(), out.end(), [&](const Candidate& a, const Candidate& b) { if (a.reliable != b.reliable) return a.reliable; return score(a) < score(b); });
+    if (tree_used) std::stable_sort(out.begin(), out.end(), [&](const Candidate& a, const Candidate& b) {
+        if (a.measured != b.measured) return a.measured;                       // exact times first
+        if (a.reliable != b.reliable) return a.reliable;
+        return (a.predicted_ms + a.conversion_ms) < (b.predicted_ms + b.conversion_ms);   // ms among the measured, leaf cost among the tree's, ms among the rest
+    });
+    else std::stable_sort(out.begin(), out.end(), [&](const Candidate& a, const Candidate& b) { if (a.reliable != b.reliable) return a.reliable; return score(a) < score(b); });
     // post-fit rule (sparse x dense, pairwise): from density `rule.planner_density` up the planner's building blocks (MKL spmm, or the dense GEMM on the twin) are the reference and a fitted specialised route
     // has to have a MEASURED time to overtake them - the fits extrapolate badly there (spmm 8192 at d=0.1: registry route 21 ms against 15 ms for the planner's whole forward pass). 0 switches the rule off.
-    if (req.force.empty() && out.size() > 1 && args.size() == 2 && param("rule.planner_density") > 0 && !out.front().measured && out.front().basis != "prior" && out.front().route.rfind("legacy.", 0) != 0) {
+    if (!tree_used && req.force.empty() && out.size() > 1 && args.size() == 2 && param("rule.planner_density") > 0 && !out.front().measured && out.front().basis != "prior" && out.front().route.rfind("legacy.", 0) != 0) {
         double dens = -1; int nsp = 0; for (const Arg& x : args) if (x.sparse) { ++nsp; double n = 1; for (auto d : x.sparse->dims) n *= static_cast<double>(d); if (n > 0) dens = std::max(dens, static_cast<double>(x.sparse->nnz()) / n); }
         if (nsp == 1 && dens >= param("rule.planner_density")) {
             auto it = std::find_if(out.begin(), out.end(), [](const Candidate& c) { return c.route.rfind("legacy.", 0) == 0; });

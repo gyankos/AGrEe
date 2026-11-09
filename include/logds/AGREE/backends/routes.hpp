@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -16,6 +17,7 @@
 #include "float_buf.hpp"
 #include "row_sparse.hpp"
 #include "sparse_coo.hpp"
+#include "../meta/route_tree.hpp"
 namespace logds::AGREE::coo::routes {
 
 // ---- features ---------------------------------------------------------------------------------------------------------------------------------
@@ -170,6 +172,14 @@ struct Candidate { std::string route; Format native; double predicted_ms = 0, co
 // min / mean / max time ratio to the planner decides: a route that never lost is trusted at the mean ratio, one that sometimes lost stays unreliable and is explored early) | "extrapolated" (nothing to lean on)
 // every automatic route whose probe accepts, ranked by predicted + conversion (ascending). `legacy_ms` > 0 adds the legacy planner as a candidate named "legacy".
 std::vector<Candidate> choose(const Equation& E, const std::vector<Arg>& args, const Request& req);
+// ---- the route tree (meta/route_tree.hpp): a regret CART over every pre-run column of the table (case_features.hpp), the routes as classes. Trained by `tune_routes tree`, loaded with LOGDS_ROUTE_TREE=<file>
+// or load_route_tree(). While loaded and param("routes.tree") != 0, `choose` ranks the candidates the tree knows by the mean cost of their class in the leaf the query falls in (basis "tree"), the others
+// behind them by their cost model; a measured time (feedback) still comes first.
+void set_route_tree(std::shared_ptr<const meta::RouteTree> t);   // nullptr removes it
+std::shared_ptr<const meta::RouteTree> route_tree();
+bool load_route_tree(const std::string& path, std::string* why = nullptr);
+// the row the tree reads for this query: one value per tree feature, in the tree's order (NaN for a feature the query does not define); the extra feature "want" is the requested delivery format
+std::vector<double> tree_row(const meta::RouteTree& t, const Equation& E, const std::vector<Arg>& args, Format want);
 struct RouteInfo { std::string route; double predicted_ms = 0, ran_ms = 0; bool specialised = false; bool explored = false, measured = false; std::uint64_t qkey = 0; std::vector<Candidate> ranked; };   // on a false return: route = the top-ranked route (a legacy.* one when the caller should run the planner and `record` its time under qkey)
 // Runs the best candidate and delivers `req.want`. Returns false when the legacy planner should run instead (no specialised route applies / it ranked first / allow_specialised = false).
 bool run_routed(const Equation& E, const std::vector<Arg>& args, const Request& req, Output& out, RouteInfo* info = nullptr);

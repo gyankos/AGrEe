@@ -2531,3 +2531,66 @@ TEST_CASE("machine constants: configuration file", "[coo][machine]") {
     CHECK(M::is_machine_param("hp4_us")); CHECK(!M::is_machine_param("conv.dense_to_coo_cell"));
     std::remove(path.c_str());
 }
+
+#include "logds/AGREE/backends/case_features.hpp"
+TEST_CASE("case features: exact, route-independent, the numbers the table and the route tree share", "[coo][routes][casefeat]") {
+    using namespace logds::AGREE::coo;
+    routes::ensure_builtin_routes();
+    const Equation* E = compile_equation("bij,bjk->bik");
+    REQUIRE(E != nullptr);
+    const std::vector<float> Sd = {1, 0, 0, 2,  0, 0, 3, 0,  0, 0, 0, 0,   0, 4, 0, 0,  0, 0, 0, 0,  5, 0, 6, 0};   // 6 non-zeros; live (b,i) rows: (0,0) (0,1) (1,0) (1,2)
+    Coo S = Coo::from_dense(Sd.data(), Dims{2, 3, 4});
+    std::vector<float> D(2 * 4 * 5, 1.f);
+    std::vector<Arg> a(2); a[0].sparse = &S; a[1].dense = D.data(); a[1].dense_dims = {2, 4, 5};
+    const routes::CaseFeatures f = routes::case_features(*E, a, true);
+    CHECK(f.at("nnz").v == 6);  CHECK(f.at("nnz").avail == 3);
+    CHECK(f.at("nA").v == 6);   CHECK(f.at("nA").avail == 3);
+    CHECK(f.at("nB").v == 40);  CHECK(f.at("nB").avail == 2);      // a dense operand is scanned: not free at load
+    CHECK(f.at("cA").v == 24);  CHECK(f.at("cB").v == 40);
+    CHECK(f.at("out_cells").v == 2 * 3 * 5);
+    CHECK(f.at("N").v == 5);    CHECK(f.at("nnzN").v == 30);
+    CHECK(f.at("live.real").v == 4);  CHECK(f.at("live.real").avail == 2);
+    CHECK(f.at("q.nops").v == 2); CHECK(f.at("q.ncontr").v == 1); CHECK(f.at("q.nbatch").v == 1);
+    CHECK(f.at("pat_nnz").v == 0); CHECK(f.at("opat").v == 0);
+    // without the data passes only what is free at load remains
+    const routes::CaseFeatures g = routes::case_features(*E, a, false);
+    CHECK(g.count("live.real") == 0); CHECK(g.count("nB") == 0); CHECK(g.at("nA").v == 6);
+    // every name the tree reads is produced (or is deliberately absent for this query)
+    for (const std::string& n : routes::tree_feature_names()) if (n != "pat_work.real") CHECK(f.count(n) == 1);
+}
+TEST_CASE("route tree in choose: the leaf's class costs rank the candidates; off by param; unknown candidates rank behind", "[coo][routes][tree]") {
+    using namespace logds::AGREE::coo;
+    memory::set_budget_for_test(0);
+    routes::ensure_builtin_routes();
+    routes::Route r; r.name = "tt.fast"; r.family = "test"; r.native = routes::Format::Dense;
+    r.probe = [](const Equation& E, const std::vector<Arg>&, routes::Feat& f) { if (std::string(E.text.data(), E.text_len) != "zr,rw->zw") return false; f.v[routes::feature_id("out_cells")] = 6; f.v[routes::feature_id("unit")] = 1e6; return true; };
+    r.run = [](const Equation&, const std::vector<Arg>&, routes::Output& o) { o.format = routes::Format::Dense; o.dims = {2, 3}; o.dense = FloatBuf::filled(6, 1.f); return true; };
+    r.model = routes::make_model({{"unit", 1e-9}}); r.library = {"1", "unit"};
+    routes::register_route(r);
+    routes::Route r2 = r; r2.name = "tt.slow"; r2.model = routes::make_model({{"unit", 1e-12}});   // the cost model prefers tt.slow
+    routes::register_route(r2);
+    routes::Route r3 = r; r3.name = "tt.unknown"; r3.model = routes::make_model({{"unit", 1e-15}});   // the cost model prefers it most, the tree has never seen it
+    routes::register_route(r3);
+    const Equation* E = compile_equation("zr,rw->zw");
+    REQUIRE(E != nullptr);
+    std::vector<Arg> a(2);
+    const auto without = routes::choose(*E, a, routes::Request{});
+    REQUIRE(!without.empty());
+    CHECK(without.front().route == "tt.unknown");
+    // a one-leaf tree that knows tt.fast (cost 1) and tt.slow (cost 3)
+    auto tree = std::make_shared<meta::RouteTree>();
+    tree->features = {"nnz", "want"}; tree->classes = {"tt.fast", "tt.slow"};
+    tree->deserialize("features nnz want\nclasses tt.fast tt.slow\nL 10 1 3\n");
+    routes::set_route_tree(tree);
+    auto with = routes::choose(*E, a, routes::Request{});
+    REQUIRE(with.size() >= 3);
+    std::size_t pf = 99, ps = 99, pu = 99; for (std::size_t i = 0; i < with.size(); ++i) { if (with[i].route == "tt.fast") pf = i; if (with[i].route == "tt.slow") ps = i; if (with[i].route == "tt.unknown") pu = i; }
+    CHECK(pf < ps);                  // the tree's ranking, against the cost model's
+    CHECK(pf < pu);                  // a route the tree has never seen ranks behind the ones it knows
+    CHECK(with[pf].basis == "tree");
+    routes::set_param("routes.tree", 0.0);
+    CHECK(routes::choose(*E, a, routes::Request{}).front().route == "tt.unknown");   // switched off: the cost models decide again
+    routes::set_param("routes.tree", 1.0);
+    routes::set_route_tree(nullptr);
+    CHECK(routes::choose(*E, a, routes::Request{}).front().route == "tt.unknown");
+}

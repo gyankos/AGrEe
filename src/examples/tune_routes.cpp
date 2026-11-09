@@ -11,6 +11,9 @@
 //   (measure, cover, add-eq, conversions: the machine constants llc_cells / hp4_us / hp2_us are measured into $LOGDS_MACHINE or <project>/config/machine.conf the first time; --machine <file>, --recalibrate-machine 1)
 //   tune_routes cover <table.csv> [--scales 1,2,4,8] [--densities 0.5,1,2] [--bind native] [--reps 5]   measures every registered algorithm on its witness query at several sizes and densities (cases cover.<route>.s<k>.d<f>)
 //   tune_routes coverage <table.csv> [--min-cases 6] [--strict 1]   per route: ok rows, failed rows, ok cases, and whether `auto` can ever choose it (placeholder models are never chosen)
+//   tune_routes tree    <table.csv> <tree.txt> [--test t.csv] [--grid 1] [--max-depth 8] [--min-samples 4] [--folds 5] [--objective ratio|ms] [--rules 3]   train the route tree on every pre-run column of the table (classes = routes); report vs the cost models
+//   tune_routes report ... --tree tree.txt | --no-tree 1                                                         (decision quality with the route tree loaded / with the tree off)
+//   tune_routes autotime <cases_dir> <table.csv> [--tree f | --no-tree 1] [--models m.txt] [--reps 5] [--out f.csv]   what einsum_auto_dense really costs per case (cold, decision included) against the best measured route
 //   tune_routes merge   <out.csv> <in.csv>...                                                                concatenate tables (duplicates dropped)
 //   tune_routes fit     <table.csv> <models.txt> [--max-terms N]                                           refit every route present in the table, save the models, print them
 //   (measure / add-eq) --bind native,dense:fresh,coo:pinned,SDS,all   re-bind every case's operands (dense = all dense, coo = all COO, SDS = per operand, all = every S/D assignment) once per entry; :fresh charges the per-call conversion in the row feature bind_ms, :pinned records it as free
@@ -26,6 +29,7 @@
 //   tune_routes conversions <models.txt>                                                                   measure the format conversions, store the conv.* parameters
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -49,6 +53,7 @@
 #include "logds/AGREE/backends/routes.hpp"
 #include "logds/AGREE/backends/run_params.hpp"
 #include "logds/AGREE/backends/tune.hpp"
+#include "logds/AGREE/backends/sparse_dispatch.hpp"
 #include "logds/AGREE/backends/machine.hpp"
 #include "logds/AGREE/memory_budget.hpp"
 using namespace logds::AGREE;
@@ -67,6 +72,7 @@ void add_twins(Loaded& L) {
         a.twin = L.tw[k].data();
     }
 }
+std::set<std::string> g_case_filter;   // non-empty: only these cases are loaded (report on a held-out table: the other cases of the directory are not read)
 // manifest2.csv: case,family,eq,rank,n,numel,density,nnz,R,roles,delivery
 bool for_each_case(const std::string& dir, const std::string& only, const std::string& family, const std::function<void(Loaded&)>& fn) {
     std::ifstream man(dir + "/manifest2.csv"); std::string line;
@@ -78,6 +84,7 @@ bool for_each_case(const std::string& dir, const std::string& only, const std::s
         if (f.size() < 10) continue;
         if (!only.empty() && f[0].find(only) == std::string::npos) continue;
         if (!family.empty() && f[1] != family) continue;
+        if (!g_case_filter.empty() && !g_case_filter.count(f[0])) continue;
         Loaded L; const std::string& roles = f[9];
         L.sp.resize(roles.size()); L.dn.resize(roles.size()); L.tc.args.resize(roles.size());
         for (std::size_t k = 0; k < roles.size(); ++k) {
@@ -471,9 +478,90 @@ int main(int argc, char** argv) {
         if (!coo::routes::save_models(argv[3], &why)) { std::cerr << why << "\n"; return 1; }
         return 0;
     }
+    if (cmd == "tree" && argc >= 4) {   // tune_routes tree <table.csv> <tree.txt> [--test test.csv] [--grid 1] [--max-depth 8] [--min-samples 4] [--min-gain 0.002] [--folds 5] [--objective ratio|ms] [--rules 3]
+        // trains the route tree (meta/route_tree.hpp) on a measured table: inputs = every pre-run column (case_features.hpp) + want, classes = the routes. Reports, on the training table (cross-validated by case group) and on --test:
+        // the tree's pick against the best route of every (case, want), the installed cost models' argmin and the best single route.
+        coo::tune::Table t; std::string why; if (!t.read_csv(argv[2], &why)) { std::cerr << why << "\n"; return 1; }
+        coo::routes::ensure_builtin_routes();
+        coo::tune::TreeOptions to; to.ratio = opt(argc, argv, "--objective", "ratio") != "ms";
+        const coo::tune::TreeData d = coo::tune::tree_data(t, to);
+        for (const auto& n : d.notes) std::printf("data: %s\n", n.c_str());
+        if (d.name.empty()) { std::cerr << "no samples\n"; return 1; }
+        meta::TreeParams p; p.max_depth = std::atoi(opt(argc, argv, "--max-depth", "8").c_str()); p.min_samples = static_cast<std::size_t>(std::atoi(opt(argc, argv, "--min-samples", "4").c_str())); p.min_gain = std::atof(opt(argc, argv, "--min-gain", "0.002").c_str());
+        const int folds = std::max(2, std::atoi(opt(argc, argv, "--folds", "5").c_str()));
+        auto show = [&](const char* what, const coo::tune::TreeReport& r) {
+            std::printf("%-26s n %-5zu  picked %.1f ms | oracle %.1f ms (regret %+.1f%%) | mean x%.3f of best | best pick %.1f%% | within 5%% %.1f%%\n", what, r.n, r.tree_ms, r.oracle_ms, r.oracle_ms > 0 ? 100.0 * (r.tree_ms / r.oracle_ms - 1) : 0.0, r.mean_ratio, 100 * r.exact, 100 * r.within5);
+        };
+        if (opt(argc, argv, "--grid", "0") == "1") {   // depth / leaf size by cross-validation on mean ratio
+            double bestv = 1e300; meta::TreeParams bp = p;
+            for (int dep : {3, 5, 7, 9, 12}) for (std::size_t ms : {2u, 4u, 8u, 16u}) {
+                meta::TreeParams q = p; q.max_depth = dep; q.min_samples = ms;
+                const auto r = coo::tune::tree_cv(d, q, folds, to); std::printf("grid depth %2d min-samples %2zu : cv mean x%.3f  best pick %.1f%%  picked %.1f ms\n", dep, ms, r.mean_ratio, 100 * r.exact, r.tree_ms);
+                const double v = to.ratio ? r.mean_ratio : r.tree_ms; if (v < bestv) { bestv = v; bp = q; }
+            }
+            p = bp; std::printf("grid best: depth %d min-samples %zu\n", p.max_depth, p.min_samples);
+        }
+        std::vector<std::size_t> all(d.name.size()); for (std::size_t i = 0; i < all.size(); ++i) all[i] = i;
+        const auto cv = coo::tune::tree_cv(d, p, folds, to);
+        const auto tree = coo::tune::tree_train(d, all, p, to);
+        show("installed cost models", coo::tune::tree_eval(nullptr, d, all, to));
+        { const auto r = coo::tune::tree_eval(nullptr, d, all, to); if (!r.constant.empty()) std::printf("best single route: %s (total %.1f ms)\n", r.constant.c_str(), r.const_ms); else std::printf("no single route ran on 90%% of the samples\n"); }
+        show("tree, on its training", coo::tune::tree_eval(&tree, d, all, to));
+        show("tree, cross-validated", cv);
+        std::printf("tree: %zu nodes, depth %d\n", tree.size(), tree.depth());
+        if (const std::string tp = opt(argc, argv, "--test"); !tp.empty()) {
+            coo::tune::Table tt; if (!tt.read_csv(tp, &why)) { std::cerr << why << "\n"; return 1; }
+            coo::tune::TreeData dt = coo::tune::tree_data(tt, to);
+            // the test samples are expressed in the training classes: a class the tree has never seen cannot be picked, its measurements still count for the oracle
+            std::vector<std::size_t> ti(dt.name.size()); for (std::size_t i = 0; i < ti.size(); ++i) ti[i] = i;
+            coo::tune::TreeData re = dt; re.classes = tree.classes; const std::size_t C = tree.classes.size();
+            re.ms.assign(dt.name.size(), std::vector<double>(C, std::numeric_limits<double>::infinity())); re.est = re.ms;
+            for (std::size_t s = 0; s < dt.name.size(); ++s) for (std::size_t c = 0; c < dt.classes.size(); ++c) { const int k = tree.class_index(dt.classes[c]); if (k >= 0) { re.ms[s][static_cast<std::size_t>(k)] = dt.ms[s][c]; re.est[s][static_cast<std::size_t>(k)] = dt.est[s][c]; } }
+            for (const auto& n : dt.notes) std::printf("test data: %s\n", n.c_str());
+            show("installed cost models (test)", coo::tune::tree_eval(nullptr, re, ti, to));
+            show("tree (test)", coo::tune::tree_eval(&tree, re, ti, to));
+        }
+        tree.save(argv[3]); std::printf("saved %s\n", argv[3]);
+        if (const int top = std::atoi(opt(argc, argv, "--rules", "0").c_str()); top > 0) std::printf("%s", tree.rules(static_cast<std::size_t>(top)).c_str());
+        return 0;
+    }
+    if (cmd == "autotime" && argc >= 4) {   // tune_routes autotime <cases_dir> <table.csv> [--tree f] [--no-tree 1] [--models m.txt] [--reps 5] [--only s] [--out f.csv]
+        // what `einsum_auto_dense` really costs on every case of the table (cold: no feedback, no exploration; the decision, the route tree's features and the run included), against the best route measured for that case
+        // (delivered dense, as einsum_auto_dense delivers). One process for the whole list: run it on the timing core, nothing else running.
+        coo::tune::Table t; std::string why; if (!t.read_csv(argv[3], &why)) { std::cerr << why << "\n"; return 1; }
+        t.dedupe();
+        for (const auto& r : t.rows) g_case_filter.insert(r.case_name.substr(0, r.case_name.find_first_of("@:")));
+        { std::string m = opt(argc, argv, "--models"); if (!m.empty() && !coo::routes::load_models(m, &why)) std::cerr << "models: " << why << "\n"; }
+        if (const std::string tp = opt(argc, argv, "--tree"); !tp.empty() && !coo::routes::load_route_tree(tp, &why)) { std::cerr << "tree: " << why << "\n"; return 1; }
+        if (opt(argc, argv, "--no-tree", "0") == "1") coo::routes::set_route_tree(nullptr);
+        coo::routes::ensure_builtin_routes(); coo::routes::set_cold(true);
+        const int reps = std::max(1, std::atoi(opt(argc, argv, "--reps", "5").c_str()));
+        std::ofstream csv; if (const std::string op = opt(argc, argv, "--out"); !op.empty()) { csv.open(op); csv << "case,family,pick,auto_ms,table_pick_ms,best_ms,ratio\n"; }
+        double tot_auto = 0, tot_best = 0, tot_pick = 0, worst = 1; int n = 0, within5 = 0, exact = 0;
+        for_each_case(argv[2], opt(argc, argv, "--only"), opt(argc, argv, "--family"), [&](Loaded& L) {
+            const coo::Equation* E = coo::compile_equation(L.tc.equation); if (!E) return;
+            const auto dr = coo::tune::decision_report(t, {L.tc}, coo::routes::Format::Dense);
+            if (dr.cases == 0) return;
+            std::string pick; { const auto c = coo::routes::choose(*E, L.tc.args, coo::routes::Request{coo::routes::Format::Dense, "", true}); if (!c.empty()) pick = c.front().route; }
+            std::vector<double> ts;
+            try {
+                (void)coo::einsum_auto_dense(*E, L.tc.args);   // warm: statistics, caches
+                for (int i = 0; i < reps; ++i) { const auto a = std::chrono::steady_clock::now(); (void)coo::einsum_auto_dense(*E, L.tc.args); ts.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count()); if (ts.back() > 500) break; }
+            } catch (const std::exception&) { return; }
+            std::sort(ts.begin(), ts.end()); const double am = ts[ts.size() / 2];
+            ++n; tot_auto += am; tot_best += dr.best_ms; tot_pick += dr.chosen_ms; worst = std::max(worst, am / std::max(dr.best_ms, 1e-6));
+            within5 += am <= 1.05 * dr.best_ms + 0.02; exact += dr.chosen_ms <= dr.best_ms * 1.0000001;
+            if (csv) csv << L.tc.name << ',' << L.tc.group << ',' << pick << ',' << am << ',' << dr.chosen_ms << ',' << dr.best_ms << ',' << am / std::max(dr.best_ms, 1e-6) << '\n';
+        });
+        std::printf("cases %d | auto %.1f ms | best route %.1f ms (auto x%.3f) | the route choose picked, from the table: %.1f ms | picked the best route %d/%d | auto within 5%%(+0.02 ms) of best %d/%d | worst x%.2f\n", n, tot_auto, tot_best, tot_best > 0 ? tot_auto / tot_best : 0.0, tot_pick, exact, n, within5, n, worst);
+        return 0;
+    }
     if (cmd == "report" && argc >= 4) {
         coo::tune::Table t; std::string why; if (!t.read_csv(argv[3], &why)) { std::cerr << why << "\n"; return 1; }
         t.dedupe();
+        if (opt(argc, argv, "--table-cases", "1") == "1") for (const auto& r : t.rows) g_case_filter.insert(r.case_name.substr(0, r.case_name.find_first_of("@:")));   // only the cases the table has measurements for
+        if (const std::string tp = opt(argc, argv, "--tree"); !tp.empty() && !coo::routes::load_route_tree(tp, &why)) { std::cerr << "tree: " << why << "\n"; return 1; }
+        if (opt(argc, argv, "--no-tree", "0") == "1") coo::routes::set_route_tree(nullptr);
         { std::string m = opt(argc, argv, "--models"); if (!m.empty() && !coo::routes::load_models(m, &why)) std::cerr << "models: " << why << "\n"; }
         apply_params();   // after the file: --param wins for this run
         const std::string w = opt(argc, argv, "--want", "any");

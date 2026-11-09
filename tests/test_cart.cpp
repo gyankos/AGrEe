@@ -43,3 +43,31 @@ TEST_CASE("cart: unavailable choice (inf cost) is never chosen; NaN goes right",
 TEST_CASE("cart: unknown names fail loudly", "[cart]") {
     Tree t; REQUIRE_THROWS(t.deserialize("S Value Nope Nope 1\nL Dense 0 1\nL Sparse 0 1\n"));
 }
+
+// ---- the route tree: named features, routes as classes ----
+#include "logds/AGREE/meta/route_tree.hpp"
+TEST_CASE("route tree: learns a rule over named features, ranks classes per leaf, never prefers an unavailable class, round-trips", "[cart][routetree]") {
+    std::mt19937 g(7); std::uniform_real_distribution<double> u(0, 1);
+    RouteTree t; t.features = {"nnz", "cells", "noise"}; t.classes = {"a.small", "b.large", "c.rare"};
+    std::vector<TreeSample> s;
+    for (int i = 0; i < 400; ++i) {
+        const double nnz = std::pow(10.0, 1 + 5 * u(g)), cells = nnz * std::pow(10.0, 1 + 3 * u(g));
+        TreeSample m; m.x = {nnz, cells, u(g)};
+        const double dens = nnz / cells;                                                  // a.small wins when the operand is sparse (density < 0.01), b.large otherwise; c.rare applies to a tenth of the samples and is never best
+        m.cost = {dens < 0.01 ? 1.0 : 3.0, dens < 0.01 ? 2.0 : 1.0, i % 10 == 0 ? 2.5 : std::numeric_limits<double>::infinity()};
+        s.push_back(m);
+    }
+    t.train(s, {.max_depth = 4, .min_samples = 4});
+    REQUIRE(!t.empty());
+    // the relation nnz / cells (a ratio of two NAMED columns) is what the tree needs: depth 1 suffices
+    CHECK(t.depth() <= 3);
+    const std::vector<char> all{1, 1, 1}, no_rare{1, 1, 0};
+    CHECK(t.pick({100, 1e6, 0.5}, no_rare) == 0);      // density 1e-4
+    CHECK(t.pick({1e5, 2e5, 0.5}, no_rare) == 1);      // density 0.5
+    CHECK(t.pick({1e5, 2e5, 0.5}, all) == 1);          // the rare class is never the best one
+    CHECK(t.pick({1e5, 2e5, 0.5}, {0, 0, 0}) == -1);
+    RouteTree u2; u2.deserialize(t.serialize());
+    CHECK(u2.features == t.features); CHECK(u2.classes == t.classes);
+    for (int i = 0; i < 50; ++i) { const std::vector<double> x{std::pow(10.0, 1 + 5 * u(g)), 1e6, u(g)}; CHECK(u2.pick(x, no_rare) == t.pick(x, no_rare)); }
+    CHECK_THROWS(u2.deserialize("features a\nclasses b c\nL 3 1.0\n"));   // a leaf with the wrong number of scores
+}

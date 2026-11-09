@@ -138,6 +138,7 @@ void ensure_builtin_routes() {
         { std::string why; if (!load_models_text(kDefaultModels, &why) && std::getenv("LOGDS_DEBUG_ROUTES")) std::fprintf(stderr, "routes: compiled-in models: %s\n", why.c_str()); }   // compiled-in fitted defaults replace the hand-set guesses above; a models file (below) replaces them in turn
         std::string mpath; if (const char* e = std::getenv("LOGDS_MODELS")) mpath = e; else if (const char* pr = std::getenv("LOGDS_PROFILE")) { std::ifstream t(std::string(pr) + ".models"); if (t) mpath = std::string(pr) + ".models"; }
         if (!mpath.empty()) { std::string why; load_models_registered(mpath, &why); }
+        if (const char* te = std::getenv("LOGDS_ROUTE_TREE")) { std::string why; if (!load_route_tree(te, &why)) std::fprintf(stderr, "LOGDS_ROUTE_TREE: %s\n", why.c_str()); }   // the table-driven route tree (tune_routes tree)
         if (const char* pe = std::getenv("LOGDS_PRIOR")) { std::string why; if (prior::load_file(pe, &why)) set_param("routes.prior", 1.0); else std::fprintf(stderr, "LOGDS_PRIOR: %s\n", why.c_str()); }   // a prior file switches the prior on
     });
 }
