@@ -8,7 +8,7 @@
 (matmul "bi,ij->bj" is ttm at rank 2 in manifest.csv.) Every manifest row: case, family, eq, rank, n, numel, density, nnz, R, roles (S sparse / D dense per operand), delivery (dense|sparse),
 d<i>.op<k> (extent of mode i of operand k, k = 1..3, i = 0..max operand rank - 1) and d<i>.out (extent of mode i of the output), blank beyond the rank,
 and a sampled double-precision reference <case>.ref.{cells,val,mag}.npy (100 cells; cells = flat output index) shared by the C++ and Python runs.
-Usage: gen_workloads.py <dir> [--max-nnz 1e7] [--R 16] [--workers N]
+Usage: gen_workloads.py <dir> [--max-nnz 1e7] [--R 16] [--workers N] [--cases FILE]
        gen_workloads.py <dir> --annotate      only (re)write the shape columns of an existing <dir>/manifest2.csv from the operand files"""
 import sys, os, csv, zlib, argparse, numpy as np
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
@@ -23,7 +23,7 @@ except ImportError:   # the progress bar is optional
         def update(self, *a, **k): pass
         def close(self): pass
 
-ap = argparse.ArgumentParser(); ap.add_argument('out'); ap.add_argument('--max-nnz', type=float, default=1e7); ap.add_argument('--R', type=int, default=16); ap.add_argument('--seed', type=int, default=20261103); ap.add_argument('--workers', type=int, default=None); ap.add_argument('--annotate', action='store_true')
+ap = argparse.ArgumentParser(); ap.add_argument('out'); ap.add_argument('--max-nnz', type=float, default=1e7); ap.add_argument('--R', type=int, default=16); ap.add_argument('--seed', type=int, default=20261103); ap.add_argument('--workers', type=int, default=None); ap.add_argument('--annotate', action='store_true'); ap.add_argument('--cases', default=None, help='file with one case name per line: generate only those cases of the grid (the thinned dataset in use; see gen_current_dataset.py)')
 a = ap.parse_args(); os.makedirs(a.out, exist_ok=True)
 LET = 'abcdefghijklmnop'
 DENS = [1e-4,1e-3,1e-2,1e-1,0.2,0.4,0.5]
@@ -230,6 +230,7 @@ def task(args):
     row.update(dim_columns(a.out, row, MAXOPS, MAXR, MAXO))   # read back from the files just written
     return row
 
+only = set(l.strip() for l in open(a.cases) if l.strip()) if a.cases else None
 tasks = []
 
 for fam in RANKS:
@@ -244,6 +245,7 @@ for fam in RANKS:
                 if fam == 'outer2' and (nnz * nnz > 5e7): continue
                 if fam == 'star' and d >= 0.5 and numel > 1e6: continue
                 name = f"{fam}_r{r}_n{n}_d{d:g}"
+                if only is not None and name not in only: continue
                 if name in seen:
                     continue
                 seen.add(name)
