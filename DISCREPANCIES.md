@@ -678,3 +678,21 @@ delivery) against the picked route + the decision cost, threshold = the size fro
 - End-to-end, cold `einsum_auto_dense`, core 0, 355 cases without the huge-output family: registry always 30.0 ms (median 0.081 ms/query), tier 2.5e5 17.1 ms (0.015), tier 1e7 12.8 ms (0.014); best route 3.3 ms. Within 5% (+0.02 ms) of the best route: 118 -> 301 of 416.
   The 61 huge-output cases (2.8 s in total, fresh 1e8-cell allocation) differ by +-4% between runs, with no systematic direction. 1e7 shipped because it was the best of the three measured end to end and agrees with the held-out split choice; `tier --write 1` re-fits it for another machine.
 - NOT in C++: the L3 expert stack (and its risk-aware variant) is a Python prototype; its decision time in the policy tables was assumed (0.05-1 ms). The shipped decision above the tier is the C++ route tree (L2, measured 0.06-0.10 ms).
+
+### Against Python, measured fresh on the same files (2026-11-09; core 0, 1 thread, same session)
+Python: `scripts/scale_python2.py` (PyTorch 2.15 CPU, SciPy, warm medians, results checked against the reference; variants with err > 5e-3 relative are dropped: torch_csr is wrong in 24 cases); C++: `tune_routes autotime` = cold `einsum_auto_dense` with the
+route tree trained WITHOUT the case (3 base-case splits, seeds 7/8/9) and the size tier 1e7 from config/machine.conf, i.e. the SHIPPED decision (the C++ route tree), not the L3 stack. Raw: data/route_tree/python_thin.csv, auto_final_{7,8,9}.csv.
+"fair" = the best Python variant charged with the conversion of its inputs; "pre-built" = sparse tensors built outside the timing. Dense result on both sides.
+| set | n | C++ ms | Python fair ms | C++ faster in | geomean speedup (fair) | vs pre-built (sum / geomean) |
+|---|---|---|---|---|---|---|
+| all but outer2 | 287 | 24.75 | 23.54 | 76% | x1.84 | x0.72 / x0.94 |
+| batched | 81 | 16.57 | 9.35 | 90% | x3.67 | x0.34 / x0.91 |
+| chain3 | 65 | 3.66 | 3.75 | 82% | x1.48 | x0.46 / x0.42 |
+| star | 79 | 2.33 | 2.77 | 51% | x0.94 | x1.19 / x0.94 |
+| triangle | 62 | 2.19 | 7.66 | 85% | x2.23 | x3.50 / x2.23 |
+| outer2 (dense output both sides, torch_dense) | 37 | 1108.6 | 961.9 | 30% | x0.73 | - |
+- The all-but-outer2 sum is a tie because of ONE mis-pick: `batched_r2_n3162_d0.0001`, the tree picks plan.ndvec.chain_fused.dense (8.2 ms, best route 0.008 ms); without it 16.5 ms vs Python 23.4 ms (x1.41 faster; vs pre-built x1.07). The best routes alone would
+  total 2.87 ms: the gap between the shipped decision and the oracle (24.75 vs 2.87) is bigger than the gap to Python.
+- Against pre-built sparse tensors Python is faster on chain3 and batched sums; against Python that must convert dense data (fair) C++ is faster in most cases.
+- outer2 with a dense 1e7-1e8-cell result: C++ is slower (x0.73 geomean): the fresh zero-filled output costs more than torch_dense's.
+- The L3 risk-aware stack is not in C++: nothing here measures it. Its predicted benefit is on the tree's mis-picks (ablation: regret +16% vs +89-132% for the CART on queries where nobody failed) and its decision time is unmeasured.
