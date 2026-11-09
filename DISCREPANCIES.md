@@ -744,4 +744,8 @@ Experts are keyed by `(expert-family id << 1) | bwd` (53 bits), the student's ro
 * Feedback is keyed by `(algorithm id, threads)` as one number (a variant suffix such as `@perm` keeps a hash of the whole name); `has_feedback(query)` is a set lookup.
 * Loaders return `experts::LoadError` (enum) instead of a message; `to_string` is for logs.
 * `experts::DecisionModel` is the single owner (unique_ptr) of the experts and the student, set up once at initialisation (`init`, or the LOGDS_EXPERTS / LOGDS_STUDENT environment at registry start) and read through plain pointers; replacing a model is allowed only while no auto node runs, and destroys the old one.
-* `Candidate::route` stays a string (the name or `name@T`, used by the tables, reports and tests); in the fast path only the top-K candidates build it. All other decision-path lookups are numeric.
+* (superseded below) `Candidate::route` was a string.
+
+### Route identity is a number everywhere in the decision path (RouteKey)
+
+`Candidate::route`, `RouteInfo::route`, `PlanInfo::route`, the feedback store, `MemEntry::ms`, the prior and the tree-class lookup are `RouteKey`s (algorithm id | threads << 52 | permuted-view bit 62); `Candidate::basis` is the enum `Basis`. Names are parsed once at the edges (`parse_route`: `Request::force`, tables, model files) and printed only for dumps (`route_name`). Standing rule recorded in `CLAUDE.md`. Same picks as before on all 542 held-out samples (complete and fast path); mean `choose`: complete path 72 -> 58 us, fast path 38 -> 37 us (split 7, core 0); 148 tests pass.

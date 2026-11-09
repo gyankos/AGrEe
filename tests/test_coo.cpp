@@ -2036,19 +2036,19 @@ TEST_CASE("route registry: models are data, ranking uses predicted + conversion,
     std::vector<Arg> a(2);
     auto ranked = routes::choose(*E, a, routes::Request{});
     REQUIRE(!ranked.empty());
-    CHECK(ranked.front().route == "test.ones");
+    CHECK(ranked.front().route == routes::parse_route("test.ones"));
     routes::Request force; force.force = "test.ones"; force.want = routes::Format::Coo;
     routes::Output o; routes::RouteInfo ri;
     REQUIRE(routes::run_routed(*E, a, force, o, &ri));
     CHECK(o.format == routes::Format::Coo);
     CHECK(o.coo.nnz() == 6);
-    CHECK(ri.route == "test.ones");
+    CHECK(ri.route == routes::parse_route("test.ones"));
     // a slower model changes the decision of a competing route (the decision rule is data)
     routes::Route r2 = r; r2.name = "test.other"; r2.model = routes::make_model({{"unit", 5e-9}});
     routes::register_route(r2);
-    CHECK(routes::choose(*E, a, routes::Request{}).front().route == "test.ones");
+    CHECK(routes::choose(*E, a, routes::Request{}).front().route == routes::parse_route("test.ones"));
     routes::set_model("test.other", routes::make_model({{"unit", 1e-12}}));
-    CHECK(routes::choose(*E, a, routes::Request{}).front().route == "test.other");
+    CHECK(routes::choose(*E, a, routes::Request{}).front().route == routes::parse_route("test.other"));
     // persistence
     const std::string path = "/tmp/logds_models_test.txt";
     routes::set_param("conv.coo_to_dense_cell", 0.77);
@@ -2108,14 +2108,14 @@ TEST_CASE("registry: delivery models, training ranges, plan signatures and memor
     const Equation* E = compile_equation("mq,qn->mn"); REQUIRE(E != nullptr);
     std::vector<Arg> a(2);
     // 1. no range known: trusted, the cheapest wins
-    CHECK(routes::choose(*E, a, routes::Request{}).front().route == "t.fast");
+    CHECK(routes::choose(*E, a, routes::Request{}).front().route == routes::parse_route("t.fast"));
     // 2. t.fast was trained on unit in [1, 10]; this query has unit = 100 (x10, slack 4): its prediction is an extrapolation and ranks behind the trusted routes
     routes::set_range("t.fast", "unit", 1, 10);
     auto ranked = routes::choose(*E, a, routes::Request{});
     REQUIRE(ranked.size() >= 3);
-    CHECK(ranked.front().route == "legacy.t.dense");
+    CHECK(ranked.front().route == routes::parse_route("legacy.t.dense"));
     CHECK_FALSE(routes::find_route("t.fast")->range.empty());
-    bool saw = false; for (auto& c : ranked) if (c.route == "t.fast") { saw = true; CHECK_FALSE(c.reliable); CHECK(c.basis == "extrapolated"); }
+    bool saw = false; for (auto& c : ranked) if (c.route == routes::parse_route("t.fast")) { saw = true; CHECK_FALSE(c.reliable); CHECK(c.basis == routes::Basis::Extrapolated); }
     CHECK(saw);
     // 3. the extrapolated route is explored on the 2nd and 3rd call (explore_unreliable = 1), the planner is told to run on the 1st
     const double mw = routes::param("routes.min_work"); routes::set_param("routes.min_work", 0);   // the operands here are empty: no header work to gate on
@@ -2123,9 +2123,9 @@ TEST_CASE("registry: delivery models, training ranges, plan signatures and memor
     routes::Request rq; rq.explore_after = 8;
     routes::Output o; routes::RouteInfo ri;
     CHECK_FALSE(routes::run_routed(*E, a, rq, o, &ri));   // call 1: the planner ranks first (the caller runs it)
-    CHECK(ri.route == "legacy.t.dense");
+    CHECK(ri.route == routes::parse_route("legacy.t.dense"));
     CHECK(routes::run_routed(*E, a, rq, o, &ri));          // call 2: t.fast is tried
-    CHECK(ri.route == "t.fast"); CHECK(ri.explored);
+    CHECK(ri.route == routes::parse_route("t.fast")); CHECK(ri.explored);
     // 4. plan memory: the same plan with renamed indices has the same signature; a different structure is farther
     const Equation* E2 = compile_equation("xy,yz->xz");
     CHECK(routes::plan_signature(*E, a) == routes::plan_signature(*E2, a));
@@ -2135,26 +2135,26 @@ TEST_CASE("registry: delivery models, training ranges, plan signatures and memor
     // 5. a similar plan was measured: t.fast is out of range but its neighbour's time is used (basis "neighbour", trusted again)
     routes::clear_feedback();
     routes::clear_memory();
-    routes::MemEntry me = routes::make_mem_entry("n1", *E, a, 6, {{"t.fast", 5e-5}, {"t.slow", 4e-4}, {"legacy.t.dense", 1e-4}});
+    routes::MemEntry me = routes::make_mem_entry("n1", *E, a, 6, {{routes::parse_route("t.fast"), 5e-5}, {routes::parse_route("t.slow"), 4e-4}, {routes::parse_route("legacy.t.dense"), 1e-4}});
     me.lw = std::log10(1.0 + routes::header_work(a));
     routes::add_memory(me);
     ranked = routes::choose(*E, a, routes::Request{});
-    for (auto& c : ranked) if (c.route == "t.fast") { CHECK(c.basis == "neighbour"); CHECK(c.reliable); CHECK(std::fabs(c.predicted_ms - 5e-5) < 1e-12); }
-    CHECK(ranked.front().route == "t.fast");
+    for (auto& c : ranked) if (c.route == routes::parse_route("t.fast")) { CHECK(c.basis == routes::Basis::Neighbour); CHECK(c.reliable); CHECK(std::fabs(c.predicted_ms - 5e-5) < 1e-12); }
+    CHECK(ranked.front().route == routes::parse_route("t.fast"));
     // 6. only a far plan: the envelope of ratios to the planner; t.fast never lost (ratio 0.5 <= 1) so it is trusted at the mean ratio x the planner's predicted time
     routes::clear_memory();
     me.sig = "ab,bc,cd->ad|DDD"; me.lw = 30; me.lc = 30; me.ld = -9;   // a very different plan
     routes::add_memory(me);
     ranked = routes::choose(*E, a, routes::Request{});
-    for (auto& c : ranked) if (c.route == "t.fast") { CHECK(c.basis == "envelope"); CHECK(c.reliable); CHECK(std::fabs(c.ratio_mean - 0.5) < 1e-9); CHECK(std::fabs(c.ratio_max - 0.5) < 1e-9); }
+    for (auto& c : ranked) if (c.route == routes::parse_route("t.fast")) { CHECK(c.basis == routes::Basis::Envelope); CHECK(c.reliable); CHECK(std::fabs(c.ratio_mean - 0.5) < 1e-9); CHECK(std::fabs(c.ratio_max - 0.5) < 1e-9); }
     // a route that sometimes lost stays unreliable
-    me.ms["t.fast"] = 3e-4; routes::add_memory(me);
-    for (auto& c : routes::choose(*E, a, routes::Request{})) if (c.route == "t.fast") { CHECK(c.basis == "envelope"); CHECK_FALSE(c.reliable); CHECK(c.ratio_max > 1.0); }
+    me.ms[routes::parse_route("t.fast")] = 3e-4; routes::add_memory(me);
+    for (auto& c : routes::choose(*E, a, routes::Request{})) if (c.route == routes::parse_route("t.fast")) { CHECK(c.basis == routes::Basis::Envelope); CHECK_FALSE(c.reliable); CHECK(c.ratio_max > 1.0); }
     // 7. delivery model of a (route, want) pair replaces native + conversion; both persist, with the range and the memory
     routes::clear_memory();
     routes::set_into_model("t.slow", routes::Format::Coo, routes::make_model({{"unit", 1e-9}}));
     ranked = routes::choose(*E, a, routes::Request{routes::Format::Coo, "", 8, true});
-    for (auto& c : ranked) if (c.route == "t.slow") { CHECK(c.conversion_ms == 0.0); CHECK(std::fabs(c.predicted_ms - 1e-7) < 1e-12); }
+    for (auto& c : ranked) if (c.route == routes::parse_route("t.slow")) { CHECK(c.conversion_ms == 0.0); CHECK(std::fabs(c.predicted_ms - 1e-7) < 1e-12); }
     routes::add_memory(me);
     const std::string path = "/tmp/logds_models_test2.txt"; std::string why;
     REQUIRE(routes::save_models(path, &why));
@@ -2274,7 +2274,7 @@ TEST_CASE("transposed sparse products route through a permuted view and equal th
             routes::Request rq; rq.want = routes::Format::Dense; rq.force = c.route; routes::Output o; INFO(c.eq << " via " << c.route << " pass " << pass); routes::RouteInfo ri;
             const bool ran = routes::run_routed(*E, a, rq, o, &ri);
             REQUIRE(ran);
-            CHECK(ri.route.find("@perm") != std::string::npos);
+            CHECK(routes::key_perm(ri.route));
             REQUIRE(o.dense.size() == ref.size());
             for (std::size_t i = 0; i < ref.size(); ++i) CHECK(std::fabs(o.dense.data()[i] - ref.values().data()[i]) <= 2e-4f * (1.f + std::fabs(ref.values().data()[i])));
         }
@@ -2306,7 +2306,7 @@ TEST_CASE("tspmm routes (L1 workspace, CSC loop inversion) equal the dense refer
             const NdVec ref = einsum_auto_dense(c.eq, a, nullptr, off);
             routes::Request rq; rq.want = routes::Format::Dense; rq.force = route; routes::Output o; INFO(c.eq << " via " << route << " pass " << pass); routes::RouteInfo ri;
             REQUIRE(routes::run_routed(*E, a, rq, o, &ri));
-            CHECK(ri.route == route);
+            CHECK(ri.route == routes::parse_route(route));
             REQUIRE(o.dense.size() == ref.size());
             for (std::size_t i = 0; i < ref.size(); ++i) CHECK(std::fabs(o.dense.data()[i] - ref.values().data()[i]) <= 2e-4f * (1.f + std::fabs(ref.values().data()[i])));
         }
@@ -2409,16 +2409,16 @@ TEST_CASE("pattern requests: the SDDMM route and the masked full routes deliver 
             routes::Request rq; rq.want = routes::Format::Dense; rq.force = route; rq.out_pattern = &P; rq.phase = 1;
             routes::Output o; routes::RouteInfo ri; INFO(c.eq << " via " << route);
             if (!routes::run_routed(*E, a, rq, o, &ri)) continue;   // a route that does not take this equation is skipped
-            CHECK(ri.route == route);
+            CHECK(ri.route == routes::parse_route(route));
             REQUIRE(o.dense.size() == cells);
             for (std::size_t i = 0; i < cells; ++i) CHECK(std::fabs(o.dense.data()[i] - full.values().data()[i] * mask[i]) <= 1e-4f * (1.f + std::fabs(full.values().data()[i])));
         }
         routes::Request rq; rq.want = routes::Format::Dense; rq.out_pattern = &P;
         const auto ranked = routes::choose(*E, a, rq);
-        bool has = false; for (const auto& k : ranked) has |= k.route == "sddmm.pattern.dense";
+        bool has = false; for (const auto& k : ranked) has |= k.route == routes::parse_route("sddmm.pattern.dense");
         CHECK(has);                                         // offered whenever the request carries a pattern
         routes::Request nop; nop.want = routes::Format::Dense;
-        for (const auto& k : routes::choose(*E, a, nop)) CHECK(k.route != "sddmm.pattern.dense");   // and never otherwise
+        for (const auto& k : routes::choose(*E, a, nop)) CHECK(k.route != routes::parse_route("sddmm.pattern.dense"));   // and never otherwise
         ++ci;
     }
 }
@@ -2578,7 +2578,7 @@ TEST_CASE("route tree in choose: the leaf's class costs rank the candidates; off
     std::vector<Arg> a(2);
     const auto without = routes::choose(*E, a, routes::Request{});
     REQUIRE(!without.empty());
-    CHECK(without.front().route == "tt.unknown");
+    CHECK(without.front().route == routes::parse_route("tt.unknown"));
     // a one-leaf tree that knows tt.fast (cost 1) and tt.slow (cost 3)
     auto tree = std::make_shared<meta::RouteTree>();
     tree->features = {"nnz", "want"}; tree->classes = {"tt.fast", "tt.slow"};
@@ -2586,15 +2586,15 @@ TEST_CASE("route tree in choose: the leaf's class costs rank the candidates; off
     routes::set_route_tree(tree);
     auto with = routes::choose(*E, a, routes::Request{});
     REQUIRE(with.size() >= 3);
-    std::size_t pf = 99, ps = 99, pu = 99; for (std::size_t i = 0; i < with.size(); ++i) { if (with[i].route == "tt.fast") pf = i; if (with[i].route == "tt.slow") ps = i; if (with[i].route == "tt.unknown") pu = i; }
+    std::size_t pf = 99, ps = 99, pu = 99; for (std::size_t i = 0; i < with.size(); ++i) { if (with[i].route == routes::parse_route("tt.fast")) pf = i; if (with[i].route == routes::parse_route("tt.slow")) ps = i; if (with[i].route == routes::parse_route("tt.unknown")) pu = i; }
     CHECK(pf < ps);                  // the tree's ranking, against the cost model's
     CHECK(pf < pu);                  // a route the tree has never seen ranks behind the ones it knows
-    CHECK(with[pf].basis == "tree");
+    CHECK(with[pf].basis == routes::Basis::Tree);
     routes::set_param("routes.tree", 0.0);
-    CHECK(routes::choose(*E, a, routes::Request{}).front().route == "tt.unknown");   // switched off: the cost models decide again
+    CHECK(routes::choose(*E, a, routes::Request{}).front().route == routes::parse_route("tt.unknown"));   // switched off: the cost models decide again
     routes::set_param("routes.tree", 1.0);
     routes::set_route_tree(nullptr);
-    CHECK(routes::choose(*E, a, routes::Request{}).front().route == "tt.unknown");
+    CHECK(routes::choose(*E, a, routes::Request{}).front().route == routes::parse_route("tt.unknown"));
 }
 
 TEST_CASE("applicability gate: the probes are compiled into a mask once per structural signature; a masked-out route is not probed", "[coo][routes][gate]") {
@@ -2745,4 +2745,19 @@ TEST_CASE("decision model singleton: one owner, init once, a failed load keeps t
     dm.clear_experts(); CHECK(dm.experts() == nullptr);
     std::filesystem::remove(ep); std::filesystem::remove(sp);
     (void)e0; (void)s0;
+}
+
+TEST_CASE("route keys: parse_route / route_name round trip, threads, permuted variant, legacy flag", "[coo][routes][key]") {
+    using namespace logds::AGREE::coo::routes;
+    ensure_builtin_routes();
+    const RouteKey a = parse_route("legacy.ndvec.dense"), b = parse_route("legacy.ndvec.dense@4"), c = parse_route("legacy.ndvec.dense@4@perm");
+    CHECK(a != 0); CHECK(key_id(a) == alg_id("legacy.ndvec.dense")); CHECK(key_id(a) == key_id(b)); CHECK(key_id(b) == key_id(c));
+    CHECK(key_threads(a) == 1); CHECK(key_threads(b) == 4); CHECK_FALSE(key_perm(b)); CHECK(key_perm(c));
+    CHECK(key_base(c) == a);
+    CHECK(route_name(a) == "legacy.ndvec.dense"); CHECK(route_name(b) == "legacy.ndvec.dense@4"); CHECK(route_name(c) == "legacy.ndvec.dense@4@perm"); CHECK(route_name(a, true) == "legacy.ndvec.dense@1");
+    CHECK(parse_route("") == 0); CHECK(route_name(0).empty());
+    CHECK(route_is_legacy(a)); CHECK_FALSE(route_is_legacy(parse_route("plan.ndvec.gemm.dense")));
+    CHECK(route_name(make_route_key(alg_id("no.such.route"))).rfind("?", 0) == 0);          // an id no route has
+    CHECK(make_route_key(key_id(a), 1) == experts::student_id(key_id(a), 1));                // the student's keys are route keys
+    CHECK(std::string(to_string(Basis::Expert)) == "expert");
 }

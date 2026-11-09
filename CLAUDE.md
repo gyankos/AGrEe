@@ -1,0 +1,20 @@
+# Standing design decisions (read before changing the dispatcher / decision code)
+
+These were set by the project owner and apply to all future development.
+
+## Identity is a number, never a string (decision path)
+* A route is a `RouteKey` (routes.hpp): bits 0-51 the algorithm id (`alg_id(base name)`, FNV-1a, constexpr), bits 52-61 the thread count, bit 62 the permuted-view variant. 0 = none. An expert is `(family id << 1) | bwd` (53 bits); the student's routes are `id | threads << 52`.
+* The name -> id conversion happens ONCE, at the edge (configuration, `Request::force`, loading a file or a CSV table): `parse_route()`. The id -> text conversion (`route_name()`) happens ONLY when something is dumped: CSV, report, log, test message.
+* Nowhere else may a string be built, compared, hashed or looked up: no `route.rfind("legacy.")` (use `Route::legacy` / `route_is_legacy`), no `base_route()`/`route_key()` round trips, no string maps keyed by route (use `std::map<RouteKey,..>` or sorted vectors), no `std::string` basis/status (use enums, e.g. `Basis`), no `std::string* why` error out-parameters (use enums, e.g. `experts::LoadError`).
+* Per-route properties that the decision needs (legacy flag, expert family id, native format, ...) are computed once at registration and stored in `Route`.
+
+## Model objects
+* The experts and the student live in ONE singleton, `experts::DecisionModel`, which owns them (`unique_ptr`). They are set up once at initialisation (`init`, or LOGDS_EXPERTS / LOGDS_STUDENT at registry start), strictly before any query: loading is never part of a decision and never part of a timing. Auto nodes only read (plain pointer loads, no locks, no reference counts). A model may be replaced between experiments only (nobody runs); the old one is simply destroyed.
+* Tables that are read many times and written once are flat vectors filled in bulk, sorted once, searched by binary search (or direct index), never node-based maps keyed by strings.
+
+## Decision cost
+* The decision must stay in the microseconds: no per-candidate allocation, no `getenv`, no mutex+string `param()` in loops (cache per decision or per param version), no per-feature map lookup (merge joins over sorted names).
+* Keep the complete (slow) path as the fallback behind every fast path, selectable by a parameter, and verify that both give the same picks.
+
+## Methodology (from the project's start)
+* The result equals the dense reference; report honestly (failures separate from picks that ran); discuss big changes before making them; never exceed ~7 GB RAM; time on core 0 (`taskset -c 0`), build/test on core 1, never build while timing; one process per timed case; learning uses measured times as labels and structural features as inputs; the owner's suggestions are the last priority when they conflict with measured evidence, but state the evidence.

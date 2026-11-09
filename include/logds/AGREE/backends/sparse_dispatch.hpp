@@ -123,7 +123,7 @@ struct PlanInfo {
     bool header_decided = false;     // decided from the headers alone: the dense estimate was below the join's fixed-cost floor, the data-driven join plan was skipped
     bool header_hit = false;         // the plan came from the header-only key (no pattern hash computed, no planning)
     double meas_ms_sparse = 0, meas_ms_dense = 0;   // EMA of warm runs recorded by the plan (0 = not measured yet)
-    std::string route;               // Strategy::Routed: the registry route that ran (routes.hpp)
+    std::uint64_t route = 0;         // Strategy::Routed: the registry route that ran, as a routes::RouteKey (routes::route_name() for text)
     std::string why;
 };
 

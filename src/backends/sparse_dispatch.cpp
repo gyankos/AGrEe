@@ -452,8 +452,8 @@ Coo einsum_auto(std::string_view equation, const std::vector<Arg>& args, PlanInf
     if (opt.routes && opt.force < 0) {   // the route registry: a specialised kernel when its modelled time (+ the conversion to COO) beats the planner's
         if (const Equation* Ec = compile_equation(equation)) {
             routes::Output ro; routes::Request rq; rq.want = routes::Format::Coo; routes::RouteInfo ri;
-            if (routes::run_routed(*Ec, args, rq, ro, &ri)) { if (info) { *info = PlanInfo{}; info->strategy = Strategy::Routed; info->route = ri.route; info->equation = std::string(equation); info->exec_ms = ri.ran_ms; info->why = "route " + ri.route; } return std::move(ro.coo); }
-            if (!ri.route.empty()) {   // the registry ranked the planner first (or is exploring it): run it and feed its measured time back
+            if (routes::run_routed(*Ec, args, rq, ro, &ri)) { if (info) { *info = PlanInfo{}; info->strategy = Strategy::Routed; info->route = ri.route; info->equation = std::string(equation); info->exec_ms = ri.ran_ms; info->why = "route " + routes::route_name(ri.route); } return std::move(ro.coo); }
+            if (ri.route != 0) {   // the registry ranked the planner first (or is exploring it): run it and feed its measured time back
                 const auto t0 = std::chrono::steady_clock::now();
                 try { Coo r = std::move(run_auto(equation, args, info, o).coo); routes::record(ri.qkey, ri.route, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()); return r; }
                 catch (const std::bad_alloc&) { throw memory::OutOfBudget("einsum_auto: the allocation for the result failed (the estimate undershot); consume the result with einsum_auto_stream"); }
@@ -722,8 +722,8 @@ NdVec einsum_auto_dense(const Equation& E, const std::vector<Arg>& args, PlanInf
     NdVec r;
     if (opt.routes && opt.force < 0 && E.valid) {
         routes::Output ro; routes::Request rq; rq.want = routes::Format::Dense; routes::RouteInfo ri;
-        if (routes::run_routed(E, args, rq, ro, &ri)) { if (info) { *info = PlanInfo{}; info->strategy = Strategy::Routed; info->route = ri.route; info->equation = std::string(eq_text(E)); info->exec_ms = ri.ran_ms; info->why = "route " + ri.route; } return NdVec(IntShape(ro.dims.begin(), ro.dims.end()), std::move(ro.dense)); }
-        if (!ri.route.empty()) {   // the planner ranked first (or is explored): run it, feed its time back
+        if (routes::run_routed(E, args, rq, ro, &ri)) { if (info) { *info = PlanInfo{}; info->strategy = Strategy::Routed; info->route = ri.route; info->equation = std::string(eq_text(E)); info->exec_ms = ri.ran_ms; info->why = "route " + routes::route_name(ri.route); } return NdVec(IntShape(ro.dims.begin(), ro.dims.end()), std::move(ro.dense)); }
+        if (ri.route != 0) {   // the planner ranked first (or is explored): run it, feed its time back
             const auto t0 = std::chrono::steady_clock::now();
             if (dense_mp(E, args, info, opt, nullptr, 0, false, r) || chain_route(E, args, info, opt, nullptr, 0, false, r)) { routes::record(ri.qkey, ri.route, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()); return r; }
             AutoOptions o = opt; o.dense_out = true;

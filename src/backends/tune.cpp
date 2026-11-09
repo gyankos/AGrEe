@@ -658,35 +658,38 @@ double fit_gate(const Table& t, double overhead_ms, routes::Format want) {
 }
 std::vector<std::string> prune(const Table& t, double slack, double abs_ms, bool apply) {
     // item = (case, want); delivered time of (route key, item): the row measured with that want, else the native row when the route's native format IS the want (or want "any")
-    std::map<std::pair<std::string, std::string>, std::map<std::string, double>> items;
+    std::map<std::pair<std::string, std::string>, std::map<routes::RouteKey, double>> items;
     const char* ws[] = {"any", "dense", "coo"};
     for (const Row& r : t.rows) {
         const routes::Route* rt = routes::find_route(r.route); if (!rt) continue;
         const int thr = r.feat.count("thr") ? static_cast<int>(r.feat.at("thr")) : 1;
-        const std::string key = routes::route_key(r.route, thr);
+        const routes::RouteKey key = routes::make_route_key(rt->id, thr);
         if (r.want == "any") { for (const char* w : ws) { routes::Format f; routes::parse_format(w, f); if (f == routes::Format::Any || f == rt->native) { auto& m = items[{r.case_name, w}]; if (!m.count(key)) m[key] = r.ms; } } }
         else items[{r.case_name, r.want}][key] = r.ms;
     }
-    std::set<std::string> keep, routes_seen;
-    for (const Row& r : t.rows) { routes_seen.insert(r.route); if (r.route.rfind("legacy.", 0) == 0) keep.insert(r.route); }
+    std::set<routes::RouteKey> keep, routes_seen;   // base keys
+    for (const Row& r : t.rows) { const routes::Route* rt = routes::find_route(r.route); if (!rt) continue; const routes::RouteKey k = routes::make_route_key(rt->id); routes_seen.insert(k); if (rt->legacy) keep.insert(k); }
     std::map<std::pair<std::string, std::string>, double> best;
     for (auto& [it, m] : items) { double b = 1e300; for (auto& [k, v] : m) b = std::min(b, v); best[it] = b; }
     std::set<std::pair<std::string, std::string>> left;
     for (auto& [it, m] : items) {
         bool covered = false;
-        for (auto& [k, v] : m) if (keep.count(routes::base_route(k)) && v <= best[it] * (1 + slack) + abs_ms) covered = true;
+        for (auto& [k, v] : m) if (keep.count(routes::key_base(k)) && v <= best[it] * (1 + slack) + abs_ms) covered = true;
         if (!covered) left.insert(it);
     }
     while (!left.empty()) {
-        std::map<std::string, int> gain;
-        for (const auto& it : left) for (auto& [k, v] : items[it]) if (v <= best[it] * (1 + slack) + abs_ms) ++gain[routes::base_route(k)];
+        std::map<routes::RouteKey, int> gain;
+        for (const auto& it : left) for (auto& [k, v] : items[it]) if (v <= best[it] * (1 + slack) + abs_ms) ++gain[routes::key_base(k)];
         if (gain.empty()) break;
         auto top = std::max_element(gain.begin(), gain.end(), [](auto& a, auto& b) { return a.second < b.second; });
         keep.insert(top->first);
-        for (auto i = left.begin(); i != left.end();) { bool cov = false; for (auto& [k, v] : items[*i]) if (routes::base_route(k) == top->first && v <= best[*i] * (1 + slack) + abs_ms) cov = true; if (cov) i = left.erase(i); else ++i; }
+        for (auto i = left.begin(); i != left.end();) { bool cov = false; for (auto& [k, v] : items[*i]) if (routes::key_base(k) == top->first && v <= best[*i] * (1 + slack) + abs_ms) cov = true; if (cov) i = left.erase(i); else ++i; }
     }
-    if (apply) for (const std::string& n : routes_seen) if (routes::Route* r = routes::find_route(n)) r->automatic = keep.count(n) > 0;
-    return {keep.begin(), keep.end()};
+    std::vector<std::string> names;   // the report of the pruning: names at the edge
+    for (const routes::RouteKey k : keep) names.push_back(routes::route_name(k));
+    std::sort(names.begin(), names.end());
+    if (apply) for (const routes::RouteKey k : routes_seen) if (routes::Route* r = routes::find_route_by_id(routes::key_id(k))) r->automatic = keep.count(k) > 0;
+    return names;
 }
 
 // ---- witnesses -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -785,8 +788,8 @@ std::vector<RouteCoverage> coverage(const Table& t) {
 }
 void memorise(const TuneCase& tc, const Table& t) {
     const Equation* E = compile_equation(tc.equation); if (!E) return;
-    std::map<std::string, double> ms; double cells = 0;
-    for (const Row& r : t.rows) if (r.status == "ok" && r.case_name == tc.name && r.want == "any" && !(r.feat.count("thr") && r.feat.at("thr") > 1)) { ms[r.route] = r.ms; if (r.feat.count("out_cells")) cells = std::max(cells, r.feat.at("out_cells")); }
+    std::map<routes::RouteKey, double> ms; double cells = 0;
+    for (const Row& r : t.rows) if (r.status == "ok" && r.case_name == tc.name && r.want == "any" && !(r.feat.count("thr") && r.feat.at("thr") > 1)) { ms[routes::key_base(routes::parse_route(r.route))] = r.ms; if (r.feat.count("out_cells")) cells = std::max(cells, r.feat.at("out_cells")); }
     if (ms.empty()) return;
     routes::add_memory(routes::make_mem_entry(tc.name, *E, tc.args, cells, std::move(ms)));
 }
@@ -798,11 +801,11 @@ DecisionReport decision_report(const Table& measured, const std::vector<TuneCase
         if (holdout) { saved = routes::memory_snapshot(); routes::remove_memory_like(routes::plan_signature(*E, tc.args), tc.name); }
         struct Restore { const std::vector<routes::MemEntry>& s; bool on; ~Restore() { if (on) { routes::clear_memory(); for (auto e : s) routes::add_memory(e); } } } restore{saved, holdout};
         // per route: the DELIVERED time measured with this `want` when the table has it, else the native time + the modelled conversion
-        std::map<std::string, double> ms, direct; double bestms = 1e300;
+        std::map<routes::RouteKey, double> ms, direct; double bestms = 1e300;
         const std::string wname = want == routes::Format::Any ? "any" : routes::format_name(want);
         for (const Row& r : measured.rows) if (r.case_name == tc.name) {
             const routes::Route* rt = routes::find_route(r.route); if (!rt) continue;
-            const std::string key = routes::route_key(r.route, r.feat.count("thr") ? static_cast<int>(r.feat.at("thr")) : 1);
+            const routes::RouteKey key = routes::make_route_key(rt->id, r.feat.count("thr") ? static_cast<int>(r.feat.at("thr")) : 1);
             if (r.want == wname) { direct[key] = r.ms; continue; }
             if (r.want != "any" || ms.count(key)) continue;
             const double cells = r.feat.count("out_cells") ? r.feat.at("out_cells") : 0, st = r.feat.count("out_stored") ? r.feat.at("out_stored") : 0;
@@ -813,14 +816,14 @@ DecisionReport decision_report(const Table& measured, const std::vector<TuneCase
         for (auto& [k, v] : ms) bestms = std::min(bestms, v);
         if (ms.empty()) continue;
         routes::Request req; req.want = want;
-        std::string pick; for (const auto& c : routes::choose(*E, tc.args, req)) if (ms.count(c.route)) { pick = c.route; break; }
-        if (pick.empty()) continue;
+        routes::RouteKey pick = 0; for (const auto& c : routes::choose(*E, tc.args, req)) if (ms.count(c.route)) { pick = c.route; break; }
+        if (pick == 0) continue;
         ++R.cases; R.chosen_ms += ms[pick]; R.best_ms += bestms;
         if (ms[pick] > bestms * 1.05) {
             ++R.regrets; R.worst_regret_ratio = std::max(R.worst_regret_ratio, ms[pick] / bestms);
-            std::string bestr; for (auto& [n, t] : ms) if (t == bestms) bestr = n;
+            routes::RouteKey bestr = 0; for (auto& [n, t] : ms) if (t == bestms) bestr = n;
             double pred_pick = 0, pred_best = -1; for (const auto& c : routes::choose(*E, tc.args, routes::Request{want, "", true})) { if (c.route == pick) pred_pick = c.predicted_ms + c.conversion_ms; if (c.route == bestr) pred_best = c.predicted_ms + c.conversion_ms; }
-            char b[320]; std::snprintf(b, sizeof b, "%s: chose %s (pred %.3g, meas %.3g ms) best %s (pred %.3g, meas %.3g ms) lost %.3g ms", tc.name.c_str(), pick.c_str(), pred_pick, ms[pick], bestr.c_str(), pred_best, bestms, ms[pick] - bestms);
+            char b[320]; std::snprintf(b, sizeof b, "%s: chose %s (pred %.3g, meas %.3g ms) best %s (pred %.3g, meas %.3g ms) lost %.3g ms", tc.name.c_str(), routes::route_name(pick).c_str(), pred_pick, ms[pick], routes::route_name(bestr).c_str(), pred_best, bestms, ms[pick] - bestms);
             R.regret_cases.push_back(b);
         }
     }
@@ -856,7 +859,7 @@ TreeData tree_data(const Table& t, const TreeOptions& o) {
         const routes::Route* rt = routes::find_route(r.route); if (!rt) continue;
         if (o.automatic_only && !rt->automatic) { ++dropped_auto; continue; }
         const double thr = r.feat.count("thr") ? r.feat.at("thr") : 1.0;
-        const std::string cls = routes::route_key(r.route, static_cast<int>(std::lround(thr)));
+        const std::string cls = routes::route_name(routes::make_route_key(rt->id, static_cast<int>(std::lround(thr))));   // the class name of the exported tree: text at the dump edge
         // a native row (want "any") also delivers the format it is natively in at no conversion cost: a COO-native route is a "coo" sample's class, a dense-native route a "dense" sample's (the table has delivery rows only for the other formats)
         std::vector<std::string> wants{r.want};
         if (r.want == "any") { if (rt->native == routes::Format::Dense) wants.push_back("dense"); else if (rt->native == routes::Format::Coo) wants.push_back("coo"); }

@@ -318,7 +318,7 @@ int main(int argc, char** argv) {
             coo::routes::Request rq; rq.want = want; rq.explore_after = 0; rq.threads = 1;   // the tables are single-thread timings
             const auto c = coo::routes::choose(*E, L.tc.args, rq);
             out << '"' << nm << '"';
-            for (int k = 0; k < 3; ++k) out << ',' << (k < static_cast<int>(c.size()) ? c[static_cast<std::size_t>(k)].route : "");
+            for (int k = 0; k < 3; ++k) out << ',' << (k < static_cast<int>(c.size()) ? coo::routes::route_name(c[static_cast<std::size_t>(k)].route) : std::string());
             out << ',' << (c.empty() ? 0.0 : c[0].predicted_ms + c[0].conversion_ms) << '\n';
         }
         return 0;
@@ -545,7 +545,7 @@ int main(int argc, char** argv) {
             for (std::size_t i = 0; i < tree->features.size(); ++i) { const auto it = tr ? tr->feat.find(tree->features[i]) : decltype(tr->feat.end()){}; const bool have = tr && it != tr->feat.end(); std::printf("%-16s %16.6g %16s%s\n", tree->features[i].c_str(), x[i], have ? std::to_string(it->second).c_str() : "-", have && std::fabs(it->second - x[i]) > 1e-9 * std::max(1.0, std::fabs(x[i])) ? "   <-- differs" : ""); }
             const auto& leaf = tree->node(tree->leaf_of(x)); std::vector<std::size_t> o(tree->classes.size()); for (std::size_t i = 0; i < o.size(); ++i) o[i] = i; std::sort(o.begin(), o.end(), [&](std::size_t a, std::size_t b) { return leaf.score[a] < leaf.score[b]; });
             std::printf("leaf n=%zu, best classes:", leaf.n); for (std::size_t i = 0; i < 6 && i < o.size(); ++i) std::printf(" %s(%.3g)", tree->classes[o[i]].c_str(), leaf.score[o[i]]); std::printf("\n");
-            const auto cand = coo::routes::choose(*E, L.tc.args, coo::routes::Request{w, "", true}); std::printf("choose:"); for (std::size_t i = 0; i < 6 && i < cand.size(); ++i) std::printf(" %s(%.3g,%s)", cand[i].route.c_str(), cand[i].predicted_ms, cand[i].basis.c_str()); std::printf("\n");
+            const auto cand = coo::routes::choose(*E, L.tc.args, coo::routes::Request{w, "", true}); std::printf("choose:"); for (std::size_t i = 0; i < 6 && i < cand.size(); ++i) std::printf(" %s(%.3g,%s)", coo::routes::route_name(cand[i].route).c_str(), cand[i].predicted_ms, coo::routes::to_string(cand[i].basis)); std::printf("\n");
         });
         return 0;
     }
@@ -616,7 +616,7 @@ int main(int argc, char** argv) {
             const coo::Equation* E = coo::compile_equation(L.tc.equation); if (!E) return;
             const auto dr = coo::tune::decision_report(t, {L.tc}, coo::routes::Format::Dense);
             if (dr.cases == 0) return;
-            std::string pick; { const auto c = coo::routes::choose(*E, L.tc.args, coo::routes::Request{coo::routes::Format::Dense, "", true}); if (!c.empty()) pick = c.front().route; }
+            std::string pick; { const auto c = coo::routes::choose(*E, L.tc.args, coo::routes::Request{coo::routes::Format::Dense, "", true}); if (!c.empty()) pick = coo::routes::route_name(c.front().route); }
             std::vector<double> ts;
             try {
                 (void)coo::einsum_auto_dense(*E, L.tc.args);   // warm: statistics, caches
@@ -691,7 +691,7 @@ int main(int argc, char** argv) {
             for (const char* w : {"any", "dense", "coo"}) {
                 coo::routes::Format fm; coo::routes::parse_format(w, fm);
                 const auto c = coo::routes::choose(*E, L.tc.args, coo::routes::Request{fm, "", true});
-                for (std::size_t i = 0; i < c.size(); ++i) csv << L.tc.name << '|' << w << ',' << c[i].route << (c[i].route.find('@') == std::string::npos ? "@1" : "") << ',' << c[i].expert_mean << ',' << c[i].expert_sd << ',' << c[i].expert_pok << ',' << c[i].predicted_ms << ',' << i << ',' << c[i].basis << '\n';
+                for (std::size_t i = 0; i < c.size(); ++i) csv << L.tc.name << '|' << w << ',' << coo::routes::route_name(c[i].route, true) << ',' << c[i].expert_mean << ',' << c[i].expert_sd << ',' << c[i].expert_pok << ',' << c[i].predicted_ms << ',' << i << ',' << coo::routes::to_string(c[i].basis) << '\n';
             }
             ++n;
         });

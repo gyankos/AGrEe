@@ -13,7 +13,7 @@ NdVec einsum_at_pattern_routed(std::string_view equation, const std::vector<NdVe
     routes::Request rq; rq.want = routes::Format::Dense; rq.out_pattern = &pattern;
     routes::Output o; routes::RouteInfo info;
     if (routes::run_routed(*E, args, rq, o, &info)) { o.convert(routes::Format::Dense); return NdVec(IntShape(pattern.dims.begin(), pattern.dims.end()), o.dense); }
-    if (info.route.rfind("legacy.", 0) == 0) {   // the dense engine is the cheapest (high density): full einsum, then keep the pattern cells
+    if (routes::route_is_legacy(info.route)) {   // the dense engine is the cheapest (high density): full einsum, then keep the pattern cells
         const auto t0 = std::chrono::steady_clock::now();
         NdVec full = NdVec::einsum(equation, ops);
         float* d = full.values().data(); const std::size_t n = full.size(), m = pattern.nnz();

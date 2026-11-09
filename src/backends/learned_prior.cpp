@@ -1,5 +1,6 @@
 #include "logds/AGREE/backends/learned_prior.hpp"
 #include <cmath>
+#include <string_view>
 #include <fstream>
 #include <map>
 #include <mutex>
@@ -8,7 +9,8 @@
 namespace logds::AGREE::coo::prior {
 namespace {
 struct Model { std::vector<double> w; double sig = 0; };   // w: one weight per selected feature, then the bias
-struct Prior { std::vector<int> feats; std::vector<double> mu, sd; double kappa = 0; std::map<std::string, Model> routes; bool ok = false; };
+constexpr std::uint64_t alg52(std::string_view name) noexcept { std::uint64_t h = 14695981039346656037ULL; for (unsigned char c : name) { h ^= c; h *= 1099511628211ULL; } return h & ((1ULL << 52) - 1); }   // = routes::alg_id
+struct Prior { std::vector<int> feats; std::vector<double> mu, sd; double kappa = 0; std::map<std::uint64_t, Model> routes; bool ok = false; };   // routes: keyed by the 52-bit algorithm id of the route name
 std::mutex g_mu;
 Prior g_prior;
 double lg10(double v) { return std::log10(std::max(v, 1.0)); }
@@ -79,7 +81,7 @@ bool load_text(const std::string& json, std::string* why) {
             Model m; for (const auto& v : r.second["w"]) m.w.push_back(v.as<double>());
             m.sig = r.second["sig"].as<double>(0.0);
             if (m.w.size() != P.feats.size() + 1) { if (why) *why = "prior: weight count of " + r.first.as<std::string>(); return false; }
-            P.routes[r.first.as<std::string>()] = std::move(m);
+            P.routes[alg52(r.first.as<std::string>())] = std::move(m);
         }
         for (int f : P.feats) if (f < 0 || f >= kNumFeatures) { if (why) *why = "prior: feature index out of range"; return false; }
         P.ok = !P.routes.empty();
@@ -100,11 +102,11 @@ static void ensure_default() {   // the compiled-in prior (prior_default.inc: a 
 }
 bool loaded() { ensure_default(); std::lock_guard<std::mutex> lk(g_mu); return g_prior.ok; }
 void clear() { std::lock_guard<std::mutex> lk(g_mu); g_prior = Prior(); }
-bool predict_ms(const std::string& name, const double* x, double* ms) {
+bool predict_ms(std::uint64_t id, const double* x, double* ms) {
     ensure_default();
     std::lock_guard<std::mutex> lk(g_mu);
     if (!g_prior.ok) return false;
-    const auto it = g_prior.routes.find(name); if (it == g_prior.routes.end()) return false;
+    const auto it = g_prior.routes.find(id); if (it == g_prior.routes.end()) return false;
     const Model& m = it->second; double s = m.w.back();
     for (std::size_t k = 0; k < g_prior.feats.size(); ++k) s += m.w[k] * (x[g_prior.feats[k]] - g_prior.mu[k]) / g_prior.sd[k];
     s += g_prior.kappa * m.sig;

@@ -100,6 +100,17 @@ struct RouteMeta {
 // the id of an algorithm: FNV-1a (64 bit) of its name, cut to 52 bits so it survives a double (the feature maps and the CSV); computed at compile time from the name, so it is a constant of the algorithm type.
 // Uniqueness: checked at compile time over the registered algorithms (generated algorithms/wiring.hpp) and again, with the name compared, whenever a route is registered or looked up by id.
 constexpr std::uint64_t alg_id(std::string_view name) noexcept { std::uint64_t h = 14695981039346656037ULL; for (unsigned char c : name) { h ^= c; h *= 1099511628211ULL; } return h & ((1ULL << 52) - 1); }
+// A route in a decision is a NUMBER: bits 0-51 its algorithm id (alg_id of the base name), bits 52-61 the thread count, bit 62 "run through a permuted view" (the canonical form of a transposed product). 0 = none.
+// Names exist only at the edges: parse_route() turns a configured / tabulated name ("name", "name@T", "name@T@perm") into a key once, route_name() turns a key back into text for a dump, a CSV or a log.
+using RouteKey = std::uint64_t;
+constexpr RouteKey make_route_key(std::uint64_t id, int threads = 1, bool perm = false) noexcept { return (id & ((1ULL << 52) - 1)) | (static_cast<RouteKey>(threads < 1 ? 1 : threads > 1023 ? 1023 : threads) << 52) | (perm ? 1ULL << 62 : 0ULL); }
+constexpr std::uint64_t key_id(RouteKey k) noexcept { return k & ((1ULL << 52) - 1); }
+constexpr int key_threads(RouteKey k) noexcept { const int t = static_cast<int>((k >> 52) & 1023); return t < 1 ? 1 : t; }
+constexpr bool key_perm(RouteKey k) noexcept { return (k >> 62) & 1; }
+constexpr RouteKey key_base(RouteKey k) noexcept { return make_route_key(key_id(k), 1, false); }
+RouteKey parse_route(std::string_view text);                         // 0 for ""
+std::string route_name(RouteKey k, bool always_threads = false);      // "name", "name@T" (T > 1, or always), + "@perm"; "?<id>" for an id no route has
+bool route_is_legacy(RouteKey k);                                     // the id of a registered route whose name starts with "legacy."
 struct Route {
     RouteMeta meta;
     std::uint64_t id = 0;                                 // alg_id(name), set at registration (the table column alg.id; what a trained gate returns)
@@ -128,8 +139,6 @@ bool run_at_threads(const Route& r, const Equation& E, const std::vector<Arg>& a
 // the routes that apply to the query (the compiled bitmask, built once per structural signature: equation, operand roles, backward, output pattern); gate_mismatches() counts the disagreements found with routes.gate_verify = 1
 std::vector<std::string> applicable_routes(const Equation& E, const std::vector<Arg>& args, const Request& req);
 std::uint64_t gate_mismatches();
-std::string route_key(const std::string& name, int threads);        // "name" for 1 thread, "name@T" otherwise
-std::string base_route(const std::string& key, int* threads = nullptr);
 void register_route(Route r);                             // replaces a route of the same name
 Route* find_route(std::string_view name);
 Route* find_route_by_id(std::uint64_t id);               // the route whose alg_id is `id` (nullptr when none); ids are unique, registration refuses a clash between two different names
@@ -155,7 +164,7 @@ double gate_work(const Equation& E, const std::vector<Arg>& args);
 // Every run is timed per (query, route); once a route has two warm measurements for a query (equation, shapes, operand patterns, requested format) the measured time REPLACES the model's prediction
 // for that query (the model is only the cold-start prior). After `explore_after` warm calls of the best route the runner-up is tried twice, and the faster measured route wins from then on.
 std::uint64_t query_key(const Equation& E, const std::vector<Arg>& args, Format want);
-void record(std::uint64_t qkey, const std::string& route, double ms);   // for runs the registry did not execute itself (the planner run by the caller)
+void record(std::uint64_t qkey, RouteKey route, double ms);   // for runs the registry did not execute itself (the planner run by the caller)
 void clear_feedback();
 void set_force_route(const std::string& name);   // every routed query runs exactly this route (empty = decide); a query it cannot run falls back to the legacy engine
 void set_cold(bool on);   // cold start: no feedback is read or recorded and no route is explored; only the compiled-in models decide
@@ -165,8 +174,8 @@ std::size_t feedback_size();
 // plan_signature: the equation with indices renamed by first appearance + the sparse/dense role of every operand ("ab,bc->ac|SD"), so two strings with the same plan have the same signature.
 // A MemEntry is one measured training case: its signature, three size coordinates (log10 header work, log10 output cells, log10 density of the sparse operands) and the native time of every route.
 std::string plan_signature(const Equation& E, const std::vector<Arg>& args);
-struct MemEntry { std::string name, sig; double lw = 0, lc = 0, ld = 0; std::map<std::string, double> ms; };
-MemEntry make_mem_entry(const std::string& name, const Equation& E, const std::vector<Arg>& args, double out_cells, std::map<std::string, double> ms);
+struct MemEntry { std::string name, sig; double lw = 0, lc = 0, ld = 0; std::map<RouteKey, double> ms; };   // ms: measured ms per BASE route key (key_base)
+MemEntry make_mem_entry(const std::string& name, const Equation& E, const std::vector<Arg>& args, double out_cells, std::map<RouteKey, double> ms);
 void add_memory(MemEntry e);                              // replaces the entry of the same name
 void clear_memory();
 std::vector<MemEntry> memory_snapshot();
@@ -174,7 +183,10 @@ std::size_t memory_size();
 void remove_memory_like(const std::string& sig, const std::string& name);   // leave-one-out: drops the entry `name` and every entry with signature `sig`
 // distance between two plans: 0 for the same signature, else grows with the structural difference (operand count, sparse operands, batch / contracted / free / output index counts)
 double signature_distance(const std::string& a, const std::string& b);
-struct Candidate { const Route* rp = nullptr; std::string route; Format native; double predicted_ms = 0, conversion_ms = 0; int threads = 1; bool measured = false, reliable = true; std::string basis = "model"; double ratio_min = 0, ratio_mean = 0, ratio_max = 0, neighbour_dist = -1; Feat feat; double expert_mean = NAN, expert_sd = NAN, expert_pok = NAN; };   // reliable = false: the features lie outside the route's training range (a measured time is always reliable); such candidates rank behind the planner and are explored early
+// how a candidate's predicted time came about
+enum class Basis : std::uint8_t { Model, Measured, Neighbour, Envelope, Extrapolated, Prior, Tree, Expert, Student };
+const char* to_string(Basis b);
+struct Candidate { const Route* rp = nullptr; RouteKey route = 0; Format native; double predicted_ms = 0, conversion_ms = 0; int threads = 1; bool measured = false, reliable = true; Basis basis = Basis::Model; double ratio_min = 0, ratio_mean = 0, ratio_max = 0, neighbour_dist = -1; Feat feat; double expert_mean = NAN, expert_sd = NAN, expert_pok = NAN; };   // reliable = false: the features lie outside the route's training range (a measured time is always reliable); such candidates rank behind the planner and are explored early
 // basis: "model" (in training range) | "measured" (feedback) | "neighbour" (the model was out of range; the time of the nearest similar measured plans, scaled by work) | "envelope" (no near plan: the family's
 // min / mean / max time ratio to the planner decides: a route that never lost is trusted at the mean ratio, one that sometimes lost stays unreliable and is explored early) | "extrapolated" (nothing to lean on)
 // every automatic route whose probe accepts, ranked by predicted + conversion (ascending). `legacy_ms` > 0 adds the legacy planner as a candidate named "legacy".
@@ -196,7 +208,7 @@ experts::LoadError load_student(const std::string& path);
 experts::LoadError init_decision_model(const std::string& experts_path, const std::string& student_path = "");   // both at once (the student optional)
 void clear_experts();
 void clear_student();
-struct RouteInfo { std::string route; double predicted_ms = 0, ran_ms = 0; bool specialised = false; bool explored = false, measured = false; std::uint64_t qkey = 0; std::vector<Candidate> ranked; };   // on a false return: route = the top-ranked route (a legacy.* one when the caller should run the planner and `record` its time under qkey)
+struct RouteInfo { RouteKey route = 0; double predicted_ms = 0, ran_ms = 0; bool specialised = false; bool explored = false, measured = false; std::uint64_t qkey = 0; std::vector<Candidate> ranked; };   // on a false return: route = the top-ranked route (a legacy.* one when the caller should run the planner and `record` its time under qkey)
 // Runs the best candidate and delivers `req.want`. Returns false when the legacy planner should run instead (no specialised route applies / it ranked first / allow_specialised = false).
 bool run_routed(const Equation& E, const std::vector<Arg>& args, const Request& req, Output& out, RouteInfo* info = nullptr);
 
