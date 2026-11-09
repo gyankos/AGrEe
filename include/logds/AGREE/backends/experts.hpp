@@ -6,7 +6,9 @@
 // A query goes left when (double)(float)x <= threshold, exactly scikit-learn's rule, so the predictions equal the Python ones (checked by `tune_routes experts-dump`).
 #pragma once
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -20,6 +22,9 @@ namespace logds::AGREE::coo::routes::experts {
 // The tables are flat vectors filled in bulk, sorted once at load and only read afterwards (binary search).
 constexpr std::uint64_t id52(std::string_view name) noexcept { std::uint64_t h = 14695981039346656037ULL; for (unsigned char c : name) { h ^= c; h *= 1099511628211ULL; } return h & ((1ULL << 52) - 1); }
 using Key = std::uint64_t;
+// why a file could not be loaded: an enum, never a message (to_string gives the text for logs)
+enum class LoadError : std::uint8_t { Ok = 0, CannotOpen, NotExperts, NotStudent, BadFeatures, BadExpert, BadExpertKey, BadTimeModel, BadOkModel, BadTree, TruncatedTree, BadStudent, BadLayer, LayerMismatch, OutputWidth, ReadError };
+const char* to_string(LoadError e);
 constexpr Key expert_id(std::uint64_t family_id, int bwd) noexcept { return (family_id << 1) | static_cast<Key>(bwd & 1); }
 constexpr Key student_id(std::uint64_t route_id, int threads) noexcept { return route_id | (static_cast<Key>(threads < 1 ? 1 : threads > 1023 ? 1023 : threads) << 52); }
 
@@ -42,7 +47,7 @@ struct Model {
     std::vector<int> order;                           // feature indices sorted by name: a merge join with the (sorted) case features replaces one map lookup per feature
     std::vector<std::pair<Key, Expert>> list;         // sorted by key
     bool empty() const { return list.empty(); }
-    bool load(const std::string& path, std::string* why);
+    LoadError load(const std::string& path);
     const Expert* find(Key k) const { const auto it = std::lower_bound(list.begin(), list.end(), k, [](const auto& a, Key v) { return a.first < v; }); return it != list.end() && it->first == k ? &it->second : nullptr; }
     const Expert* find(const std::string& name_bwd) const;   // "family|bwd" (tests, dumps)
 };
@@ -54,10 +59,27 @@ struct Student {
     struct Layer { int in = 0, out = 0; std::vector<float> w, b; };
     std::vector<Layer> layer;
     bool empty() const { return layer.empty(); }
-    bool load(const std::string& path, std::string* why);
+    LoadError load(const std::string& path);
     int find(Key k) const { const auto it = std::lower_bound(index.begin(), index.end(), k, [](const auto& a, Key v) { return a.first < v; }); return it != index.end() && it->first == k ? it->second : -1; }
     int find(const std::string& cand) const;          // "route@threads" (tests, dumps)
     void scores(const double* raw, std::vector<float>& out) const;   // raw = the feature values in the order of `features`
+};
+// The decision model: ONE process-wide instance that OWNS the experts and the student (unique_ptr), set up once at initialisation - before any query; the JIT pipeline initialises the infrastructure ahead of the queries,
+// so loading is never part of a decision - and only read afterwards, by every auto node whatever its query. A read is a plain pointer load. Precondition: no auto node / pipeline runs while a model is (re)installed;
+// between experiments the held model is simply replaced (the old one is destroyed), nobody uses it any more.
+class DecisionModel {
+public:
+    static DecisionModel& instance() noexcept;
+    LoadError init(const std::string& experts_path, const std::string& student_path = "");   // load the experts and (optionally) the student; nothing is installed on an error
+    LoadError load_experts(const std::string& path);
+    LoadError load_student(const std::string& path);
+    void clear_experts() noexcept { e_.reset(); }
+    void clear_student() noexcept { s_.reset(); }
+    const Model* experts() const noexcept { return e_.get(); }                               // nullptr: none installed
+    const Student* student() const noexcept { return s_.get(); }
+private:
+    DecisionModel() = default;
+    std::unique_ptr<Model> e_; std::unique_ptr<Student> s_;
 };
 // the expert key of a route and a direction: "family.strategy|bwd" ("legacy.ndvec.dense" -> "ndvec|0", "plan.batched.join.coo" -> "batched.join|0", other routes by their full name)
 std::string expert_key(const std::string& route, int bwd);

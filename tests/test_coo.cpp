@@ -2678,7 +2678,7 @@ TEST_CASE("expert stack: file format, forest rule (float cast, <=), key mapping,
         f << "experts 1\nfeatures x y\nexpert a|0 10\ntime 2\ntree 3\n0 0.5 1 2 0\n-1 0 -1 -1 1\n-1 0 -1 -1 3\ntree 3\n0 1.5 1 2 0\n-1 0 -1 -1 2\n-1 0 -1 -1 6\nokconst 1\n"
           << "expert b|1 4\nconsttime 2.5\nokconst 0\n";
     }
-    Model m; std::string why; REQUIRE(m.load(path, &why)); CHECK(m.features.size() == 2);
+    Model m; REQUIRE(m.load(path) == LoadError::Ok); CHECK(m.features.size() == 2);
     const Expert* a = m.find("a|0"); REQUIRE(a != nullptr); CHECK(a->rows == 10);
     double mean, sd; float x[2] = {0.4f, 0};
     a->time.predict(x, mean, sd); CHECK(mean == Catch::Approx(1.5)); CHECK(sd == Catch::Approx(0.5));      // leaves 1 and 2
@@ -2689,7 +2689,7 @@ TEST_CASE("expert stack: file format, forest rule (float cast, <=), key mapping,
     CHECK(m.find("c|0") == nullptr);
     CHECK(expert_key("legacy.ndvec.dense", 0) == "ndvec|0"); CHECK(expert_key("plan.batched.join.coo", 1) == "batched.join|1");
     { std::ofstream f(path); f << "not an experts file\n"; }
-    Model bad; CHECK_FALSE(bad.load(path, &why)); CHECK_FALSE(why.empty());
+    Model bad; CHECK(bad.load(path) == LoadError::NotExperts); CHECK(Model{}.load(path + ".missing") == LoadError::CannotOpen);
     std::filesystem::remove(path);
 }
 
@@ -2701,16 +2701,16 @@ TEST_CASE("student: file format, normalisation, SiLU layers and route lookup", "
         f << "student 1\nfeatures x\nmu 0\nsd 1\ntau 0.3\nroutes 2\nr.a@1\nr.b@1\nlayer 1 1\n1\n0\nlayer 1 2\n2\n-1\n0 0.5\n";
     }
     { std::ofstream f(path, std::ios::app); }
-    Student s; std::string why;
+    Student s;
     // two-layer file is a loadable student only when the last layer width equals the route count (1 hidden layer here: in 1 -> 1 (SiLU) -> 2)
     // the file above has the layers "1 1" and "1 2": a hidden SiLU layer then the output layer
-    REQUIRE(s.load(path, &why)); CHECK(s.routes.size() == 2); CHECK(s.find("r.b@1") == 1); CHECK(s.find("zzz") == -1);
+    REQUIRE(s.load(path) == LoadError::Ok); CHECK(s.routes.size() == 2); CHECK(s.find("r.b@1") == 1); CHECK(s.find("zzz") == -1);
     const double x = std::exp(1.0) - 1.0;                       // sign*log1p|x| = 1 -> hidden = silu(1)
     std::vector<float> sc; s.scores(&x, sc); REQUIRE(sc.size() == 2);
     const double h = 1.0 / (1.0 + std::exp(-1.0));
     CHECK(sc[0] == Catch::Approx(2 * h).margin(1e-5)); CHECK(sc[1] == Catch::Approx(-h + 0.5).margin(1e-5));
     { std::ofstream f(path); f << "student 1\nfeatures x\nmu 0\nsd 1\ntau 0.3\nroutes 3\na@1\nb@1\nc@1\nlayer 1 2\n1\n1\n0 0\n"; }
-    Student bad; CHECK_FALSE(bad.load(path, &why)); CHECK_FALSE(why.empty());       // the output width 2 is not the route count 3
+    Student bad; CHECK(bad.load(path) == LoadError::OutputWidth);       // the output width 2 is not the route count 3
     std::filesystem::remove(path);
 }
 
@@ -2723,4 +2723,26 @@ TEST_CASE("expert / student keys are numbers: ids, bit packing, sorted tables", 
     CHECK(experts::student_id(alg_id("x"), 1) != experts::student_id(alg_id("x"), 8)); CHECK((experts::student_id(alg_id("x"), 8) & ((1ULL << 52) - 1)) == alg_id("x"));
     ensure_builtin_routes();
     for (const auto& n : route_names()) { const Route* r = find_route(n); REQUIRE(r != nullptr); CHECK(r->xfam == experts::expert_family_id(n)); CHECK(r->legacy == (n.rfind("legacy.", 0) == 0)); }
+}
+
+TEST_CASE("decision model singleton: one owner, init once, a failed load keeps the held model, clear removes", "[coo][experts][singleton]") {
+    using namespace logds::AGREE::coo::routes::experts;
+    DecisionModel& dm = DecisionModel::instance();
+    CHECK(&dm == &DecisionModel::instance());
+    const Model* e0 = dm.experts(); const Student* s0 = dm.student();      // whatever the process had loaded (env): restored at the end is not possible, so remember and only compare
+    const auto dir = std::filesystem::temp_directory_path();
+    const std::string ep = (dir / "logds_dm_experts.txt").string(), sp = (dir / "logds_dm_student.txt").string();
+    { std::ofstream f(ep); f << "experts 1\nfeatures x\nexpert a|0 4\nconsttime 1\nokconst 1\n"; }
+    { std::ofstream f(sp); f << "student 1\nfeatures x\nmu 0\nsd 1\ntau 0.3\nroutes 1\nr@1\nlayer 1 1\n1\n0\n"; }
+    REQUIRE(dm.init(ep, sp) == LoadError::Ok);
+    REQUIRE(dm.experts() != nullptr); REQUIRE(dm.student() != nullptr);
+    CHECK(dm.experts()->find("a|0") != nullptr); CHECK(dm.student()->routes.size() == 1);
+    const Model* held = dm.experts();
+    CHECK(dm.init(ep + ".missing", sp) == LoadError::CannotOpen);           // nothing installed on an error
+    CHECK(dm.experts() == held);
+    CHECK(dm.load_student(ep) == LoadError::NotStudent); CHECK(dm.student() != nullptr);
+    dm.clear_student(); CHECK(dm.student() == nullptr); CHECK(dm.experts() == held);
+    dm.clear_experts(); CHECK(dm.experts() == nullptr);
+    std::filesystem::remove(ep); std::filesystem::remove(sp);
+    (void)e0; (void)s0;
 }

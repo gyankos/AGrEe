@@ -680,10 +680,11 @@ int main(int argc, char** argv) {
         coo::tune::Table t; std::string why; if (!t.read_csv(argv[3], &why)) { std::cerr << why << "\n"; return 1; }
         for (const auto& r : t.rows) if (r.case_name.find_first_of("@:") == std::string::npos) g_case_filter.insert(r.case_name);
         coo::routes::ensure_builtin_routes(); make_all_automatic(); coo::routes::set_cold(true);
-        if (!coo::routes::load_experts(argv[4], &why)) { std::cerr << "experts: " << why << "\n"; return 1; }
+        if (const auto e = coo::routes::load_experts(argv[4]); e != coo::routes::experts::LoadError::Ok) { std::cerr << "experts: " << coo::routes::experts::to_string(e) << "\n"; return 1; }
         coo::routes::set_route_tree(nullptr); coo::routes::set_param("routes.min_dflops", 0.0);
-        if (const std::string sp = opt(argc, argv, "--student"); !sp.empty()) { if (!coo::routes::load_student(sp, &why)) { std::cerr << "student: " << why << "\n"; return 1; } } else coo::routes::set_student(nullptr);
+        if (const std::string sp = opt(argc, argv, "--student"); !sp.empty()) { if (const auto e = coo::routes::load_student(sp); e != coo::routes::experts::LoadError::Ok) { std::cerr << "student: " << coo::routes::experts::to_string(e) << "\n"; return 1; } } else coo::routes::clear_student();
         if (const std::string l = opt(argc, argv, "--lambda"); !l.empty()) coo::routes::set_param("experts.lambda", std::atof(l.c_str()));
+        if (const std::string f = opt(argc, argv, "--fast"); !f.empty()) coo::routes::set_param("routes.fast", std::atof(f.c_str()));
         std::ofstream csv(argv[5]); csv << "sample,cand,mean,sd,pok,predicted_ms,rank,basis\n"; std::size_t n = 0;
         for_each_case(argv[2], opt(argc, argv, "--only"), "", [&](Loaded& L) {
             const coo::Equation* E = coo::compile_equation(L.tc.equation); if (!E) return;

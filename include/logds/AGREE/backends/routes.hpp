@@ -189,12 +189,13 @@ bool load_route_tree(const std::string& path, std::string* why = nullptr);
 std::vector<double> tree_row(const meta::RouteTree& t, const Equation& E, const std::vector<Arg>& args, Format want);
 // ---- the expert stack (experts.hpp): one expert per (algorithm, forward/backward); while loaded and param("routes.experts") != 0, `choose` ranks the candidates whose expert exists by the predicted time of the delivered result
 // at experts.lambda standard deviations of the trees above the mean (basis "expert"), a candidate whose probability of a correct run is below experts.min_ok behind them; it replaces the route tree's scoring.
-void set_experts(std::shared_ptr<const experts::Model> m);   // nullptr removes it
-std::shared_ptr<const experts::Model> expert_model();
-bool load_experts(const std::string& path, std::string* why = nullptr);
-void set_student(std::shared_ptr<const experts::Student> m);   // the tiny ranking student in front of the experts (nullptr removes it)
-std::shared_ptr<const experts::Student> student_model();
-bool load_student(const std::string& path, std::string* why = nullptr);
+const experts::Model* expert_model();                 // the singleton's experts (experts::DecisionModel), nullptr when none; owned by the singleton
+const experts::Student* student_model();               // the tiny ranking student in front of the experts, nullptr when none
+experts::LoadError load_experts(const std::string& path);     // installs into the singleton: call once at initialisation, never inside a query
+experts::LoadError load_student(const std::string& path);
+experts::LoadError init_decision_model(const std::string& experts_path, const std::string& student_path = "");   // both at once (the student optional)
+void clear_experts();
+void clear_student();
 struct RouteInfo { std::string route; double predicted_ms = 0, ran_ms = 0; bool specialised = false; bool explored = false, measured = false; std::uint64_t qkey = 0; std::vector<Candidate> ranked; };   // on a false return: route = the top-ranked route (a legacy.* one when the caller should run the planner and `record` its time under qkey)
 // Runs the best candidate and delivers `req.want`. Returns false when the legacy planner should run instead (no specialised route applies / it ranked first / allow_specialised = false).
 bool run_routed(const Equation& E, const std::vector<Arg>& args, const Request& req, Output& out, RouteInfo* info = nullptr);
