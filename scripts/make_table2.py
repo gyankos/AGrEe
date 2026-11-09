@@ -10,6 +10,7 @@ What it does (the pipeline of the hand-written test.py, as a tool):
     consumer_requires_postprocessing (a "want#T" suffix = consumer_requires_multithreaded); the route name -> algo (family.strategy without the delivery suffix), legacy (0/1), operator_output_* (dense / sparse / stream);
     status -> `ok` (1/0) (the other outcomes are the complementary 0)
   * drops what a decision cannot use: the .avail/.required bookkeeping columns, the predictions of the cost models, the plain post-run columns whose exact `.real` value is kept, identifiers
+  * keeps every row: `ok` is learned from all of them; the time targets are empty (NaN) where ok = 0 and are masked in the loss
   * derives the targets: algo_ms = ms - out_conv_ms (the kernel), out_conv_ms (the conversion to the requested format), bind_ms (the per-call bind), total_ms = ms + bind_ms
   * writes <schema>: which columns are model variables (alg.id, bwd), inputs (discrete / continuous), intermediates to predict (inputs that need a pass, outputs known only after the run) and targets
 """
@@ -85,16 +86,18 @@ manifest_cols = [c for c in md.columns if c not in ('case', 'family', 'eq', 'del
 md = md[['case', 'has_manifest'] + manifest_cols]
 tab = tb.merge(md, how='inner' if a.inner else 'left', on='case')
 tab['has_manifest'] = tab['has_manifest'].fillna(0).astype(int)
+tab.loc[tab.ok == 0, 'total_ms'] = float('nan')
 
 # ---- categorical -> numeric
 tab = pd.concat([tab, pd.get_dummies(tab.pop('case_binding'), prefix='case_binding_').astype(int), pd.get_dummies(tab.pop('operator_output'), prefix='operator_output_').astype(int)], axis=1)
 bind_cols = [c for c in tab.columns if c.startswith('case_binding_')]; out_cols = [c for c in tab.columns if c.startswith('operator_output_')]
 tab.drop(columns=['route'], inplace=True)
-# the targets exist only where the route ran correctly (ok = 1); a negative kernel time is measurement noise between the separately timed run and its conversion
-for c in TARGETS: tab.loc[tab.ok == 0, c] = 0.0
+# EVERY row stays: `ok` is learned from all of them (the model has to learn when a route fails, timeouts, runs out of memory or declines, so that it can avoid it). The times exist only where the route ran
+# correctly: they are left EMPTY (NaN) elsewhere, and a loss on them is masked by `ok` (never read as a time of 0). A negative kernel time on an ok row is noise between the separately timed run and its conversion.
+for c in TARGETS: tab.loc[tab.ok == 0, c] = float('nan')
 print(f"  ok rows with ms - out_conv_ms < 0 (clipped to 0): {int(((tab.ok == 1) & (tab.algo_ms < 0)).sum())}")
 tab['algo_ms'] = tab.algo_ms.clip(lower=0)                                                     # algo + alg.id + legacy identify it; the full name stays in case_legacy's partner below
-tab.fillna(0, inplace=True)
+tab[[c for c in tab.columns if c not in TARGETS and c != 'total_ms']] = tab[[c for c in tab.columns if c not in TARGETS and c != 'total_ms']].fillna(0)   # inputs: a missing value is 0; the targets stay empty where the route did not run correctly
 
 disc = sorted(set(INPUT_DISCRETE + want_cols + bind_cols + out_cols + ['consumer_requires_multithreaded', 'caching_aka_pinning', 'consumer_requires_postprocessing', 'legacy']) & set(tab.columns))
 cont = sorted((set(INPUT_CONTINUOUS) | set(manifest_cols) | {c for c in tab.columns if c.startswith('SND_')}) & set(tab.columns) - set(disc))
