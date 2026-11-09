@@ -2713,3 +2713,14 @@ TEST_CASE("student: file format, normalisation, SiLU layers and route lookup", "
     Student bad; CHECK_FALSE(bad.load(path, &why)); CHECK_FALSE(why.empty());       // the output width 2 is not the route count 3
     std::filesystem::remove(path);
 }
+
+TEST_CASE("expert / student keys are numbers: ids, bit packing, sorted tables", "[coo][experts][keys]") {
+    using namespace logds::AGREE::coo::routes;
+    static_assert(experts::id52("batched.mkl.rowsparse") == alg_id("batched.mkl.rowsparse"));
+    const auto k0 = experts::expert_id(experts::id52("ndvec"), 0), k1 = experts::expert_id(experts::id52("ndvec"), 1);
+    CHECK(k0 != k1); CHECK((k1 >> 1) == experts::id52("ndvec")); CHECK((k1 & 1) == 1);
+    CHECK(experts::expert_family_id("legacy.ndvec.dense") == experts::id52("ndvec")); CHECK(experts::expert_family_id("plan.batched.join.coo") == experts::id52("batched.join"));
+    CHECK(experts::student_id(alg_id("x"), 1) != experts::student_id(alg_id("x"), 8)); CHECK((experts::student_id(alg_id("x"), 8) & ((1ULL << 52) - 1)) == alg_id("x"));
+    ensure_builtin_routes();
+    for (const auto& n : route_names()) { const Route* r = find_route(n); REQUIRE(r != nullptr); CHECK(r->xfam == experts::expert_family_id(n)); CHECK(r->legacy == (n.rfind("legacy.", 0) == 0)); }
+}

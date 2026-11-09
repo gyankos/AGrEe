@@ -103,6 +103,8 @@ constexpr std::uint64_t alg_id(std::string_view name) noexcept { std::uint64_t h
 struct Route {
     RouteMeta meta;
     std::uint64_t id = 0;                                 // alg_id(name), set at registration (the table column alg.id; what a trained gate returns)
+    bool legacy = false;                                  // the name starts with "legacy." (set at registration)
+    std::uint64_t xfam = 0;                               // id of the route's expert family (experts::expert_family_id(name)), set at registration
     std::string name;                                     // unique, e.g. "batched.mkl.rowsparse"
     std::string family;                                   // the shape class the route belongs to (groups of the cross-validation, reports)
     Format native = Format::Dense;
@@ -172,7 +174,7 @@ std::size_t memory_size();
 void remove_memory_like(const std::string& sig, const std::string& name);   // leave-one-out: drops the entry `name` and every entry with signature `sig`
 // distance between two plans: 0 for the same signature, else grows with the structural difference (operand count, sparse operands, batch / contracted / free / output index counts)
 double signature_distance(const std::string& a, const std::string& b);
-struct Candidate { std::string route; Format native; double predicted_ms = 0, conversion_ms = 0; int threads = 1; bool measured = false, reliable = true; std::string basis = "model"; double ratio_min = 0, ratio_mean = 0, ratio_max = 0, neighbour_dist = -1; Feat feat; double expert_mean = NAN, expert_sd = NAN, expert_pok = NAN; };   // reliable = false: the features lie outside the route's training range (a measured time is always reliable); such candidates rank behind the planner and are explored early
+struct Candidate { const Route* rp = nullptr; std::string route; Format native; double predicted_ms = 0, conversion_ms = 0; int threads = 1; bool measured = false, reliable = true; std::string basis = "model"; double ratio_min = 0, ratio_mean = 0, ratio_max = 0, neighbour_dist = -1; Feat feat; double expert_mean = NAN, expert_sd = NAN, expert_pok = NAN; };   // reliable = false: the features lie outside the route's training range (a measured time is always reliable); such candidates rank behind the planner and are explored early
 // basis: "model" (in training range) | "measured" (feedback) | "neighbour" (the model was out of range; the time of the nearest similar measured plans, scaled by work) | "envelope" (no near plan: the family's
 // min / mean / max time ratio to the planner decides: a route that never lost is trusted at the mean ratio, one that sometimes lost stays unreliable and is explored early) | "extrapolated" (nothing to lean on)
 // every automatic route whose probe accepts, ranked by predicted + conversion (ascending). `legacy_ms` > 0 adds the legacy planner as a candidate named "legacy".

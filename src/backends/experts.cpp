@@ -51,7 +51,8 @@ bool Model::load(const std::string& path, std::string* why) {
     while (in >> kw) {
         if (kw != "expert") { if (why) *why = "expected 'expert', got " + kw; return false; }
         std::string key; std::size_t rows = 0; in >> key >> rows;
-        Expert& e = m.expert[key]; e.rows = rows;
+        const auto bar = key.rfind('|'); if (bar == std::string::npos) { if (why) *why = "bad expert key " + key; return false; }
+        m.list.emplace_back(expert_id(id52(std::string_view(key).substr(0, bar)), std::atoi(key.c_str() + bar + 1)), Expert{}); Expert& e = m.list.back().second; e.rows = rows;
         std::size_t n = 0;
         if (!(in >> kw)) return false;
         if (kw == "time") { in >> n; if (!read_forest(in, n, e.time, why)) return false; }
@@ -62,7 +63,20 @@ bool Model::load(const std::string& path, std::string* why) {
         else if (kw == "okconst") { e.has_okconst = true; in >> e.okconst; }
         else { if (why) *why = "expected the ok model of " + key; return false; }
     }
+    std::sort(m.list.begin(), m.list.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    static const char* sp[] = {"thr", "pin", "legacy", "dense_out", "native_row", "rep"};
+    m.special.assign(m.features.size(), -1); m.order.resize(m.features.size());
+    for (std::size_t i = 0; i < m.features.size(); ++i) { m.order[i] = static_cast<int>(i); for (int k = 0; k < 6; ++k) if (m.features[i] == sp[k]) m.special[i] = k; }
+    std::sort(m.order.begin(), m.order.end(), [&](int a, int b) { return m.features[a] < m.features[b]; });
     *this = std::move(m); return true;
+}
+const Expert* Model::find(const std::string& name_bwd) const {
+    const auto bar = name_bwd.rfind('|'); if (bar == std::string::npos) return nullptr;
+    return find(expert_id(id52(std::string_view(name_bwd).substr(0, bar)), std::atoi(name_bwd.c_str() + bar + 1)));
+}
+int Student::find(const std::string& cand) const {
+    const auto at = cand.rfind('@'); const int T = at == std::string::npos ? 1 : std::max(1, std::atoi(cand.c_str() + at + 1));
+    return find(student_id(id52(std::string_view(cand).substr(0, at)), T));
 }
 
 bool Student::load(const std::string& path, std::string* why) {
@@ -76,7 +90,11 @@ bool Student::load(const std::string& path, std::string* why) {
     in >> kw; if (kw != "sd") return false; s.sd.resize(nf); for (auto& v : s.sd) in >> v;
     in >> kw >> s.tau; if (kw != "tau") return false;
     in >> kw >> nr; if (kw != "routes" || nr <= 0) return false;
-    s.routes.resize(nr); for (int i = 0; i < nr; ++i) { in >> s.routes[i]; s.index[s.routes[i]] = i; }
+    s.routes.resize(nr); s.index.reserve(nr);
+    for (int i = 0; i < nr; ++i) { in >> s.routes[i]; const auto at = s.routes[i].rfind('@'); const int T = at == std::string::npos ? 1 : std::max(1, std::atoi(s.routes[i].c_str() + at + 1)); s.index.emplace_back(student_id(id52(std::string_view(s.routes[i]).substr(0, at)), T), i); }
+    std::sort(s.index.begin(), s.index.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    s.order.resize(nf); for (std::size_t i = 0; i < nf; ++i) s.order[i] = static_cast<int>(i);
+    std::sort(s.order.begin(), s.order.end(), [&](int a, int b) { return s.features[a] < s.features[b]; });
     int prev = static_cast<int>(nf);
     while (in >> kw) {
         if (kw != "layer") { if (why) *why = "expected layer"; return false; }

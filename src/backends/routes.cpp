@@ -199,7 +199,7 @@ void register_route(Route rt) {
     if (!rt.exploits_pattern && rt.run) { auto inner = rt.run; rt.run = [inner](const Equation& E, const std::vector<Arg>& a, Output& o) { if (!inner(E, a, o)) return false; if (g_pat) { if (o.format != Format::Dense && o.dims.size() != g_pat->dims.size()) return false; apply_pattern_mask(o); if (o.dims != g_pat->dims) return false; } return true; }; }
     rt.model.compile();
     if (std::find(rt.library.begin(), rt.library.end(), "out_far") == rt.library.end()) rt.library.push_back("out_far");
-    rt.id = alg_id(rt.name);
+    rt.id = alg_id(rt.name); rt.xfam = experts::expert_family_id(rt.name); rt.legacy = rt.name.rfind("legacy.", 0) == 0;
     Reg& r = reg(); std::lock_guard<std::mutex> lk(r.mu);
     for (auto& p : r.routes) if (p->id == rt.id && p->name != rt.name) throw std::logic_error("routes: algorithm id clash between '" + p->name + "' and '" + rt.name + "'");
     for (auto& p : r.routes) if (p->name == rt.name) { *p = std::move(rt); return; }
@@ -527,7 +527,7 @@ static std::vector<Candidate> choose_inner(const Equation& E, const std::vector<
         std::vector<int> Ts{1};
         if (r->parallel) { const int want_t = !req.force.empty() ? force_T : req.threads; if (want_t >= 1) Ts = {std::min(want_t, std::max(1, maxT))}; else if (maxT > 1) Ts.push_back(maxT); }
         for (int T : Ts) {
-            Candidate c; c.route = route_key(r->name, T); c.threads = T; c.native = r->native; c.feat = base;
+            Candidate c; c.rp = r; c.route = route_key(r->name, T); c.threads = T; c.native = r->native; c.feat = base;
             c.feat.v[id_thr] = T;
             finalize(c.feat);
             static const int ic = feature_id("out_cells");
@@ -563,23 +563,20 @@ static std::vector<Candidate> choose_inner(const Equation& E, const std::vector<
         // the expert stack: every pre-run variable of the query + the candidate's delivery / configuration -> the forests of its (algorithm, direction) expert
         try {
             const CaseFeatures cf = case_features(E, args, true);
-            const std::vector<std::string>& names = xm->features; std::vector<float> x(names.size(), 0.f);
-            std::vector<int> special(names.size(), -1);   // 0 thr 1 pin 2 legacy 3 dense_out 4 native_row 5 rep
-            static const char* sp[] = {"thr", "pin", "legacy", "dense_out", "native_row", "rep"};
-            for (std::size_t i = 0; i < names.size(); ++i) {
-                for (int k = 0; k < 6; ++k) if (names[i] == sp[k]) special[i] = k;
-                if (special[i] < 0) { const auto it = cf.find(names[i]); if (it != cf.end()) x[i] = static_cast<float>(it->second.v); }
+            const std::vector<std::string>& names = xm->features; std::vector<float> x(names.size(), 0.f); const std::vector<int>& special = xm->special;
+            {   // merge join of the (sorted) case features with the model's sorted feature names
+                auto it = cf.begin(); for (const int i : xm->order) { if (special[i] >= 0) continue; while (it != cf.end() && it->first < names[i]) ++it; if (it == cf.end()) break; if (it->first == names[i]) x[i] = static_cast<float>(it->second.v); }
             }
             const int bwd = static_cast<int>(hf.v[feature_id("bwd")]); const double pin = hf.v[feature_id("pin")];
             const double lam = param("experts.lambda"), min_ok = param("experts.min_ok");
             // evaluates the expert of one candidate (need_time: also its time forest); false = no usable expert
             const auto eval = [&](Candidate& c, bool need_time) -> bool {
-                const Route* r = find_route(base_route(c.route)); const experts::Expert* ex = r ? xm->find(experts::expert_key(r->name, bwd)) : nullptr;
+                const Route* r = c.rp ? c.rp : find_route(base_route(c.route)); const experts::Expert* ex = r ? xm->find(experts::expert_id(r->xfam, bwd)) : nullptr;
                 if (!ex) return false;
                 for (std::size_t i = 0; i < names.size(); ++i) switch (special[i]) {
                     case 0: x[i] = static_cast<float>(c.threads); break;
                     case 1: x[i] = static_cast<float>(pin); break;
-                    case 2: x[i] = r->name.rfind("legacy.", 0) == 0 ? 1.f : 0.f; break;
+                    case 2: x[i] = r->legacy ? 1.f : 0.f; break;
                     case 3: x[i] = static_cast<float>(static_cast<int>(req.want)); break;
                     case 4: x[i] = (req.want != Format::Any && r->native == req.want) ? 1.f : 0.f; break;
                     case 5: x[i] = r->native == Format::Dense ? 0.f : 1.f; break;
@@ -597,10 +594,10 @@ static std::vector<Candidate> choose_inner(const Equation& E, const std::vector<
             const std::shared_ptr<const experts::Student> stu = param("routes.student") != 0 ? student_model() : nullptr;
             if (stu && !stu->empty() && std::none_of(out.begin(), out.end(), [](const Candidate& c) { return c.measured; })) {
                 std::vector<double> raw(stu->features.size(), 0.0);
-                for (std::size_t i = 0; i < raw.size(); ++i) { if (stu->features[i] == "dense_out") raw[i] = static_cast<double>(static_cast<int>(req.want)); else { const auto it = cf.find(stu->features[i]); if (it != cf.end()) raw[i] = it->second.v; } }
+                { auto it = cf.begin(); for (const int i : stu->order) { if (stu->features[i] == "dense_out") { raw[i] = static_cast<double>(static_cast<int>(req.want)); continue; } while (it != cf.end() && it->first < stu->features[i]) ++it; if (it == cf.end()) break; if (it->first == stu->features[i]) raw[i] = it->second.v; } }
                 std::vector<float> sc; stu->scores(raw.data(), sc);
                 std::vector<std::pair<float, std::size_t>> rk;
-                for (std::size_t i = 0; i < out.size(); ++i) { const int id = stu->find(base_route(out[i].route) + "@" + std::to_string(out[i].threads)); if (id >= 0) rk.emplace_back(sc[id], i); }
+                for (std::size_t i = 0; i < out.size(); ++i) { const int id = out[i].rp ? stu->find(experts::student_id(out[i].rp->id, out[i].threads)) : stu->find(base_route(out[i].route) + "@" + std::to_string(out[i].threads)); if (id >= 0) rk.emplace_back(sc[id], i); }
                 std::stable_sort(rk.begin(), rk.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
                 const std::size_t K = std::min<std::size_t>(rk.size(), static_cast<std::size_t>(std::max(1.0, param("experts.topk"))));
                 for (std::size_t q = 0; q < K && !done; ++q) {
