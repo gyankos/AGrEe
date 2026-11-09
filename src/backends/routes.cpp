@@ -120,13 +120,16 @@ int current_threads() { return g_threads; }
 bool run_at_threads(const Route& r, const Equation& E, const std::vector<Arg>& a, Output& o, int T) { g_threads = std::max(1, T); const bool ok = r.run(E, a, o); g_threads = 1; return ok; }
 std::string route_key(const std::string& n, int t) { return t > 1 ? n + "@" + std::to_string(t) : n; }
 std::string base_route(const std::string& k, int* t) { const auto p = k.rfind('@'); if (t) *t = p == std::string::npos ? 1 : std::max(1, std::atoi(k.c_str() + p + 1)); return p == std::string::npos ? k : k.substr(0, p); }
+static std::atomic<std::uint64_t> g_param_version{1};   // bumped by every set_param: hot paths cache the values they read
 void finalize(Feat& f) {
     static const int ithr = feature_id("thr"), iinv = feature_id("inv_thr"), ipar = feature_id("par");
     if (f.v[ithr] < 1) f.v[ithr] = 1;
     f.v[iinv] = 1.0 / f.v[ithr]; f.v[ipar] = f.v[ithr] > 1 ? 1.0 : 0.0;
     static const int ic = feature_id("out_cells"), ifar = feature_id("out_far"), ip4 = feature_id("P4"), ih2 = feature_id("H2"), it = feature_id("touch");
-    f.v[ifar] = std::max(0.0, f.v[ic] - param("llc_cells"));
-    if (f.v[ip4] > 0) f.v[it] = std::min(f.v[ip4] * param("hp4_us"), f.v[ih2] * param("hp2_us")) * 1e-3;
+    thread_local std::uint64_t ver = 0; thread_local double llc = 0, hp4 = 0, hp2 = 0;
+    if (const std::uint64_t cur = g_param_version.load(std::memory_order_acquire); cur != ver) { llc = param("llc_cells"); hp4 = param("hp4_us"); hp2 = param("hp2_us"); ver = cur; }
+    f.v[ifar] = std::max(0.0, f.v[ic] - llc);
+    if (f.v[ip4] > 0) f.v[it] = std::min(f.v[ip4] * hp4, f.v[ih2] * hp2) * 1e-3;
 }
 void derive(std::map<std::string, double>& f) {
     { double t = f.count("thr") ? f["thr"] : 1.0; if (t < 1) t = 1; f["thr"] = t; f["inv_thr"] = 1.0 / t; f["par"] = t > 1 ? 1.0 : 0.0; }
@@ -188,7 +191,8 @@ double param(std::string_view name) {
     const auto d = param_defaults().find(k);
     return d == param_defaults().end() ? 0.0 : d->second;
 }
-void set_param(std::string_view name, double v) { Reg& r = reg(); std::lock_guard<std::mutex> lk(r.mu); r.params[std::string(name)] = v; }
+// g_param_version (declared above) is bumped by every set_param: hot paths cache the values they read
+void set_param(std::string_view name, double v) { Reg& r = reg(); { std::lock_guard<std::mutex> lk(r.mu); r.params[std::string(name)] = v; } g_param_version.fetch_add(1, std::memory_order_release); }
 std::map<std::string, double> all_params() { Reg& r = reg(); std::lock_guard<std::mutex> lk(r.mu); auto m = param_defaults(); for (auto& [k, v] : r.params) m[k] = v; return m; }
 
 void register_route(Route rt) {
@@ -472,6 +476,7 @@ std::vector<std::string> applicable_routes(const Equation& E, const std::vector<
     Feat hf; header_features(E, args, hf); const auto m = gate_mask(E, args, hf, rs);
     std::vector<std::string> v; for (std::size_t i = 0; i < rs.size(); ++i) if (m->test(i)) v.push_back(rs[i]->name); return v;
 }
+static bool debug_routes() { static const bool on = std::getenv("LOGDS_DEBUG_ROUTES") != nullptr; return on; }   // read once: getenv per decision cost ~10% of it
 static std::vector<Candidate> choose_inner(const Equation& E, const std::vector<Arg>& args, const Request& req);
 std::vector<Candidate> choose(const Equation& E, const std::vector<Arg>& args, const Request& req) {
     RequestScope rs(req.out_pattern, req.phase);
@@ -483,8 +488,13 @@ std::vector<Candidate> choose(const Equation& E, const std::vector<Arg>& args, c
     }
     return v;
 }
+namespace {
+struct StageT { double t[5] = {0, 0, 0, 0, 0}; double sub[4] = {0, 0, 0, 0}; long n = 0; ~StageT() { if (std::getenv("LOGDS_STAGE_TIMES") && n) std::fprintf(stderr, "stage us/decision (n=%ld): header+gate %.2f  candidates %.2f  features+student/experts %.2f  rest %.2f  total %.2f | in candidates: probes %.2f  delivery_ms %.2f  feedback+range %.2f  other %.2f\n", n, t[0] / n * 1e6, t[1] / n * 1e6, t[2] / n * 1e6, t[3] / n * 1e6, t[4] / n * 1e6, sub[0] / n * 1e6, sub[1] / n * 1e6, sub[2] / n * 1e6, (t[1] - sub[0] - sub[1] - sub[2]) / n * 1e6); } };
+StageT g_stage;
+inline double now_s() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+}  // namespace
 static std::vector<Candidate> choose_inner(const Equation& E, const std::vector<Arg>& args, const Request& req) {
-    ensure_builtin_routes();
+    const double t_0 = now_s(); ensure_builtin_routes();
     std::vector<Route*> rs;
     { Reg& r = reg(); std::lock_guard<std::mutex> lk(r.mu); for (auto& p : r.routes) rs.push_back(p.get()); }
     std::vector<Candidate> out;
@@ -495,12 +505,13 @@ static std::vector<Candidate> choose_inner(const Equation& E, const std::vector<
     std::string force_base; int force_T = 0; if (!req.force.empty()) force_base = base_route(req.force, &force_T);
     const bool use_gate = param("routes.gate") != 0;
     const std::shared_ptr<const GateMask> gm = use_gate ? gate_mask(E, args, hf, rs) : nullptr;
+    const double t_1 = now_s();
     const bool verify = use_gate && param("routes.gate_verify") != 0;
     std::map<std::string, std::pair<bool, Feat>> vprobed;
     for (std::size_t ri = 0; ri < rs.size(); ++ri) {
         Route* r = rs[ri];
         if (!req.force.empty() ? r->name != force_base : !r->automatic) continue;
-        Feat base;
+        Feat base; const double p0 = now_s();
         if (!r->probe) continue;
         if (gm && !gm->test(ri)) { if (verify && probe_applies(r, E, args, vprobed)) ++g_gate_mismatch; continue; }   // the mask says the route does not apply: no probe call
         if (!r->probe_key.empty()) {   // one probe call per key per decision
@@ -509,25 +520,29 @@ static std::vector<Candidate> choose_inner(const Equation& E, const std::vector<
             if (!it->second.first) { if (!gm || !r->probe(E, args, base)) continue; }   // the shared answer is the first route's: with the gate (which probed each route itself) the route's own probe decides
             else base = it->second.second;
         } else if (!r->probe(E, args, base)) continue;
-        base.v[feature_id("dflops")] = hf.v[feature_id("dflops")]; base.v[feature_id("anumel")] = hf.v[feature_id("anumel")];
+        const double p1 = now_s(); g_stage.sub[0] += p1 - p0;
+        static const int id_df = feature_id("dflops"), id_an = feature_id("anumel"), id_thr = feature_id("thr");
+        base.v[id_df] = hf.v[id_df]; base.v[id_an] = hf.v[id_an];
         // thread counts offered: 1 always; a parallel route also at max_threads() (or exactly the requested count)
         std::vector<int> Ts{1};
         if (r->parallel) { const int want_t = !req.force.empty() ? force_T : req.threads; if (want_t >= 1) Ts = {std::min(want_t, std::max(1, maxT))}; else if (maxT > 1) Ts.push_back(maxT); }
         for (int T : Ts) {
             Candidate c; c.route = route_key(r->name, T); c.threads = T; c.native = r->native; c.feat = base;
-            c.feat.v[feature_id("thr")] = T;
+            c.feat.v[id_thr] = T;
             finalize(c.feat);
             static const int ic = feature_id("out_cells");
             const double cells = c.feat.v[ic];
-            c.predicted_ms = delivery_ms(*r, req.want, c.feat, &c.conversion_ms);
+            const double d0 = now_s(); c.predicted_ms = delivery_ms(*r, req.want, c.feat, &c.conversion_ms); g_stage.sub[1] += now_s() - d0;
             if (c.conversion_ms >= 1e29) continue;
             if ((r->native == Format::Dense || req.want == Format::Dense) && !memory::fits(memory::dense_bytes(static_cast<unsigned long long>(cells)))) continue;   // a dense result that does not fit is the planner's to refuse (OutOfBudget) or tile
+            const double f0 = now_s();
             { double m; if (req.force.empty() && fb_get(qk, c.route, m)) { c.predicted_ms = m; c.conversion_ms = 0; c.measured = true; } }   // measured includes the delivery conversion
             c.reliable = c.measured || r->name.rfind("legacy.", 0) == 0 || in_range(*r, c.feat);   // the planner is structure-driven, not an extrapolating fit: always trusted
-            c.basis = c.measured ? "measured" : c.reliable ? "model" : "extrapolated";
+            c.basis = c.measured ? "measured" : c.reliable ? "model" : "extrapolated"; g_stage.sub[2] += now_s() - f0;
             out.push_back(std::move(c));
         }
     }
+    const double t_2 = now_s();
     const std::shared_ptr<const experts::Model> xm = (req.force.empty() && param("routes.experts") != 0) ? expert_model() : nullptr;
     const bool experts_on = xm && !xm->empty();
     const bool tree_on = experts_on || (req.force.empty() && param("routes.tree") != 0 && route_tree() && !route_tree()->empty());
@@ -601,6 +616,7 @@ static std::vector<Candidate> choose_inner(const Equation& E, const std::vector<
             }
         } catch (const std::exception&) {}
     }
+    const double t_3 = now_s();
     if (!experts_on && req.force.empty() && param("routes.tree") != 0) if (const auto tree = route_tree(); tree && !tree->empty() && !out.empty()) {
         try {
             const std::vector<double> x = tree_row(*tree, E, args, req.want);
@@ -635,6 +651,7 @@ static std::vector<Candidate> choose_inner(const Equation& E, const std::vector<
             if (it != out.end() && it != out.begin()) std::rotate(out.begin(), it, it + 1);
         }
     }
+    { const double t_4 = now_s(); g_stage.t[0] += t_1 - t_0; g_stage.t[1] += t_2 - t_1; g_stage.t[2] += t_3 - t_2; g_stage.t[3] += t_4 - t_3; g_stage.t[4] += t_4 - t_0; ++g_stage.n; }
     return out;
 }
 static bool run_routed_impl(const Equation& E, const std::vector<Arg>& args, const Request& req_in, Output& out, RouteInfo* info) {
@@ -643,13 +660,13 @@ static bool run_routed_impl(const Equation& E, const std::vector<Arg>& args, con
     if (info) *info = RouteInfo();
     if (!req.allow_specialised && req.force.empty()) return false;
     ensure_builtin_routes();   // the compiled-in parameters (routes.min_work ...) must be loaded BEFORE the gate reads them
-    if (std::getenv("LOGDS_DEBUG_ROUTES")) std::fprintf(stderr, "routes: gate %.*s work=%.0f header=%.0f min=%.0f allow=%d\n", static_cast<int>(E.text_len), E.text.data(), gate_work(E, args), header_work(args), param("routes.min_work"), req.allow_specialised);
+    if (debug_routes()) std::fprintf(stderr, "routes: gate %.*s work=%.0f header=%.0f min=%.0f allow=%d\n", static_cast<int>(E.text_len), E.text.data(), gate_work(E, args), header_work(args), param("routes.min_work"), req.allow_specialised);
     if (req.force.empty() && gate_work(E, args) < param("routes.min_work")) return false;   // header cut-off: too small for the registry to pay for itself
     // size tier: below `routes.min_dflops` dense flops the best route runs in microseconds, less than the decision itself (0.1 ms): the default path runs and no decision is made. Fitted on held-out queries
     // (DISCREPANCIES.md, "Ablation"): 1e7. 0 = off.
     if (req.force.empty()) if (const double md = param("routes.min_dflops"); md > 0) { Feat h; header_features(E, args, h); if (h.v[feature_id("dflops")] < md) return false; }
     std::vector<Candidate> c = choose(E, args, req);
-    if (std::getenv("LOGDS_DEBUG_ROUTES")) { std::fprintf(stderr, "routes: %.*s want=%s gate_work=%.0f candidates:", static_cast<int>(E.text_len), E.text.data(), format_name(req.want), gate_work(E, args)); for (const Candidate& k : c) std::fprintf(stderr, " %s(%.3g+%.3g%s)", k.route.c_str(), k.predicted_ms, k.conversion_ms, k.reliable ? "" : "?"); std::fprintf(stderr, "\n"); }
+    if (debug_routes()) { std::fprintf(stderr, "routes: %.*s want=%s gate_work=%.0f candidates:", static_cast<int>(E.text_len), E.text.data(), format_name(req.want), gate_work(E, args)); for (const Candidate& k : c) std::fprintf(stderr, " %s(%.3g+%.3g%s)", k.route.c_str(), k.predicted_ms, k.conversion_ms, k.reliable ? "" : "?"); std::fprintf(stderr, "\n"); }
     if (c.empty()) return false;
     const std::uint64_t qk = query_key(E, args, req.want);
     std::size_t pick = 0; bool explored = false;
@@ -691,7 +708,7 @@ bool run_routed(const Equation& E, const std::vector<Arg>& args, const Request& 
     const std::string& frc = !req_in.force.empty() ? req_in.force : g_force;
     if (param("routes.canon") != 0 && !req_in.out_pattern && E.nin == 2 && args.size() == 2 && frc.rfind("tspmm.", 0) != 0) {
         canon::Result cr; const bool cok = canon::canonicalise(E, args, cr);
-        if (std::getenv("LOGDS_DEBUG_ROUTES")) std::fprintf(stderr, "routes: canon %.*s -> %s\n", static_cast<int>(E.text_len), E.text.data(), cok ? std::string(cr.eq->text.data(), cr.eq->text_len).c_str() : "none");
+        if (debug_routes()) std::fprintf(stderr, "routes: canon %.*s -> %s\n", static_cast<int>(E.text_len), E.text.data(), cok ? std::string(cr.eq->text.data(), cr.eq->text_len).c_str() : "none");
         if (cok) {
             Output o2; RouteInfo i2;
             if (run_routed_impl(*cr.eq, cr.args, req_in, o2, &i2) && !i2.route.empty() && i2.route.rfind("legacy.", 0) != 0) { out = std::move(o2); if (info) { *info = i2; info->route += "@perm"; } return true; }

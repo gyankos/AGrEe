@@ -94,7 +94,12 @@ void Student::scores(const double* raw, std::vector<float>& out) const {
     for (std::size_t i = 0; i < a.size(); ++i) { const double x = raw[i]; a[i] = static_cast<float>(((x < 0 ? -1.0 : x > 0 ? 1.0 : 0.0) * std::log1p(std::fabs(x)) - mu[i]) / sd[i]); }
     for (std::size_t k = 0; k < layer.size(); ++k) {
         const Layer& L = layer[k]; z.assign(L.out, 0.f);
-        for (int o = 0; o < L.out; ++o) { float s = L.b[o]; const float* w = &L.w[static_cast<std::size_t>(o) * L.in]; for (int i = 0; i < L.in; ++i) s += w[i] * a[i]; z[o] = (k + 1 < layer.size()) ? s / (1.f + std::exp(-s)) : s; }
+        for (int o = 0; o < L.out; ++o) {
+            const float* w = &L.w[static_cast<std::size_t>(o) * L.in]; float acc[8] = {0, 0, 0, 0, 0, 0, 0, 0}; int i = 0;     // 8 independent partial sums: vectorises without -ffast-math
+            for (; i + 8 <= L.in; i += 8) for (int j = 0; j < 8; ++j) acc[j] += w[i + j] * a[i + j];
+            float s = L.b[o] + ((acc[0] + acc[4]) + (acc[1] + acc[5])) + ((acc[2] + acc[6]) + (acc[3] + acc[7])); for (; i < L.in; ++i) s += w[i] * a[i];
+            z[o] = (k + 1 < layer.size()) ? s / (1.f + std::exp(-s)) : s;
+        }
         a.swap(z);
     }
     out = std::move(a);
