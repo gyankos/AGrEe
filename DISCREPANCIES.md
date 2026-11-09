@@ -700,3 +700,15 @@ route tree trained WITHOUT the case (3 base-case splits, seeds 7/8/9) and the si
 ## Expert stack (L3) in C++ — parity with Python
 
 `scripts/expert_stack.py` trains the portable experts (one time forest + one ok forest per algorithm and fwd/bwd, score `expm1(mean + λ·sd)`, p(ok) < 0.5 excluded) and exports them; `src/backends/experts.cpp` evaluates them without any library (`LOGDS_EXPERTS=<file>` or `routes::load_experts`). Checked with `tune_routes experts-dump` against the Python dump on split seed 7 (182 held-out cases): 15,808 shared (sample, candidate) pairs, max |Δ log-mean| 5e-5 (float rounding), |Δ sd| 5e-6, |Δ p(ok)| 5e-7; the argmin pick is identical on all 542 samples. Held-out quality (seed 7): mean ratio ×1.109, 2 failing picks. `data/route_tree/experts.txt` is trained on all cases (its own evaluation means nothing). Opt-in for now. The two MKL batched tests decline in a build without MKL; the full suite (144) passes in the MKL build.
+
+## Expert stack: pooled periodic-embedding residual MLP vs forests (held-out base cases, seeds 7/8/9)
+
+`scripts/mlp_stack.py`: one pooled network (periodic sin/cos embedding, expert embedding, 2 residual blocks, time head + ok head), 5-seed ensemble gives the sd, same score and same evaluation as the forest experts.
+
+| split | forests: mean ratio / within5 / failing / ran ms | MLP: mean ratio / within5 / failing / ran ms |
+|---|---|---|
+| 7 | x1.109 / 92.4% / 2 / 734 of 632 | x1.085 / 95.6% / 2 / 664 of 632 |
+| 8 | x1.129 / 90.9% / 1 / 436 of 358 | x1.078 / 95.9% / 2 / 213 of 203 |
+| 9 | x1.114 / 92.3% / 0 / 172 of 108 | x1.061 / 96.0% / 0 / 164 of 108 |
+
+Accuracy is better; the cost is the decision time, which has NOT been measured in C++ (about 1.9e5 multiply-adds per candidate and member, against ~75 us total for the forests). Failing picks are not reduced.
