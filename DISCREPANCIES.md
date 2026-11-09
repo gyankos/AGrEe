@@ -666,3 +666,15 @@ separately (`data/route_tree/ablation_summary.md`, last column). On the 5696 que
 So, on real measurements, the order is L3 < L2 < L1 < L0 < constant, and "L1 has the best total ms" was an artifact. What remains for L3: 3 failing picks out of 5826 queries (two of the same case), all timed-out routes
 (`plan.ndvec.join.coo` on a batched bwd query, `legacy.outer.dense` at 2.7e8 cells); L0 and L1 have none, L2 has 3-7. A failing pick costs at least the case timeout (8-30 s here), which is more than the whole regret of any level, so the ok head
 (and a hard rule for the largest outputs) is where the remaining work is, not the time models. The decision-time table given in the conversation used the penalized totals and is superseded by this one.
+
+### Size tier: decide only above a threshold (`routes.min_dflops`, in config/machine.conf) (2026-11-09)
+Below a size the best route runs in microseconds (5-36 us in the dense-flops bins below 1e7) and the decision itself costs 0.06-0.1 ms, so deciding is a loss; above it the learned decision pays. Implemented: `routes.min_dflops` (dense flops of
+the query, a header feature, free): below it `run_routed` returns false and the default path runs, no decision; a forced route is never skipped. It is a machine property, so it lives in `config/machine.conf` next to llc_cells / hp4_us / hp2_us
+(read by `machine::Machine`, never taken from a models file, `machine::store` rewrites one line in place) and is fitted by `tune_routes tier <cases> <table> [--tree f --models m --overhead-ms x --write 1]`: per case the default path (best planner row, dense
+delivery) against the picked route + the decision cost, threshold = the size from which deciding gains most. Shipped value 1e7.
+- Held-out evidence (3 base-case splits; Python prototypes of the levels, no decision cost): below 1e7 flops the regret of any level is <= 0.17 ms/query (default path: 0.005-0.05); above it L3 risk-aware 0.02-0.025, L2 0.03-0.49, default 0.35-1.03 ms/query.
+  Choosing thresholds on two splits and testing on the third picked T1 = 1e7 three times out of three.
+- `tune_routes tier` with the C++ tree trained on the other cases and the measured `choose` cost (0.062 ms): 2.5e5 on all three splits; with the end-to-end per-query overhead (0.078 ms median) 2.5e5, with 0.15 ms 5e6. The threshold is flat between 2.5e5 and 1e7 within noise.
+- End-to-end, cold `einsum_auto_dense`, core 0, 355 cases without the huge-output family: registry always 30.0 ms (median 0.081 ms/query), tier 2.5e5 17.1 ms (0.015), tier 1e7 12.8 ms (0.014); best route 3.3 ms. Within 5% (+0.02 ms) of the best route: 118 -> 301 of 416.
+  The 61 huge-output cases (2.8 s in total, fresh 1e8-cell allocation) differ by +-4% between runs, with no systematic direction. 1e7 shipped because it was the best of the three measured end to end and agrees with the held-out split choice; `tier --write 1` re-fits it for another machine.
+- NOT in C++: the L3 expert stack (and its risk-aware variant) is a Python prototype; its decision time in the policy tables was assumed (0.05-1 ms). The shipped decision above the tier is the C++ route tree (L2, measured 0.06-0.10 ms).

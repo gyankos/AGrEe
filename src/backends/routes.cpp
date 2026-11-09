@@ -44,7 +44,7 @@ const std::map<std::string, double>& base_defaults() {
 const std::map<std::string, double>& param_defaults() {
     static const std::map<std::string, double> d = [] {
         auto m = base_defaults(); const machine::Machine& mc = machine::current();
-        m["llc_cells"] = mc.llc_cells; m["hp4_us"] = mc.hp4_us; m["hp2_us"] = mc.hp2_us; return m; }();
+        m["llc_cells"] = mc.llc_cells; m["hp4_us"] = mc.hp4_us; m["hp2_us"] = mc.hp2_us; m["routes.min_dflops"] = mc.min_dflops; return m; }();
     return d;
 }
 }  // namespace
@@ -564,6 +564,9 @@ static bool run_routed_impl(const Equation& E, const std::vector<Arg>& args, con
     ensure_builtin_routes();   // the compiled-in parameters (routes.min_work ...) must be loaded BEFORE the gate reads them
     if (std::getenv("LOGDS_DEBUG_ROUTES")) std::fprintf(stderr, "routes: gate %.*s work=%.0f header=%.0f min=%.0f allow=%d\n", static_cast<int>(E.text_len), E.text.data(), gate_work(E, args), header_work(args), param("routes.min_work"), req.allow_specialised);
     if (req.force.empty() && gate_work(E, args) < param("routes.min_work")) return false;   // header cut-off: too small for the registry to pay for itself
+    // size tier: below `routes.min_dflops` dense flops the best route runs in microseconds, less than the decision itself (0.1 ms): the default path runs and no decision is made. Fitted on held-out queries
+    // (DISCREPANCIES.md, "Ablation"): 1e7. 0 = off.
+    if (req.force.empty()) if (const double md = param("routes.min_dflops"); md > 0) { Feat h; header_features(E, args, h); if (h.v[feature_id("dflops")] < md) return false; }
     std::vector<Candidate> c = choose(E, args, req);
     if (std::getenv("LOGDS_DEBUG_ROUTES")) { std::fprintf(stderr, "routes: %.*s want=%s gate_work=%.0f candidates:", static_cast<int>(E.text_len), E.text.data(), format_name(req.want), gate_work(E, args)); for (const Candidate& k : c) std::fprintf(stderr, " %s(%.3g+%.3g%s)", k.route.c_str(), k.predicted_ms, k.conversion_ms, k.reliable ? "" : "?"); std::fprintf(stderr, "\n"); }
     if (c.empty()) return false;

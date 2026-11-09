@@ -14,6 +14,7 @@ struct Machine {
     double llc_cells = 8e6;     // last-level cache, in 4-byte cells: above this size a dense image is written "far" (out_far); from sysconf, or the compiled-in guess
     double hp4_us = 2.2;        // microseconds to first-touch one 4 KiB page of a lazily-zeroed buffer
     double hp2_us = 500.0;      // ... one 2 MiB transparent huge page (the kernel zeroes all of it)
+    double min_dflops = 1e7;    // size tier (routes.min_dflops): below this many dense flops the registry is not consulted and the default path runs (its decision costs more than the best route saves); fitted by `tune_routes tier`; 0 = always decide
     Machine();                  // defaults, then the configuration file when it exists
     bool from_file = false;     // true when the values were read from the configuration file
 };
@@ -21,7 +22,9 @@ struct Machine {
 std::string config_path();                                   // $LOGDS_MACHINE, else <project>/config/machine.conf
 void set_config_path(const std::string& path);               // before the first use of current(): another file (the --machine option)
 const Machine& current();                                    // the process-wide machine, read once
-bool is_machine_param(const std::string& name);              // llc_cells, hp4_us, hp2_us: owned by the configuration file, never taken from a models file
+bool is_machine_param(const std::string& name);              // llc_cells, hp4_us, hp2_us, routes.min_dflops: owned by the configuration file, never taken from a models file
+// Sets one "param <name> <value>" line of the file (adds it when missing, keeps every other line), atomically; false when the file cannot be written. Takes effect in the next process (current() is read once).
+bool store(const std::string& path, const std::string& name, double value);
 bool parse_text(const std::string& text, Machine& m);       // the file format, from memory
 bool load(const std::string& path, Machine& m);              // false when the file does not exist
 // Measures the constants on this machine (pin the process to one core first, as for any timing) and writes `path` atomically; returns the values. `note` receives a one-line account (what was measured, what fell back to the default).

@@ -2119,6 +2119,7 @@ TEST_CASE("registry: delivery models, training ranges, plan signatures and memor
     CHECK(saw);
     // 3. the extrapolated route is explored on the 2nd and 3rd call (explore_unreliable = 1), the planner is told to run on the 1st
     const double mw = routes::param("routes.min_work"); routes::set_param("routes.min_work", 0);   // the operands here are empty: no header work to gate on
+    const double md = routes::param("routes.min_dflops"); routes::set_param("routes.min_dflops", 0);     // ... nor dense flops: the size tier would send this tiny query to the default path
     routes::Request rq; rq.explore_after = 8;
     routes::Output o; routes::RouteInfo ri;
     CHECK_FALSE(routes::run_routed(*E, a, rq, o, &ri));   // call 1: the planner ranks first (the caller runs it)
@@ -2163,7 +2164,7 @@ TEST_CASE("registry: delivery models, training ranges, plan signatures and memor
     CHECK(routes::find_route("t.fast")->range.size() == 1);
     CHECK(routes::memory_size() == 1);
     routes::clear_memory(); routes::find_route("t.fast")->range.clear(); routes::find_route("t.slow")->into.clear();
-    routes::clear_feedback(); routes::set_param("routes.min_work", mw);
+    routes::clear_feedback(); routes::set_param("routes.min_work", mw); routes::set_param("routes.min_dflops", md);
 }
 TEST_CASE("tune: delivery rows (want) round-trip through CSV and decision_report uses them", "[coo][dispatch][tune]") {
     using namespace logds::AGREE::coo;
@@ -2629,4 +2630,41 @@ TEST_CASE("applicability gate: the probes are compiled into a mask once per stru
     std::vector<float> buf(4, 1.f); std::vector<Arg> b(2); b[0].dense = buf.data(); b[0].dense_dims = {2, 2}; b[1].dense = buf.data(); b[1].dense_dims = {2, 2};
     const int before = calls_no; (void)routes::applicable_routes(*E, b, routes::Request{});
     CHECK(calls_no > before);
+}
+
+TEST_CASE("size tier: below routes.min_dflops the registry is not consulted (the default path runs); 0 switches it off", "[coo][routes][tier]") {
+    using namespace logds::AGREE::coo;
+    memory::set_budget_for_test(0);
+    routes::ensure_builtin_routes();
+    routes::Route r; r.name = "st.yes"; r.family = "test"; r.native = routes::Format::Dense;
+    r.probe = [](const Equation& E, const std::vector<Arg>&, routes::Feat& f) { if (std::string(E.text.data(), E.text_len) != "tq,qs->ts") return false; f.v[routes::feature_id("out_cells")] = 6; f.v[routes::feature_id("unit")] = 1e6; return true; };
+    r.run = [](const Equation&, const std::vector<Arg>&, routes::Output& o) { o.format = routes::Format::Dense; o.dims = {2, 3}; o.dense = FloatBuf::filled(6, 1.f); return true; };
+    r.model = routes::make_model({{"unit", 1e-9}}); r.library = {"1", "unit"};
+    routes::register_route(r);
+    const Equation* E = compile_equation("tq,qs->ts"); REQUIRE(E != nullptr);
+    std::vector<float> A(4 * 4, 1.f); std::vector<Arg> a(2); for (auto& x : a) { x.dense = A.data(); x.dense_dims = {4, 4}; }   // 4*4*4 = 64 dense flops
+    routes::set_param("routes.min_work", 0.0);
+    routes::Request rq; rq.want = routes::Format::Dense; rq.allow_specialised = true; routes::Output o;
+    const double saved_tier = routes::param("routes.min_dflops");
+    routes::set_param("routes.min_dflops", 0.0);
+    CHECK(routes::run_routed(*E, a, rq, o));                       // tier off: the registry runs
+    routes::set_param("routes.min_dflops", 1e7);
+    CHECK_FALSE(routes::run_routed(*E, a, rq, o));                 // 64 flops < 1e7: the default path
+    rq.force = "st.yes";
+    CHECK(routes::run_routed(*E, a, rq, o));                       // a forced route is never skipped
+    routes::set_param("routes.min_dflops", saved_tier); routes::set_param("routes.min_work", 3e5);
+}
+
+TEST_CASE("machine file: routes.min_dflops is read, stored in place and never taken from a models file", "[coo][machine][tier]") {
+    using namespace logds::AGREE::coo;
+    machine::Machine m; CHECK(machine::parse_text("param llc_cells 1e6\nparam routes.min_dflops 2.5e6\n", m)); CHECK(m.min_dflops == 2.5e6); CHECK(m.llc_cells == 1e6);
+    const std::string path = (std::filesystem::temp_directory_path() / "logds_machine_tier_test.conf").string();
+    { std::ofstream f(path); f << "# comment\nparam llc_cells 1e6\nparam hp4_us 2\n"; }
+    REQUIRE(machine::store(path, "routes.min_dflops", 4e6));            // added
+    REQUIRE(machine::store(path, "routes.min_dflops", 8e6));            // replaced, the other lines kept
+    machine::Machine r; REQUIRE(machine::load(path, r)); CHECK(r.min_dflops == 8e6); CHECK(r.llc_cells == 1e6); CHECK(r.hp4_us == 2.0);
+    std::ifstream in(path); std::string all((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()); CHECK(all.find("# comment") != std::string::npos);
+    std::size_t n = 0; for (std::size_t p = all.find("routes.min_dflops"); p != std::string::npos; p = all.find("routes.min_dflops", p + 1)) ++n; CHECK(n == 1);
+    CHECK(machine::is_machine_param("routes.min_dflops"));
+    std::filesystem::remove(path);
 }

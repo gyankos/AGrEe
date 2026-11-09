@@ -608,6 +608,7 @@ int main(int argc, char** argv) {
         if (const std::string tp = opt(argc, argv, "--tree"); !tp.empty() && !coo::routes::load_route_tree(tp, &why)) { std::cerr << "tree: " << why << "\n"; return 1; }
         if (opt(argc, argv, "--no-tree", "0") == "1") coo::routes::set_route_tree(nullptr);
         coo::routes::ensure_builtin_routes(); if (opt(argc, argv, "--all-automatic", "1") == "1") make_all_automatic(); coo::routes::set_cold(true);
+        apply_params();   // --param wins over the compiled-in defaults (routes.min_dflops ...)
         const int reps = std::max(1, std::atoi(opt(argc, argv, "--reps", "5").c_str()));
         std::ofstream csv; if (const std::string op = opt(argc, argv, "--out"); !op.empty()) { csv.open(op); csv << "case,family,pick,auto_ms,table_pick_ms,best_ms,ratio,choose_ms,features_ms,header_ms\n"; }
         double tot_auto = 0, tot_best = 0, tot_pick = 0, worst = 1; int n = 0, within5 = 0, exact = 0;
@@ -672,6 +673,40 @@ int main(int argc, char** argv) {
         for_each_case(argv[2], opt(argc, argv, "--only"), opt(argc, argv, "--family"), [&](Loaded& L) { const double ms = coo::tune::measure_overhead(L.tc); worst = std::max(worst, ms); std::printf("%s %.4f ms\n", L.tc.name.c_str(), ms); });
         std::printf("max overhead %.4f ms\n", worst);
         if (argc >= 4) { std::string why; coo::routes::load_models(argv[3], &why); coo::routes::set_param("routes.overhead_ms", worst); coo::routes::save_models(argv[3], &why); }
+        return 0;
+    }
+    if (cmd == "tier" && argc >= 4) {   // tune_routes tier <cases_dir> <table.csv> [--tree f] [--models m.txt] [--overhead-ms x] [--holdout 1] [--write 1]: the size tier threshold routes.min_dflops
+        // Per case: the time of the default path (the best planner row, dense delivery) against the time of the route the decision picks (from the table) PLUS the cost of deciding. The threshold is the dense-flops size
+        // above which deciding pays in total (sum over the cases above it of default - (picked + decision) is maximal). --write 1 stores it in the machine configuration file (config/machine.conf), where
+        // every program reads it. Pass a tree/models trained WITHOUT these cases (tune_routes split --by base) for an out-of-sample threshold.
+        coo::tune::Table t; std::string why; if (!t.read_csv(argv[3], &why)) { std::cerr << why << "\n"; return 1; }
+        t.dedupe();
+        for (const auto& r : t.rows) g_case_filter.insert(r.case_name.substr(0, r.case_name.find_first_of("@:")));
+        { std::string m = opt(argc, argv, "--models"); if (!m.empty() && !coo::routes::load_models(m, &why)) std::cerr << "models: " << why << "\n"; }
+        if (const std::string tp = opt(argc, argv, "--tree"); !tp.empty() && !coo::routes::load_route_tree(tp, &why)) { std::cerr << "tree: " << why << "\n"; return 1; }
+        coo::routes::ensure_builtin_routes(); make_all_automatic(); coo::routes::set_cold(true);
+        std::map<std::string, double> legacy;   // base case -> best planner row, dense delivery
+        for (const auto& r : t.rows) { if (r.status != "ok" || r.want != "dense" || r.route.rfind("legacy.", 0) != 0) continue; const std::string b = r.case_name.substr(0, r.case_name.find_first_of("@:")); auto it = legacy.find(b); if (it == legacy.end() || r.ms < it->second) legacy[b] = r.ms; }
+        struct Q { double flops, legacy, chosen; }; std::vector<Q> qs; std::vector<double> ovs;
+        for_each_case(argv[2], opt(argc, argv, "--only"), opt(argc, argv, "--family"), [&](Loaded& L) {
+            const coo::Equation* E = coo::compile_equation(L.tc.equation); if (!E) return;
+            const auto lg = legacy.find(L.tc.name); if (lg == legacy.end()) return;
+            const auto dr = coo::tune::decision_report(t, {L.tc}, coo::routes::Format::Dense, opt(argc, argv, "--holdout", "0") == "1"); if (dr.cases == 0) return;
+            coo::routes::Feat h; coo::routes::header_features(*E, L.tc.args, h);
+            qs.push_back({h.v[coo::routes::feature_id("dflops")], lg->second, dr.chosen_ms});
+            if (opt(argc, argv, "--overhead-ms").empty()) ovs.push_back(coo::tune::measure_overhead(L.tc));
+        });
+        if (qs.empty()) { std::cerr << "no case\n"; return 1; }
+        double ov = std::atof(opt(argc, argv, "--overhead-ms", "0").c_str());
+        if (opt(argc, argv, "--overhead-ms").empty()) { std::sort(ovs.begin(), ovs.end()); ov = ovs[ovs.size() / 2]; }
+        std::sort(qs.begin(), qs.end(), [](const Q& a, const Q& b) { return a.flops < b.flops; });
+        std::vector<double> suffix(qs.size() + 1, 0.0); for (std::size_t i = qs.size(); i-- > 0;) suffix[i] = suffix[i + 1] + qs[i].legacy - (qs[i].chosen + ov);
+        std::size_t bi = 0; for (std::size_t i = 0; i <= qs.size(); ++i) if (suffix[i] > suffix[bi]) bi = i;
+        double T = bi == 0 ? 0.0 : bi == qs.size() ? qs.back().flops * 2 : std::sqrt(std::max(1.0, qs[bi - 1].flops) * std::max(1.0, qs[bi].flops));
+        if (T > 0) { const double e = std::pow(10.0, std::floor(std::log10(T))); T = std::round(T / e * 2) / 2 * e; }   // two significant digits (steps of 0.5 x 10^k)
+        std::printf("cases %zu, decision cost %.4f ms per query; default path %.2f ms, always deciding %.2f ms (picked %.2f + decisions %.2f)\n", qs.size(), ov, suffix[qs.size()] * 0 + [&] { double a = 0; for (auto& q : qs) a += q.legacy; return a; }(), [&] { double a = 0; for (auto& q : qs) a += q.chosen + ov; return a; }(), [&] { double a = 0; for (auto& q : qs) a += q.chosen; return a; }(), ov * static_cast<double>(qs.size()));
+        std::printf("size tier: deciding only from %.3g dense flops up gains %.2f ms over always deciding; %zu of %zu cases are below it\n", T, suffix[bi] - suffix[0], bi, qs.size());
+        if (opt(argc, argv, "--write", "0") == "1") { if (coo::machine::store(coo::machine::config_path(), "routes.min_dflops", T)) std::printf("stored routes.min_dflops %.6g in %s\n", T, coo::machine::config_path().c_str()); else { std::cerr << "cannot write " << coo::machine::config_path() << "\n"; return 1; } }
         return 0;
     }
     if (cmd == "gate" && argc >= 4) {   // tune_routes gate <table.csv> <models.txt> [--want dense|coo|any]
