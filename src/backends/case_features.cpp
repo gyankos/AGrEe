@@ -116,7 +116,7 @@ CaseFeatures case_features(const Equation& E, const std::vector<Arg>& args, bool
 }
 
 const std::vector<std::string>& tree_feature_names() {
-    static const std::vector<std::string> v = {"nnz", "nA", "nB", "cA", "cB", "N", "nnzN", "out_cells", "out_far", "dflops", "anumel", "pat_nnz", "pat_work.real", "bwd", "nsp", "nde", "opat",
+    static const std::vector<std::string> v = {"nnz", "nA", "nB", "cA", "cB", "out_cells", "out_far", "dflops", "anumel", "pat_nnz", "pat_work.real", "bwd", "nsp", "nde", "opat",
         "q.nops", "q.nlabels", "q.ncontr", "q.out_rank", "q.nbatch", "q.nrep", "k.real", "nsh.real", "tcells.real", "red.real", "ws_cells.real",
         "live.real", "liveN.real", "rowsNZ.real", "P4.real", "H2.real"};
     return v;

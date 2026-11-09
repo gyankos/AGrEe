@@ -72,6 +72,9 @@ void add_twins(Loaded& L) {
         a.twin = L.tw[k].data();
     }
 }
+// every registered route takes part in the decision (except the streamed delivery, which `auto` cannot select): the compiled-in `automatic` flags come from an older pruning (tune_routes prune) that the
+// route tree replaces - it learns which routes are worth choosing, and a route pruned on old data would never get the chance
+void make_all_automatic() { coo::routes::ensure_builtin_routes(); for (const std::string& n : coo::routes::route_names()) if (coo::routes::Route* r = coo::routes::find_route(n)) if (r->family != "stream") r->automatic = true; }
 std::set<std::string> g_case_filter;   // non-empty: only these cases are loaded (report on a held-out table: the other cases of the directory are not read)
 // manifest2.csv: case,family,eq,rank,n,numel,density,nnz,R,roles,delivery
 bool for_each_case(const std::string& dir, const std::string& only, const std::string& family, const std::function<void(Loaded&)>& fn) {
@@ -365,7 +368,7 @@ int main(int argc, char** argv) {
                 coo::routes::Route* rt = coo::routes::find_route(r.route); if (!rt) { r.est_ms = -1; continue; }
                 std::map<std::string, double> fm; for (auto& [k, v] : r.feat) { const auto a = r.avail.find(k); if (a == r.avail.end() || coo::tune::fit_usable(a->second)) fm[k] = v; }   // values a route model may use
                 coo::routes::derive(fm);
-                coo::routes::Feat f; for (auto& [k, v] : fm) { const int id = coo::routes::feature_id(k); if (id < coo::routes::kMaxFeat) f.v[id] = v; }
+                coo::routes::Feat f; for (auto& [k, v] : fm) { const int id = coo::routes::feature_id_if(k); if (id >= 0 && id < coo::routes::kMaxFeat) f.v[id] = v; }   // only features a model or probe knows (table-only columns stay out)
                 coo::routes::Format w = coo::routes::Format::Any; coo::routes::parse_format(r.want.c_str(), w);
                 double cv = 0; r.est_ms = coo::routes::delivery_ms(*rt, w, f, &cv) + cv; ++n;
             }
@@ -482,7 +485,7 @@ int main(int argc, char** argv) {
         // trains the route tree (meta/route_tree.hpp) on a measured table: inputs = every pre-run column (case_features.hpp) + want, classes = the routes. Reports, on the training table (cross-validated by case group) and on --test:
         // the tree's pick against the best route of every (case, want), the installed cost models' argmin and the best single route.
         coo::tune::Table t; std::string why; if (!t.read_csv(argv[2], &why)) { std::cerr << why << "\n"; return 1; }
-        coo::routes::ensure_builtin_routes();
+        coo::routes::ensure_builtin_routes(); if (opt(argc, argv, "--all-automatic", "1") == "1") make_all_automatic();
         coo::tune::TreeOptions to; to.ratio = opt(argc, argv, "--objective", "ratio") != "ms";
         const coo::tune::TreeData d = coo::tune::tree_data(t, to);
         for (const auto& n : d.notes) std::printf("data: %s\n", n.c_str());
@@ -525,6 +528,23 @@ int main(int argc, char** argv) {
         if (const int top = std::atoi(opt(argc, argv, "--rules", "0").c_str()); top > 0) std::printf("%s", tree.rules(static_cast<std::size_t>(top)).c_str());
         return 0;
     }
+    if (cmd == "tree-explain" && argc >= 5) {   // tune_routes tree-explain <cases_dir> <table.csv> <tree.txt> --only <case> [--want coo]: the feature row the decision reads for a case next to the row the table holds, and the leaf's best classes
+        coo::tune::Table t; std::string why; if (!t.read_csv(argv[3], &why)) { std::cerr << why << "\n"; return 1; }
+        if (!coo::routes::load_route_tree(argv[4], &why)) { std::cerr << why << "\n"; return 1; }
+        coo::routes::ensure_builtin_routes();
+        const auto tree = coo::routes::route_tree(); coo::routes::Format w = coo::routes::Format::Any; coo::routes::parse_format(opt(argc, argv, "--want", "any"), w);
+        for_each_case(argv[2], opt(argc, argv, "--only"), "", [&](Loaded& L) {
+            const coo::Equation* E = coo::compile_equation(L.tc.equation); if (!E) return;
+            const std::vector<double> x = coo::routes::tree_row(*tree, *E, L.tc.args, w);
+            const coo::tune::Row* tr = nullptr; for (const auto& r : t.rows) if (r.case_name == L.tc.name && r.want == coo::routes::format_name(w)) { tr = &r; break; }
+            std::printf("case %s want %s\n%-16s %16s %16s\n", L.tc.name.c_str(), coo::routes::format_name(w), "feature", "decision", "table");
+            for (std::size_t i = 0; i < tree->features.size(); ++i) { const auto it = tr ? tr->feat.find(tree->features[i]) : decltype(tr->feat.end()){}; const bool have = tr && it != tr->feat.end(); std::printf("%-16s %16.6g %16s%s\n", tree->features[i].c_str(), x[i], have ? std::to_string(it->second).c_str() : "-", have && std::fabs(it->second - x[i]) > 1e-9 * std::max(1.0, std::fabs(x[i])) ? "   <-- differs" : ""); }
+            const auto& leaf = tree->node(tree->leaf_of(x)); std::vector<std::size_t> o(tree->classes.size()); for (std::size_t i = 0; i < o.size(); ++i) o[i] = i; std::sort(o.begin(), o.end(), [&](std::size_t a, std::size_t b) { return leaf.score[a] < leaf.score[b]; });
+            std::printf("leaf n=%zu, best classes:", leaf.n); for (std::size_t i = 0; i < 6 && i < o.size(); ++i) std::printf(" %s(%.3g)", tree->classes[o[i]].c_str(), leaf.score[o[i]]); std::printf("\n");
+            const auto cand = coo::routes::choose(*E, L.tc.args, coo::routes::Request{w, "", true}); std::printf("choose:"); for (std::size_t i = 0; i < 6 && i < cand.size(); ++i) std::printf(" %s(%.3g,%s)", cand[i].route.c_str(), cand[i].predicted_ms, cand[i].basis.c_str()); std::printf("\n");
+        });
+        return 0;
+    }
     if (cmd == "autotime" && argc >= 4) {   // tune_routes autotime <cases_dir> <table.csv> [--tree f] [--no-tree 1] [--models m.txt] [--reps 5] [--only s] [--out f.csv]
         // what `einsum_auto_dense` really costs on every case of the table (cold: no feedback, no exploration; the decision, the route tree's features and the run included), against the best route measured for that case
         // (delivered dense, as einsum_auto_dense delivers). One process for the whole list: run it on the timing core, nothing else running.
@@ -534,7 +554,7 @@ int main(int argc, char** argv) {
         { std::string m = opt(argc, argv, "--models"); if (!m.empty() && !coo::routes::load_models(m, &why)) std::cerr << "models: " << why << "\n"; }
         if (const std::string tp = opt(argc, argv, "--tree"); !tp.empty() && !coo::routes::load_route_tree(tp, &why)) { std::cerr << "tree: " << why << "\n"; return 1; }
         if (opt(argc, argv, "--no-tree", "0") == "1") coo::routes::set_route_tree(nullptr);
-        coo::routes::ensure_builtin_routes(); coo::routes::set_cold(true);
+        coo::routes::ensure_builtin_routes(); if (opt(argc, argv, "--all-automatic", "1") == "1") make_all_automatic(); coo::routes::set_cold(true);
         const int reps = std::max(1, std::atoi(opt(argc, argv, "--reps", "5").c_str()));
         std::ofstream csv; if (const std::string op = opt(argc, argv, "--out"); !op.empty()) { csv.open(op); csv << "case,family,pick,auto_ms,table_pick_ms,best_ms,ratio\n"; }
         double tot_auto = 0, tot_best = 0, tot_pick = 0, worst = 1; int n = 0, within5 = 0, exact = 0;
@@ -563,6 +583,7 @@ int main(int argc, char** argv) {
         if (const std::string tp = opt(argc, argv, "--tree"); !tp.empty() && !coo::routes::load_route_tree(tp, &why)) { std::cerr << "tree: " << why << "\n"; return 1; }
         if (opt(argc, argv, "--no-tree", "0") == "1") coo::routes::set_route_tree(nullptr);
         { std::string m = opt(argc, argv, "--models"); if (!m.empty() && !coo::routes::load_models(m, &why)) std::cerr << "models: " << why << "\n"; }
+        if (opt(argc, argv, "--all-automatic", "1") == "1") make_all_automatic();
         apply_params();   // after the file: --param wins for this run
         const std::string w = opt(argc, argv, "--want", "any");
         bool holdout = false; for (int i = 1; i < argc; ++i) if (std::string(argv[i]) == "--holdout") holdout = true;

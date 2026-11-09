@@ -18,6 +18,7 @@ using CaseFeatures = std::map<std::string, CaseFeat>;
 // `statistics` = false skips the data passes (avail 2: the live-row statistics and the scan of dense operands): only what is free at load is returned. The pattern / phase of the request in scope are read.
 CaseFeatures case_features(const Equation& E, const std::vector<Arg>& args, bool statistics = true);
 
+// (N and nnzN are left out: a route probe may write its own N in the plain column, so the table does not hold one value per case)
 // the names a tree may split on, in a fixed order (everything of case_features() whose availability is 2 or 3, minus identifiers such as q.id): the input columns of the route tree
 const std::vector<std::string>& tree_feature_names();
 

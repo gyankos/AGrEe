@@ -857,24 +857,29 @@ TreeData tree_data(const Table& t, const TreeOptions& o) {
         if (o.automatic_only && !rt->automatic) { ++dropped_auto; continue; }
         const double thr = r.feat.count("thr") ? r.feat.at("thr") : 1.0;
         const std::string cls = routes::route_key(r.route, static_cast<int>(std::lround(thr)));
-        const std::string sname = r.case_name + "|" + r.want;
-        auto si = smp_id.find(sname);
-        if (si == smp_id.end()) {
-            si = smp_id.emplace(sname, d.name.size()).first; d.name.push_back(sname); d.group.push_back(base_case(r.case_name));
-            std::vector<double> x(d.features.size(), std::numeric_limits<double>::quiet_NaN());
-            routes::Format w = routes::Format::Any; routes::parse_format(r.want, w); x.back() = static_cast<double>(static_cast<int>(w));
-            d.x.push_back(std::move(x)); seen.emplace_back();
+        // a native row (want "any") also delivers the format it is natively in at no conversion cost: a COO-native route is a "coo" sample's class, a dense-native route a "dense" sample's (the table has delivery rows only for the other formats)
+        std::vector<std::string> wants{r.want};
+        if (r.want == "any") { if (rt->native == routes::Format::Dense) wants.push_back("dense"); else if (rt->native == routes::Format::Coo) wants.push_back("coo"); }
+        for (const std::string& wn : wants) {
+            const std::string sname = r.case_name + "|" + wn;
+            auto si = smp_id.find(sname);
+            if (si == smp_id.end()) {
+                si = smp_id.emplace(sname, d.name.size()).first; d.name.push_back(sname); d.group.push_back(base_case(r.case_name));
+                std::vector<double> x(d.features.size(), std::numeric_limits<double>::quiet_NaN());
+                routes::Format w = routes::Format::Any; routes::parse_format(wn, w); x.back() = static_cast<double>(static_cast<int>(w));
+                d.x.push_back(std::move(x)); seen.emplace_back();
+            }
+            const std::size_t s = si->second;
+            for (std::size_t f = 0; f + 1 < d.features.size(); ++f) {
+                const auto it = r.feat.find(d.features[f]); if (it == r.feat.end()) continue;
+                auto& sv = seen[s]; const auto old = sv.find(d.features[f]);
+                if (old == sv.end()) { sv[d.features[f]] = it->second; d.x[s][f] = it->second; }
+                else if (std::fabs(old->second - it->second) > 1e-9 * std::max(1.0, std::fabs(old->second))) { ++mismatch; mismatch_names.insert(d.features[f]); }
+            }
+            auto ci = cls_id.find(cls); if (ci == cls_id.end()) { ci = cls_id.emplace(cls, d.classes.size()).first; d.classes.push_back(cls); }
+            auto& c = cell[{s, ci->second}]; const double est = r.est_ms > 0 ? r.est_ms : std::numeric_limits<double>::infinity();
+            if (c.first == 0.0 || r.ms < c.first) c = {r.ms, est};
         }
-        const std::size_t s = si->second;
-        for (std::size_t f = 0; f + 1 < d.features.size(); ++f) {
-            const auto it = r.feat.find(d.features[f]); if (it == r.feat.end()) continue;
-            auto& sv = seen[s]; const auto old = sv.find(d.features[f]);
-            if (old == sv.end()) { sv[d.features[f]] = it->second; d.x[s][f] = it->second; }
-            else if (std::fabs(old->second - it->second) > 1e-9 * std::max(1.0, std::fabs(old->second))) { ++mismatch; mismatch_names.insert(d.features[f]); }
-        }
-        auto ci = cls_id.find(cls); if (ci == cls_id.end()) { ci = cls_id.emplace(cls, d.classes.size()).first; d.classes.push_back(cls); }
-        auto& c = cell[{s, ci->second}]; const double est = r.est_ms > 0 ? r.est_ms : std::numeric_limits<double>::infinity();
-        if (c.first == 0.0 || r.ms < c.first) c = {r.ms, est};
     }
     const double inf = std::numeric_limits<double>::infinity();
     d.ms.assign(d.name.size(), std::vector<double>(d.classes.size(), inf)); d.est = d.ms;
