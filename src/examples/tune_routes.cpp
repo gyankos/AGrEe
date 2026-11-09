@@ -13,6 +13,7 @@
 //   tune_routes coverage <table.csv> [--min-cases 6] [--strict 1]   per route: ok rows, failed rows, ok cases, and whether `auto` can ever choose it (placeholder models are never chosen)
 //   tune_routes tree    <table.csv> <tree.txt> [--test t.csv] [--grid 1] [--max-depth 8] [--min-samples 4] [--folds 5] [--objective ratio|ms] [--rules 3]   train the route tree on every pre-run column of the table (classes = routes); report vs the cost models
 //   tune_routes report ... --tree tree.txt | --no-tree 1                                                         (decision quality with the route tree loaded / with the tree off)
+//   tune_routes declined <cases_dir> <table.csv>   append a "declined" row for every route whose probe refuses a case of the table (no timing)
 //   tune_routes autotime <cases_dir> <table.csv> [--tree f | --no-tree 1] [--models m.txt] [--reps 5] [--out f.csv]   what einsum_auto_dense really costs per case (cold, decision included) against the best measured route
 //   tune_routes merge   <out.csv> <in.csv>...                                                                concatenate tables (duplicates dropped)
 //   tune_routes fit     <table.csv> <models.txt> [--max-terms N]                                           refit every route present in the table, save the models, print them
@@ -51,6 +52,8 @@
 #include "logds/AGREE/backends/npy_io.hpp"
 #include "logds/AGREE/backends/learned_prior.hpp"
 #include "logds/AGREE/backends/routes.hpp"
+#include "logds/AGREE/backends/case_features.hpp"
+#include "logds/AGREE/backends/algorithms.hpp"
 #include "logds/AGREE/backends/run_params.hpp"
 #include "logds/AGREE/backends/tune.hpp"
 #include "logds/AGREE/backends/sparse_dispatch.hpp"
@@ -543,6 +546,35 @@ int main(int argc, char** argv) {
             std::printf("leaf n=%zu, best classes:", leaf.n); for (std::size_t i = 0; i < 6 && i < o.size(); ++i) std::printf(" %s(%.3g)", tree->classes[o[i]].c_str(), leaf.score[o[i]]); std::printf("\n");
             const auto cand = coo::routes::choose(*E, L.tc.args, coo::routes::Request{w, "", true}); std::printf("choose:"); for (std::size_t i = 0; i < 6 && i < cand.size(); ++i) std::printf(" %s(%.3g,%s)", cand[i].route.c_str(), cand[i].predicted_ms, cand[i].basis.c_str()); std::printf("\n");
         });
+        return 0;
+    }
+    if (cmd == "declined" && argc >= 4) {   // tune_routes declined <cases_dir> <table.csv> [--routes a,b]: adds a status "declined" row for every route whose probe refuses a case of the table (no timing: the probes only)
+        // The table otherwise holds no negative example of "this route does not apply to this query", so a model could not learn applicability from the query columns (q.*). The rows carry the case-level
+        // features and the route's traits; ms = -1. Cases and routes that already have a row are left alone.
+        coo::tune::Table t; std::string why; if (!t.read_csv(argv[3], &why, true)) { std::cerr << why << "\n"; return 1; }
+        std::set<std::string> have, cases; for (const auto& r : t.rows) { have.insert(r.case_name + "|" + r.route + "|" + r.want); cases.insert(r.case_name); }
+        g_case_filter.clear(); for (const auto& c : cases) if (c.find_first_of("@:") == std::string::npos) g_case_filter.insert(c);
+        coo::routes::ensure_builtin_routes();
+        std::vector<coo::tune::Row> add; std::size_t ncase = 0;
+        for_each_case(argv[2], opt(argc, argv, "--only"), "", [&](Loaded& L) {
+            const coo::Equation* E = coo::compile_equation(L.tc.equation); if (!E) return; ++ncase;
+            const coo::routes::CaseFeatures cf = coo::routes::case_features(*E, L.tc.args, true);
+            for (const std::string& n : coo::routes::route_names()) {
+                coo::routes::Route* r = coo::routes::find_route(n); if (!r || !r->probe || r->family == "stream") continue;
+                if (have.count(L.tc.name + "|" + n + "|any")) continue;
+                coo::routes::Feat f; coo::routes::BindScope sc(true, false);
+                if (r->probe(*E, L.tc.args, f)) continue;   // applicable: it simply was not measured (a --routes subset, a skipped size)
+                coo::tune::Row row; row.case_name = L.tc.name; row.group = L.tc.group; row.route = n; row.want = "any"; row.status = "declined"; row.ms = -1; row.err = -1;
+                for (const auto& [k, v] : cf) { if (v.avail == 6) continue; row.feat[k] = v.v; row.avail[k] = v.avail; }
+                auto set = [&](const char* k, double v) { row.feat[k] = v; row.avail[k] = 3; };
+                set("r.family", coo::routes::algo::family_id(r->family)); set("r.native", static_cast<double>(r->native)); set("r.phase", r->phase == "fwd" ? 1 : r->phase == "bwd" ? 2 : 0);
+                set("r.parallel", r->parallel ? 1 : 0); set("r.pattern", r->exploits_pattern ? 1 : 0); set("r.auto", r->automatic ? 1 : 0);
+                row.feat["thr"] = 1; row.avail["thr"] = 3;
+                add.push_back(std::move(row));
+            }
+        });
+        if (!coo::tune::Table::merge_into_file(argv[3], add, {}, &why)) { std::cerr << why << "\n"; return 1; }
+        std::printf("%zu cases, %zu declined rows added\n", ncase, add.size());
         return 0;
     }
     if (cmd == "autotime" && argc >= 4) {   // tune_routes autotime <cases_dir> <table.csv> [--tree f] [--no-tree 1] [--models m.txt] [--reps 5] [--only s] [--out f.csv]
