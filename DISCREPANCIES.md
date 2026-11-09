@@ -712,3 +712,15 @@ route tree trained WITHOUT the case (3 base-case splits, seeds 7/8/9) and the si
 | 9 | x1.114 / 92.3% / 0 / 172 of 108 | x1.061 / 96.0% / 0 / 164 of 108 |
 
 Accuracy is better; the cost is the decision time, which has NOT been measured in C++ (about 1.9e5 multiply-adds per candidate and member, against ~75 us total for the forests). Failing picks are not reduced.
+
+## Tiny student (x -> scores over all 114 routes, ListNet on measured times), held-out base cases
+
+`scripts/student_stack.py`: 2 hidden layers of 32 (~5.7k multiply-adds, one pass for all candidates), softmax-over-routes target built from the measured log-times (tau 0.3), no ok head; the forest experts can verify the top-K.
+
+| split | forests (all cands) ratio / within5 | student top-1 | student top-3 + forest check | top-5 + forest check |
+|---|---|---|---|---|
+| 7 | x1.109 / 92.4% | x1.091 / 95.8% | x1.092 / 95.2% | x1.108 / 93.7% |
+| 8 | x1.129 / 90.9% | x1.062 / 96.1% | x1.083 / 95.0% | x1.096 / 93.6% |
+| 9 | x1.114 / 92.3% | x1.062 / 96.8% | x1.082 / 94.4% | x1.091 / 93.8% |
+
+Failing picks are unchanged (2/1/0). Verification by the forest lowers quality here because the verifier is the weaker ranker; its value would be the ok check only. Not ported to C++, decision time not measured.
