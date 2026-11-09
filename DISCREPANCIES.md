@@ -750,7 +750,21 @@ Experts are keyed by `(expert-family id << 1) | bwd` (53 bits), the student's ro
 
 `Candidate::route`, `RouteInfo::route`, `PlanInfo::route`, the feedback store, `MemEntry::ms`, the prior and the tree-class lookup are `RouteKey`s (algorithm id | threads << 52 | permuted-view bit 62); `Candidate::basis` is the enum `Basis`. Names are parsed once at the edges (`parse_route`: `Request::force`, tables, model files) and printed only for dumps (`route_name`). Standing rule recorded in `CLAUDE.md`. Same picks as before on all 542 held-out samples (complete and fast path); mean `choose`: complete path 72 -> 58 us, fast path 38 -> 37 us (split 7, core 0); 148 tests pass.
 
-### Where C++ is still slower than Python (triangle, chain3, batched; thin dataset, forward cases, held-out picks of splits 7/8/9)
+### C++ vs Python with every Python conversion charged (thin dataset, 507 cases, forward; corrects the previous version of this section)
 
-`scripts/gen_current_dataset.py` regenerates the dataset in use (gen_workloads.py `--max-nnz 2600 --seed 20261103`, new `--cases data/workloads/current_cases.txt`: the 507 thinned cases of the 1385-case grid; byte-identical operands, checked). Python = best of torch_dense / torch_csr / scipy, "pre-built" (sparse operands built outside the timing) or "fair" (plus input conversion). Data: `data/route_tree/cpp_oracle_vs_python.csv` (best C++ route vs Python), `cpp_vs_python_auto_heldout.csv` (C++ auto, held-out).
-Auto slower than Python (pre-built / fair): triangle 7/62 and 7/62 (all at 5-30 us kernels, 1-2 us margins; one real gap: r2_n71_d0.2, 1008 nnz, best route 39 us vs 15 us); chain3 64/65 and 20/65; batched 33/81 and 4/81. Even the best C++ route is slower than pre-built Python: triangle 1, chain3 18 (density >= 0.1, nnz 200-2500: the sparse operand must be densified, which pre-built Python does not pay; with conversion charged 2 remain), batched 0. The remaining fair-slower cases of chain3 and batched are wrong picks (rows.chain / batched.mkl.rowsparse on cases whose best route is 5-10x faster), i.e. learning, not kernels.
+**Corrections.** (1) The old "best route" included `stream.auto`, a streamed delivery that `auto` can never select; it is excluded now. (2) The chain3 "wrong picks, `rows.chain` where the best is 5-10x faster" was wrong: the pick was the best route; the loss was the size tier / decision cost (below). (3) The old Python figures were one-shot, "pre-built" (dense / CSR operands free) and, for triangle, star and outer2, without any conversion.
+
+**Method (`scripts/scale_python3.py`, `scripts/cmp_python_cpp.py`).** Every Python route starts from the same sparse COO keys/values the C++ call receives; conversion (COO -> dense by zeros+scatter, scipy CSR, torch CSR/COO) is inside the time; conversions and kernels are medians of 3-300 repetitions; 1 thread, core 0. `torch.einsum(eq, dense operands)` is timed too. Two comparisons: BEST = best measured C++ route (delivered format, no `stream.*`) vs the best Python implementation incl. conversion; AUTO = the whole `einsum_auto_dense` call (decision + kernel + delivery, held-out picks of splits 7/8/9) vs `torch.einsum` on the densified operands, i.e. what a Python user writes. "Slower" = more than 2 us AND 5 %. Data: `data/route_tree/cpp_vs_python_end_to_end.csv`.
+
+| family | BEST: C++ slower than best Python, conversion charged (pre-built, old view) | AUTO slower than torch.einsum + densification | AUTO slower than einsum kernel alone (free dense) | sum AUTO vs sum torch.einsum+dens |
+|---|---|---|---|---|
+| triangle | 0/87 (2) | 2/62 | 2/62 | 1.7 ms vs 86.4 ms |
+| chain3 | 3/81 (17) | 0/65 | 2/65 | 2.6 ms vs 7.7 ms |
+| batched | 0/103 (0) | 0/81 | 0/81 | 7.1 ms vs 35.8 ms |
+| star | 0/95 (1) | 11/79 | 19/79 | 1.9 ms vs 8.9 ms |
+| outer2 (dense) | 11/61 | 8/35 | 10/35 | 965 ms vs 893 ms |
+| outer2 (sparse delivery: native vs kron/COO) | 4/72 | | | 21.7 ms vs 23.4 ms |
+
+Densification is 63 % of the best Python time for chain3 (median 5.8 us); charging it removes 14 of the 17 chain3 cases that looked slower.
+
+**What remains.** (a) Star, tiny queries: the best route takes 2-14 us, the decision 25-48 us (median `choose` 28 us), `torch.einsum` 30-40 us: the decision costs more than the whole kernel. Chain3 (median auto - best route 7.6 us vs choose 36 us) and triangle show the same shape. The decision should be skipped when its cost exceeds the gain it can buy; the dense-flops tier is only a proxy for this (chain3: 17 of the earlier slower cases ran the default path through the tier, which is slower than `rows.chain`). (b) Outer2 dense delivery: 100-190 ms output buffers; `auto` pays fresh-allocation first touch that the table (reused buffer) does not; future work.
