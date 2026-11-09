@@ -121,6 +121,9 @@ struct Route {
 int max_threads();
 int current_threads();
 bool run_at_threads(const Route& r, const Equation& E, const std::vector<Arg>& args, Output& out, int threads);   // r.run with current_threads() == threads (tuning, tests)
+// the routes that apply to the query (the compiled bitmask, built once per structural signature: equation, operand roles, backward, output pattern); gate_mismatches() counts the disagreements found with routes.gate_verify = 1
+std::vector<std::string> applicable_routes(const Equation& E, const std::vector<Arg>& args, const Request& req);
+std::uint64_t gate_mismatches();
 std::string route_key(const std::string& name, int threads);        // "name" for 1 thread, "name@T" otherwise
 std::string base_route(const std::string& key, int* threads = nullptr);
 void register_route(Route r);                             // replaces a route of the same name

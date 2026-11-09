@@ -384,15 +384,16 @@ int main(int argc, char** argv) {
         for (auto& [k, v] : by) { std::sort(v.begin(), v.end()); double la = 0; for (double x : v) la += std::fabs(std::log2(x)); std::printf("%-44s %-6s %6zu %8.2f %8.2f %8.2f %8.2f\n", k.first.c_str(), k.second.c_str(), v.size(), v[v.size() / 2], v[v.size() / 10], v[(v.size() * 9) / 10], la / v.size()); }
         return 0;
     }
-    if (cmd == "split" && argc >= 5) {   // tune_routes split <table.csv> <train.csv> <test.csv> [--test-frac 0.25] [--seed 1] [--by case|group]: a train / test split of a table, stratified by the group column (family), all rows of a case (every route, binding, delivery) on the same side
+    if (cmd == "split" && argc >= 5) {   // tune_routes split <table.csv> <train.csv> <test.csv> [--test-frac 0.25] [--seed 1] [--by case|base|group]: a train / test split of a table, stratified by the group column (family), all rows of a case (every route, binding, delivery) on the same side
         coo::tune::Table t; std::string why; if (!t.read_csv(argv[2], &why)) { std::fprintf(stderr, "%s\n", why.c_str()); return 1; }
-        const double frac = std::atof(opt(argc, argv, "--test-frac", "0.25").c_str()); const bool by_group = opt(argc, argv, "--by", "case") == "group";
+        const double frac = std::atof(opt(argc, argv, "--test-frac", "0.25").c_str()); const std::string by = opt(argc, argv, "--by", "case"); const bool by_group = by == "group";
+        auto unit_of = [&](const coo::tune::Row& r) { return by == "base" ? r.case_name.substr(0, r.case_name.find_first_of("@:")) : by_group ? r.group : r.case_name; };   // base: a case, its backward case and its bindings are one unit (they share the data)
         std::mt19937 g(static_cast<unsigned>(std::atoi(opt(argc, argv, "--seed", "1").c_str())));
         std::map<std::string, std::vector<std::string>> units;   // group -> its units (case names, or the group itself)
-        { std::set<std::pair<std::string, std::string>> seen; for (auto& r : t.rows) { const std::string u = by_group ? r.group : r.case_name; if (seen.insert({r.group, u}).second) units[r.group].push_back(u); } }
+        { std::set<std::pair<std::string, std::string>> seen; for (auto& r : t.rows) { const std::string u = unit_of(r); if (seen.insert({r.group, u}).second) units[r.group].push_back(u); } }
         std::set<std::string> test;
         for (auto& [grp, v] : units) { std::sort(v.begin(), v.end()); std::shuffle(v.begin(), v.end(), g); std::size_t k = static_cast<std::size_t>(std::llround(frac * static_cast<double>(v.size()))); if (v.size() >= 2) k = std::max<std::size_t>(1, std::min(k, v.size() - 1)); else k = 0; for (std::size_t i = 0; i < k; ++i) test.insert(v[i]); }
-        coo::tune::Table a, b; for (auto& r : t.rows) (test.count(by_group ? r.group : r.case_name) ? b : a).rows.push_back(r);
+        coo::tune::Table a, b; for (auto& r : t.rows) (test.count(unit_of(r)) ? b : a).rows.push_back(r);
         if (!a.write_csv(argv[3], &why) || !b.write_csv(argv[4], &why)) { std::fprintf(stderr, "%s\n", why.c_str()); return 1; }
         std::printf("train %zu rows, test %zu rows (%zu test %s of %zu)\n", a.rows.size(), b.rows.size(), test.size(), by_group ? "groups" : "cases", [&] { std::size_t n = 0; for (auto& [k2, v] : units) n += v.size(); return n; }());
         return 0;
@@ -548,6 +549,26 @@ int main(int argc, char** argv) {
         });
         return 0;
     }
+    if (cmd == "gate-check" && argc >= 4) {   // tune_routes gate-check <cases_dir> <table_with_declined.csv>: the compiled applicability mask against the table (declined rows must be out of the mask, measured rows in it) and against live probes
+        coo::tune::Table t; std::string why; if (!t.read_csv(argv[3], &why, true)) { std::cerr << why << "\n"; return 1; }
+        std::set<std::string> cases; std::map<std::string, std::map<std::string, bool>> app;   // case -> route -> applicable (from the table)
+        for (const auto& r : t.rows) { if (r.case_name.find_first_of("@:") != std::string::npos || r.route == "stream.auto") continue; cases.insert(r.case_name); auto& m = app[r.case_name]; const bool a = r.status != "declined"; if (m.count(r.route) && m[r.route] != a) m[r.route] = a; else m[r.route] = a; }
+        g_case_filter = cases; coo::routes::ensure_builtin_routes(); coo::routes::set_param("routes.gate_verify", 1.0);
+        std::size_t n = 0, wrong_in = 0, wrong_out = 0, checked = 0; double t_first = 0, t_hit = 0; std::size_t nfirst = 0, nhit = 0;
+        for_each_case(argv[2], opt(argc, argv, "--only"), "", [&](Loaded& L) {
+            const coo::Equation* E = coo::compile_equation(L.tc.equation); if (!E) return; ++n;
+            const coo::routes::Request rq{coo::routes::Format::Any, "", true};
+            auto tm = [&](auto&& f) { const auto a = std::chrono::steady_clock::now(); f(); return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - a).count(); };
+            std::vector<std::string> v; const double t1 = tm([&] { v = coo::routes::applicable_routes(*E, L.tc.args, rq); });
+            const double t2 = tm([&] { (void)coo::routes::applicable_routes(*E, L.tc.args, rq); });
+            t_first += t1; ++nfirst; t_hit += t2; ++nhit;
+            const std::set<std::string> in(v.begin(), v.end());
+            for (const auto& [route, a] : app[L.tc.name]) { ++checked; if (a && !in.count(route)) { ++wrong_out; std::printf("  measured but masked out: %s %s\n", L.tc.name.c_str(), route.c_str()); } if (!a && in.count(route)) { ++wrong_in; std::printf("  declined but in the mask: %s %s\n", L.tc.name.c_str(), route.c_str()); } }
+            (void)coo::routes::choose(*E, L.tc.args, rq);   // routes.gate_verify: re-probes every masked-out route
+        });
+        std::printf("cases %zu, (case, route) labels checked %zu: measured-but-masked-out %zu, declined-but-in-mask %zu; gate_verify mismatches in choose: %llu; mask build+probe %.1f us/case, cached lookup %.2f us/case\n", n, checked, wrong_out, wrong_in, static_cast<unsigned long long>(coo::routes::gate_mismatches()), nfirst ? t_first / nfirst : 0.0, nhit ? t_hit / nhit : 0.0);
+        return wrong_in + wrong_out + coo::routes::gate_mismatches() ? 1 : 0;
+    }
     if (cmd == "declined" && argc >= 4) {   // tune_routes declined <cases_dir> <table.csv> [--routes a,b]: adds a status "declined" row for every route whose probe refuses a case of the table (no timing: the probes only)
         // The table otherwise holds no negative example of "this route does not apply to this query", so a model could not learn applicability from the query columns (q.*). The rows carry the case-level
         // features and the route's traits; ms = -1. Cases and routes that already have a row are left alone.
@@ -588,7 +609,7 @@ int main(int argc, char** argv) {
         if (opt(argc, argv, "--no-tree", "0") == "1") coo::routes::set_route_tree(nullptr);
         coo::routes::ensure_builtin_routes(); if (opt(argc, argv, "--all-automatic", "1") == "1") make_all_automatic(); coo::routes::set_cold(true);
         const int reps = std::max(1, std::atoi(opt(argc, argv, "--reps", "5").c_str()));
-        std::ofstream csv; if (const std::string op = opt(argc, argv, "--out"); !op.empty()) { csv.open(op); csv << "case,family,pick,auto_ms,table_pick_ms,best_ms,ratio\n"; }
+        std::ofstream csv; if (const std::string op = opt(argc, argv, "--out"); !op.empty()) { csv.open(op); csv << "case,family,pick,auto_ms,table_pick_ms,best_ms,ratio,choose_ms,features_ms,header_ms\n"; }
         double tot_auto = 0, tot_best = 0, tot_pick = 0, worst = 1; int n = 0, within5 = 0, exact = 0;
         for_each_case(argv[2], opt(argc, argv, "--only"), opt(argc, argv, "--family"), [&](Loaded& L) {
             const coo::Equation* E = coo::compile_equation(L.tc.equation); if (!E) return;
@@ -601,9 +622,13 @@ int main(int argc, char** argv) {
                 for (int i = 0; i < reps; ++i) { const auto a = std::chrono::steady_clock::now(); (void)coo::einsum_auto_dense(*E, L.tc.args); ts.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count()); if (ts.back() > 500) break; }
             } catch (const std::exception&) { return; }
             std::sort(ts.begin(), ts.end()); const double am = ts[ts.size() / 2];
+            auto med = [&](auto&& f) { std::vector<double> v; for (int i = 0; i < 7; ++i) { const auto a = std::chrono::steady_clock::now(); f(); v.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count()); } std::sort(v.begin(), v.end()); return v[v.size() / 2]; };
+            const double ch_ms = med([&] { (void)coo::routes::choose(*E, L.tc.args, coo::routes::Request{coo::routes::Format::Dense, "", true}); });   // the decision alone
+            const double cf_ms = med([&] { (void)coo::routes::case_features(*E, L.tc.args, true); });                                                  // its tree features alone
+            const double hd_ms = med([&] { coo::routes::Feat h; coo::routes::header_features(*E, L.tc.args, h); });
             ++n; tot_auto += am; tot_best += dr.best_ms; tot_pick += dr.chosen_ms; worst = std::max(worst, am / std::max(dr.best_ms, 1e-6));
             within5 += am <= 1.05 * dr.best_ms + 0.02; exact += dr.chosen_ms <= dr.best_ms * 1.0000001;
-            if (csv) csv << L.tc.name << ',' << L.tc.group << ',' << pick << ',' << am << ',' << dr.chosen_ms << ',' << dr.best_ms << ',' << am / std::max(dr.best_ms, 1e-6) << '\n';
+            if (csv) csv << L.tc.name << ',' << L.tc.group << ',' << pick << ',' << am << ',' << dr.chosen_ms << ',' << dr.best_ms << ',' << am / std::max(dr.best_ms, 1e-6) << ',' << ch_ms << ',' << cf_ms << ',' << hd_ms << '\n';
         });
         std::printf("cases %d | auto %.1f ms | best route %.1f ms (auto x%.3f) | the route choose picked, from the table: %.1f ms | picked the best route %d/%d | auto within 5%%(+0.02 ms) of best %d/%d | worst x%.2f\n", n, tot_auto, tot_best, tot_best > 0 ? tot_auto / tot_best : 0.0, tot_pick, exact, n, within5, n, worst);
         return 0;

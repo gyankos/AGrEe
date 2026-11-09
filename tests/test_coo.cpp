@@ -2594,3 +2594,39 @@ TEST_CASE("route tree in choose: the leaf's class costs rank the candidates; off
     routes::set_route_tree(nullptr);
     CHECK(routes::choose(*E, a, routes::Request{}).front().route == "tt.unknown");
 }
+
+TEST_CASE("applicability gate: the probes are compiled into a mask once per structural signature; a masked-out route is not probed", "[coo][routes][gate]") {
+    using namespace logds::AGREE::coo;
+    memory::set_budget_for_test(0);
+    routes::ensure_builtin_routes();
+    static std::atomic<int> calls_yes{0}, calls_no{0};
+    calls_yes = 0; calls_no = 0;
+    routes::Route y; y.name = "gt.yes"; y.family = "test"; y.native = routes::Format::Dense;
+    y.probe = [](const Equation& E, const std::vector<Arg>&, routes::Feat& f) { ++calls_yes; if (std::string(E.text.data(), E.text_len) != "gq,qh->gh") return false; f.v[routes::feature_id("out_cells")] = 6; f.v[routes::feature_id("unit")] = 1e6; return true; };
+    y.run = [](const Equation&, const std::vector<Arg>&, routes::Output& o) { o.format = routes::Format::Dense; o.dims = {2, 3}; o.dense = FloatBuf::filled(6, 1.f); return true; };
+    y.model = routes::make_model({{"unit", 1e-9}}); y.library = {"1", "unit"};
+    routes::register_route(y);
+    routes::Route n = y; n.name = "gt.no"; n.probe = [](const Equation&, const std::vector<Arg>&, routes::Feat&) { ++calls_no; return false; };
+    routes::register_route(n);
+    const Equation* E = compile_equation("gq,qh->gh");
+    const Equation* E2 = compile_equation("xa,ay->xy");   // the same structure with other labels: the same signature
+    REQUIRE(E != nullptr); REQUIRE(E2 != nullptr);
+    std::vector<Arg> a(2);
+    const auto app = routes::applicable_routes(*E, a, routes::Request{});
+    CHECK(std::find(app.begin(), app.end(), "gt.yes") != app.end());
+    CHECK(std::find(app.begin(), app.end(), "gt.no") == app.end());
+    const int no_after_build = calls_no;
+    for (int i = 0; i < 5; ++i) (void)routes::choose(*E, a, routes::Request{});
+    CHECK(calls_no == no_after_build);          // the mask says "no": the probe of gt.no is never called again
+    routes::set_param("routes.gate", 0.0);
+    (void)routes::choose(*E, a, routes::Request{});
+    CHECK(calls_no > no_after_build);           // gate off: every route is probed again
+    routes::set_param("routes.gate", 1.0);
+    // the same structure with other labels shares the mask (the key is the canonical equation) ...
+    const auto app2 = routes::applicable_routes(*E2, a, routes::Request{});
+    CHECK(std::find(app2.begin(), app2.end(), "gt.yes") != app2.end());
+    // ... and an operand the probes see differently (a dense buffer present) is another signature
+    std::vector<float> buf(4, 1.f); std::vector<Arg> b(2); b[0].dense = buf.data(); b[0].dense_dims = {2, 2}; b[1].dense = buf.data(); b[1].dense_dims = {2, 2};
+    const int before = calls_no; (void)routes::applicable_routes(*E, b, routes::Request{});
+    CHECK(calls_no > before);
+}
