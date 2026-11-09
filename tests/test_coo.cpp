@@ -2519,6 +2519,7 @@ TEST_CASE("every self-registered algorithm is a route and correct on its witness
 
 // the machine constants come from one configuration file: parse, round trip through calibrate_machine, and a models file can neither carry them nor override them
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <catch2/catch_approx.hpp>
 #include "logds/AGREE/backends/machine.hpp"
 TEST_CASE("machine constants: configuration file", "[coo][machine]") {
     namespace M = logds::AGREE::coo::machine;
@@ -2666,5 +2667,28 @@ TEST_CASE("machine file: routes.min_dflops is read, stored in place and never ta
     std::ifstream in(path); std::string all((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()); CHECK(all.find("# comment") != std::string::npos);
     std::size_t n = 0; for (std::size_t p = all.find("routes.min_dflops"); p != std::string::npos; p = all.find("routes.min_dflops", p + 1)) ++n; CHECK(n == 1);
     CHECK(machine::is_machine_param("routes.min_dflops"));
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("expert stack: file format, forest rule (float cast, <=), key mapping, constants", "[coo][experts]") {
+    using namespace logds::AGREE::coo::routes::experts;
+    const std::string path = (std::filesystem::temp_directory_path() / "logds_experts_test.txt").string();
+    {   // expert a|0: two trees on feature 0 (split at 0.5 / 1.5), ok forest constant; expert b|1: constant time, constant ok = 0
+        std::ofstream f(path);
+        f << "experts 1\nfeatures x y\nexpert a|0 10\ntime 2\ntree 3\n0 0.5 1 2 0\n-1 0 -1 -1 1\n-1 0 -1 -1 3\ntree 3\n0 1.5 1 2 0\n-1 0 -1 -1 2\n-1 0 -1 -1 6\nokconst 1\n"
+          << "expert b|1 4\nconsttime 2.5\nokconst 0\n";
+    }
+    Model m; std::string why; REQUIRE(m.load(path, &why)); CHECK(m.features.size() == 2);
+    const Expert* a = m.find("a|0"); REQUIRE(a != nullptr); CHECK(a->rows == 10);
+    double mean, sd; float x[2] = {0.4f, 0};
+    a->time.predict(x, mean, sd); CHECK(mean == Catch::Approx(1.5)); CHECK(sd == Catch::Approx(0.5));      // leaves 1 and 2
+    x[0] = 1.0f; a->time.predict(x, mean, sd); CHECK(mean == Catch::Approx(2.5));                           // leaves 3 and 2
+    x[0] = 2.0f; a->time.predict(x, mean, sd); CHECK(mean == Catch::Approx(4.5)); CHECK(sd == Catch::Approx(1.5));
+    x[0] = 0.5f; a->time.predict(x, mean, sd); CHECK(mean == Catch::Approx(1.5));                           // x <= thr goes left
+    const Expert* b = m.find("b|1"); REQUIRE(b != nullptr); CHECK(b->has_const_time); CHECK(b->const_time == 2.5); CHECK(b->okconst == 0);
+    CHECK(m.find("c|0") == nullptr);
+    CHECK(expert_key("legacy.ndvec.dense", 0) == "ndvec|0"); CHECK(expert_key("plan.batched.join.coo", 1) == "batched.join|1");
+    { std::ofstream f(path); f << "not an experts file\n"; }
+    Model bad; CHECK_FALSE(bad.load(path, &why)); CHECK_FALSE(why.empty());
     std::filesystem::remove(path);
 }

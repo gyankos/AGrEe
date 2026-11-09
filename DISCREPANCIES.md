@@ -696,3 +696,7 @@ route tree trained WITHOUT the case (3 base-case splits, seeds 7/8/9) and the si
 - Against pre-built sparse tensors Python is faster on chain3 and batched sums; against Python that must convert dense data (fair) C++ is faster in most cases.
 - outer2 with a dense 1e7-1e8-cell result: C++ is slower (x0.73 geomean): the fresh zero-filled output costs more than torch_dense's.
 - The L3 risk-aware stack is not in C++: nothing here measures it. Its predicted benefit is on the tree's mis-picks (ablation: regret +16% vs +89-132% for the CART on queries where nobody failed) and its decision time is unmeasured.
+
+## Expert stack (L3) in C++ — parity with Python
+
+`scripts/expert_stack.py` trains the portable experts (one time forest + one ok forest per algorithm and fwd/bwd, score `expm1(mean + λ·sd)`, p(ok) < 0.5 excluded) and exports them; `src/backends/experts.cpp` evaluates them without any library (`LOGDS_EXPERTS=<file>` or `routes::load_experts`). Checked with `tune_routes experts-dump` against the Python dump on split seed 7 (182 held-out cases): 15,808 shared (sample, candidate) pairs, max |Δ log-mean| 5e-5 (float rounding), |Δ sd| 5e-6, |Δ p(ok)| 5e-7; the argmin pick is identical on all 542 samples. Held-out quality (seed 7): mean ratio ×1.109, 2 failing picks. `data/route_tree/experts.txt` is trained on all cases (its own evaluation means nothing). Opt-in for now. The two MKL batched tests decline in a build without MKL; the full suite (144) passes in the MKL build.

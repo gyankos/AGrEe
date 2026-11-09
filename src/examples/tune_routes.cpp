@@ -490,7 +490,7 @@ int main(int argc, char** argv) {
         // the tree's pick against the best route of every (case, want), the installed cost models' argmin and the best single route.
         coo::tune::Table t; std::string why; if (!t.read_csv(argv[2], &why)) { std::cerr << why << "\n"; return 1; }
         coo::routes::ensure_builtin_routes(); if (opt(argc, argv, "--all-automatic", "1") == "1") make_all_automatic();
-        coo::tune::TreeOptions to; to.ratio = opt(argc, argv, "--objective", "ratio") != "ms";
+        coo::tune::TreeOptions to; to.ratio = opt(argc, argv, "--objective", "ratio") != "ms"; to.cap = std::atof(opt(argc, argv, "--cap", "1000").c_str()); to.log_cost = opt(argc, argv, "--log", "0") == "1";
         const coo::tune::TreeData d = coo::tune::tree_data(t, to);
         for (const auto& n : d.notes) std::printf("data: %s\n", n.c_str());
         if (d.name.empty()) { std::cerr << "no samples\n"; return 1; }
@@ -674,6 +674,26 @@ int main(int argc, char** argv) {
         std::printf("max overhead %.4f ms\n", worst);
         if (argc >= 4) { std::string why; coo::routes::load_models(argv[3], &why); coo::routes::set_param("routes.overhead_ms", worst); coo::routes::save_models(argv[3], &why); }
         return 0;
+    }
+    if (cmd == "experts-dump" && argc >= 6) {   // tune_routes experts-dump <cases_dir> <table.csv> <experts.txt> <out.csv> [--lambda x]: what the C++ expert stack predicts for every candidate of every (case, delivery) of the table
+        // sample,cand,mean,sd,pok,predicted_ms,rank: the numbers scripts/expert_stack.py --dump wrote for the same (sample, cand) - the parity check of the port
+        coo::tune::Table t; std::string why; if (!t.read_csv(argv[3], &why)) { std::cerr << why << "\n"; return 1; }
+        for (const auto& r : t.rows) if (r.case_name.find_first_of("@:") == std::string::npos) g_case_filter.insert(r.case_name);
+        coo::routes::ensure_builtin_routes(); make_all_automatic(); coo::routes::set_cold(true);
+        if (!coo::routes::load_experts(argv[4], &why)) { std::cerr << "experts: " << why << "\n"; return 1; }
+        coo::routes::set_route_tree(nullptr); coo::routes::set_param("routes.min_dflops", 0.0);
+        if (const std::string l = opt(argc, argv, "--lambda"); !l.empty()) coo::routes::set_param("experts.lambda", std::atof(l.c_str()));
+        std::ofstream csv(argv[5]); csv << "sample,cand,mean,sd,pok,predicted_ms,rank,basis\n"; std::size_t n = 0;
+        for_each_case(argv[2], opt(argc, argv, "--only"), "", [&](Loaded& L) {
+            const coo::Equation* E = coo::compile_equation(L.tc.equation); if (!E) return;
+            for (const char* w : {"any", "dense", "coo"}) {
+                coo::routes::Format fm; coo::routes::parse_format(w, fm);
+                const auto c = coo::routes::choose(*E, L.tc.args, coo::routes::Request{fm, "", true});
+                for (std::size_t i = 0; i < c.size(); ++i) csv << L.tc.name << '|' << w << ',' << c[i].route << (c[i].route.find('@') == std::string::npos ? "@1" : "") << ',' << c[i].expert_mean << ',' << c[i].expert_sd << ',' << c[i].expert_pok << ',' << c[i].predicted_ms << ',' << i << ',' << c[i].basis << '\n';
+            }
+            ++n;
+        });
+        std::printf("%zu cases\n", n); return 0;
     }
     if (cmd == "tier" && argc >= 4) {   // tune_routes tier <cases_dir> <table.csv> [--tree f] [--models m.txt] [--overhead-ms x] [--holdout 1] [--write 1]: the size tier threshold routes.min_dflops
         // Per case: the time of the default path (the best planner row, dense delivery) against the time of the route the decision picks (from the table) PLUS the cost of deciding. The threshold is the dense-flops size

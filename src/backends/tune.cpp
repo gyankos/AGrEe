@@ -841,7 +841,7 @@ Comparison compare_best(const Table& ours, const Table& other, const std::string
 namespace logds::AGREE::coo::tune {
 namespace {
 std::string base_case(const std::string& n) { return n.substr(0, n.find_first_of("@:")); }
-double sample_cost(double ms, double best, const TreeOptions& o) { return o.ratio ? std::min(o.cap, (ms + o.floor_ms) / (best + o.floor_ms)) : ms; }
+double sample_cost(double ms, double best, const TreeOptions& o) { if (!o.ratio) return ms; const double r = std::min(o.cap, (ms + o.floor_ms) / (best + o.floor_ms)); return o.log_cost ? std::log(r) : r; }
 }
 TreeData tree_data(const Table& t, const TreeOptions& o) {
     TreeData d; d.features = routes::tree_feature_names(); d.features.push_back("want");

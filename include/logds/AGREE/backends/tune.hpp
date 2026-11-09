@@ -93,7 +93,7 @@ void memorise(const TuneCase& tc, const Table& t);
 // A sample is one (case, delivered format); its classes are the routes (a parallel route at T threads is its own class "name@T") that ran correctly on it. The inputs are the pre-run columns of the table
 // (routes::tree_feature_names(), plus `want`); the cost of a class is its time relative to the best class of the sample, (ms + floor) / (best + floor) capped at `cap`, so a small case weighs as much as a big one
 // (objective "ratio"), or the time itself (objective "ms": total milliseconds lost, big cases dominate).
-struct TreeOptions { double floor_ms = 0.02, cap = 10.0, max_err = 5e-3; bool ratio = true; bool automatic_only = true; };
+struct TreeOptions { double floor_ms = 0.02, cap = 1000.0, max_err = 5e-3; bool ratio = true; bool automatic_only = true; bool log_cost = false; };   // log_cost: the leaf averages log(ratio) (with the cap): a route that is 500x slower weighs 6.2, not a capped 10
 struct TreeData {
     std::vector<std::string> features, classes;                 // the tree's inputs (last: "want") and its classes
     std::vector<std::string> name, group;                       // per sample: "case|want"; the case it belongs to without binding / backward suffix (the unit of cross-validation folds)

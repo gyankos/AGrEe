@@ -6,6 +6,8 @@
 // routes (routes_builtin.cpp) are registered like user routes: a new kernel is one `register_route` call, a new decision rule is a new Model - nothing else in the dispatcher changes.
 // Retuning needs no Python: tune.hpp measures routes on cases, fits the models (term selection + non-negative least squares + leave-one-group-out validation) and saves them.
 #pragma once
+#include <cmath>
+#include "experts.hpp"
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -170,7 +172,7 @@ std::size_t memory_size();
 void remove_memory_like(const std::string& sig, const std::string& name);   // leave-one-out: drops the entry `name` and every entry with signature `sig`
 // distance between two plans: 0 for the same signature, else grows with the structural difference (operand count, sparse operands, batch / contracted / free / output index counts)
 double signature_distance(const std::string& a, const std::string& b);
-struct Candidate { std::string route; Format native; double predicted_ms = 0, conversion_ms = 0; int threads = 1; bool measured = false, reliable = true; std::string basis = "model"; double ratio_min = 0, ratio_mean = 0, ratio_max = 0, neighbour_dist = -1; Feat feat; };   // reliable = false: the features lie outside the route's training range (a measured time is always reliable); such candidates rank behind the planner and are explored early
+struct Candidate { std::string route; Format native; double predicted_ms = 0, conversion_ms = 0; int threads = 1; bool measured = false, reliable = true; std::string basis = "model"; double ratio_min = 0, ratio_mean = 0, ratio_max = 0, neighbour_dist = -1; Feat feat; double expert_mean = NAN, expert_sd = NAN, expert_pok = NAN; };   // reliable = false: the features lie outside the route's training range (a measured time is always reliable); such candidates rank behind the planner and are explored early
 // basis: "model" (in training range) | "measured" (feedback) | "neighbour" (the model was out of range; the time of the nearest similar measured plans, scaled by work) | "envelope" (no near plan: the family's
 // min / mean / max time ratio to the planner decides: a route that never lost is trusted at the mean ratio, one that sometimes lost stays unreliable and is explored early) | "extrapolated" (nothing to lean on)
 // every automatic route whose probe accepts, ranked by predicted + conversion (ascending). `legacy_ms` > 0 adds the legacy planner as a candidate named "legacy".
@@ -183,6 +185,11 @@ std::shared_ptr<const meta::RouteTree> route_tree();
 bool load_route_tree(const std::string& path, std::string* why = nullptr);
 // the row the tree reads for this query: one value per tree feature, in the tree's order (NaN for a feature the query does not define); the extra feature "want" is the requested delivery format
 std::vector<double> tree_row(const meta::RouteTree& t, const Equation& E, const std::vector<Arg>& args, Format want);
+// ---- the expert stack (experts.hpp): one expert per (algorithm, forward/backward); while loaded and param("routes.experts") != 0, `choose` ranks the candidates whose expert exists by the predicted time of the delivered result
+// at experts.lambda standard deviations of the trees above the mean (basis "expert"), a candidate whose probability of a correct run is below experts.min_ok behind them; it replaces the route tree's scoring.
+void set_experts(std::shared_ptr<const experts::Model> m);   // nullptr removes it
+std::shared_ptr<const experts::Model> expert_model();
+bool load_experts(const std::string& path, std::string* why = nullptr);
 struct RouteInfo { std::string route; double predicted_ms = 0, ran_ms = 0; bool specialised = false; bool explored = false, measured = false; std::uint64_t qkey = 0; std::vector<Candidate> ranked; };   // on a false return: route = the top-ranked route (a legacy.* one when the caller should run the planner and `record` its time under qkey)
 // Runs the best candidate and delivers `req.want`. Returns false when the legacy planner should run instead (no specialised route applies / it ranked first / allow_specialised = false).
 bool run_routed(const Equation& E, const std::vector<Arg>& args, const Request& req, Output& out, RouteInfo* info = nullptr);

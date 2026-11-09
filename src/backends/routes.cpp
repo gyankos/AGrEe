@@ -36,7 +36,7 @@ const std::map<std::string, double>& base_defaults() {
         {"conv.coo_to_dense_cell", 0.43}, {"conv.coo_to_dense_nnz", 2.0},      // zero / first touch of the image + scatter
         {"conv.rs_to_dense_cell", 0.43}, {"conv.rs_to_dense_stored", 0.3},
         {"conv.rs_to_coo_stored", 2.5},
-        {"allow_mirror", 0.0}, {"routes.canon", 1.0}, {"routes.mask_ns_cell", 0.3}, {"routes.prior", 0.0}, {"routes.tree", 1.0}, {"routes.gate", 1.0}, {"routes.gate_verify", 0.0}, {"rank.risk", 0.0}, {"threads.max", 0.0}, {"mem.near", 0.6}, {"mem.k", 3.0}, {"mem.beta", 1.0}, {"range.slack", 4.0}, {"routes.explore_unreliable", 1.0}, {"routes.min_work", 3e5}, {"rule.planner_density", 0.05}, {"routes.overhead_ms", 0.06}, {"llc_cells", 8e6}, {"hp4_us", 2.2}, {"hp2_us", 500.0},                                                  // 1: routes that need a dense mirror of a sparse operand may build it
+        {"allow_mirror", 0.0}, {"routes.canon", 1.0}, {"routes.mask_ns_cell", 0.3}, {"routes.prior", 0.0}, {"routes.tree", 1.0}, {"routes.gate", 1.0}, {"routes.experts", 1.0}, {"experts.lambda", 1.0}, {"experts.min_ok", 0.5}, {"routes.gate_verify", 0.0}, {"rank.risk", 0.0}, {"threads.max", 0.0}, {"mem.near", 0.6}, {"mem.k", 3.0}, {"mem.beta", 1.0}, {"range.slack", 4.0}, {"routes.explore_unreliable", 1.0}, {"routes.min_work", 3e5}, {"rule.planner_density", 0.05}, {"routes.overhead_ms", 0.06}, {"llc_cells", 8e6}, {"hp4_us", 2.2}, {"hp2_us", 500.0},                                                  // 1: routes that need a dense mirror of a sparse operand may build it
     };
     return d;
 }
@@ -403,6 +403,17 @@ bool load_route_tree(const std::string& path, std::string* why) {
     try { auto t = std::make_shared<meta::RouteTree>(); t->load(path); set_route_tree(std::move(t)); return true; }
     catch (const std::exception& e) { if (why) *why = e.what(); return false; }
 }
+namespace {
+struct ExpertHolder { std::mutex mu; std::shared_ptr<const experts::Model> m; };
+ExpertHolder& eh() { static ExpertHolder h; return h; }
+}  // namespace
+void set_experts(std::shared_ptr<const experts::Model> m) { ExpertHolder& h = eh(); std::lock_guard<std::mutex> lk(h.mu); h.m = std::move(m); }
+std::shared_ptr<const experts::Model> expert_model() { ExpertHolder& h = eh(); std::lock_guard<std::mutex> lk(h.mu); return h.m; }
+bool load_experts(const std::string& path, std::string* why) {
+    auto m = std::make_shared<experts::Model>();
+    if (!m->load(path, why)) return false;
+    set_experts(std::move(m)); return true;
+}
 std::vector<double> tree_row(const meta::RouteTree& t, const Equation& E, const std::vector<Arg>& args, Format want) {
     const CaseFeatures cf = case_features(E, args, true);
     std::vector<double> x(t.features.size(), std::numeric_limits<double>::quiet_NaN());
@@ -506,7 +517,9 @@ static std::vector<Candidate> choose_inner(const Equation& E, const std::vector<
             out.push_back(std::move(c));
         }
     }
-    const bool tree_on = req.force.empty() && param("routes.tree") != 0 && route_tree() && !route_tree()->empty();
+    const std::shared_ptr<const experts::Model> xm = (req.force.empty() && param("routes.experts") != 0) ? expert_model() : nullptr;
+    const bool experts_on = xm && !xm->empty();
+    const bool tree_on = experts_on || (req.force.empty() && param("routes.tree") != 0 && route_tree() && !route_tree()->empty());
     if (!tree_on) assimilate(E, args, out, 0);   // with a route tree every candidate is scored by its leaf (known classes) or left unreliable (unknown ones): the neighbour search would be overwritten, so it is not run
     // learned prior (structural power law fitted on measured times): replaces the cost-model prediction of the routes it covers, for a dense delivery, single thread. A measured time still wins.
     if (param("routes.prior") != 0 && req.force.empty() && req.want == Format::Dense && prior::loaded()) {
@@ -520,7 +533,41 @@ static std::vector<Candidate> choose_inner(const Equation& E, const std::vector<
     // route tree: every pre-run variable of the query decides which class of routes wins in its leaf. The candidates the tree knows take the leaf's mean cost of their class (a ratio to the best, not ms) and rank
     // by it; candidates it does not know rank behind them by their cost model; a measured time (feedback) is exact and stays first.
     bool tree_used = false;
-    if (req.force.empty() && param("routes.tree") != 0) if (const auto tree = route_tree(); tree && !tree->empty() && !out.empty()) {
+    if (experts_on && !out.empty()) {
+        // the expert stack: every pre-run variable of the query + the candidate's delivery / configuration -> the forests of its (algorithm, direction) expert
+        try {
+            const CaseFeatures cf = case_features(E, args, true);
+            const std::vector<std::string>& names = xm->features; std::vector<float> x(names.size(), 0.f);
+            std::vector<int> special(names.size(), -1);   // 0 thr 1 pin 2 legacy 3 dense_out 4 native_row 5 rep
+            static const char* sp[] = {"thr", "pin", "legacy", "dense_out", "native_row", "rep"};
+            for (std::size_t i = 0; i < names.size(); ++i) {
+                for (int k = 0; k < 6; ++k) if (names[i] == sp[k]) special[i] = k;
+                if (special[i] < 0) { const auto it = cf.find(names[i]); if (it != cf.end()) x[i] = static_cast<float>(it->second.v); }
+            }
+            const int bwd = static_cast<int>(hf.v[feature_id("bwd")]); const double pin = hf.v[feature_id("pin")];
+            const double lam = param("experts.lambda"), min_ok = param("experts.min_ok");
+            for (Candidate& c : out) {
+                if (c.measured) continue;
+                const Route* r = find_route(base_route(c.route)); const experts::Expert* ex = r ? xm->find(experts::expert_key(r->name, bwd)) : nullptr;
+                if (!ex) { c.reliable = false; c.basis = "extrapolated"; continue; }
+                for (std::size_t i = 0; i < names.size(); ++i) switch (special[i]) {
+                    case 0: x[i] = static_cast<float>(c.threads); break;
+                    case 1: x[i] = static_cast<float>(pin); break;
+                    case 2: x[i] = r->name.rfind("legacy.", 0) == 0 ? 1.f : 0.f; break;
+                    case 3: x[i] = static_cast<float>(static_cast<int>(req.want)); break;
+                    case 4: x[i] = (req.want != Format::Any && r->native == req.want) ? 1.f : 0.f; break;
+                    case 5: x[i] = r->native == Format::Dense ? 0.f : 1.f; break;
+                    default: break;
+                }
+                double mean = 0, sd = 0, pok = 1;
+                if (!ex->time.empty()) ex->time.predict(x.data(), mean, sd); else if (ex->has_const_time) mean = ex->const_time; else { c.reliable = false; c.basis = "extrapolated"; continue; }
+                if (!ex->ok.empty()) { double s; ex->ok.predict(x.data(), pok, s); } else if (ex->has_okconst) pok = ex->okconst;
+                c.expert_mean = mean; c.expert_sd = sd; c.expert_pok = pok;
+                c.predicted_ms = std::expm1(mean + lam * sd) * 1e-3 + (pok >= min_ok ? 0.0 : 1e9); c.conversion_ms = 0; c.reliable = true; c.basis = "expert"; tree_used = true;
+            }
+        } catch (const std::exception&) {}
+    }
+    if (!experts_on && req.force.empty() && param("routes.tree") != 0) if (const auto tree = route_tree(); tree && !tree->empty() && !out.empty()) {
         try {
             const std::vector<double> x = tree_row(*tree, E, args, req.want);
             const meta::RouteTree::Node& leaf = tree->node(tree->leaf_of(x));
