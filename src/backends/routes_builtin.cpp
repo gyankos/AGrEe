@@ -139,6 +139,7 @@ void ensure_builtin_routes() {
         std::string mpath; if (const char* e = std::getenv("LOGDS_MODELS")) mpath = e; else if (const char* pr = std::getenv("LOGDS_PROFILE")) { std::ifstream t(std::string(pr) + ".models"); if (t) mpath = std::string(pr) + ".models"; }
         if (!mpath.empty()) { std::string why; load_models_registered(mpath, &why); }
         if (const char* xe = std::getenv("LOGDS_EXPERTS")) { std::string why; if (!load_experts(xe, &why)) std::fprintf(stderr, "LOGDS_EXPERTS: %s\n", why.c_str()); }   // the expert stack (experts.hpp)
+        if (const char* se = std::getenv("LOGDS_STUDENT")) { std::string why; if (!load_student(se, &why)) std::fprintf(stderr, "LOGDS_STUDENT: %s\n", why.c_str()); }   // the ranking student (experts.hpp)
         if (const char* te = std::getenv("LOGDS_ROUTE_TREE")) { std::string why; if (!load_route_tree(te, &why)) std::fprintf(stderr, "LOGDS_ROUTE_TREE: %s\n", why.c_str()); }   // the table-driven route tree (tune_routes tree)
         if (const char* pe = std::getenv("LOGDS_PRIOR")) { std::string why; if (prior::load_file(pe, &why)) set_param("routes.prior", 1.0); else std::fprintf(stderr, "LOGDS_PRIOR: %s\n", why.c_str()); }   // a prior file switches the prior on
     });

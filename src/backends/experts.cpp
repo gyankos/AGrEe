@@ -65,4 +65,39 @@ bool Model::load(const std::string& path, std::string* why) {
     *this = std::move(m); return true;
 }
 
+bool Student::load(const std::string& path, std::string* why) {
+    std::ifstream in(path); if (!in) { if (why) *why = "cannot open " + path; return false; }
+    Student s; std::string kw, line; int nr = 0;
+    if (!(in >> kw) || kw != "student") { if (why) *why = "not a student file"; return false; }
+    std::getline(in, line); in >> kw >> std::ws; if (kw != "features") { if (why) *why = "expected features"; return false; }
+    std::getline(in, line); { std::istringstream ss(line); std::string f; while (ss >> f) s.features.push_back(f); }
+    const std::size_t nf = s.features.size();
+    in >> kw; if (kw != "mu") return false; s.mu.resize(nf); for (auto& v : s.mu) in >> v;
+    in >> kw; if (kw != "sd") return false; s.sd.resize(nf); for (auto& v : s.sd) in >> v;
+    in >> kw >> s.tau; if (kw != "tau") return false;
+    in >> kw >> nr; if (kw != "routes" || nr <= 0) return false;
+    s.routes.resize(nr); for (int i = 0; i < nr; ++i) { in >> s.routes[i]; s.index[s.routes[i]] = i; }
+    int prev = static_cast<int>(nf);
+    while (in >> kw) {
+        if (kw != "layer") { if (why) *why = "expected layer"; return false; }
+        Layer L; in >> L.in >> L.out; if (L.in != prev) { if (why) *why = "layer size mismatch"; return false; }
+        L.w.resize(static_cast<std::size_t>(L.in) * L.out); L.b.resize(L.out);
+        for (auto& v : L.w) in >> v; for (auto& v : L.b) in >> v;
+        prev = L.out; s.layer.push_back(std::move(L));
+    }
+    if (!in.eof() && in.fail() && !in.eof()) { if (why) *why = "read error"; return false; }
+    if (s.layer.empty() || prev != nr) { if (why) *why = "output size is not the route count"; return false; }
+    *this = std::move(s); return true;
+}
+void Student::scores(const double* raw, std::vector<float>& out) const {
+    std::vector<float> a(features.size()), z;
+    for (std::size_t i = 0; i < a.size(); ++i) { const double x = raw[i]; a[i] = static_cast<float>(((x < 0 ? -1.0 : x > 0 ? 1.0 : 0.0) * std::log1p(std::fabs(x)) - mu[i]) / sd[i]); }
+    for (std::size_t k = 0; k < layer.size(); ++k) {
+        const Layer& L = layer[k]; z.assign(L.out, 0.f);
+        for (int o = 0; o < L.out; ++o) { float s = L.b[o]; const float* w = &L.w[static_cast<std::size_t>(o) * L.in]; for (int i = 0; i < L.in; ++i) s += w[i] * a[i]; z[o] = (k + 1 < layer.size()) ? s / (1.f + std::exp(-s)) : s; }
+        a.swap(z);
+    }
+    out = std::move(a);
+}
+
 }  // namespace logds::AGREE::coo::routes::experts

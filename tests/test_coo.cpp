@@ -2692,3 +2692,24 @@ TEST_CASE("expert stack: file format, forest rule (float cast, <=), key mapping,
     Model bad; CHECK_FALSE(bad.load(path, &why)); CHECK_FALSE(why.empty());
     std::filesystem::remove(path);
 }
+
+TEST_CASE("student: file format, normalisation, SiLU layers and route lookup", "[coo][experts][student]") {
+    using namespace logds::AGREE::coo::routes::experts;
+    const std::string path = (std::filesystem::temp_directory_path() / "logds_student_test.txt").string();
+    {   // 1 feature -> hidden 1 -> 2 routes; mu 0, sd 1; layer 1: w=1 b=0; layer 2: weights {2},{-1}, bias {0, 0.5}; the last layer has no activation
+        std::ofstream f(path);
+        f << "student 1\nfeatures x\nmu 0\nsd 1\ntau 0.3\nroutes 2\nr.a@1\nr.b@1\nlayer 1 1\n1\n0\nlayer 1 2\n2\n-1\n0 0.5\n";
+    }
+    { std::ofstream f(path, std::ios::app); }
+    Student s; std::string why;
+    // two-layer file is a loadable student only when the last layer width equals the route count (1 hidden layer here: in 1 -> 1 (SiLU) -> 2)
+    // the file above has the layers "1 1" and "1 2": a hidden SiLU layer then the output layer
+    REQUIRE(s.load(path, &why)); CHECK(s.routes.size() == 2); CHECK(s.find("r.b@1") == 1); CHECK(s.find("zzz") == -1);
+    const double x = std::exp(1.0) - 1.0;                       // sign*log1p|x| = 1 -> hidden = silu(1)
+    std::vector<float> sc; s.scores(&x, sc); REQUIRE(sc.size() == 2);
+    const double h = 1.0 / (1.0 + std::exp(-1.0));
+    CHECK(sc[0] == Catch::Approx(2 * h).margin(1e-5)); CHECK(sc[1] == Catch::Approx(-h + 0.5).margin(1e-5));
+    { std::ofstream f(path); f << "student 1\nfeatures x\nmu 0\nsd 1\ntau 0.3\nroutes 3\na@1\nb@1\nc@1\nlayer 1 2\n1\n1\n0 0\n"; }
+    Student bad; CHECK_FALSE(bad.load(path, &why)); CHECK_FALSE(why.empty());       // the output width 2 is not the route count 3
+    std::filesystem::remove(path);
+}

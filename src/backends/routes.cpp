@@ -36,7 +36,7 @@ const std::map<std::string, double>& base_defaults() {
         {"conv.coo_to_dense_cell", 0.43}, {"conv.coo_to_dense_nnz", 2.0},      // zero / first touch of the image + scatter
         {"conv.rs_to_dense_cell", 0.43}, {"conv.rs_to_dense_stored", 0.3},
         {"conv.rs_to_coo_stored", 2.5},
-        {"allow_mirror", 0.0}, {"routes.canon", 1.0}, {"routes.mask_ns_cell", 0.3}, {"routes.prior", 0.0}, {"routes.tree", 1.0}, {"routes.gate", 1.0}, {"routes.experts", 1.0}, {"experts.lambda", 1.0}, {"experts.min_ok", 0.5}, {"routes.gate_verify", 0.0}, {"rank.risk", 0.0}, {"threads.max", 0.0}, {"mem.near", 0.6}, {"mem.k", 3.0}, {"mem.beta", 1.0}, {"range.slack", 4.0}, {"routes.explore_unreliable", 1.0}, {"routes.min_work", 3e5}, {"rule.planner_density", 0.05}, {"routes.overhead_ms", 0.06}, {"llc_cells", 8e6}, {"hp4_us", 2.2}, {"hp2_us", 500.0},                                                  // 1: routes that need a dense mirror of a sparse operand may build it
+        {"allow_mirror", 0.0}, {"routes.canon", 1.0}, {"routes.mask_ns_cell", 0.3}, {"routes.prior", 0.0}, {"routes.tree", 1.0}, {"routes.gate", 1.0}, {"routes.experts", 1.0}, {"experts.lambda", 1.0}, {"experts.min_ok", 0.5}, {"routes.student", 1.0}, {"experts.topk", 3.0}, {"routes.gate_verify", 0.0}, {"rank.risk", 0.0}, {"threads.max", 0.0}, {"mem.near", 0.6}, {"mem.k", 3.0}, {"mem.beta", 1.0}, {"range.slack", 4.0}, {"routes.explore_unreliable", 1.0}, {"routes.min_work", 3e5}, {"rule.planner_density", 0.05}, {"routes.overhead_ms", 0.06}, {"llc_cells", 8e6}, {"hp4_us", 2.2}, {"hp2_us", 500.0},                                                  // 1: routes that need a dense mirror of a sparse operand may build it
     };
     return d;
 }
@@ -414,6 +414,17 @@ bool load_experts(const std::string& path, std::string* why) {
     if (!m->load(path, why)) return false;
     set_experts(std::move(m)); return true;
 }
+namespace {
+struct StudentHolder { std::mutex mu; std::shared_ptr<const experts::Student> m; };
+StudentHolder& sh() { static StudentHolder h; return h; }
+}  // namespace
+void set_student(std::shared_ptr<const experts::Student> m) { StudentHolder& h = sh(); std::lock_guard<std::mutex> lk(h.mu); h.m = std::move(m); }
+std::shared_ptr<const experts::Student> student_model() { StudentHolder& h = sh(); std::lock_guard<std::mutex> lk(h.mu); return h.m; }
+bool load_student(const std::string& path, std::string* why) {
+    auto m = std::make_shared<experts::Student>();
+    if (!m->load(path, why)) return false;
+    set_student(std::move(m)); return true;
+}
 std::vector<double> tree_row(const meta::RouteTree& t, const Equation& E, const std::vector<Arg>& args, Format want) {
     const CaseFeatures cf = case_features(E, args, true);
     std::vector<double> x(t.features.size(), std::numeric_limits<double>::quiet_NaN());
@@ -546,10 +557,10 @@ static std::vector<Candidate> choose_inner(const Equation& E, const std::vector<
             }
             const int bwd = static_cast<int>(hf.v[feature_id("bwd")]); const double pin = hf.v[feature_id("pin")];
             const double lam = param("experts.lambda"), min_ok = param("experts.min_ok");
-            for (Candidate& c : out) {
-                if (c.measured) continue;
+            // evaluates the expert of one candidate (need_time: also its time forest); false = no usable expert
+            const auto eval = [&](Candidate& c, bool need_time) -> bool {
                 const Route* r = find_route(base_route(c.route)); const experts::Expert* ex = r ? xm->find(experts::expert_key(r->name, bwd)) : nullptr;
-                if (!ex) { c.reliable = false; c.basis = "extrapolated"; continue; }
+                if (!ex) return false;
                 for (std::size_t i = 0; i < names.size(); ++i) switch (special[i]) {
                     case 0: x[i] = static_cast<float>(c.threads); break;
                     case 1: x[i] = static_cast<float>(pin); break;
@@ -560,10 +571,33 @@ static std::vector<Candidate> choose_inner(const Equation& E, const std::vector<
                     default: break;
                 }
                 double mean = 0, sd = 0, pok = 1;
-                if (!ex->time.empty()) ex->time.predict(x.data(), mean, sd); else if (ex->has_const_time) mean = ex->const_time; else { c.reliable = false; c.basis = "extrapolated"; continue; }
+                if (need_time) { if (!ex->time.empty()) ex->time.predict(x.data(), mean, sd); else if (ex->has_const_time) mean = ex->const_time; else return false; }
                 if (!ex->ok.empty()) { double s; ex->ok.predict(x.data(), pok, s); } else if (ex->has_okconst) pok = ex->okconst;
-                c.expert_mean = mean; c.expert_sd = sd; c.expert_pok = pok;
-                c.predicted_ms = std::expm1(mean + lam * sd) * 1e-3 + (pok >= min_ok ? 0.0 : 1e9); c.conversion_ms = 0; c.reliable = true; c.basis = "expert"; tree_used = true;
+                c.expert_mean = need_time ? mean : NAN; c.expert_sd = need_time ? sd : NAN; c.expert_pok = pok;
+                if (need_time) { c.predicted_ms = std::expm1(mean + lam * sd) * 1e-3 + (pok >= min_ok ? 0.0 : 1e9); c.conversion_ms = 0; c.reliable = true; c.basis = "expert"; tree_used = true; }
+                return true;
+            };
+            bool done = false;
+            // the student: one pass ranks every route; the forests verify (ok) the top K, the first that passes is the pick; none passing -> the full forest search below
+            const std::shared_ptr<const experts::Student> stu = param("routes.student") != 0 ? student_model() : nullptr;
+            if (stu && !stu->empty() && std::none_of(out.begin(), out.end(), [](const Candidate& c) { return c.measured; })) {
+                std::vector<double> raw(stu->features.size(), 0.0);
+                for (std::size_t i = 0; i < raw.size(); ++i) { if (stu->features[i] == "dense_out") raw[i] = static_cast<double>(static_cast<int>(req.want)); else { const auto it = cf.find(stu->features[i]); if (it != cf.end()) raw[i] = it->second.v; } }
+                std::vector<float> sc; stu->scores(raw.data(), sc);
+                std::vector<std::pair<float, std::size_t>> rk;
+                for (std::size_t i = 0; i < out.size(); ++i) { const int id = stu->find(base_route(out[i].route) + "@" + std::to_string(out[i].threads)); if (id >= 0) rk.emplace_back(sc[id], i); }
+                std::stable_sort(rk.begin(), rk.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+                const std::size_t K = std::min<std::size_t>(rk.size(), static_cast<std::size_t>(std::max(1.0, param("experts.topk"))));
+                for (std::size_t q = 0; q < K && !done; ++q) {
+                    Candidate& c = out[rk[q].second];
+                    if (!eval(c, false) || c.expert_pok < min_ok) continue;
+                    for (std::size_t j = 0; j < rk.size(); ++j) { Candidate& d = out[rk[j].second]; d.predicted_ms = 1.0 + static_cast<double>(j); d.conversion_ms = 0; d.reliable = true; d.basis = "student"; }
+                    c.predicted_ms = 0.0; tree_used = true; done = true;
+                }
+            }
+            if (!done) for (Candidate& c : out) {
+                if (c.measured) continue;
+                if (!eval(c, true)) { c.reliable = false; c.basis = "extrapolated"; }
             }
         } catch (const std::exception&) {}
     }

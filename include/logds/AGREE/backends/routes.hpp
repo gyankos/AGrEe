@@ -190,6 +190,9 @@ std::vector<double> tree_row(const meta::RouteTree& t, const Equation& E, const 
 void set_experts(std::shared_ptr<const experts::Model> m);   // nullptr removes it
 std::shared_ptr<const experts::Model> expert_model();
 bool load_experts(const std::string& path, std::string* why = nullptr);
+void set_student(std::shared_ptr<const experts::Student> m);   // the tiny ranking student in front of the experts (nullptr removes it)
+std::shared_ptr<const experts::Student> student_model();
+bool load_student(const std::string& path, std::string* why = nullptr);
 struct RouteInfo { std::string route; double predicted_ms = 0, ran_ms = 0; bool specialised = false; bool explored = false, measured = false; std::uint64_t qkey = 0; std::vector<Candidate> ranked; };   // on a false return: route = the top-ranked route (a legacy.* one when the caller should run the planner and `record` its time under qkey)
 // Runs the best candidate and delivers `req.want`. Returns false when the legacy planner should run instead (no specialised route applies / it ranked first / allow_specialised = false).
 bool run_routed(const Equation& E, const std::vector<Arg>& args, const Request& req, Output& out, RouteInfo* info = nullptr);

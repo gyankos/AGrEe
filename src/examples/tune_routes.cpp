@@ -682,6 +682,7 @@ int main(int argc, char** argv) {
         coo::routes::ensure_builtin_routes(); make_all_automatic(); coo::routes::set_cold(true);
         if (!coo::routes::load_experts(argv[4], &why)) { std::cerr << "experts: " << why << "\n"; return 1; }
         coo::routes::set_route_tree(nullptr); coo::routes::set_param("routes.min_dflops", 0.0);
+        if (const std::string sp = opt(argc, argv, "--student"); !sp.empty()) { if (!coo::routes::load_student(sp, &why)) { std::cerr << "student: " << why << "\n"; return 1; } } else coo::routes::set_student(nullptr);
         if (const std::string l = opt(argc, argv, "--lambda"); !l.empty()) coo::routes::set_param("experts.lambda", std::atof(l.c_str()));
         std::ofstream csv(argv[5]); csv << "sample,cand,mean,sd,pok,predicted_ms,rank,basis\n"; std::size_t n = 0;
         for_each_case(argv[2], opt(argc, argv, "--only"), "", [&](Loaded& L) {

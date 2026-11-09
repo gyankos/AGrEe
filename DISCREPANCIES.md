@@ -724,3 +724,7 @@ Accuracy is better; the cost is the decision time, which has NOT been measured i
 | 9 | x1.114 / 92.3% | x1.062 / 96.8% | x1.082 / 94.4% | x1.091 / 93.8% |
 
 Failing picks are unchanged (2/1/0). Verification by the forest lowers quality here because the verifier is the weaker ranker; its value would be the ok check only. Not ported to C++, decision time not measured.
+
+### Student in C++ (routes.student, experts.topk; LOGDS_STUDENT=<file>)
+
+`experts.hpp::Student` ranks every route in one pass (~5.7k multiply-adds); the forest ok-models verify the top `experts.topk` (3) and the first that passes wins; none passing, or any measured candidate present, falls back to the full forest search. Parity on split 7: 526 of 542 samples pick the same route as scripts/student_stack.py; the 16 others are picks of routes that the benchmark table never measured (Python only sees measured candidates). Decision time (autotime, split 7, core 0, mean `choose`): tree 79 us, forest experts 147 us, student cascade 85 us; total auto time 796 / 755 / 750 ms. The student itself costs ~1 us; the remaining ~70 us is shared infrastructure (probes, candidate construction, cost models, ~12 us case features), not the model. `data/route_tree/student.txt` is trained on all cases.
