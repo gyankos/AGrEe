@@ -69,9 +69,11 @@ def dim_columns(out, r, nops, maxr, maxo):
         for i in range(maxr): c[f'd{i}.op{k + 1}'] = od[k][i] if k < len(od) and i < len(od[k]) else ''
     o = output_dims(r['eq'], od)
     for i in range(maxo): c[f'd{i}.out'] = o[i] if i < len(o) else ''
+    # the operand roles as numbers, ready for a model (make_table2.py reads them): SND_k = -1 operand k is stored sparse, 1 stored dense, 0 there is no operand k
+    for k in range(nops): c[f'SND_{k + 1}'] = {'S': -1, 'D': 1}.get(r['roles'][k], 0) if k < len(r['roles']) else 0
     return c
 def is_dim_column(k):
-    return k == 'operand_dims' or (k[:1] == 'd' and ('.op' in k or k.endswith('.out') or k[1:].isdigit()))
+    return k == 'operand_dims' or k.startswith('SND_') or (k[:1] == 'd' and ('.op' in k or k.endswith('.out') or k[1:].isdigit()))
 if a.annotate:
     mp = os.path.join(a.out, 'manifest2.csv'); old = list(csv.DictReader(open(mp)))
     for r in old:
