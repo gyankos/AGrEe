@@ -16,5 +16,8 @@ These were set by the project owner and apply to all future development.
 * The decision must stay in the microseconds: no per-candidate allocation, no `getenv`, no mutex+string `param()` in loops (cache per decision or per param version), no per-feature map lookup (merge joins over sorted names).
 * Keep the complete (slow) path as the fallback behind every fast path, selectable by a parameter, and verify that both give the same picks.
 
+## Dependencies
+* A new dependency is not an overhead. Never reject or discount a kernel, model or library because it would add a dependency (vendored under third_party/, linked through logds_deps); judge it on measured time, correctness and maintainability. Highway is already used by six kernels.
+
 ## Methodology (from the project's start)
 * The result equals the dense reference; report honestly (failures separate from picks that ran); discuss big changes before making them; never exceed ~7 GB RAM; time on core 0 (`taskset -c 0`), build/test on core 1, never build while timing; one process per timed case; learning uses measured times as labels and structural features as inputs; the owner's suggestions are the last priority when they conflict with measured evidence, but state the evidence.
