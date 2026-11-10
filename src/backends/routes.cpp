@@ -28,7 +28,9 @@ namespace logds::AGREE::coo::routes {
 namespace {
 struct FeatTable { std::mutex mu; std::unordered_map<std::string, int> id; std::vector<std::string> name; };
 FeatTable& ft() { static FeatTable t; return t; }
-struct Reg { std::mutex mu; std::vector<std::unique_ptr<Route>> routes; std::map<std::string, double> params; };
+// Immutable id-sorted view of the registered routes, republished (never edited) by register_route: readers on the decision path binary-search it with one atomic load, no lock.
+struct IdSnap { std::vector<std::pair<std::uint64_t, Route*>> v; };
+struct Reg { std::mutex mu; std::vector<std::unique_ptr<Route>> routes; std::map<std::string, double> params; std::atomic<const IdSnap*> snap{nullptr}; std::vector<std::unique_ptr<IdSnap>> retired; };
 Reg& reg() { static Reg r; return r; }
 const std::map<std::string, double>& base_defaults() {
     // conversion costs (ns): named, tunable (tune::measure_conversions refits them), persisted with the models
@@ -235,11 +237,14 @@ void register_route(Route rt) {
     for (auto& p : r.routes) if (p->id == rt.id && p->name != rt.name) throw std::logic_error("routes: algorithm id clash between '" + p->name + "' and '" + rt.name + "'");
     for (auto& p : r.routes) if (p->name == rt.name) { *p = std::move(rt); return; }
     r.routes.push_back(std::make_unique<Route>(std::move(rt)));
+    auto sn = std::make_unique<IdSnap>(); for (auto& p : r.routes) sn->v.emplace_back(p->id, p.get());
+    std::sort(sn->v.begin(), sn->v.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    r.snap.store(sn.get(), std::memory_order_release); r.retired.push_back(std::move(sn));   // old snapshots stay alive: a concurrent reader never dangles
 }
 Route* find_route_by_id(std::uint64_t id) {
-    Reg& r = reg(); std::lock_guard<std::mutex> lk(r.mu);
-    for (auto& p : r.routes) if (p->id == id) return p.get();
-    return nullptr;
+    const IdSnap* sn = reg().snap.load(std::memory_order_acquire); if (!sn) return nullptr;
+    const auto it = std::lower_bound(sn->v.begin(), sn->v.end(), id, [](const auto& a, std::uint64_t k) { return a.first < k; });
+    return it != sn->v.end() && it->first == id ? it->second : nullptr;
 }
 Route* find_route(std::string_view name) {
     Reg& r = reg(); std::lock_guard<std::mutex> lk(r.mu);
