@@ -2646,14 +2646,15 @@ TEST_CASE("size tier: below routes.min_dflops the registry is not consulted (the
     std::vector<float> A(4 * 4, 1.f); std::vector<Arg> a(2); for (auto& x : a) { x.dense = A.data(); x.dense_dims = {4, 4}; }   // 4*4*4 = 64 dense flops
     routes::set_param("routes.min_work", 0.0);
     routes::Request rq; rq.want = routes::Format::Dense; rq.allow_specialised = true; routes::Output o;
-    const double saved_tier = routes::param("routes.min_dflops");
+    const double saved_tier = routes::param("routes.min_dflops"), saved_bc = routes::param("routes.by_class");
+    routes::set_param("routes.by_class", 0.0);   // "tq,qs->ts" is a class without a fitted threshold anyway: the scalar tier
     routes::set_param("routes.min_dflops", 0.0);
     CHECK(routes::run_routed(*E, a, rq, o));                       // tier off: the registry runs
     routes::set_param("routes.min_dflops", 1e7);
     CHECK_FALSE(routes::run_routed(*E, a, rq, o));                 // 64 flops < 1e7: the default path
     rq.force = "st.yes";
     CHECK(routes::run_routed(*E, a, rq, o));                       // a forced route is never skipped
-    routes::set_param("routes.min_dflops", saved_tier); routes::set_param("routes.min_work", 3e5);
+    routes::set_param("routes.min_dflops", saved_tier); routes::set_param("routes.by_class", saved_bc); routes::set_param("routes.min_work", 3e5);
 }
 
 TEST_CASE("machine file: routes.min_dflops is read, stored in place and never taken from a models file", "[coo][machine][tier]") {

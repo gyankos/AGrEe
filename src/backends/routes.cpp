@@ -276,6 +276,30 @@ double header_work(const std::vector<Arg>& args) {
     }
     return w;
 }
+enum class QClass : std::uint8_t { Other, Outer, Batched, Chain3, Star, Triangle, kCount };
+// the structure class of a query, from the compiled equation only (label masks, no text): decides which default-path cost the size threshold refers to
+static QClass query_class(const Equation& E) {
+    const std::uint64_t o = E.out_mask;
+    if (E.nin == 2) { const std::uint64_t sh = E.in_mask[0] & E.in_mask[1]; if (!sh) return QClass::Outer; return (sh & o) ? QClass::Batched : QClass::Other; }
+    if (E.nin == 3) {
+        const std::uint64_t a = E.in_mask[0], b = E.in_mask[1], c = E.in_mask[2];
+        const std::uint64_t once = (a & ~b & ~c) | (b & ~a & ~c) | (c & ~a & ~b);   // labels of exactly one operand
+        if (once & ~o) return QClass::Star;   // a summed label private to one operand
+        return once ? QClass::Chain3 : QClass::Triangle;
+    }
+    return QClass::Other;
+}
+struct Cutoffs { bool by_class = true; double min_work = 0, min_out = 0, min_dflops = 0; double thr[static_cast<std::size_t>(QClass::kCount)] = {}; };
+static const Cutoffs& cutoffs() {
+    thread_local std::uint64_t ver = 0; thread_local Cutoffs c;
+    if (const std::uint64_t cur = g_param_version.load(std::memory_order_acquire); cur != ver) {
+        c.by_class = param("routes.by_class") != 0; c.min_work = param("routes.min_work"); c.min_out = param("routes.min_out_cells"); c.min_dflops = param("routes.min_dflops");
+        c.thr[static_cast<std::size_t>(QClass::Outer)] = param("routes.thr.outer"); c.thr[static_cast<std::size_t>(QClass::Batched)] = param("routes.thr.batched");
+        c.thr[static_cast<std::size_t>(QClass::Chain3)] = param("routes.thr.chain3"); c.thr[static_cast<std::size_t>(QClass::Star)] = param("routes.thr.star"); c.thr[static_cast<std::size_t>(QClass::Triangle)] = param("routes.thr.triangle");
+        ver = cur;
+    }
+    return c;
+}
 double gate_work(const Equation& E, const std::vector<Arg>& args) {
     const double w = header_work(args);
     if (header_nums(E, args).summed) return w;   // a summed label: the inputs size the work
@@ -740,13 +764,18 @@ static bool run_routed_impl(const Equation& E, const std::vector<Arg>& args, con
     if (!req.allow_specialised && req.force.empty()) return false;
     ensure_builtin_routes();   // the compiled-in parameters (routes.min_work ...) must be loaded BEFORE the gate reads them
     if (debug_routes()) std::fprintf(stderr, "routes: gate %.*s work=%.0f header=%.0f min=%.0f allow=%d\n", static_cast<int>(E.text_len), E.text.data(), gate_work(E, args), header_work(args), param("routes.min_work"), req.allow_specialised);
-    if (req.force.empty() && gate_work(E, args) < param("routes.min_work")) {   // header cut-off: too small for the registry to pay for itself ...
-        // ... unless the DENSE RESULT is large: the default planner zero-fills and fills every cell (an outer product of 5-entry operands into 25M cells costs it 55 ms, the sparse emit + a lazily zeroed target microseconds)
-        if (req.want != Format::Dense || header_nums(E, args).out_cells < param("routes.min_out_cells")) return false;
+    if (req.force.empty()) {
+        const Cutoffs& co = cutoffs();   // plain loads: the parameters are cached per parameter version
+        const QClass qc = co.by_class ? query_class(E) : QClass::Other;
+        if (qc != QClass::Other) {
+            // is the decision worth its ~10 us? That depends on what the DEFAULT path costs for this query structure (star / outer2: 40-140 us, batched / chain3 / triangle: 10-30 us), so the dense-flops
+            // threshold is per structure class, fitted on the TRAIN split of the measured table (scripts/fit_class_thresholds.py): decide iff dflops >= thr[class]
+            if (header_nums(E, args).dflops < co.thr[static_cast<std::size_t>(qc)]) return false;
+        } else {   // a class without measurements (or routes.by_class=0): the former two scalar cut-offs
+            if (gate_work(E, args) < co.min_work && (req.want != Format::Dense || header_nums(E, args).out_cells < co.min_out)) return false;   // too small for the registry to pay ... unless the DENSE result is large
+            if (co.min_dflops > 0 && header_nums(E, args).dflops < co.min_dflops) return false;
+        }
     }
-    // size tier: below `routes.min_dflops` dense flops the best route runs in microseconds, less than the decision itself (0.1 ms): the default path runs and no decision is made. Fitted on held-out queries
-    // (DISCREPANCIES.md, "Ablation"): 1e7. 0 = off.
-    if (req.force.empty()) if (const double md = param("routes.min_dflops"); md > 0) { Feat h; header_features(E, args, h); if (h.v[feature_id("dflops")] < md) return false; }
     std::vector<Candidate> c = choose(E, args, req);
     if (debug_routes()) { std::fprintf(stderr, "routes: %.*s want=%s gate_work=%.0f candidates:", static_cast<int>(E.text_len), E.text.data(), format_name(req.want), gate_work(E, args)); for (const Candidate& k : c) std::fprintf(stderr, " %s(%.3g+%.3g%s)", route_name(k.route).c_str(), k.predicted_ms, k.conversion_ms, k.reliable ? "" : "?"); std::fprintf(stderr, "\n"); }
     if (c.empty()) return false;
