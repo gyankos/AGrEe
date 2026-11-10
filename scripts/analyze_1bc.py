@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""1b and 1c - Einstein-sum experiments on the structural workloads (families batched, chain3, star, triangle, outer2; forward cases, delivered dense unless stated).
+  analyze_1bc.py --table table.csv --py3 py3.csv --manifest manifest2.csv --ablation DIR --out OUT [--margin-us 2]
+Inputs   table.csv  every route measured on every case (tune_routes); py3.csv  scale_python3.py (every Python implementation timed FROM THE SAME COO input, conversions inside);
+         DIR/ab_<variant>_<split>.csv  run_ablation_cpp.sh (variants baseline, cost, L3, student, each also *_notier), held-out cases only.
+All times are MILLISECONDS.  One row = one instance (case).  Dimensions: n, rank, R, nnz, numel (dense size of the sparse operand), density, out_cells; the three with the strongest
+|Spearman| correlation with log(time) are reported per family and time column (OUT/dims.csv) and the three strongest for the reference time (cpp_best_ms) are in every instance row (dim1 = major).
+
+1b  Best C++ solution (oracle: the fastest measured route of the delivered format, `stream.*` excluded - `auto` cannot select it) vs best Python solution (min over torch.einsum on densified
+    operands, torch dense / CSR, scipy CSR, each incl. its input conversion).  Sparse/dense handling is explicit in the columns: operand formats (roles), delivery, the Python conversion times
+    (dens_ms, conv_scipy_ms, conv_torch_ms) and which Python implementation won (py_best_impl).
+1c  ForeSum (predictive Einstein-sum query optimizer) ablation, pre- and post-processing included in every time (decision + kernel + delivery):
+    baseline | cost model (warm fit, train split only) | L3 = experts + student (ForeSum) | best across the three  - and torch.einsum (densification + einsum) as the comparison.
+    Tables: regret against the best C++ solution of 1b (for torch.einsum too), geomean speed-up of each column against torch.einsum, % of queries faster than torch.einsum."""
+import sys, os, glob, argparse, math, collections, statistics as st
+import numpy as np, pandas as pd
+sys.path.insert(0, os.path.dirname(__file__))
+from bench_common import top_dims, gm, md_table
+
+ap = argparse.ArgumentParser(); ap.add_argument('--table', required=True); ap.add_argument('--py3', required=True); ap.add_argument('--manifest', required=True)
+ap.add_argument('--ablation', required=True); ap.add_argument('--out', required=True); ap.add_argument('--margin-us', type=float, default=2.0); a = ap.parse_args()
+os.makedirs(a.out, exist_ok=True); MG = a.margin_us * 1e-3
+FAM = ['triangle', 'chain3', 'batched', 'star', 'outer2']
+# ---- best C++ (oracle) -------------------------------------------------------------------------------------------------------------------------------------------------
+t = pd.read_csv(a.table, usecols=['case', 'route', 'want', 'ms', 'status', 'r.native'])
+t = t[(t.status == 'ok') & (~t.case.str.contains(':bwd|cover\\.')) & (~t.route.str.contains('stream'))]
+dense = t[(t.want == 'dense') | ((t.want == 'any') & (t['r.native'] == 1))]; native = t[t.want == 'any']
+best = dense.loc[dense.groupby('case').ms.idxmin()].set_index('case')
+x = pd.read_csv(a.manifest); x['family'] = x.family; x = x.set_index('case')
+x['cpp_best_ms'] = best.ms; x['cpp_best_route'] = best.route; x['cpp_native_best_ms'] = native.groupby('case').ms.min()
+p = pd.read_csv(a.py3).set_index('case')
+ok = lambda s: s.where(s >= 0)
+x['py_dens_ms'] = ok(p.dens_ms); x['py_conv_scipy_ms'] = ok(p.conv_scipy_ms); x['py_conv_torch_ms'] = ok(p.conv_torch_ms)
+x['torch_einsum_ms'] = ok(p.einsum_tot).where(p.einsum_status == 'ok')            # densification + torch.einsum
+x['torch_einsum_kernel_ms'] = ok(p.einsum_ms).where(p.einsum_status == 'ok')      # dense operands free (most favourable reading)
+cands = pd.concat({'torch.einsum': ok(p.einsum_tot).where(p.einsum_status == 'ok'), 'torch_dense': ok(p.torch_dense_tot), 'torch_sparse': ok(p.torch_csr_tot), 'scipy_csr': ok(p.scipy_csr_tot)}, axis=1)
+x['py_best_ms'] = cands.min(axis=1); x['py_best_impl'] = cands.fillna(np.inf).idxmin(axis=1).where(x.py_best_ms.notna())
+# outer2 has sparse delivery in the C++ suite: its dense comparison uses the dense Python implementations only
+o2 = x.family == 'outer2'
+dn = pd.concat([cands['torch.einsum'], cands['torch_dense']], axis=1)
+x.loc[o2, 'py_best_ms'] = dn.min(axis=1)[o2]; x.loc[o2, 'py_best_impl'] = dn.fillna(np.inf).idxmin(axis=1).where(dn.min(axis=1).notna())[o2]
+x['out_cells'] = [float(np.prod([float(v) for v in [r[f'd{k}.out'] for k in range(14)] if v == v])) if True else 0 for _, r in x.iterrows()]
+x['operands'] = x.roles; x['delivery'] = x.delivery
+# ---- 1c variants -------------------------------------------------------------------------------------------------------------------------------------------------------
+V = collections.defaultdict(dict)
+for f in glob.glob(os.path.join(a.ablation, 'ab_*_*.csv')):
+    v, s = os.path.basename(f)[3:-4].rsplit('_', 1); d = pd.read_csv(f)
+    for r in d.itertuples(): V[v].setdefault(r.case, []).append(r.auto_ms)
+for v in V: x[f'{v}_ms'] = pd.Series({c: st.median(l) for c, l in V[v].items()})
+VAR = [v for v in ['baseline', 'cost', 'L3', 'student', 'cost_notier', 'L3_notier', 'student_notier'] if f'{v}_ms' in x]
+x['best_of_three_ms'] = x[[f'{v}_ms' for v in ('baseline', 'cost', 'L3') if f'{v}_ms' in x]].min(axis=1)
+x['foresum_ms'] = x['L3_ms']
+x = x.reset_index()
+x['family'] = x.family.astype(str)
+x = x[x.family.isin(FAM) & ~x.case.str.contains(':bwd')].reset_index(drop=True)
+# held-out cases of the main columns: baseline, cost model and L3 all produced a result (a variant that threw on a case is counted in the failure table, not dropped silently)
+MAIN = [f'{v}_ms' for v in ('baseline', 'cost', 'L3') if f'{v}_ms' in x]
+held = x[MAIN].notna().all(axis=1) if MAIN else pd.Series(False, index=x.index)
+# ---- dimensions --------------------------------------------------------------------------------------------------------------------------------------------------------
+DIMS = ['n', 'rank', 'R', 'nnz', 'numel', 'density', 'out_cells']
+TIMES = ['cpp_best_ms', 'py_best_ms', 'torch_einsum_ms'] + [f'{c}_ms' for c in ['baseline', 'cost', 'foresum', 'best_of_three']]
+dimrows = []; major = {}
+for fam in FAM:
+    f = x[x.family == fam]
+    for tc in TIMES:
+        if tc not in f: continue
+        inst = [dict(dims={d: float(r[d]) for d in DIMS}, **{tc: float(r[tc])}) for _, r in f.iterrows() if r[tc] == r[tc] and r[tc] > 0]
+        td = top_dims(inst, tc) if len(inst) > 4 else []
+        for i, (n, rho) in enumerate(td, 1): dimrows.append(dict(family=fam, time_column=tc, rank='major' if i == 1 else f'minor{i-1}', dimension=n, spearman_rho=round(rho, 3)))
+        if tc == 'cpp_best_ms': major[fam] = [n for n, _ in td]
+pd.DataFrame(dimrows).to_csv(os.path.join(a.out, 'dims.csv'), index=False)
+for i in (1, 2, 3):
+    x[f'dim{i}'] = [major.get(fm, [''] * 3 + [])[i - 1] if len(major.get(fm, [])) >= i else '' for fm in x.family]
+    x[f'dim{i}_value'] = [r[r[f'dim{i}']] if r[f'dim{i}'] else float('nan') for _, r in x.iterrows()]
+# ---- instance files ----------------------------------------------------------------------------------------------------------------------------------------------------
+c1 = ['case', 'family', 'operands', 'delivery', 'n', 'rank', 'R', 'nnz', 'numel', 'density', 'out_cells', 'dim1', 'dim1_value', 'dim2', 'dim2_value', 'dim3', 'dim3_value',
+      'cpp_best_ms', 'cpp_best_route', 'py_best_ms', 'py_best_impl', 'py_dens_ms', 'py_conv_scipy_ms', 'py_conv_torch_ms', 'torch_einsum_ms', 'torch_einsum_kernel_ms']
+b = x[x.cpp_best_ms.notna() & x.py_best_ms.notna()].copy()
+b['speedup_cpp_vs_py'] = b.py_best_ms / b.cpp_best_ms; b['cpp_faster'] = b.cpp_best_ms <= b.py_best_ms + MG
+b[c1 + ['speedup_cpp_vs_py']].to_csv(os.path.join(a.out, '1b_instances.csv'), index=False, float_format='%.6g')
+c0 = x[held & x.cpp_best_ms.notna()].copy() if VAR else x.iloc[0:0]      # held-out cases where baseline, cost model and L3 ran
+c = c0[c0.student_ms.notna()].copy() if 'student_ms' in c0 else c0            # common set: every column below is over the SAME cases (the student alone threw on the others: see the failure table)
+cols_c = ['case', 'family', 'operands', 'delivery', 'nnz', 'density', 'out_cells', 'dim1', 'dim1_value', 'dim2', 'dim2_value', 'dim3', 'dim3_value', 'cpp_best_ms', 'torch_einsum_ms'] + \
+         [f'{v}_ms' for v in VAR] + ['best_of_three_ms']
+c[[k for k in cols_c if k in c]].to_csv(os.path.join(a.out, '1c_instances.csv'), index=False, float_format='%.6g')
+# ---- tables ------------------------------------------------------------------------------------------------------------------------------------------------------------
+out = ['# 1b / 1c - structural Einstein-sum workloads (ms; one process, one core)\n', f'"slower"/"faster" ignore differences below {a.margin_us:g} us (noise of 5-30 us kernels).\n']
+rows = []
+for fam in FAM:
+    f = b[b.family == fam]
+    if f.empty: continue
+    rows.append([fam, len(f), f'{f.cpp_best_ms.sum():.3f}', f'{f.py_best_ms.sum():.3f}', f'{gm(f.speedup_cpp_vs_py):.2f}x', f'{100 * f.cpp_faster.mean():.0f}%', f.py_best_impl.value_counts().idxmax()])
+out += ['## 1b  best C++ route vs best Python implementation (input conversion charged; outer2: dense delivery)\n',
+        md_table(['family', 'cases', 'sum best C++ (ms)', 'sum best Python (ms)', 'geomean speed-up C++/Python', 'C++ faster in', 'most frequent best Python impl'], rows)]
+if len(c):
+    out.append('\n## 1c  ablation of ForeSum, held-out cases (time = decision + kernel + delivery) vs torch.einsum (densification + einsum); every table below is over the common set of cases where ALL variants ran\n')
+    COLS = [('baseline', 'baseline_ms'), ('cost model', 'cost_ms'), ('ForeSum (L3)', 'L3_ms'), ('student alone', 'student_ms'), ('best of baseline/cost/L3', 'best_of_three_ms')]
+    COLS = [(n, k) for n, k in COLS if k in c]
+    hdr = ['family', 'cases'] + [n for n, _ in COLS] + ['torch.einsum']
+    for title, fn in (('regret vs best C++ route of 1b: geomean time/best (1.00 = oracle)', lambda s, f: f'{gm((f[s] / f.cpp_best_ms).dropna()):.2f}'),
+                      ('geomean speed-up vs torch.einsum (> 1: faster than torch.einsum)', lambda s, f: f'{gm((f.torch_einsum_ms / f[s]).dropna()):.2f}x' if s != 'torch_einsum_ms' else '1.00x'),
+                      ('faster than torch.einsum in % of the queries', lambda s, f: f'{100 * ((f[s] + MG) <= f.torch_einsum_ms)[f[s].notna()].mean():.0f}%' if s != 'torch_einsum_ms' else '-')):
+        rr = []
+        for fam in FAM + ['ALL']:
+            f = c[c.torch_einsum_ms.notna()] if fam == 'ALL' else c[(c.family == fam) & c.torch_einsum_ms.notna()]
+            if f.empty: continue
+            rr.append([fam, len(f)] + [fn(k, f) for _, k in COLS] + [fn('torch_einsum_ms', f) if 'speed' in title or '%' in title else f'{gm(f.torch_einsum_ms / f.cpp_best_ms):.2f}'])
+        out += [f'\n**{title}**\n', md_table(hdr, rr)]
+    out.append('\n**failures: held-out cases where the variant produced no result (the run threw: a route chosen without the ok check could not run) - NOT in the columns above for that variant**\n')
+    out.append(md_table(['variant', 'held-out cases', 'no result'], [[n, len(c0), int(c0[k].isna().sum())] for n, k in [(n, k) for n, k in [('baseline', 'baseline_ms'), ('cost model', 'cost_ms'), ('ForeSum (L3)', 'L3_ms'), ('student alone', 'student_ms'), ('student alone, no tier', 'student_notier_ms'), ('ForeSum, no tier', 'L3_notier_ms')] if k in c]]))
+    out.append('\n**sum of times (ms), common cases**\n')
+    rr = []
+    for fam in FAM + ['ALL']:
+        f = c[c.torch_einsum_ms.notna()] if fam == 'ALL' else c[(c.family == fam) & c.torch_einsum_ms.notna()]
+        if not f.empty: rr.append([fam, len(f)] + [f'{f[k].sum():.3f}' for _, k in COLS] + [f'{f.torch_einsum_ms.sum():.3f}'])
+    out.append(md_table(hdr, rr))
+    nt = [(n, k) for n, k in [('cost model, no tier', 'cost_notier_ms'), ('ForeSum, no tier', 'L3_notier_ms'), ('student alone, no tier', 'student_notier_ms')] if k in c]
+    if nt:
+        out.append('\n**decision quality alone (size tier off): geomean time/best C++ route | faster than torch.einsum**\n')
+        out.append(md_table(['family', 'cases'] + [n for n, _ in nt], [[fam, len(f)] + [f'{gm(f[k] / f.cpp_best_ms):.2f} | {100 * ((f[k] + MG) <= f.torch_einsum_ms).mean():.0f}%' for _, k in nt]
+                                                                      for fam in FAM + ['ALL'] for f in [c[c.torch_einsum_ms.notna()] if fam == 'ALL' else c[(c.family == fam) & c.torch_einsum_ms.notna()]] if not f.empty]))
+dm = pd.DataFrame(dimrows)
+if len(dm):
+    out.append('\n## most correlated operand dimensions (|Spearman| vs log time; major, minor1, minor2) for the reference time (best C++)\n')
+    out.append(md_table(['family', 'major', 'minor1', 'minor2'], [[fam] + [f'{r.dimension} ({r.spearman_rho:+.2f})' for r in dm[(dm.family == fam) & (dm.time_column == 'cpp_best_ms')].itertuples()] for fam in FAM]))
+open(os.path.join(a.out, '1bc_summary.md'), 'w').write('\n'.join(out) + '\n'); print('\n'.join(out))
