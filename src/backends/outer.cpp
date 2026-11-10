@@ -1,4 +1,8 @@
 #include "logds/AGREE/backends/outer.hpp"
+#include <cstdlib>
+#include "logds/AGREE/backends/outer_simd.hpp"
+#include <cstdlib>
+#include "logds/AGREE/backends/batched.hpp"
 #include <algorithm>
 namespace logds::AGREE::coo {
 namespace outer {
@@ -74,5 +78,27 @@ bool einsum_outer(const Equation& E, const std::vector<Arg>& args, Coo& out) {
     if (!sh) return false;
     const Coo& A = *args[0].sparse; const Coo& B = *args[1].sparse;
     return sh == 1 ? outer::product(A, B, out, od) : outer::product(B, A, out, od);
+}
+}  // namespace logds::AGREE::coo
+
+namespace logds::AGREE::coo {
+bool einsum_outer_dense(const Equation& E, const std::vector<Arg>& args, FloatBuf& out, Dims& od) {
+    const int sh = outer_shape(E, args, od);
+    if (!sh) return false;
+    const Coo& X = *args[sh == 1 ? 0 : 1].sparse; const Coo& Y = *args[sh == 1 ? 1 : 0].sparse;   // output order: X's labels, then Y's
+    std::vector<int> ix(X.dims.size()), iy(Y.dims.size());
+    for (std::size_t l = 0; l < ix.size(); ++l) ix[l] = static_cast<int>(l);
+    for (std::size_t l = 0; l < iy.size(); ++l) iy[l] = static_cast<int>(l);
+    X.reorder(ix); Y.reorder(iy);   // keys = row-major flat indices
+    const std::size_t nX = static_cast<std::size_t>(X.numel()), nY = static_cast<std::size_t>(Y.numel());
+    thread_local std::vector<float> dx, dy;
+    dx.assign(nX, 0.f); dy.assign(nY, 0.f);
+    for (std::size_t k = 0; k < X.nnz(); ++k) dx[static_cast<std::size_t>(X.key[k])] = X.val[k];
+    for (std::size_t k = 0; k < Y.nnz(); ++k) dy[static_cast<std::size_t>(Y.key[k])] = Y.val[k];
+    const std::size_t cells = nX * nY;
+    // ordinary (malloc) storage, not the lazily zeroed mmap: every cell is overwritten, the zero pages would only cost the kernel's zeroing of fresh pages per call, while a freed malloc block is reused without a fault
+    out = FloatBuf::uninitialised(cells);
+    outer_simd::outer_rows(dx.data(), nX, dy.data(), nY, out.data());
+    return true;
 }
 }  // namespace logds::AGREE::coo

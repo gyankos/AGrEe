@@ -25,6 +25,7 @@ inline constexpr std::uint64_t kRegisteredIds[] = {
     alg_id(NdvecEinsumAlg::name),
     alg_id(StreamAutoAlg::name),
     alg_id(OuterEmitAlg::name),
+    alg_id(OuterDenseAlg::name),
     alg_id(RowsChainAlg::name),
     alg_id(SddmmPatternAlg::name),
     alg_id(SpgemmTwoPhaseAlg::name),

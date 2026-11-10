@@ -6,11 +6,14 @@
 #include <vector>
 #include "sparse_coo.hpp"
 #include "equation.hpp"
+#include "float_buf.hpp"
 namespace logds::AGREE::coo {
 // false = not this shape / does not fit (the caller falls back). `bytes_out` receives the size of the result block.
 bool einsum_outer(const Equation& E, const std::vector<Arg>& args, Coo& out);
 // operands + output label order check shared by the entry points; returns 1 (A then B), 2 (B then A) or 0 (not an outer product), `od` = the output dims
 int outer_shape(const Equation& E, const std::vector<Arg>& args, Dims& od);
+// the same product delivered DENSE: both operands are densified (small: numel(A) + numel(B)), then every output cell is written exactly once by a Highway broadcast kernel (outer_simd.hpp): no pre-zero, no read-modify-write.
+bool einsum_outer_dense(const Equation& E, const std::vector<Arg>& args, FloatBuf& out, Dims& od);
 namespace outer {
 // `out` of the right size and dims is REUSED (a node-owned result buffer: no allocation, no first touch); otherwise it is (re)allocated.
 bool product(const Coo& A, const Coo& B, Coo& out, const Dims& odims);

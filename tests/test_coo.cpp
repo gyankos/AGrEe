@@ -1002,6 +1002,7 @@ TEST_CASE("sparse outer product (direct Kronecker emit) equals the dense referen
         {"ab,cd->abcd", {6, 7}, {5, 4}, 0.3, 0.4, true},
         {"ab,cd->cdab", {6, 7}, {5, 4}, 0.3, 0.4, true},       // B's labels first
         {"a,b->ab", {20}, {30}, 0.0, 0.5, true},               // empty A
+        {"ab,cd->abcd", {5, 6}, {4, 8}, 0.3, 0.4, true},       // numel(B) = 32: whole vectors, no tail
         {"ab,cd->acbd", {6, 7}, {5, 4}, 0.3, 0.4, false},      // interleaved: the general planner's
         {"ab,bd->abd", {6, 7}, {7, 4}, 0.3, 0.4, false},       // shared label (kept): not an outer product
         {"ab,cd->ab", {6, 7}, {5, 4}, 0.3, 0.4, false},        // private sum
@@ -1027,6 +1028,12 @@ TEST_CASE("sparse outer product (direct Kronecker emit) equals the dense referen
             CHECK(d[swap ? j * na + i : i * nb + j] == ref);
         }
         CHECK(out.nnz() == A.nnz() * B.nnz());
+        {   // the dense delivery (write-once Highway kernel) gives the same cells
+            FloatBuf fb; Dims od2;
+            REQUIRE(einsum_outer_dense(*E, a, fb, od2));
+            REQUIRE(fb.size() == d.size());
+            for (std::size_t i = 0; i < d.size(); ++i) CHECK(fb.data()[i] == d[i]);
+        }
         // reuse: the same block is rewritten in place (same storage), and the pull-style stream delivers the same entries in sorted order, in bounded blocks
         const std::uint64_t* kp = out.key.data();
         REQUIRE(einsum_outer(*E, a, out));
