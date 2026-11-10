@@ -598,6 +598,24 @@ int main(int argc, char** argv) {
         std::printf("%zu cases, %zu declined rows added\n", ncase, add.size());
         return 0;
     }
+    if (cmd == "features-check" && argc >= 4) {   // tune_routes features-check <cases_dir> <table.csv>: the array form of case_features (decision path) against the map form (reference), every case
+        coo::tune::Table t; std::string why; if (!t.read_csv(argv[3], &why)) { std::cerr << why << "\n"; return 1; }
+        t.dedupe(); for (const auto& r : t.rows) g_case_filter.insert(r.case_name.substr(0, r.case_name.find_first_of("@:")));
+        coo::routes::ensure_builtin_routes(); long cases = 0, bad = 0, vals = 0; double worst = 0;
+        for_each_case(argv[2], opt(argc, argv, "--only"), opt(argc, argv, "--family"), [&](Loaded& L) {
+            const coo::Equation* E = coo::compile_equation(L.tc.equation); if (!E) return;
+            const auto ref = coo::routes::case_features(*E, L.tc.args, true); coo::routes::CaseFeatArr a;
+            if (!coo::routes::case_features_fast(*E, L.tc.args, true, a)) { ++bad; std::cerr << L.tc.name << ": fast form refused\n"; return; }
+            ++cases;
+            for (int i = 0; i < coo::routes::kCFCount; ++i) {
+                const auto it = ref.find(coo::routes::case_feature_name(i));
+                if (it == ref.end() || !a.has(i)) { if ((it == ref.end()) != !a.has(i)) { ++bad; std::cerr << L.tc.name << ": presence differs for " << coo::routes::case_feature_name(i) << "\n"; } continue; }
+                ++vals; const double d = std::fabs(it->second.v - a.v[i]) / std::max(1e-300, std::fabs(it->second.v)); worst = std::max(worst, d);
+                if (d > 1e-12 || it->second.avail != a.avail[i]) { ++bad; std::cerr << L.tc.name << ": " << coo::routes::case_feature_name(i) << " map " << it->second.v << " array " << a.v[i] << " avail " << it->second.avail << "/" << int(a.avail[i]) << "\n"; }
+            }
+        });
+        std::printf("features-check: %ld cases, %ld values compared, %ld differences, worst relative difference %.3g\n", cases, vals, bad, worst); return bad ? 1 : 0;
+    }
     if (cmd == "autotime" && argc >= 4) {   // tune_routes autotime <cases_dir> <table.csv> [--tree f] [--no-tree 1] [--models m.txt] [--reps 5] [--only s] [--out f.csv]
         // what `einsum_auto_dense` really costs on every case of the table (cold: no feedback, no exploration; the decision, the route tree's features and the run included), against the best route measured for that case
         // (delivered dense, as einsum_auto_dense delivers). One process for the whole list: run it on the timing core, nothing else running.
@@ -609,29 +627,31 @@ int main(int argc, char** argv) {
         if (opt(argc, argv, "--no-tree", "0") == "1") coo::routes::set_route_tree(nullptr);
         coo::routes::ensure_builtin_routes(); if (opt(argc, argv, "--all-automatic", "1") == "1") make_all_automatic(); coo::routes::set_cold(true);
         apply_params();   // --param wins over the compiled-in defaults (routes.min_dflops ...)
+        if (const std::string fr = opt(argc, argv, "--force"); !fr.empty()) coo::routes::set_force_route(fr);   // every call runs this route (edge: the name is parsed once per request); cases it cannot run fall back to the default path
         const int reps = std::max(1, std::atoi(opt(argc, argv, "--reps", "5").c_str()));
-        std::ofstream csv; if (const std::string op = opt(argc, argv, "--out"); !op.empty()) { csv.open(op); csv << "case,family,pick,auto_ms,table_pick_ms,best_ms,ratio,choose_ms,features_ms,header_ms\n"; }
-        double tot_auto = 0, tot_best = 0, tot_pick = 0, worst = 1; int n = 0, within5 = 0, exact = 0;
+        std::ofstream csv; if (const std::string op = opt(argc, argv, "--out"); !op.empty()) { csv.open(op); csv << "case,family,pick,auto_ms,table_pick_ms,best_ms,ratio,choose_ms,features_ms,header_ms,auto_mad_ms,reps\n"; }
+        double tot_auto = 0, tot_best = 0, tot_pick = 0, worst = 1; int n = 0, within5 = 0, exact = 0, unscored = 0;
         for_each_case(argv[2], opt(argc, argv, "--only"), opt(argc, argv, "--family"), [&](Loaded& L) {
             const coo::Equation* E = coo::compile_equation(L.tc.equation); if (!E) return;
             const auto dr = coo::tune::decision_report(t, {L.tc}, coo::routes::Format::Dense);
-            if (dr.cases == 0) return;
+            const bool scored = dr.cases > 0;   // false: the route `choose` ranks first has no measured row in the table (the table cannot score the pick); the call is still timed and the row written (table_pick_ms = best_ms = -1)
             std::string pick; { const auto c = coo::routes::choose(*E, L.tc.args, coo::routes::Request{coo::routes::Format::Dense, "", true}); if (!c.empty()) pick = coo::routes::route_name(c.front().route); }
             std::vector<double> ts;
             try {
                 (void)coo::einsum_auto_dense(*E, L.tc.args);   // warm: statistics, caches
                 for (int i = 0; i < reps; ++i) { const auto a = std::chrono::steady_clock::now(); (void)coo::einsum_auto_dense(*E, L.tc.args); ts.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count()); if (ts.back() > 500) break; }
-            } catch (const std::exception&) { return; }
+            } catch (const std::exception& ex) { std::cerr << "autotime: " << L.tc.name << ": " << ex.what() << "\n"; return; }
             std::sort(ts.begin(), ts.end()); const double am = ts[ts.size() / 2];
+            double mad_ms = 0; { std::vector<double> dev; for (double t : ts) dev.push_back(std::fabs(t - am)); std::sort(dev.begin(), dev.end()); mad_ms = dev[dev.size() / 2]; }   // raw MAD of the repetitions (the analysis scales it by 1.4826)
             auto med = [&](auto&& f) { std::vector<double> v; for (int i = 0; i < 7; ++i) { const auto a = std::chrono::steady_clock::now(); f(); v.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count()); } std::sort(v.begin(), v.end()); return v[v.size() / 2]; };
             const double ch_ms = med([&] { (void)coo::routes::choose(*E, L.tc.args, coo::routes::Request{coo::routes::Format::Dense, "", true}); });   // the decision alone
             const double cf_ms = med([&] { (void)coo::routes::case_features(*E, L.tc.args, true); });                                                  // its tree features alone
             const double hd_ms = med([&] { coo::routes::Feat h; coo::routes::header_features(*E, L.tc.args, h); });
-            ++n; tot_auto += am; tot_best += dr.best_ms; tot_pick += dr.chosen_ms; worst = std::max(worst, am / std::max(dr.best_ms, 1e-6));
-            within5 += am <= 1.05 * dr.best_ms + 0.02; exact += dr.chosen_ms <= dr.best_ms * 1.0000001;
-            if (csv) csv << L.tc.name << ',' << L.tc.group << ',' << pick << ',' << am << ',' << dr.chosen_ms << ',' << dr.best_ms << ',' << am / std::max(dr.best_ms, 1e-6) << ',' << ch_ms << ',' << cf_ms << ',' << hd_ms << '\n';
+            if (scored) { ++n; tot_auto += am; tot_best += dr.best_ms; tot_pick += dr.chosen_ms; worst = std::max(worst, am / std::max(dr.best_ms, 1e-6));
+                within5 += am <= 1.05 * dr.best_ms + 0.02; exact += dr.chosen_ms <= dr.best_ms * 1.0000001; } else ++unscored;
+            if (csv) csv << L.tc.name << ',' << L.tc.group << ',' << pick << ',' << am << ',' << (scored ? dr.chosen_ms : -1.0) << ',' << (scored ? dr.best_ms : -1.0) << ',' << (scored ? am / std::max(dr.best_ms, 1e-6) : -1.0) << ',' << ch_ms << ',' << cf_ms << ',' << hd_ms << ',' << mad_ms << ',' << ts.size() << '\n';
         });
-        std::printf("cases %d | auto %.1f ms | best route %.1f ms (auto x%.3f) | the route choose picked, from the table: %.1f ms | picked the best route %d/%d | auto within 5%%(+0.02 ms) of best %d/%d | worst x%.2f\n", n, tot_auto, tot_best, tot_best > 0 ? tot_auto / tot_best : 0.0, tot_pick, exact, n, within5, n, worst);
+        std::printf("cases %d | auto %.1f ms | best route %.1f ms (auto x%.3f) | the route choose picked, from the table: %.1f ms | picked the best route %d/%d | auto within 5%%(+0.02 ms) of best %d/%d | worst x%.2f | timed but not scorable against the table (the first-ranked route has no measured row): %d\n", n, tot_auto, tot_best, tot_best > 0 ? tot_auto / tot_best : 0.0, tot_pick, exact, n, within5, n, worst, unscored);
         return 0;
     }
     if (cmd == "report" && argc >= 4) {

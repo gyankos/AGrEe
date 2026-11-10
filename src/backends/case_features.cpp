@@ -12,6 +12,10 @@ namespace logds::AGREE::coo::routes {
 namespace {
 // live-row counts are a pass with a sort over the sparse operand: kept per tensor pattern (the O(1) fingerprint of Coo::pattern_hash, nnz, dims, kept axes), so a repeated query (a training loop) pays it once
 struct LiveCache { std::mutex mu; std::unordered_map<std::string, double> m; };
+struct LiveCacheN { std::mutex mu; std::unordered_map<std::uint64_t, double> m; };   // the same, keyed by a number (the decision path builds no string)
+LiveCacheN& live_cache_n() { static LiveCacheN c; return c; }
+constexpr const char* kCFNames[kCFCount] = {"nnz", "nA", "nB", "cA", "cB", "N", "nnzN", "out_cells", "out_far", "dflops", "anumel", "bwd", "nsp", "nde", "opat", "pat_nnz", "pat_work.real", "q.nops", "q.nlabels", "q.ncontr", "q.out_rank", "q.nbatch", "q.nrep", "q.id", "k.real", "nsh.real", "tcells.real", "red.real", "ws_cells.real", "live.real", "liveN.real", "rowsNZ.real", "P4.real", "H2.real"};
+inline void fnv(std::uint64_t& h, std::uint64_t x) { h ^= x; h *= 1099511628211ull; }
 LiveCache& live_cache() { static LiveCache c; return c; }
 }  // namespace
 
@@ -122,4 +126,99 @@ const std::vector<std::string>& tree_feature_names() {
     return v;
 }
 
+}  // namespace logds::AGREE::coo::routes
+
+namespace logds::AGREE::coo::routes {
+const char* case_feature_name(int id) noexcept { return id >= 0 && id < kCFCount ? kCFNames[id] : ""; }
+int case_feature_id(const std::string& name) noexcept { for (int i = 0; i < kCFCount; ++i) if (name == kCFNames[i]) return i; return -1; }
+CaseFeatures to_map(const CaseFeatArr& a) { CaseFeatures m; for (int i = 0; i < kCFCount; ++i) if (a.has(i)) m[kCFNames[i]] = CaseFeat{a.v[i], a.avail[i]}; return m; }
+
+// The numeric twin of case_features(): the same values from the equation's label ids and masks (Equation::lab / in_mask / out_mask), fixed arrays, no string, no map, no allocation (the data pass for the live rows is
+// cached under a numeric key). The map form stays the complete reference; the two are compared by `tune_routes features-check` and the tests.
+bool case_features_fast(const Equation& E, const std::vector<Arg>& args, bool statistics, CaseFeatArr& R) {
+    if (!E.valid) return false;
+    R.present = 0;
+    auto put = [&](int id, double v, int av) { R.v[id] = v; R.avail[id] = static_cast<unsigned char>(av); R.present |= 1ull << id; };
+    const std::size_t nin = E.nin;
+    auto dimsof = [&](std::size_t q) -> const Dims& { return args[q].sparse ? args[q].sparse->dims : args[q].dense_dims; };
+    double ext[kEqMaxLabels]; bool has_ext[kEqMaxLabels];
+    for (int l = 0; l < kEqMaxLabels; ++l) { ext[l] = 0; has_ext[l] = false; }
+    for (std::size_t q = 0; q < nin && q < args.size(); ++q) { const Dims& d = dimsof(q); for (std::size_t a = 0; a < E.rank[q] && a < d.size(); ++a) { const int l = E.lab[q][a]; ext[l] = std::max(ext[l], static_cast<double>(d[a])); has_ext[l] = true; } }
+    double nnz_all = 0, nA = 0, nB = 0, cA = 0, cB = 0; bool any_sp = false, nA_sparse = true, nB_sparse = true, nA_ok = true, nB_ok = true, nnz_ok = true;
+    for (std::size_t q = 0; q < args.size(); ++q) {
+        const Arg& x = args[q]; double nz = 0, ce = 1; bool ok = true;
+        if (x.sparse) { nz = static_cast<double>(x.sparse->nnz()); nnz_all += nz; any_sp = true; for (auto d : x.sparse->dims) ce *= static_cast<double>(d); }
+        else {
+            for (auto d : x.dense_dims) ce *= static_cast<double>(d);
+            if (x.dense && statistics) nz = static_cast<double>(dense_simd::count_nonzero(x.dense, static_cast<std::size_t>(ce))); else ok = false;
+        }
+        if (q == 0) { nA = nz; cA = ce; nA_sparse = x.sparse != nullptr; nA_ok = ok; }
+        if (q == 1) { nB = nz; cB = ce; nB_sparse = x.sparse != nullptr; nB_ok = ok; }
+    }
+    if (!any_sp) { nnz_all = nA; nnz_ok = nA_ok; }
+    std::size_t sp = 0; for (std::size_t q = 0; q < args.size(); ++q) if (args[q].sparse) { sp = q; break; }
+    double out_cells = 1; for (int i = 0; i < E.nout; ++i) if (has_ext[E.out[i]]) out_cells *= ext[E.out[i]];
+    double Nw = std::max(1.0, out_cells);
+    if (sp < nin) { Nw = 1; for (int i = 0; i < E.nout; ++i) { const int l = E.out[i]; if (!E.in(static_cast<int>(sp), l) && has_ext[l]) Nw *= ext[l]; } }
+    if (nnz_ok) put(kNnz, nnz_all, any_sp ? 3 : 2);
+    if (nA_ok) put(kNA, nA, nA_sparse ? 3 : 2);
+    if (nB_ok && args.size() > 1) put(kNB, nB, nB_sparse ? 3 : 2);
+    put(kCA, cA, 3); put(kCB, cB, 3); put(kN, Nw, 3);
+    if (nnz_ok) put(kNnzN, nnz_all * Nw, any_sp ? 3 : 2);
+    put(kOutCells, out_cells, 3);
+    put(kOutFar, std::max(0.0, out_cells - llc_cells_cached()), 3);
+    { static const int i_df = feature_id("dflops"), i_an = feature_id("anumel"), i_bw = feature_id("bwd"), i_ns = feature_id("nsp"), i_nd = feature_id("nde"), i_op = feature_id("opat");
+      Feat h; header_features(E, args, h);
+      put(kDflops, h.v[i_df], 3); put(kAnumel, h.v[i_an], 3); put(kBwd, h.v[i_bw], 3); put(kNsp, h.v[i_ns], 3); put(kNde, h.v[i_nd], 3); put(kOpat, h.v[i_op], 3); }
+    { const Coo* pat = request_pattern(); double contracted = 1; for (int l = 0; l < E.nlab; ++l) if (has_ext[l] && !E.kept(l)) contracted *= ext[l];
+      put(kPatNnz, pat ? static_cast<double>(pat->nnz()) : 0.0, 3); put(kPatWorkReal, pat ? static_cast<double>(pat->nnz()) * contracted : 0.0, 3); }
+    {   std::uint64_t distinct = 0; for (std::size_t q = 0; q < nin; ++q) distinct |= E.in_mask[q];
+        int nrep = 0, nbatch = 0, ncontr = 0;
+        for (std::size_t q = 0; q < nin; ++q) { std::uint64_t own = 0; for (int a = 0; a < E.rank[q]; ++a) { const std::uint64_t b = 1ull << E.lab[q][a]; if (own & b) ++nrep; own |= b; } }
+        int nd = 0; for (int l = 0; l < kEqMaxLabels; ++l) if ((distinct >> l) & 1u) { ++nd; int n = 0; for (std::size_t q = 0; q < nin; ++q) if (E.in(static_cast<int>(q), l)) ++n; if (!E.kept(l)) ++ncontr; else if (n >= 2) ++nbatch; }
+        int ren[kEqMaxLabels]; for (int& r : ren) r = -1; int nren = 0; std::uint64_t h = 1469598103934665603ull;
+        auto rn = [&](int l) { if (ren[l] < 0) ren[l] = nren++; return 'a' + ren[l]; };
+        for (std::size_t q = 0; q < nin; ++q) { for (int a = 0; a < E.rank[q]; ++a) fnv(h, static_cast<unsigned char>(rn(E.lab[q][a]))); fnv(h, static_cast<unsigned char>(',')); }
+        fnv(h, static_cast<unsigned char>('-')); fnv(h, static_cast<unsigned char>('>')); for (int i = 0; i < E.nout; ++i) fnv(h, static_cast<unsigned char>(rn(E.out[i])));
+        put(kQNops, static_cast<double>(nin), 3); put(kQNlabels, nd, 3); put(kQNcontr, ncontr, 3); put(kQOutRank, E.nout, 3); put(kQNbatch, nbatch, 3); put(kQNrep, nrep, 3); put(kQId, static_cast<double>(h & ((1ull << 52) - 1)), 3);
+    }
+    {   double nsh = 1, tcells = 0, red = 0;
+        for (int l = 0; l < kEqMaxLabels; ++l) { int n = 0; for (std::size_t q = 0; q < nin; ++q) if (E.in(static_cast<int>(q), l)) ++n; if (n > 1) nsh *= ext[l]; }
+        for (std::size_t q = 0; q < args.size(); ++q) if (args[q].sparse) { tcells += static_cast<double>(args[q].sparse->numel()); red += nsh * (1.0 - std::exp(-static_cast<double>(args[q].sparse->nnz()) / nsh)); }
+        put(kKReal, static_cast<double>(args.size()), 3); put(kNshReal, nsh, 3); put(kTcellsReal, tcells, 3); put(kRedReal, red, 3);
+    }
+    if (sp < nin && nin == args.size()) {
+        const int isp = static_cast<int>(sp); const Dims& dm = dimsof(sp);
+        double Zn = 1, Nc = 1, Cw = 1;
+        for (int i = 0; i < E.nout; ++i) { const int l = E.out[i]; if (!E.in(isp, l) && has_ext[l]) Zn *= ext[l]; }
+        for (int l = 0; l < kEqMaxLabels; ++l) { bool any = false; for (std::size_t q = 0; q < nin; ++q) if (E.in(static_cast<int>(q), l)) any = true; if (any && !E.kept(l) && !E.in(isp, l)) Nc *= ext[l]; }
+        for (int a = 0; a < E.rank[sp]; ++a) { const int l = E.lab[sp][a]; if (E.kept(l)) { bool other = false; for (std::size_t q = 0; q < nin; ++q) if (q != sp && E.in(static_cast<int>(q), l)) other = true; if (!other) Cw *= ext[l]; } }
+        put(kWsCellsReal, Cw * Zn, 3);
+        if (statistics) {
+            double live = 1; bool live_ok = true;
+            int keep[kEqMaxRank]; int nk = 0; for (int q = 0; q < E.rank[sp] && static_cast<std::size_t>(q) < dm.size(); ++q) if (E.kept(E.lab[sp][q])) keep[nk++] = q;
+            if (args[sp].sparse) {
+                const Coo& S = *args[sp].sparse;
+                if (S.nnz() > 60000000ull) live_ok = false;
+                else {
+                    std::uint64_t ck = 1469598103934665603ull; fnv(ck, S.pattern_hash()); fnv(ck, S.nnz()); for (auto d : dm) fnv(ck, static_cast<std::uint64_t>(d)); fnv(ck, 0xFFFF); for (int i = 0; i < nk; ++i) fnv(ck, static_cast<std::uint64_t>(keep[i]));
+                    bool hit = false;
+                    { LiveCacheN& lc = live_cache_n(); std::lock_guard<std::mutex> lk(lc.mu); const auto it = lc.m.find(ck); if (it != lc.m.end()) { live = it->second; hit = true; } }
+                    if (!hit) {
+                        std::vector<std::uint64_t> stride(dm.size(), 1); for (std::size_t q = dm.size(); q-- > 1;) stride[q - 1] = stride[q] * static_cast<std::uint64_t>(dm[q]);
+                        std::vector<std::uint64_t> pk; pk.reserve(S.nnz());
+                        for (std::size_t i = 0; i < S.nnz(); ++i) { const std::uint64_t k = S.original_key(i); std::uint64_t pr = 0; for (int j = 0; j < nk; ++j) { const std::size_t q = static_cast<std::size_t>(keep[j]); pr = pr * static_cast<std::uint64_t>(dm[q]) + (k / stride[q]) % static_cast<std::uint64_t>(dm[q]); } pk.push_back(pr); }
+                        std::sort(pk.begin(), pk.end()); live = static_cast<double>(std::unique(pk.begin(), pk.end()) - pk.begin());
+                        LiveCacheN& lc = live_cache_n(); std::lock_guard<std::mutex> lk(lc.mu); if (lc.m.size() > 256) lc.m.clear(); lc.m[ck] = live;
+                    }
+                }
+            } else { for (int i = 0; i < nk; ++i) live *= static_cast<double>(dm[static_cast<std::size_t>(keep[i])]); }
+            if (live_ok) {
+                const double P = std::max(1.0, out_cells * 4.0 / 4096.0), H = std::max(1.0, P / 512.0), P4 = P * (1.0 - std::exp(-live / P)), H2 = H * (1.0 - std::exp(-live / H));
+                put(kLiveReal, live, 2); put(kLiveNReal, live * Zn, 2); put(kRowsNZReal, live * Nc * Zn, 2); put(kP4Real, P4, 2); put(kH2Real, H2, 2);
+            }
+        }
+    }
+    return true;
+}
 }  // namespace logds::AGREE::coo::routes

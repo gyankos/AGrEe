@@ -65,3 +65,21 @@ def write_csv(path, rows, cols):
 
 def md_table(header, rows):
     return '\n'.join(['| ' + ' | '.join(header) + ' |', '|' + '---|' * len(header)] + ['| ' + ' | '.join(str(c) for c in r) + ' |' for r in rows])
+
+
+# ---- two-step equivalence gate (is a difference real, and does it matter?) ------------------------------------------------------------------------------------------------------
+SCALE_MAD = 1.4826   # MAD -> standard-deviation scale for a normal distribution
+
+def verdict(med_a, mad_a, med_b, mad_b, at_ms=0.002, rt=0.05, es_thr=2.0):
+    """Compare two algorithms A and B (smaller time = better); mad_* are RAW MADs of the repetitions (median |x - median|).
+    1. consistency: effect size = |med_a - med_b| / sigma_pooled, sigma = 1.4826 * MAD, sigma_pooled = sqrt((sigma_a^2 + sigma_b^2) / 2); consistent iff >= es_thr (2.0).
+    2. practical significance: |med_a - med_b| > T_prac = AT + RT * min(med_a, med_b)  (AT absolute tolerance in ms, RT relative tolerance).
+    Returns 'A' / 'B' (winner: consistently AND meaningfully faster), 'comparable-noise', 'comparable-negligible' (consistent but too small to matter), 'inconclusive' (large gap, too noisy)."""
+    sa, sb = SCALE_MAD * mad_a, SCALE_MAD * mad_b
+    sp = math.sqrt((sa * sa + sb * sb) / 2)
+    d = abs(med_a - med_b)
+    consistent = (d > 0) if sp == 0 else d / sp >= es_thr
+    big = d > at_ms + rt * min(med_a, med_b)
+    if consistent and big: return 'A' if med_a < med_b else 'B'
+    if consistent: return 'comparable-negligible'
+    return 'inconclusive' if big else 'comparable-noise'

@@ -6,6 +6,7 @@
 // Names are the table's column names: nnz nA nB cA cB N nnzN out_cells out_far dflops anumel pat_nnz pat_work bwd nsp nde opat, q.* (the equation), and the exact X.real of the algorithm-dependent
 // statistics (live.real liveN.real rowsNZ.real P4.real H2.real ws_cells.real k.real nsh.real tcells.real red.real); case.touch is the cost model's prediction (avail 6).
 #pragma once
+#include <cstdint>
 #include <map>
 #include <string>
 #include <vector>
@@ -14,6 +15,17 @@ namespace logds::AGREE::coo::routes {
 
 struct CaseFeat { double v = 0; int avail = 3; };
 using CaseFeatures = std::map<std::string, CaseFeat>;
+
+// The decision path uses the ARRAY form: one fixed slot per feature (a numeric id, no string, no map, no allocation), filled by case_features_fast(); the map form above is the complete (slow) reference and the
+// table writer. Both give the same values (tests/test_coo.cpp, tune_routes `features-check`); case.touch (a cost-model prediction, avail 6) is only in the map.
+enum CF : int { kNnz, kNA, kNB, kCA, kCB, kN, kNnzN, kOutCells, kOutFar, kDflops, kAnumel, kBwd, kNsp, kNde, kOpat, kPatNnz, kPatWorkReal, kQNops, kQNlabels, kQNcontr, kQOutRank, kQNbatch, kQNrep, kQId,
+                kKReal, kNshReal, kTcellsReal, kRedReal, kWsCellsReal, kLiveReal, kLiveNReal, kRowsNZReal, kP4Real, kH2Real, kCFCount };
+struct CaseFeatArr { double v[kCFCount]; unsigned char avail[kCFCount]; std::uint64_t present = 0; bool has(int i) const noexcept { return (present >> i) & 1u; } };
+const char* case_feature_name(int id) noexcept;      // the table's column name of a slot
+int case_feature_id(const std::string& name) noexcept;   // slot of a column name, -1 if the name is not an array feature (done ONCE per model, at the edge)
+// false = the equation is not valid (the caller takes the map form)
+bool case_features_fast(const Equation& E, const std::vector<Arg>& args, bool statistics, CaseFeatArr& out);
+CaseFeatures to_map(const CaseFeatArr& a);
 
 // `statistics` = false skips the data passes (avail 2: the live-row statistics and the scan of dense operands): only what is free at load is returned. The pattern / phase of the request in scope are read.
 CaseFeatures case_features(const Equation& E, const std::vector<Arg>& args, bool statistics = true);

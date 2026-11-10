@@ -15,10 +15,10 @@ All times are MILLISECONDS.  One row = one instance (case).  Dimensions: n, rank
 import sys, os, glob, argparse, math, collections, statistics as st
 import numpy as np, pandas as pd
 sys.path.insert(0, os.path.dirname(__file__))
-from bench_common import top_dims, gm, md_table
+from bench_common import top_dims, gm, md_table, verdict, SCALE_MAD
 
 ap = argparse.ArgumentParser(); ap.add_argument('--table', required=True); ap.add_argument('--py3', required=True); ap.add_argument('--manifest', required=True)
-ap.add_argument('--ablation', required=True); ap.add_argument('--out', required=True); ap.add_argument('--margin-us', type=float, default=2.0); a = ap.parse_args()
+ap.add_argument('--ablation', required=True); ap.add_argument('--out', required=True); ap.add_argument('--margin-us', type=float, default=2.0); ap.add_argument('--at-us', type=float, default=2.0); ap.add_argument('--rt', type=float, default=0.05); ap.add_argument('--es', type=float, default=2.0); a = ap.parse_args()
 os.makedirs(a.out, exist_ok=True); MG = a.margin_us * 1e-3
 FAM = ['triangle', 'chain3', 'batched', 'star', 'outer2']
 # ---- best C++ (oracle) -------------------------------------------------------------------------------------------------------------------------------------------------
@@ -45,8 +45,12 @@ x['operands'] = x.roles; x['delivery'] = x.delivery
 V = collections.defaultdict(dict)
 for f in glob.glob(os.path.join(a.ablation, 'ab_*_*.csv')):
     v, s = os.path.basename(f)[3:-4].rsplit('_', 1); d = pd.read_csv(f)
-    for r in d.itertuples(): V[v].setdefault(r.case, []).append(r.auto_ms)
-for v in V: x[f'{v}_ms'] = pd.Series({c: st.median(l) for c, l in V[v].items()})
+    mad = d['auto_mad_ms'] if 'auto_mad_ms' in d else pd.Series(0.0, index=d.index)
+    for r, m_ in zip(d.itertuples(), mad): V[v].setdefault(r.case, []).append((r.auto_ms, m_))
+for v in V:
+    x[f'{v}_ms'] = pd.Series({c: st.median([t for t, _ in l]) for c, l in V[v].items()})
+    x[f'{v}_mad'] = pd.Series({c: st.median([m_ for _, m_ in l]) for c, l in V[v].items()})   # raw MAD (ms)
+x['torch_einsum_mad'] = np.sqrt(ok(p.dens_mad if 'dens_mad' in p else 0 * p.dens_ms) ** 2 + ok(p.einsum_mad if 'einsum_mad' in p else 0 * p.einsum_ms) ** 2)
 VAR = [v for v in ['baseline', 'cost', 'L3', 'student', 'cost_notier', 'L3_notier', 'student_notier'] if f'{v}_ms' in x]
 x['best_of_three_ms'] = x[[f'{v}_ms' for v in ('baseline', 'cost', 'L3') if f'{v}_ms' in x]].min(axis=1)
 x['foresum_ms'] = x['L3_ms']
@@ -84,41 +88,69 @@ cols_c = ['case', 'family', 'operands', 'delivery', 'nnz', 'density', 'out_cells
          [f'{v}_ms' for v in VAR] + ['best_of_three_ms']
 c[[k for k in cols_c if k in c]].to_csv(os.path.join(a.out, '1c_instances.csv'), index=False, float_format='%.6g')
 # ---- tables ------------------------------------------------------------------------------------------------------------------------------------------------------------
-out = ['# 1b / 1c - structural Einstein-sum workloads (ms; one process, one core)\n', f'"slower"/"faster" ignore differences below {a.margin_us:g} us (noise of 5-30 us kernels).\n']
+AT, RT, ES = a.at_us * 1e-3, a.rt, a.es
+out = ['# 1b / 1c - structural Einstein-sum workloads (ms; one process, one core)\n',
+       f'Verdicts use the two-step gate: consistency (effect size |dmedian| / pooled(1.4826 MAD) >= {ES:g}) AND practical significance (|dmedian| > {a.at_us:g} us + {RT:g} x min median). '
+       '"faster" = consistent AND meaningful; "comparable" = noise or negligible; "slower" = the other one wins; "inconclusive" = large gap but too noisy.\n']
 rows = []
 for fam in FAM:
     f = b[b.family == fam]
     if f.empty: continue
     rows.append([fam, len(f), f'{f.cpp_best_ms.sum():.3f}', f'{f.py_best_ms.sum():.3f}', f'{gm(f.speedup_cpp_vs_py):.2f}x', f'{100 * f.cpp_faster.mean():.0f}%', f.py_best_impl.value_counts().idxmax()])
-out += ['## 1b  best C++ route vs best Python implementation (input conversion charged; outer2: dense delivery)\n',
+out += ['## 1b  best C++ route vs best Python implementation (input conversion charged; outer2: dense delivery). The oracle has no repetition MAD in the route table: only the practical threshold is applied here.\n',
         md_table(['family', 'cases', 'sum best C++ (ms)', 'sum best Python (ms)', 'geomean speed-up C++/Python', 'C++ faster in', 'most frequent best Python impl'], rows)]
 if len(c):
-    out.append('\n## 1c  ablation of ForeSum, held-out cases (time = decision + kernel + delivery) vs torch.einsum (densification + einsum); every table below is over the common set of cases where ALL variants ran\n')
-    COLS = [('baseline', 'baseline_ms'), ('cost model', 'cost_ms'), ('ForeSum (L3)', 'L3_ms'), ('student alone', 'student_ms'), ('best of baseline/cost/L3', 'best_of_three_ms')]
-    COLS = [(n, k) for n, k in COLS if k in c]
-    hdr = ['family', 'cases'] + [n for n, _ in COLS] + ['torch.einsum']
-    for title, fn in (('regret vs best C++ route of 1b: geomean time/best (1.00 = oracle)', lambda s, f: f'{gm((f[s] / f.cpp_best_ms).dropna()):.2f}'),
-                      ('geomean speed-up vs torch.einsum (> 1: faster than torch.einsum)', lambda s, f: f'{gm((f.torch_einsum_ms / f[s]).dropna()):.2f}x' if s != 'torch_einsum_ms' else '1.00x'),
-                      ('faster than torch.einsum in % of the queries', lambda s, f: f'{100 * ((f[s] + MG) <= f.torch_einsum_ms)[f[s].notna()].mean():.0f}%' if s != 'torch_einsum_ms' else '-')):
-        rr = []
-        for fam in FAM + ['ALL']:
-            f = c[c.torch_einsum_ms.notna()] if fam == 'ALL' else c[(c.family == fam) & c.torch_einsum_ms.notna()]
-            if f.empty: continue
-            rr.append([fam, len(f)] + [fn(k, f) for _, k in COLS] + [fn('torch_einsum_ms', f) if 'speed' in title or '%' in title else f'{gm(f.torch_einsum_ms / f.cpp_best_ms):.2f}'])
-        out += [f'\n**{title}**\n', md_table(hdr, rr)]
-    out.append('\n**failures: held-out cases where the variant produced no result (the run threw: a route chosen without the ok check could not run) - NOT in the columns above for that variant**\n')
-    out.append(md_table(['variant', 'held-out cases', 'no result'], [[n, len(c0), int(c0[k].isna().sum())] for n, k in [(n, k) for n, k in [('baseline', 'baseline_ms'), ('cost model', 'cost_ms'), ('ForeSum (L3)', 'L3_ms'), ('student alone', 'student_ms'), ('student alone, no tier', 'student_notier_ms'), ('ForeSum, no tier', 'L3_notier_ms')] if k in c]]))
-    out.append('\n**sum of times (ms), common cases**\n')
+    out.append('\n## 1c  ablation of ForeSum, held-out common cases (time = decision + kernel + delivery) vs torch.einsum (densification + einsum)\n')
+    COLS = [('baseline', 'baseline'), ('cost model', 'cost'), ('ForeSum L3 (experts+student)', 'L3'), ('student alone', 'student'), ('student + ok check (top-1)', 'studentok')]
+    COLS = [(n, k) for n, k in COLS if f'{k}_ms' in c]
+    groups = [(fam, c[(c.family == fam) & c.torch_einsum_ms.notna()]) for fam in FAM] + [('ALL', c[c.torch_einsum_ms.notna()])]
+    groups = [(g, f) for g, f in groups if len(f)]
+    def vs(f, k, other='torch_einsum'):   # verdict counts of variant k against `other` over the rows of f
+        cnt = collections.Counter()
+        for r in f.itertuples():
+            v = verdict(getattr(r, f'{k}_ms'), getattr(r, f'{k}_mad', 0.0) if f'{k}_mad' in f else 0.0, getattr(r, f'{other}_ms'), getattr(r, f'{other}_mad', 0.0) if f'{other}_mad' in f else 0.0, AT, RT, ES)
+            cnt['faster' if v == 'A' else 'slower' if v == 'B' else v] += 1
+        return cnt
+    hdr = ['variant'] + [h for g, f in groups for h in (f'{g} (n={len(f)}) speed-up', f'{g} faster %')]
     rr = []
-    for fam in FAM + ['ALL']:
-        f = c[c.torch_einsum_ms.notna()] if fam == 'ALL' else c[(c.family == fam) & c.torch_einsum_ms.notna()]
-        if not f.empty: rr.append([fam, len(f)] + [f'{f[k].sum():.3f}' for _, k in COLS] + [f'{f.torch_einsum_ms.sum():.3f}'])
-    out.append(md_table(hdr, rr))
-    nt = [(n, k) for n, k in [('cost model, no tier', 'cost_notier_ms'), ('ForeSum, no tier', 'L3_notier_ms'), ('student alone, no tier', 'student_notier_ms')] if k in c]
+    for n, k in COLS:
+        line = [n]
+        for g, f in groups:
+            cn = vs(f, k); line += [f'{gm((f.torch_einsum_ms / f[f"{k}_ms"]).dropna()):.2f}x', f'{100 * cn["faster"] / len(f):.0f}%']
+        rr.append(line)
+    bt = [(g, f) for g, f in groups]
+    rr.append(['best of baseline/cost/L3 (oracle choice)'] + [h for g, f in bt for h in (f'{gm(f.torch_einsum_ms / f.best_of_three_ms):.2f}x', f'{100 * ((f.best_of_three_ms + AT + RT * np.minimum(f.best_of_three_ms, f.torch_einsum_ms)) < f.torch_einsum_ms).mean():.0f}%')])
+    out += ['\n**speed-up (geomean of torch.einsum time / variant time) and faster-in % (gate verdict), per query type**\n', md_table(hdr, rr)]
+    out.append('\n**full verdicts against torch.einsum: faster / comparable (noise+negligible) / inconclusive / slower, per query type**\n')
+    rr = []
+    for n, k in COLS:
+        line = [n]
+        for g, f in groups:
+            cn = vs(f, k); line.append(f'{cn["faster"]} / {cn["comparable-noise"] + cn["comparable-negligible"]} / {cn["inconclusive"]} / {cn["slower"]}')
+        rr.append(line)
+    out.append(md_table(['variant'] + [f'{g} (n={len(f)})' for g, f in groups], rr))
+    out.append('\n**pairwise: is one ForeSum candidate really better than another? (faster / comparable / inconclusive / slower for the FIRST against the second)**\n')
+    pairs = [(a_, b_) for a_, b_ in [('L3', 'baseline'), ('student', 'baseline'), ('student', 'L3'), ('studentok', 'baseline'), ('studentok', 'L3'), ('studentok', 'student'), ('cost', 'baseline')] if f'{a_}_ms' in c and f'{b_}_ms' in c]
+    rr = []
+    for a_, b_ in pairs:
+        line = [f'{a_} vs {b_}']
+        for g, f in groups:
+            cn = vs(f, a_, b_); line.append(f'{cn["faster"]} / {cn["comparable-noise"] + cn["comparable-negligible"]} / {cn["inconclusive"]} / {cn["slower"]}')
+        rr.append(line)
+    out.append(md_table(['pair'] + [f'{g}' for g, f in groups], rr))
+    out.append('\n**regret vs the best C++ route of 1b: geomean time/best (1.00 = oracle; torch.einsum for reference)**\n')
+    rr = []
+    for n, k in COLS + [('best of baseline/cost/L3', 'best_of_three'), ('torch.einsum', 'torch_einsum')]:
+        rr.append([n] + [f'{gm((f[f"{k}_ms"] / f.cpp_best_ms).dropna()):.2f}' for g, f in groups])
+    out.append(md_table(['variant'] + [f'{g}' for g, f in groups], rr))
+    out.append('\n**no timing: held-out cases where the variant produced no timing at all (should be 0; a case the table cannot score is still timed)**\n')
+    out.append(md_table(['variant', 'held-out cases', 'no result'], [[n, len(c0), int(c0[f'{k}_ms'].isna().sum())] for n, k in COLS + [('student alone, no tier', 'student_notier'), ('ForeSum L3, no tier', 'L3_notier')] if f'{k}_ms' in c0]))
+    out.append('\n**sum of times (ms), common cases**\n')
+    out.append(md_table(['variant'] + [f'{g}' for g, f in groups], [[n] + [f'{f[f"{k}_ms"].sum():.3f}' for g, f in groups] for n, k in COLS + [('best of baseline/cost/L3', 'best_of_three'), ('torch.einsum', 'torch_einsum')]]))
+    nt = [(n, k) for n, k in [('cost model, no tier', 'cost_notier'), ('ForeSum L3, no tier', 'L3_notier'), ('student alone, no tier', 'student_notier'), ('student + ok check, no tier', 'studentok_notier')] if f'{k}_ms' in c]
     if nt:
-        out.append('\n**decision quality alone (size tier off): geomean time/best C++ route | faster than torch.einsum**\n')
-        out.append(md_table(['family', 'cases'] + [n for n, _ in nt], [[fam, len(f)] + [f'{gm(f[k] / f.cpp_best_ms):.2f} | {100 * ((f[k] + MG) <= f.torch_einsum_ms).mean():.0f}%' for _, k in nt]
-                                                                      for fam in FAM + ['ALL'] for f in [c[c.torch_einsum_ms.notna()] if fam == 'ALL' else c[(c.family == fam) & c.torch_einsum_ms.notna()]] if not f.empty]))
+        out.append('\n**decision quality alone (size tier off): geomean time/best C++ route | faster-than-torch.einsum % (gate)**\n')
+        out.append(md_table(['variant'] + [g for g, f in groups], [[n] + [f'{gm((f[f"{k}_ms"] / f.cpp_best_ms).dropna()):.2f} | {100 * vs(f, k)["faster"] / len(f):.0f}%' for g, f in groups] for n, k in nt]))
 dm = pd.DataFrame(dimrows)
 if len(dm):
     out.append('\n## most correlated operand dimensions (|Spearman| vs log time; major, minor1, minor2) for the reference time (best C++)\n')

@@ -37,7 +37,7 @@ const std::map<std::string, double>& base_defaults() {
         {"conv.coo_to_dense_cell", 0.43}, {"conv.coo_to_dense_nnz", 2.0},      // zero / first touch of the image + scatter
         {"conv.rs_to_dense_cell", 0.43}, {"conv.rs_to_dense_stored", 0.3},
         {"conv.rs_to_coo_stored", 2.5},
-        {"allow_mirror", 0.0}, {"routes.canon", 1.0}, {"routes.mask_ns_cell", 0.3}, {"routes.prior", 0.0}, {"routes.tree", 1.0}, {"routes.gate", 1.0}, {"routes.experts", 1.0}, {"experts.lambda", 1.0}, {"experts.min_ok", 0.5}, {"routes.student", 1.0}, {"routes.fast", 1.0}, {"experts.topk", 3.0}, {"routes.gate_verify", 0.0}, {"rank.risk", 0.0}, {"threads.max", 0.0}, {"mem.near", 0.6}, {"mem.k", 3.0}, {"mem.beta", 1.0}, {"range.slack", 4.0}, {"routes.explore_unreliable", 1.0}, {"routes.min_work", 3e5}, {"rule.planner_density", 0.05}, {"routes.overhead_ms", 0.06}, {"llc_cells", 8e6}, {"hp4_us", 2.2}, {"hp2_us", 500.0},                                                  // 1: routes that need a dense mirror of a sparse operand may build it
+        {"allow_mirror", 0.0}, {"routes.canon", 1.0}, {"routes.mask_ns_cell", 0.3}, {"routes.prior", 0.0}, {"routes.tree", 1.0}, {"routes.gate", 1.0}, {"routes.experts", 1.0}, {"experts.lambda", 1.0}, {"experts.min_ok", 0.5}, {"routes.student", 1.0}, {"routes.fast", 1.0}, {"routes.features", 1.0}, {"experts.topk", 1.0}, {"routes.gate_verify", 0.0}, {"rank.risk", 0.0}, {"threads.max", 0.0}, {"mem.near", 0.6}, {"mem.k", 3.0}, {"mem.beta", 1.0}, {"range.slack", 4.0}, {"routes.explore_unreliable", 1.0}, {"routes.min_work", 3e5}, {"rule.planner_density", 0.05}, {"routes.overhead_ms", 0.06}, {"llc_cells", 8e6}, {"hp4_us", 2.2}, {"hp2_us", 500.0},                                                  // 1: routes that need a dense mirror of a sparse operand may build it
     };
     return d;
 }
@@ -153,6 +153,7 @@ void finalize(Feat& f) {
     f.v[ifar] = std::max(0.0, f.v[ic] - llc);
     if (f.v[ip4] > 0) f.v[it] = std::min(f.v[ip4] * hp4, f.v[ih2] * hp2) * 1e-3;
 }
+double llc_cells_cached() { thread_local std::uint64_t ver = 0; thread_local double llc = 0; if (const std::uint64_t cur = g_param_version.load(std::memory_order_acquire); cur != ver) { llc = param("llc_cells"); ver = cur; } return llc; }
 void derive(std::map<std::string, double>& f) {
     { double t = f.count("thr") ? f["thr"] : 1.0; if (t < 1) t = 1; f["thr"] = t; f["inv_thr"] = 1.0 / t; f["par"] = t > 1 ? 1.0 : 0.0; }
     const auto it = f.find("out_cells"); if (it != f.end()) f["out_far"] = std::max(0.0, it->second - param("llc_cells"));
@@ -504,7 +505,7 @@ std::vector<Candidate> choose(const Equation& E, const std::vector<Arg>& args, c
     return v;
 }
 namespace {
-struct StageT { double t[5] = {0, 0, 0, 0, 0}; double sub[4] = {0, 0, 0, 0}; long n = 0; ~StageT() { if (std::getenv("LOGDS_STAGE_TIMES") && n) std::fprintf(stderr, "stage us/decision (n=%ld): header+gate %.2f  candidates %.2f  features+student/experts %.2f  rest %.2f  total %.2f | in candidates: probes %.2f  delivery_ms %.2f  feedback+range %.2f  other %.2f\n", n, t[0] / n * 1e6, t[1] / n * 1e6, t[2] / n * 1e6, t[3] / n * 1e6, t[4] / n * 1e6, sub[0] / n * 1e6, sub[1] / n * 1e6, sub[2] / n * 1e6, (t[1] - sub[0] - sub[1] - sub[2]) / n * 1e6); } };
+struct StageT { double t[5] = {0, 0, 0, 0, 0}; double sub[4] = {0, 0, 0, 0}; double fp[4] = {0, 0, 0, 0}; long n = 0; ~StageT() { if (std::getenv("LOGDS_STAGE_TIMES") && n) std::fprintf(stderr, "fast prelude us: case_features %.2f raw-merge %.2f scores %.2f rank %.2f\n", fp[0] / n * 1e6, fp[1] / n * 1e6, fp[2] / n * 1e6, fp[3] / n * 1e6); if (std::getenv("LOGDS_STAGE_TIMES") && n) std::fprintf(stderr, "stage us/decision (n=%ld): header+gate %.2f  candidates %.2f  features+student/experts %.2f  rest %.2f  total %.2f | in candidates: probes %.2f  delivery_ms %.2f  feedback+range %.2f  fast-prelude %.2f  other %.2f\n", n, t[0] / n * 1e6, t[1] / n * 1e6, t[2] / n * 1e6, t[3] / n * 1e6, t[4] / n * 1e6, sub[0] / n * 1e6, sub[1] / n * 1e6, sub[2] / n * 1e6, sub[3] / n * 1e6, (t[1] - sub[0] - sub[1] - sub[2] - sub[3]) / n * 1e6); } };
 StageT g_stage;
 inline double now_s() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 }  // namespace
@@ -527,29 +528,54 @@ static std::vector<Candidate> choose_core(const Equation& E, const std::vector<A
     const bool use_gate = param("routes.gate") != 0;
     const std::shared_ptr<const GateMask> gm = use_gate ? gate_mask(E, args, hf, rs) : nullptr;
     const double t_1 = now_s();
-    CaseFeatures cf_store; bool have_cf = false; std::vector<float> fast_scores;
-    std::vector<std::pair<std::size_t, int>> whitelist;   // (route index, threads) of the top K by the student
+    CaseFeatures cf_store; bool have_cf = false; thread_local std::vector<float> fast_scores;   // reused across decisions (no allocation after the first)
+    // features: the array form (numeric slots, no string, no map) unless routes.features = 0 (then the map form, the complete reference)
+    CaseFeatArr cfa; bool have_arr = false; const bool feat_arr = param("routes.features") != 0;
+    auto ensure_feats = [&]() { if (have_cf || have_arr) return; if (feat_arr && case_features_fast(E, args, true, cfa)) have_arr = true; else { cf_store = case_features(E, args, true); have_cf = true; } };
+    struct Slots { const void* owner = nullptr; std::vector<int> v; };   // model feature index -> array slot (-1 none, -2 the delivery code); built once per model per thread
+    thread_local Slots sl_stu, sl_xm;
+    auto slots_of = [](Slots& sc, const void* owner, const std::vector<std::string>& names) -> const std::vector<int>& {
+        if (sc.owner != owner || sc.v.size() != names.size()) { sc.owner = owner; sc.v.assign(names.size(), -1); for (std::size_t i = 0; i < names.size(); ++i) sc.v[i] = names[i] == "dense_out" ? -2 : case_feature_id(names[i]); }
+        return sc.v; };
+    struct WL { std::pair<std::size_t, int> a[8]; int n = 0; const std::pair<std::size_t, int>* begin() const { return a; } const std::pair<std::size_t, int>* end() const { return a + n; } bool empty() const { return n == 0; } };
+    WL whitelist;   // (route index, threads) of the top K (<= 8) by the student: a fixed array, no allocation
     const experts::Student* fstu = nullptr; const experts::Model* fxm = nullptr;
+    const double fp0 = now_s();
     if (fast) {
         fxm = param("routes.experts") != 0 ? experts::DecisionModel::instance().experts() : nullptr; fstu = param("routes.student") != 0 ? experts::DecisionModel::instance().student() : nullptr;
         if (!gm || !fxm || fxm->empty() || !fstu || fstu->empty() || param("routes.prior") != 0 || has_feedback(qk)) { if (std::getenv("LOGDS_DEBUG_FAST")) std::fprintf(stderr, "fast: no (gm %d xm %d stu %d prior %g fb %d)\n", !!gm, !!fxm, !!fstu, param("routes.prior"), (int)has_feedback(qk)); return {}; }
         try {
-            cf_store = case_features(E, args, true); have_cf = true;
-            std::vector<double> raw(fstu->features.size(), 0.0);
-            { auto it = cf_store.begin(); for (const int i : fstu->order) { if (fstu->features[i] == "dense_out") { raw[i] = static_cast<double>(static_cast<int>(req.want)); continue; } while (it != cf_store.end() && it->first < fstu->features[i]) ++it; if (it == cf_store.end()) break; if (it->first == fstu->features[i]) raw[i] = it->second.v; } }
-            fstu->scores(raw.data(), fast_scores);
+            const double q0 = now_s(); ensure_feats(); const double q1 = now_s(); g_stage.fp[0] += q1 - q0;
+            thread_local std::vector<double> raw; raw.assign(fstu->features.size(), 0.0);
+            if (have_arr) { const std::vector<int>& sl = slots_of(sl_stu, fstu, fstu->features); for (const int i : fstu->order) { const int k = sl[static_cast<std::size_t>(i)]; if (k == -2) raw[i] = static_cast<double>(static_cast<int>(req.want)); else if (k >= 0 && cfa.has(k)) raw[i] = cfa.v[k]; } }
+            else { auto it = cf_store.begin(); for (const int i : fstu->order) { if (fstu->features[i] == "dense_out") { raw[i] = static_cast<double>(static_cast<int>(req.want)); continue; } while (it != cf_store.end() && it->first < fstu->features[i]) ++it; if (it == cf_store.end()) break; if (it->first == fstu->features[i]) raw[i] = it->second.v; } }
+            const double q2 = now_s(); g_stage.fp[1] += q2 - q1; fstu->scores(raw.data(), fast_scores); g_stage.fp[2] += now_s() - q2;
         } catch (const std::exception&) { return {}; }
-        std::vector<std::pair<float, std::pair<std::size_t, int>>> rk;
+        const double q3 = now_s();
+        const std::size_t K = std::min<std::size_t>(8, static_cast<std::size_t>(std::max(1.0, param("experts.topk"))));
+        struct RK { float s; std::size_t ri; int T; }; RK top[8]; std::size_t nt = 0;   // the K best by score, ties by registration order (what the stable sort gave): insertion into a fixed array
+        thread_local struct { const void* stu = nullptr; std::size_t nr = 0; std::vector<int> id1; } sid;   // student output index of every route at 1 thread: built once per model
+        if (sid.stu != fstu || sid.nr != rs.size()) { sid.stu = fstu; sid.nr = rs.size(); sid.id1.assign(rs.size(), -1); for (std::size_t ri = 0; ri < rs.size(); ++ri) sid.id1[ri] = fstu->find(experts::student_id(rs[ri]->id, 1)); }
+        auto offer = [&](float sc, std::size_t ri, int T) {
+            std::size_t pos = nt; while (pos > 0 && top[pos - 1].s < sc) --pos;   // strict: an equal score stays behind the earlier one
+            if (pos >= K) return;
+            if (nt < K) ++nt;
+            for (std::size_t m = nt - 1; m > pos; --m) top[m] = top[m - 1];
+            top[pos] = RK{sc, ri, T};
+        };
         for (std::size_t ri = 0; ri < rs.size(); ++ri) {
             const Route* r = rs[ri]; if (!r->automatic || !r->probe || !gm->test(ri)) continue;
-            int Ts[2] = {1, 0}; int nT = 1;
-            if (r->parallel) { if (req.threads >= 1) Ts[0] = std::min(req.threads, std::max(1, maxT)); else if (maxT > 1) { Ts[1] = maxT; nT = 2; } }
-            for (int k = 0; k < nT; ++k) { const int id = fstu->find(experts::student_id(r->id, Ts[k])); if (id >= 0) rk.push_back({fast_scores[static_cast<std::size_t>(id)], {ri, Ts[k]}}); }
+            if (sid.id1[ri] >= 0 && (!r->parallel || (req.threads >= 1 ? std::min(req.threads, std::max(1, maxT)) == 1 : maxT <= 1))) offer(fast_scores[static_cast<std::size_t>(sid.id1[ri])], ri, 1);
+            else {
+                int Ts[2] = {1, 0}; int nT = 1;
+                if (r->parallel) { if (req.threads >= 1) Ts[0] = std::min(req.threads, std::max(1, maxT)); else if (maxT > 1) { Ts[1] = maxT; nT = 2; } }
+                for (int k = 0; k < nT; ++k) { const int id = fstu->find(experts::student_id(r->id, Ts[k])); if (id >= 0) offer(fast_scores[static_cast<std::size_t>(id)], ri, Ts[k]); }
+            }
         }
-        std::stable_sort(rk.begin(), rk.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-        const std::size_t K = std::min<std::size_t>(rk.size(), static_cast<std::size_t>(std::max(1.0, param("experts.topk"))));
-        for (std::size_t i = 0; i < K; ++i) whitelist.push_back(rk[i].second);
+        for (std::size_t i = 0; i < nt; ++i) whitelist.a[whitelist.n++] = {top[i].ri, top[i].T};
+        g_stage.fp[3] += now_s() - q3;
         if (whitelist.empty()) return {};
+        g_stage.sub[3] += now_s() - fp0;
     }
     const bool verify = use_gate && param("routes.gate_verify") != 0;
     std::map<std::string, std::pair<bool, Feat>> vprobed;
@@ -609,11 +635,12 @@ static std::vector<Candidate> choose_core(const Equation& E, const std::vector<A
     if (experts_on && !out.empty()) {
         // the expert stack: every pre-run variable of the query + the candidate's delivery / configuration -> the forests of its (algorithm, direction) expert
         try {
-            if (!have_cf) { cf_store = case_features(E, args, true); have_cf = true; }
+            ensure_feats();
             const CaseFeatures& cf = cf_store;
             const std::vector<std::string>& names = xm->features; std::vector<float> x(names.size(), 0.f); const std::vector<int>& special = xm->special;
             {   // merge join of the (sorted) case features with the model's sorted feature names
-                auto it = cf.begin(); for (const int i : xm->order) { if (special[i] >= 0) continue; while (it != cf.end() && it->first < names[i]) ++it; if (it == cf.end()) break; if (it->first == names[i]) x[i] = static_cast<float>(it->second.v); }
+                if (have_arr) { const std::vector<int>& sl = slots_of(sl_xm, xm, names); for (const int i : xm->order) { if (special[i] >= 0) continue; const int k = sl[static_cast<std::size_t>(i)]; if (k >= 0 && cfa.has(k)) x[i] = static_cast<float>(cfa.v[k]); } }
+                else { auto it = cf.begin(); for (const int i : xm->order) { if (special[i] >= 0) continue; while (it != cf.end() && it->first < names[i]) ++it; if (it == cf.end()) break; if (it->first == names[i]) x[i] = static_cast<float>(it->second.v); } }
             }
             const int bwd = static_cast<int>(hf.v[feature_id("bwd")]); const double pin = hf.v[feature_id("pin")];
             const double lam = param("experts.lambda"), min_ok = param("experts.min_ok");
@@ -642,7 +669,8 @@ static std::vector<Candidate> choose_core(const Equation& E, const std::vector<A
             const experts::Student* stu = param("routes.student") != 0 ? experts::DecisionModel::instance().student() : nullptr;
             if (stu && !stu->empty() && std::none_of(out.begin(), out.end(), [](const Candidate& c) { return c.measured; })) {
                 std::vector<double> raw(stu->features.size(), 0.0);
-                { auto it = cf.begin(); for (const int i : stu->order) { if (stu->features[i] == "dense_out") { raw[i] = static_cast<double>(static_cast<int>(req.want)); continue; } while (it != cf.end() && it->first < stu->features[i]) ++it; if (it == cf.end()) break; if (it->first == stu->features[i]) raw[i] = it->second.v; } }
+                if (have_arr) { const std::vector<int>& sl = slots_of(sl_stu, stu, stu->features); for (const int i : stu->order) { const int k = sl[static_cast<std::size_t>(i)]; if (k == -2) raw[i] = static_cast<double>(static_cast<int>(req.want)); else if (k >= 0 && cfa.has(k)) raw[i] = cfa.v[k]; } }
+                else { auto it = cf.begin(); for (const int i : stu->order) { if (stu->features[i] == "dense_out") { raw[i] = static_cast<double>(static_cast<int>(req.want)); continue; } while (it != cf.end() && it->first < stu->features[i]) ++it; if (it == cf.end()) break; if (it->first == stu->features[i]) raw[i] = it->second.v; } }
                 std::vector<float> sc; stu->scores(raw.data(), sc);
                 std::vector<std::pair<float, std::size_t>> rk;
                 for (std::size_t i = 0; i < out.size(); ++i) { const int id = stu->find(experts::student_id(key_id(out[i].route), out[i].threads)); if (id >= 0) rk.emplace_back(sc[id], i); }
