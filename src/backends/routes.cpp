@@ -305,6 +305,31 @@ static const Cutoffs& cutoffs() {
     }
     return c;
 }
+// the decision's own parameters, read once per param version (thread-local copy): no mutex, no string, no map on the hot path
+struct DecParams { double fast, gate, features, experts, student, prior, gate_verify, topk, lambda, min_ok, tree, risk, planner_density, explore_unreliable, canon, mask_ns_cell; };
+static const DecParams& dp() {
+    thread_local std::uint64_t ver = ~0ull; thread_local DecParams d{};
+    if (const std::uint64_t cur = g_param_version.load(std::memory_order_acquire); cur != ver) {
+        d.fast = param("routes.fast");
+        d.gate = param("routes.gate");
+        d.features = param("routes.features");
+        d.experts = param("routes.experts");
+        d.student = param("routes.student");
+        d.prior = param("routes.prior");
+        d.gate_verify = param("routes.gate_verify");
+        d.topk = param("experts.topk");
+        d.lambda = param("experts.lambda");
+        d.min_ok = param("experts.min_ok");
+        d.tree = param("routes.tree");
+        d.risk = param("rank.risk");
+        d.planner_density = param("rule.planner_density");
+        d.explore_unreliable = param("routes.explore_unreliable");
+        d.canon = param("routes.canon");
+        d.mask_ns_cell = param("routes.mask_ns_cell");
+        ver = cur;
+    }
+    return d;
+}
 double gate_work(const Equation& E, const std::vector<Arg>& args) {
     const double w = header_work(args);
     if (header_nums(E, args).summed) return w;   // a summed label: the inputs size the work
@@ -423,7 +448,7 @@ void assimilate(const Equation& E, const std::vector<Arg>& args, std::vector<Can
     const MemEntry q = make_mem_entry("", E, args, out_cells, {});
     // the planner at this query (trusted): the reference of the envelope
     double plan_ms = 1e300; for (const Candidate& c : cs) if (c.rp && c.rp->legacy) plan_ms = std::min(plan_ms, c.predicted_ms + c.conversion_ms);
-    const int K = std::max(1, static_cast<int>(param("mem.k")));
+    const int K = std::max(1, static_cast<int>(param("mem.k"))); const double mem_near = param("mem.near"), mem_beta = param("mem.beta");
     for (Candidate& c : cs) {
         if (c.reliable || c.measured || (c.rp && c.rp->legacy)) continue;
         std::vector<std::pair<double, const MemEntry*>> nb;
@@ -432,9 +457,9 @@ void assimilate(const Equation& E, const std::vector<Arg>& args, std::vector<Can
         if (nb.empty()) { c.basis = Basis::Extrapolated; continue; }
         std::sort(nb.begin(), nb.end(), [](auto& a, auto& b) { return a.first < b.first; });
         c.neighbour_dist = nb.front().first;
-        if (nb.front().first <= param("mem.near")) {   // a similar plan was measured: its time, scaled by work (median of the k nearest)
+        if (nb.front().first <= mem_near) {   // a similar plan was measured: its time, scaled by work (median of the k nearest)
             std::vector<double> est;
-            for (std::size_t i = 0; i < nb.size() && static_cast<int>(i) < K; ++i) { const MemEntry& e = *nb[i].second; est.push_back(e.ms.at(br) * std::pow(std::pow(10.0, q.lw - e.lw), param("mem.beta"))); }
+            for (std::size_t i = 0; i < nb.size() && static_cast<int>(i) < K; ++i) { const MemEntry& e = *nb[i].second; est.push_back(e.ms.at(br) * std::pow(std::pow(10.0, q.lw - e.lw), mem_beta)); }
             std::sort(est.begin(), est.end());
             c.predicted_ms = est[est.size() / 2]; c.basis = Basis::Neighbour; c.reliable = true;
             continue;
@@ -532,7 +557,7 @@ std::vector<Candidate> choose(const Equation& E, const std::vector<Arg>& args, c
     RequestScope rs(req.out_pattern, req.phase);
     std::vector<Candidate> v = choose_inner(E, args, req);
     if (g_pat) {   // routes that do not exploit the pattern pay the mask pass (zero + restore) on top of their native time
-        const double mask = param("routes.mask_ns_cell") * 1e-6 * static_cast<double>(g_pat->numel());
+        const double mask = dp().mask_ns_cell * 1e-6 * static_cast<double>(g_pat->numel());
         for (Candidate& c : v) { const Route* r = c.rp; if (!r || !r->exploits_pattern) c.conversion_ms += mask; }
         std::stable_sort(v.begin(), v.end(), [](const Candidate& a, const Candidate& b) { return a.predicted_ms + a.conversion_ms < b.predicted_ms + b.conversion_ms; });
     }
@@ -546,7 +571,7 @@ inline double now_s() { return std::chrono::duration<double>(std::chrono::steady
 // The fast path (routes.fast): student ranking straight from the gate mask, only the top K routes are probed and built as candidates, the ok-forests verify them. Anything it cannot answer (feedback for the query, a risk or pattern
 // request, no student, nobody passes the ok check) falls back to the complete path below, which is unchanged.
 static std::vector<Candidate> choose_inner(const Equation& E, const std::vector<Arg>& args, const Request& req) {
-    if (req.force.empty() && !g_pat && param("routes.fast") != 0) { bool sat = false; std::vector<Candidate> v = choose_core(E, args, req, true, &sat); if (sat) return v; }
+    if (req.force.empty() && !g_pat && dp().fast != 0) { bool sat = false; std::vector<Candidate> v = choose_core(E, args, req, true, &sat); if (sat) return v; }
     return choose_core(E, args, req, false, nullptr);
 }
 static std::vector<Candidate> choose_core(const Equation& E, const std::vector<Arg>& args, const Request& req, bool fast, bool* satisfied) {
@@ -559,12 +584,12 @@ static std::vector<Candidate> choose_core(const Equation& E, const std::vector<A
     const int maxT = max_threads();
     Feat hf; header_features(E, args, hf);
     const RouteKey force_key = parse_route(req.force); const std::uint64_t force_id = key_id(force_key); const int force_T = key_threads(force_key);
-    const bool use_gate = param("routes.gate") != 0;
+    const bool use_gate = dp().gate != 0;
     const std::shared_ptr<const GateMask> gm = use_gate ? gate_mask(E, args, hf, rs) : nullptr;
     const double t_1 = now_s();
     CaseFeatures cf_store; bool have_cf = false; thread_local std::vector<float> fast_scores;   // reused across decisions (no allocation after the first)
     // features: the array form (numeric slots, no string, no map) unless routes.features = 0 (then the map form, the complete reference)
-    CaseFeatArr cfa; bool have_arr = false; const bool feat_arr = param("routes.features") != 0;
+    CaseFeatArr cfa; bool have_arr = false; const bool feat_arr = dp().features != 0;
     auto ensure_feats = [&]() { if (have_cf || have_arr) return; if (feat_arr && case_features_fast(E, args, true, cfa)) have_arr = true; else { cf_store = case_features(E, args, true); have_cf = true; } };
     struct Slots { const void* owner = nullptr; std::vector<int> v; };   // model feature index -> array slot (-1 none, -2 the delivery code); built once per model per thread
     thread_local Slots sl_stu, sl_xm;
@@ -576,8 +601,8 @@ static std::vector<Candidate> choose_core(const Equation& E, const std::vector<A
     const experts::Student* fstu = nullptr; const experts::Model* fxm = nullptr;
     const double fp0 = now_s();
     if (fast) {
-        fxm = param("routes.experts") != 0 ? experts::DecisionModel::instance().experts() : nullptr; fstu = param("routes.student") != 0 ? experts::DecisionModel::instance().student() : nullptr;
-        if (!gm || !fxm || fxm->empty() || !fstu || fstu->empty() || param("routes.prior") != 0 || has_feedback(qk)) { if (std::getenv("LOGDS_DEBUG_FAST")) std::fprintf(stderr, "fast: no (gm %d xm %d stu %d prior %g fb %d)\n", !!gm, !!fxm, !!fstu, param("routes.prior"), (int)has_feedback(qk)); return {}; }
+        fxm = dp().experts != 0 ? experts::DecisionModel::instance().experts() : nullptr; fstu = dp().student != 0 ? experts::DecisionModel::instance().student() : nullptr;
+        if (!gm || !fxm || fxm->empty() || !fstu || fstu->empty() || dp().prior != 0 || has_feedback(qk)) { if (std::getenv("LOGDS_DEBUG_FAST")) std::fprintf(stderr, "fast: no (gm %d xm %d stu %d prior %g fb %d)\n", !!gm, !!fxm, !!fstu, dp().prior, (int)has_feedback(qk)); return {}; }
         try {
             const double q0 = now_s(); ensure_feats(); const double q1 = now_s(); g_stage.fp[0] += q1 - q0;
             thread_local std::vector<double> raw; raw.assign(fstu->features.size(), 0.0);
@@ -586,7 +611,7 @@ static std::vector<Candidate> choose_core(const Equation& E, const std::vector<A
             const double q2 = now_s(); g_stage.fp[1] += q2 - q1; fstu->scores(raw.data(), fast_scores); g_stage.fp[2] += now_s() - q2;
         } catch (const std::exception&) { return {}; }
         const double q3 = now_s();
-        const std::size_t K = std::min<std::size_t>(8, static_cast<std::size_t>(std::max(1.0, param("experts.topk"))));
+        const std::size_t K = std::min<std::size_t>(8, static_cast<std::size_t>(std::max(1.0, dp().topk)));
         struct RK { float s; std::size_t ri; int T; }; RK top[8]; std::size_t nt = 0;   // the K best by score, ties by registration order (what the stable sort gave): insertion into a fixed array
         thread_local struct { const void* stu = nullptr; std::size_t nr = 0; std::vector<int> id1; } sid;   // student output index of every route at 1 thread: built once per model
         if (sid.stu != fstu || sid.nr != rs.size()) { sid.stu = fstu; sid.nr = rs.size(); sid.id1.assign(rs.size(), -1); for (std::size_t ri = 0; ri < rs.size(); ++ri) sid.id1[ri] = fstu->find(experts::student_id(rs[ri]->id, 1)); }
@@ -611,7 +636,7 @@ static std::vector<Candidate> choose_core(const Equation& E, const std::vector<A
         if (whitelist.empty()) return {};
         g_stage.sub[3] += now_s() - fp0;
     }
-    const bool verify = use_gate && param("routes.gate_verify") != 0;
+    const bool verify = use_gate && dp().gate_verify != 0;
     std::map<std::string, std::pair<bool, Feat>> vprobed;
     for (std::size_t ri = 0; ri < rs.size(); ++ri) {
         Route* r = rs[ri];
@@ -650,12 +675,12 @@ static std::vector<Candidate> choose_core(const Equation& E, const std::vector<A
         }
     }
     const double t_2 = now_s();
-    const experts::Model* xm = (req.force.empty() && param("routes.experts") != 0) ? experts::DecisionModel::instance().experts() : nullptr;
+    const experts::Model* xm = (req.force.empty() && dp().experts != 0) ? experts::DecisionModel::instance().experts() : nullptr;
     const bool experts_on = xm && !xm->empty();
-    const bool tree_on = experts_on || (req.force.empty() && param("routes.tree") != 0 && route_tree() && !route_tree()->empty());
+    const bool tree_on = experts_on || (req.force.empty() && dp().tree != 0 && route_tree() && !route_tree()->empty());
     if (!tree_on) assimilate(E, args, out, 0);   // with a route tree every candidate is scored by its leaf (known classes) or left unreliable (unknown ones): the neighbour search would be overwritten, so it is not run
     // learned prior (structural power law fitted on measured times): replaces the cost-model prediction of the routes it covers, for a dense delivery, single thread. A measured time still wins.
-    if (param("routes.prior") != 0 && req.force.empty() && req.want == Format::Dense && prior::loaded()) {
+    if (dp().prior != 0 && req.force.empty() && req.want == Format::Dense && prior::loaded()) {
         double x[prior::kNumFeatures];
         if (prior::features(E, args, x))
             for (Candidate& c : out) {
@@ -677,7 +702,7 @@ static std::vector<Candidate> choose_core(const Equation& E, const std::vector<A
                 else { auto it = cf.begin(); for (const int i : xm->order) { if (special[i] >= 0) continue; while (it != cf.end() && it->first < names[i]) ++it; if (it == cf.end()) break; if (it->first == names[i]) x[i] = static_cast<float>(it->second.v); } }
             }
             const int bwd = static_cast<int>(hf.v[feature_id("bwd")]); const double pin = hf.v[feature_id("pin")];
-            const double lam = param("experts.lambda"), min_ok = param("experts.min_ok");
+            const double lam = dp().lambda, min_ok = dp().min_ok;
             // evaluates the expert of one candidate (need_time: also its time forest); false = no usable expert
             const auto eval = [&](Candidate& c, bool need_time) -> bool {
                 const Route* r = c.rp; const experts::Expert* ex = r ? xm->find(experts::expert_id(r->xfam, bwd)) : nullptr;
@@ -700,7 +725,7 @@ static std::vector<Candidate> choose_core(const Equation& E, const std::vector<A
             };
             bool done = false; (void)done;
             // the student: one pass ranks every route; the forests verify (ok) the top K, the first that passes is the pick; none passing -> the full forest search below
-            const experts::Student* stu = param("routes.student") != 0 ? experts::DecisionModel::instance().student() : nullptr;
+            const experts::Student* stu = dp().student != 0 ? experts::DecisionModel::instance().student() : nullptr;
             if (stu && !stu->empty() && std::none_of(out.begin(), out.end(), [](const Candidate& c) { return c.measured; })) {
                 std::vector<double> raw(stu->features.size(), 0.0);
                 if (have_arr) { const std::vector<int>& sl = slots_of(sl_stu, stu, stu->features); for (const int i : stu->order) { const int k = sl[static_cast<std::size_t>(i)]; if (k == -2) raw[i] = static_cast<double>(static_cast<int>(req.want)); else if (k >= 0 && cfa.has(k)) raw[i] = cfa.v[k]; } }
@@ -709,7 +734,7 @@ static std::vector<Candidate> choose_core(const Equation& E, const std::vector<A
                 std::vector<std::pair<float, std::size_t>> rk;
                 for (std::size_t i = 0; i < out.size(); ++i) { const int id = stu->find(experts::student_id(key_id(out[i].route), out[i].threads)); if (id >= 0) rk.emplace_back(sc[id], i); }
                 std::stable_sort(rk.begin(), rk.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-                const std::size_t K = std::min<std::size_t>(rk.size(), static_cast<std::size_t>(std::max(1.0, param("experts.topk"))));
+                const std::size_t K = std::min<std::size_t>(rk.size(), static_cast<std::size_t>(std::max(1.0, dp().topk)));
                 for (std::size_t q = 0; q < K && !done; ++q) {
                     Candidate& c = out[rk[q].second];
                     if (!eval(c, false) || c.expert_pok < min_ok) continue;
@@ -724,7 +749,7 @@ static std::vector<Candidate> choose_core(const Equation& E, const std::vector<A
         } catch (const std::exception&) {}
     }
     const double t_3 = now_s();
-    if (!experts_on && req.force.empty() && param("routes.tree") != 0) if (const auto tree = route_tree(); tree && !tree->empty() && !out.empty()) {
+    if (!experts_on && req.force.empty() && dp().tree != 0) if (const auto tree = route_tree(); tree && !tree->empty() && !out.empty()) {
         try {
             const std::vector<double> x = tree_row(*tree, E, args, req.want);
             const meta::RouteTree::Node& leaf = tree->node(tree->leaf_of(x));
@@ -737,7 +762,7 @@ static std::vector<Candidate> choose_core(const Equation& E, const std::vector<A
     }
     // unreliable (extrapolated) specialised routes rank behind everything trusted; within a group by predicted time inflated by the model's own cross-validated error (rank.risk x cv_error): the minimum over
     // many noisy predictions is biased low (winner's curse), so a route whose model is poor must look that much faster to win. A measured time is exact and is not inflated.
-    const double risk = param("rank.risk");
+    const double risk = dp().risk;
     auto score = [&](const Candidate& c) {
         double infl = 1.0;
         if (risk > 0 && !c.measured && c.basis != Basis::Prior) { const Route* r = c.rp; const auto it = r ? r->into.find(req.want) : decltype(r->into.end()){}; double cv = r ? r->model.cv_error : -1; if (r && req.want != Format::Any && req.want != r->native && it != r->into.end()) cv = it->second.cv_error; infl += risk * (cv >= 0 ? cv : 0.5); }
@@ -751,9 +776,9 @@ static std::vector<Candidate> choose_core(const Equation& E, const std::vector<A
     else std::stable_sort(out.begin(), out.end(), [&](const Candidate& a, const Candidate& b) { if (a.reliable != b.reliable) return a.reliable; return score(a) < score(b); });
     // post-fit rule (sparse x dense, pairwise): from density `rule.planner_density` up the planner's building blocks (MKL spmm, or the dense GEMM on the twin) are the reference and a fitted specialised route
     // has to have a MEASURED time to overtake them - the fits extrapolate badly there (spmm 8192 at d=0.1: registry route 21 ms against 15 ms for the planner's whole forward pass). 0 switches the rule off.
-    if (!tree_used && req.force.empty() && out.size() > 1 && args.size() == 2 && param("rule.planner_density") > 0 && !out.front().measured && out.front().basis != Basis::Prior && !(out.front().rp && out.front().rp->legacy)) {
+    if (!tree_used && req.force.empty() && out.size() > 1 && args.size() == 2 && dp().planner_density > 0 && !out.front().measured && out.front().basis != Basis::Prior && !(out.front().rp && out.front().rp->legacy)) {
         double dens = -1; int nsp = 0; for (const Arg& x : args) if (x.sparse) { ++nsp; double n = 1; for (auto d : x.sparse->dims) n *= static_cast<double>(d); if (n > 0) dens = std::max(dens, static_cast<double>(x.sparse->nnz()) / n); }
-        if (nsp == 1 && dens >= param("rule.planner_density")) {
+        if (nsp == 1 && dens >= dp().planner_density) {
             auto it = std::find_if(out.begin(), out.end(), [](const Candidate& c) { return c.rp && c.rp->legacy; });
             if (it != out.end() && it != out.begin()) std::rotate(out.begin(), it, it + 1);
         }
@@ -792,7 +817,7 @@ static bool run_routed_impl(const Equation& E, const std::vector<Arg>& args, con
         for (std::size_t i = 1; i < c.size() && !ex; ++i) if (!c[i].measured && !c[i].reliable) ex = i;
         if (!ex && !c[1].measured && c[1].predicted_ms + c[1].conversion_ms <= 3.0 * (c[0].predicted_ms + c[0].conversion_ms)) ex = 1;
         if (ex) {
-            const int after = c[ex].reliable ? req.explore_after : std::max(0, static_cast<int>(param("routes.explore_unreliable")));
+            const int after = c[ex].reliable ? req.explore_after : std::max(0, static_cast<int>(dp().explore_unreliable));
             FbState& s = fb(); int calls; { std::lock_guard<std::mutex> lk(s.mu); calls = ++s.calls[qk]; }
             if (calls == after + 1 || calls == after + 2) { pick = ex; explored = true; }   // twice: the first run is cold
         }
@@ -822,7 +847,7 @@ static bool run_routed_impl(const Equation& E, const std::vector<Arg>& args, con
 bool run_routed(const Equation& E, const std::vector<Arg>& args, const Request& req_in, Output& out, RouteInfo* info) {
     // a transposed sparse product (the backward pass of a sparse input) is the forward product of a permuted view: route that one when the equation as written has no taker
     const std::string& frc = !req_in.force.empty() ? req_in.force : g_force;
-    if (param("routes.canon") != 0 && !req_in.out_pattern && E.nin == 2 && args.size() == 2 && frc.rfind("tspmm.", 0) != 0) {
+    if (dp().canon != 0 && !req_in.out_pattern && E.nin == 2 && args.size() == 2 && frc.rfind("tspmm.", 0) != 0) {
         canon::Result cr; const bool cok = canon::canonicalise(E, args, cr);
         if (debug_routes()) std::fprintf(stderr, "routes: canon %.*s -> %s\n", static_cast<int>(E.text_len), E.text.data(), cok ? std::string(cr.eq->text.data(), cr.eq->text_len).c_str() : "none");
         if (cok) {
