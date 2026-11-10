@@ -1254,6 +1254,7 @@ param range.slack 4
 param rank.risk 1
 param routes.explore_unreliable 1
 param routes.min_work 200
+param routes.min_out_cells 100000
 param routes.overhead_ms 0.016
 param threads.max 0
 )LOGDSMODELS"

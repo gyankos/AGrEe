@@ -92,18 +92,22 @@ std::string Model::describe() const {
     return s.empty() ? "0" : s;
 }
 // touch = ms to first-touch the pages a lazily-zeroed dense result writes: min over 4 KiB pages (hp4_us each) and 2 MiB huge pages (hp2_us each), the choice batched::prefer_huge makes
+struct HeaderNums { double dflops = 1, anumel = 0, out_cells = 1; bool summed = false; };
+// header-only numbers of the query from the compiled equation (label ids, no text, no map, no allocation): dense flops = product of the label extents, anumel = sum of operand numels, out_cells = product over the kept labels
+static HeaderNums header_nums(const Equation& E, const std::vector<Arg>& args) {
+    double ext[kEqMaxLabels]; const int nl = std::min<int>(E.nlab, kEqMaxLabels); for (int l = 0; l < nl; ++l) ext[l] = 0;
+    HeaderNums h; const std::size_t n = std::min<std::size_t>(args.size(), E.nin);
+    for (std::size_t k = 0; k < n; ++k) {
+        const Dims& d = args[k].sparse ? args[k].sparse->dims : args[k].dense_dims; double nn = 1;
+        for (std::size_t a = 0; a < d.size() && a < E.rank[k]; ++a) { const int l = E.lab[k][a]; const double e = static_cast<double>(d[a]); if (l < nl && e > ext[l]) ext[l] = e; nn *= e; }
+        h.anumel += nn;
+    }
+    for (int l = 0; l < nl; ++l) if (ext[l] > 0) { h.dflops *= ext[l]; if (E.kept(l)) h.out_cells *= ext[l]; else h.summed = true; }
+    return h;
+}
 void header_features(const Equation& E, const std::vector<Arg>& args, Feat& f) {
     static const int id_f = feature_id("dflops"), id_a = feature_id("anumel");
-    const std::string t(E.text.data(), E.text_len); std::map<char, double> ext; double anumel = 0; std::size_t k = 0, p = 0;
-    for (; p < t.size() && k < args.size(); ++k) {
-        const auto q = std::min(t.find(',', p), t.find("->", p)); const std::string lab = t.substr(p, q == std::string::npos ? q : q - p);
-        const Dims& d = args[k].sparse ? args[k].sparse->dims : args[k].dense_dims; double n = 1;
-        for (std::size_t i = 0; i < lab.size() && i < d.size(); ++i) { ext[lab[i]] = std::max(ext[lab[i]], static_cast<double>(d[i])); n *= static_cast<double>(d[i]); }
-        anumel += n;
-        if (q == std::string::npos || t.compare(q, 2, "->") == 0) break;
-        p = q + 1;
-    }
-    double fl = 1; for (auto& [c, e] : ext) fl *= e;
+    const HeaderNums hn = header_nums(E, args); const double fl = hn.dflops, anumel = hn.anumel;
     f.v[id_f] = fl; f.v[id_a] = anumel; static const int id_b = feature_id("bwd"); f.v[id_b] = static_cast<double>(g_phase);
     // structural features of the case shared by every model: operand kinds, pattern-restricted output, how the operands are bound, streamed delivery
     static const int id_nsp = feature_id("nsp"), id_nde = feature_id("nde"), id_opat = feature_id("opat"), id_pin = feature_id("pin"), id_strm = feature_id("strm");
@@ -181,6 +185,10 @@ void Output::convert(Format to) {
             const double rws = static_cast<double>(rs.rows()), tl = static_cast<double>(std::max<std::int64_t>(1, rs.tail));
             b = FloatBuf::zeroed(cells, batched::prefer_huge(rws, static_cast<double>(cells) / tl, tl));
             rs.scatter_into_zeroed(b.data());
+        } else if (cells >= (std::size_t{1} << 18)) {   // a large dense target: lazily zeroed pages (calloc / mmap, like numpy.zeros), only the pages the stored entries touch are ever faulted
+            const double nn = static_cast<double>(coo.key.size());
+            b = FloatBuf::zeroed(cells, batched::prefer_huge(nn, static_cast<double>(cells), 1.0));
+            coo.scatter_into_zeroed(b.data());
         } else { b = FloatBuf::uninitialised(cells); coo.to_dense(b.data()); }
         dense = std::move(b); coo = Coo(); rs = RowSparse();
     } else if (to == Format::Coo) {
@@ -269,11 +277,8 @@ double header_work(const std::vector<Arg>& args) {
     return w;
 }
 double gate_work(const Equation& E, const std::vector<Arg>& args) {
-    double w = header_work(args);
-    const std::string t(E.text.data(), E.text_len); const auto arrow = t.find("->");
-    if (arrow == std::string::npos) return w;
-    const std::string out = t.substr(arrow + 2), in = t.substr(0, arrow);
-    for (char ch : in) if (ch != ',' && out.find(ch) == std::string::npos) return w;   // a summed label: the inputs size the work
+    const double w = header_work(args);
+    if (header_nums(E, args).summed) return w;   // a summed label: the inputs size the work
     double prod = 1; for (const Arg& a : args) prod *= a.sparse ? static_cast<double>(a.sparse->nnz()) : [&] { double n = 1; for (auto d : a.dense_dims) n *= static_cast<double>(d); return n; }();
     return std::max(w, prod);
 }
@@ -735,7 +740,10 @@ static bool run_routed_impl(const Equation& E, const std::vector<Arg>& args, con
     if (!req.allow_specialised && req.force.empty()) return false;
     ensure_builtin_routes();   // the compiled-in parameters (routes.min_work ...) must be loaded BEFORE the gate reads them
     if (debug_routes()) std::fprintf(stderr, "routes: gate %.*s work=%.0f header=%.0f min=%.0f allow=%d\n", static_cast<int>(E.text_len), E.text.data(), gate_work(E, args), header_work(args), param("routes.min_work"), req.allow_specialised);
-    if (req.force.empty() && gate_work(E, args) < param("routes.min_work")) return false;   // header cut-off: too small for the registry to pay for itself
+    if (req.force.empty() && gate_work(E, args) < param("routes.min_work")) {   // header cut-off: too small for the registry to pay for itself ...
+        // ... unless the DENSE RESULT is large: the default planner zero-fills and fills every cell (an outer product of 5-entry operands into 25M cells costs it 55 ms, the sparse emit + a lazily zeroed target microseconds)
+        if (req.want != Format::Dense || header_nums(E, args).out_cells < param("routes.min_out_cells")) return false;
+    }
     // size tier: below `routes.min_dflops` dense flops the best route runs in microseconds, less than the decision itself (0.1 ms): the default path runs and no decision is made. Fitted on held-out queries
     // (DISCREPANCIES.md, "Ablation"): 1e7. 0 = off.
     if (req.force.empty()) if (const double md = param("routes.min_dflops"); md > 0) { Feat h; header_features(E, args, h); if (h.v[feature_id("dflops")] < md) return false; }

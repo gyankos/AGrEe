@@ -253,6 +253,60 @@ NdVec pair_dense(std::string la, NdVec A, std::string lb, NdVec B, const std::st
     for (char c : lb)
         if (la.find(c) == std::string::npos) N += c;
     const std::int64_t nb = prod_of(batch, size), m = prod_of(M, size), n = prod_of(N, size), k = prod_of(K, size);
+    // Fast path (no transposition): the two operands END in the same run of labels, all of them kept in the output (then the output ends in that run too: an element-wise multiply-add over
+    // the contiguous run, vectorised) or all of them summed (a dot product over the run). The remaining labels are walked by an odometer with precomputed strides. A tiny batched
+    // contraction (the batch axes last, as in ijcde,jkcde->ikcde) then costs one pass over the data instead of three permutations and a scalar loop.
+    if (nb * m * n * k > 0 && !la.empty() && !lb.empty()) {
+        std::size_t t = 0;
+        while (t < la.size() && t < lb.size() && la[la.size() - 1 - t] == lb[lb.size() - 1 - t]) ++t;
+        const bool kept = t > 0 && lo.find(la.back()) != std::string::npos;
+        std::size_t u = 0;
+        while (u < t && (lo.find(la[la.size() - 1 - u]) != std::string::npos) == kept) ++u;
+        bool ok = u > 0 && lo.size() <= 15;
+        if (ok && kept) { if (u > lo.size()) ok = false; else for (std::size_t i = 0; i < u; ++i) if (lo[lo.size() - 1 - i] != la[la.size() - 1 - i]) ok = false; }
+        std::int64_t R = 1;
+        if (ok) { for (std::size_t i = 0; i < u; ++i) R *= size.at(la[la.size() - 1 - i]); for (char c : lo) if (!size.count(c)) ok = false; }
+        if (ok && R >= 16) {
+            std::array<std::int64_t, 128> sa{}, sb{}, sc{};
+            { std::int64_t s = 1; for (std::size_t i = la.size(); i-- > 0;) { sa[static_cast<unsigned char>(la[i])] = s; s *= A.shape()[i]; } }
+            { std::int64_t s = 1; for (std::size_t i = lb.size(); i-- > 0;) { sb[static_cast<unsigned char>(lb[i])] = s; s *= B.shape()[i]; } }
+            IntShape os; for (char c : lo) os.push_back(size.at(c));
+            { std::int64_t s = 1; for (std::size_t i = lo.size(); i-- > 0;) { sc[static_cast<unsigned char>(lo[i])] = s; s *= os[i]; } }
+            std::array<unsigned char, 32> ol{}; std::array<std::int64_t, 32> ext{}; int no = 0;
+            auto add = [&](char c) { for (int i = 0; i < no; ++i) if (ol[static_cast<std::size_t>(i)] == static_cast<unsigned char>(c)) return; ol[static_cast<std::size_t>(no)] = static_cast<unsigned char>(c); ext[static_cast<std::size_t>(no++)] = size.at(c); };
+            for (std::size_t i = 0; i + u < la.size(); ++i) add(la[i]);
+            for (std::size_t i = 0; i + u < lb.size(); ++i) add(lb[i]);
+            if (no <= 30) {
+                NdVec C = NdVec::uninitialised(os);
+                float* __restrict pc = C.values().data_for_overwrite();
+                std::fill(pc, pc + C.size(), 0.f);
+                const float* __restrict pa = A.values().data();
+                const float* __restrict pb = B.values().data();
+                std::array<std::int64_t, 32> idx{};
+                std::int64_t oa = 0, ob = 0, oc = 0;
+                for (;;) {
+                    const float* a = pa + oa; const float* b = pb + ob;
+                    if (kept) { float* c = pc + oc; for (std::int64_t r = 0; r < R; ++r) c[r] += a[r] * b[r]; }
+                    else {
+                        float acc[8] = {0, 0, 0, 0, 0, 0, 0, 0}; std::int64_t r = 0;
+                        for (; r + 8 <= R; r += 8) for (int j = 0; j < 8; ++j) acc[j] += a[r + j] * b[r + j];
+                        float s = ((acc[0] + acc[4]) + (acc[1] + acc[5])) + ((acc[2] + acc[6]) + (acc[3] + acc[7]));
+                        for (; r < R; ++r) s += a[r] * b[r];
+                        pc[oc] += s;
+                    }
+                    int d = no - 1;
+                    for (; d >= 0; --d) {
+                        const std::size_t dd = static_cast<std::size_t>(d); const unsigned char l = ol[dd];
+                        ++idx[dd]; oa += sa[l]; ob += sb[l]; oc += sc[l];
+                        if (idx[dd] < ext[dd]) break;
+                        oa -= sa[l] * ext[dd]; ob -= sb[l] * ext[dd]; oc -= sc[l] * ext[dd]; idx[dd] = 0;
+                    }
+                    if (d < 0) break;
+                }
+                return C;
+            }
+        }
+    }
     IntShape cs;
     const std::string lc = batch + M + N;
     for (char c : lc) cs.push_back(size.at(c));
@@ -301,16 +355,30 @@ NdVec dense_eval(const std::vector<std::string>& in, const std::string& out, con
     const EinsumPlan plan = EinsumPlanner::plan(in, out, sz);
     if (plan_out) *plan_out = plan;
     std::vector<NdVec> value(plan.nodes.size());
+    // the label ORDER of an intermediate is free (only the root's is the equation's): lay it out as [labels private to it | labels shared with its sibling, in the sibling's order], so that the pair
+    // that consumes it finds the shared labels as a common trailing run (pair_dense then needs no transposition)
+    std::vector<std::string> labs(plan.nodes.size());
+    for (std::size_t i = 0; i < plan.nodes.size(); ++i) labs[i] = plan.nodes[i].labels;
+    for (std::size_t i = plan.nodes.size(); i-- > 0;) {
+        const auto& nd = plan.nodes[i];
+        if (nd.leaf >= 0 || nd.right < 0) continue;
+        for (int side = 0; side < 2; ++side) {
+            const std::size_t c = static_cast<std::size_t>(side ? nd.right : nd.left), o = static_cast<std::size_t>(side ? nd.left : nd.right);
+            if (plan.nodes[c].leaf >= 0 || plan.nodes[c].right < 0) continue;   // leaves keep their layout; unary nodes are rare
+            const std::string& other = plan.nodes[o].labels; std::string priv, shared;
+            for (char ch : plan.nodes[c].labels) if (other.find(ch) == std::string::npos) priv += ch;
+            for (char ch : other) if (plan.nodes[c].labels.find(ch) != std::string::npos) shared += ch;
+            labs[c] = priv + shared;
+        }
+    }
     for (std::size_t i = 0; i < plan.nodes.size(); ++i) {
         const auto& nd = plan.nodes[i];
         if (nd.leaf >= 0) { value[i] = ops[static_cast<std::size_t>(nd.leaf)]; continue; }
         if (nd.right < 0) {
-            const auto& l = plan.nodes[static_cast<std::size_t>(nd.left)];
-            value[i] = unary_fast(l.labels, value[static_cast<std::size_t>(nd.left)], nd.labels);
+            value[i] = unary_fast(labs[static_cast<std::size_t>(nd.left)], value[static_cast<std::size_t>(nd.left)], labs[i]);
             continue;
         }
-        const auto &l = plan.nodes[static_cast<std::size_t>(nd.left)], &r = plan.nodes[static_cast<std::size_t>(nd.right)];
-        value[i] = pair_dense(l.labels, value[static_cast<std::size_t>(nd.left)], r.labels, value[static_cast<std::size_t>(nd.right)], nd.labels);
+        value[i] = pair_dense(labs[static_cast<std::size_t>(nd.left)], value[static_cast<std::size_t>(nd.left)], labs[static_cast<std::size_t>(nd.right)], value[static_cast<std::size_t>(nd.right)], labs[i]);
     }
     return value.back();
 }

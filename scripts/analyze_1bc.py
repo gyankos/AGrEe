@@ -51,7 +51,7 @@ for v in V:
     x[f'{v}_ms'] = pd.Series({c: st.median([t for t, _ in l]) for c, l in V[v].items()})
     x[f'{v}_mad'] = pd.Series({c: st.median([m_ for _, m_ in l]) for c, l in V[v].items()})   # raw MAD (ms)
 x['torch_einsum_mad'] = np.sqrt(ok(p.dens_mad if 'dens_mad' in p else 0 * p.dens_ms) ** 2 + ok(p.einsum_mad if 'einsum_mad' in p else 0 * p.einsum_ms) ** 2)
-VAR = [v for v in ['baseline', 'cost', 'L3', 'student', 'cost_notier', 'L3_notier', 'student_notier'] if f'{v}_ms' in x]
+VAR = [v for v in ['baseline', 'cost', 'L3', 'student', 'studentok', 'cost_notier', 'L3_notier', 'student_notier', 'studentok_notier'] if f'{v}_ms' in x]
 x['best_of_three_ms'] = x[[f'{v}_ms' for v in ('baseline', 'cost', 'L3') if f'{v}_ms' in x]].min(axis=1)
 x['foresum_ms'] = x['L3_ms']
 x = x.reset_index()
@@ -111,16 +111,16 @@ if len(c):
             v = verdict(getattr(r, f'{k}_ms'), getattr(r, f'{k}_mad', 0.0) if f'{k}_mad' in f else 0.0, getattr(r, f'{other}_ms'), getattr(r, f'{other}_mad', 0.0) if f'{other}_mad' in f else 0.0, AT, RT, ES)
             cnt['faster' if v == 'A' else 'slower' if v == 'B' else v] += 1
         return cnt
-    hdr = ['variant'] + [h for g, f in groups for h in (f'{g} (n={len(f)}) speed-up', f'{g} faster %')]
+    hdr = ['variant'] + [h for g, f in groups for h in (f'{g} (n={len(f)}) speed-up', f'{g} faster %', f'{g} faster or comparable %')]
     rr = []
     for n, k in COLS:
         line = [n]
         for g, f in groups:
-            cn = vs(f, k); line += [f'{gm((f.torch_einsum_ms / f[f"{k}_ms"]).dropna()):.2f}x', f'{100 * cn["faster"] / len(f):.0f}%']
+            cn = vs(f, k); line += [f'{gm((f.torch_einsum_ms / f[f"{k}_ms"]).dropna()):.2f}x', f'{100 * cn["faster"] / len(f):.0f}%', f'{100 * (cn["faster"] + cn["comparable-noise"] + cn["comparable-negligible"]) / len(f):.0f}%']
         rr.append(line)
     bt = [(g, f) for g, f in groups]
-    rr.append(['best of baseline/cost/L3 (oracle choice)'] + [h for g, f in bt for h in (f'{gm(f.torch_einsum_ms / f.best_of_three_ms):.2f}x', f'{100 * ((f.best_of_three_ms + AT + RT * np.minimum(f.best_of_three_ms, f.torch_einsum_ms)) < f.torch_einsum_ms).mean():.0f}%')])
-    out += ['\n**speed-up (geomean of torch.einsum time / variant time) and faster-in % (gate verdict), per query type**\n', md_table(hdr, rr)]
+    rr.append(['best of baseline/cost/L3 (oracle choice)'] + [h for g, f in bt for h in (f'{gm(f.torch_einsum_ms / f.best_of_three_ms):.2f}x', f'{100 * ((f.best_of_three_ms + AT + RT * np.minimum(f.best_of_three_ms, f.torch_einsum_ms)) < f.torch_einsum_ms).mean():.0f}%', f'{100 * (f.best_of_three_ms <= f.torch_einsum_ms + AT + RT * np.minimum(f.best_of_three_ms, f.torch_einsum_ms)).mean():.0f}%')])
+    out += ['\n**speed-up (geomean of torch.einsum time / variant time) and faster-in % (gate winners) and faster-or-comparable % (winners + noise/negligible), per query type**\n', md_table(hdr, rr)]
     out.append('\n**full verdicts against torch.einsum: faster / comparable (noise+negligible) / inconclusive / slower, per query type**\n')
     rr = []
     for n, k in COLS:
