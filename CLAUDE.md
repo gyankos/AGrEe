@@ -19,5 +19,8 @@ These were set by the project owner and apply to all future development.
 ## Dependencies
 * A new dependency is not an overhead. Never reject or discount a kernel, model or library because it would add a dependency (vendored under third_party/, linked through logds_deps); judge it on measured time, correctness and maintainability. Highway is already used by six kernels.
 
+## Dependencies
+* A new dependency is not an overhead when it is a single-header library (or close to it) with minimal external dependencies of its own and it can give better performance (e.g. ReHLine on Eigen, Highway, already vendored in third_party/). Do not rule such a library out as "a new dependency"; judge it on the measured gain.
+
 ## Methodology (from the project's start)
 * The result equals the dense reference; report honestly (failures separate from picks that ran); discuss big changes before making them; never exceed ~7 GB RAM; time on core 0 (`taskset -c 0`), build/test on core 1, never build while timing; one process per timed case; learning uses measured times as labels and structural features as inputs; the owner's suggestions are the last priority when they conflict with measured evidence, but state the evidence.
