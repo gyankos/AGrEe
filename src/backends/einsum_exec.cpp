@@ -266,7 +266,8 @@ NdVec pair_dense(std::string la, NdVec A, std::string lb, NdVec B, const std::st
         if (ok && kept) { if (u > lo.size()) ok = false; else for (std::size_t i = 0; i < u; ++i) if (lo[lo.size() - 1 - i] != la[la.size() - 1 - i]) ok = false; }
         std::int64_t R = 1;
         if (ok) { for (std::size_t i = 0; i < u; ++i) R *= size.at(la[la.size() - 1 - i]); for (char c : lo) if (!size.count(c)) ok = false; }
-        if (ok && R >= 16) {
+        // A summed run with a real matrix structure (m, n > 1) is a GEMM: the per-cell dot product below is only for pure batched dots or tiny work (measured: 2x slower than the GEMM path at H >= 32).
+        if (ok && R >= 16 && (kept || m * n == 1 || nb * m * n * k <= 4096)) {
             std::array<std::int64_t, 128> sa{}, sb{}, sc{};
             { std::int64_t s = 1; for (std::size_t i = la.size(); i-- > 0;) { sa[static_cast<unsigned char>(la[i])] = s; s *= A.shape()[i]; } }
             { std::int64_t s = 1; for (std::size_t i = lb.size(); i-- > 0;) { sb[static_cast<unsigned char>(lb[i])] = s; s *= B.shape()[i]; } }
@@ -320,11 +321,14 @@ NdVec pair_dense(std::string la, NdVec A, std::string lb, NdVec B, const std::st
             for (char c : want) ax.push_back(static_cast<int>(labels.find(c)));
             return ax;
         };
-        const NdVec Ap = permute_fast(A, axes_of(la, batch + M + K));
-        const NdVec Bp = permute_fast(B, axes_of(lb, batch + K + N));
+        // an operand already laid out as [batch, K, M] (A) / [batch, N, K] (B) goes to the GEMM as its transpose: no physical permutation (a 2M-cell weight matrix cost ~10 ms per call to transpose)
+        const bool tiny = nb > 1 && m * n * k <= 512;
+        const bool ta = !tiny && la != batch + M + K && la == batch + K + M, tb = !tiny && lb != batch + K + N && lb == batch + N + K;
+        const NdVec Ap = ta ? A : permute_fast(A, axes_of(la, batch + M + K));
+        const NdVec Bp = tb ? B : permute_fast(B, axes_of(lb, batch + K + N));
         const float* pa = Ap.values().data();
         const float* pb = Bp.values().data();
-        if (nb > 1 && m * n * k <= 512) {  // many tiny problems (Hadamard products, small batched matmuls): a library call per batch would dominate
+        if (tiny) {  // many tiny problems (Hadamard products, small batched matmuls): a library call per batch would dominate
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) if (nb * m * n * k > (1 << 18))
 #endif
@@ -340,7 +344,7 @@ NdVec pair_dense(std::string la, NdVec A, std::string lb, NdVec B, const std::st
             }
         } else
             for (std::int64_t b = 0; b < nb; ++b)
-                kernels::sgemm(false, false, static_cast<std::size_t>(m), static_cast<std::size_t>(n), static_cast<std::size_t>(k), pa + b * m * k, pb + b * k * n, pc + b * m * n, 0.f);
+                kernels::sgemm(ta, tb, static_cast<std::size_t>(m), static_cast<std::size_t>(n), static_cast<std::size_t>(k), pa + b * m * k, pb + b * k * n, pc + b * m * n, 0.f);
     }
     std::vector<int> ax;
     for (char c : lo) ax.push_back(static_cast<int>(lc.find(c)));
@@ -395,6 +399,7 @@ struct PairPlan {
     std::int64_t nb = 1, m = 1, n = 1, k = 1;
     IntShape cs;                        // shape of C in batch+M+N order
     bool naive = false;
+    bool ta = false, tb = false;        // operand already [batch,K,M] / [batch,N,K]: handed to the GEMM transposed, no permutation
 };
 struct DenseProg {
     struct Node { int leaf = -1, left = -1, right = -1; std::string labels, left_labels; PairPlan pp; };
@@ -450,6 +455,10 @@ std::shared_ptr<const DenseProg> compile_dense(const Parsed& P, const std::vecto
             };
             q.axA = axes_of(q.la, batch + M + K); q.axB = axes_of(q.lb, batch + K + Nn); q.axC = axes_of(lc, lo);
             q.naive = q.nb > 1 && q.m * q.n * q.k <= 512;
+            if (!q.naive) {
+                if (!q.axA.empty() && q.la == batch + K + M) { q.ta = true; q.axA.clear(); }
+                if (!q.axB.empty() && q.lb == batch + Nn + K) { q.tb = true; q.axB.clear(); }
+            }
         }
         prog->nodes.push_back(std::move(N));
     }
@@ -484,7 +493,7 @@ NdVec exec_pair(const PairPlan& q, NdVec A, NdVec B) {
             }
         } else
             for (std::int64_t b = 0; b < nb; ++b)
-                kernels::sgemm(false, false, static_cast<std::size_t>(m), static_cast<std::size_t>(n), static_cast<std::size_t>(k), pa + b * m * k, pb + b * k * n, pc + b * m * n, 0.f);
+                kernels::sgemm(q.ta, q.tb, static_cast<std::size_t>(m), static_cast<std::size_t>(n), static_cast<std::size_t>(k), pa + b * m * k, pb + b * k * n, pc + b * m * n, 0.f);
     }
     return q.axC.empty() ? C : permute_fast(C, q.axC);
 }
