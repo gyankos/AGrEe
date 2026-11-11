@@ -18,6 +18,7 @@
 //   tune_routes merge   <out.csv> <in.csv>...                                                                concatenate tables (duplicates dropped)
 //   tune_routes fit     <table.csv> <models.txt> [--max-terms N]                                           refit every route present in the table, save the models, print them
 //   (measure / add-eq) --bind native,dense:fresh,coo:pinned,SDS,all   re-bind every case's operands (dense = all dense, coo = all COO, SDS = per operand, all = every S/D assignment) once per entry; :fresh charges the per-call conversion in the row feature bind_ms, :pinned records it as free
+//   (measure / add-eq) --routes a,b,c                         only these routes (e.g. the new backward routes, to append their rows to an existing table)
 //   (measure / add-eq) --backward 1                            also measure the gradient einsum of every operand (phase bwd; a sparse operand's gradient restricted to its pattern)
 //   (measure / add-eq) --models m.txt                           estimate est_ms with a fitted models file instead of the compiled-in defaults
 //   (measure / add-eq) --stream 1                              also time the streamed delivery (route stream.auto)
@@ -262,6 +263,7 @@ int main(int argc, char** argv) {
     if (cmd == "add-eq" && argc >= 5) {
         coo::tune::MeasureOptions mo; mo.reps = std::atoi(opt(argc, argv, "--reps", "5").c_str()); mo.kept = opt(argc, argv, "--kept", "0") == "1";
         if (opt(argc, argv, "--allow-mirror", "1") == "1") coo::routes::set_param("allow_mirror", 1.0);
+        { std::string r = opt(argc, argv, "--routes"); std::size_t p = 0; while (!r.empty() && p <= r.size()) { auto c = r.find(',', p); mo.routes.push_back(r.substr(p, c == std::string::npos ? c : c - p)); if (c == std::string::npos) break; p = c + 1; } }   // restrict to these routes (as in measure)
         for (const std::string& w : split(opt(argc, argv, "--wants", "dense,coo"))) { if (w == "none") continue; coo::routes::Format f; if (coo::routes::parse_format(w, f)) mo.wants.push_back(f); }
         if (!parse_binds(opt(argc, argv, "--bind", kAllBinds), mo)) return 2;
         mo.stream = opt(argc, argv, "--stream", "1") == "1";

@@ -10,6 +10,10 @@
 namespace logds::AGREE::coo {
 // `pattern.dims` must equal the extents of the output labels, in output order. Repeated labels inside one operand are not supported (throws).
 NdVec einsum_at_pattern(std::string_view equation, const std::vector<NdVec>& operands, const Coo& pattern);
+// the same result with another kernel for the binary pattern product (separate routes, einsum_at_pattern is unchanged): Blocked = four cells sharing the A row + prefetch (sddmm.blocked.dense);
+// Tiled = row-panel GEMM then gather of the stored cells (sddmm.tiled.dense; falls back to Dot when an output label is in both operands); CellVec = cell-vectorised gather-FMA for a short contraction (sddmm.cellvec.dense)
+enum class PatKernel { Dot, Blocked, Tiled, CellVec };
+NdVec einsum_at_pattern_kernel(PatKernel k, std::string_view equation, const std::vector<NdVec>& operands, const Coo& pattern);
 // What the kernel will do, from the header only (route features): nnz of the pattern, the product of the contracted extents of the binary stage, and for >= 3 operands the dense
 // intermediate T (cells, and the dense work of forming it).
 struct PatternCost { double nnz = 0, cells = 0, contracted = 1, t_cells = 0, t_flops = 0; };

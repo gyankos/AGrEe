@@ -140,6 +140,7 @@ void ensure_builtin_routes() {
         if (!mpath.empty()) { std::string why; load_models_registered(mpath, &why); }
         if (const char* xe = std::getenv("LOGDS_EXPERTS")) { if (const auto e = load_experts(xe); e != experts::LoadError::Ok) std::fprintf(stderr, "LOGDS_EXPERTS: %s\n", experts::to_string(e)); }   // the expert stack (experts.hpp)
         if (const char* se = std::getenv("LOGDS_STUDENT")) { if (const auto e = load_student(se); e != experts::LoadError::Ok) std::fprintf(stderr, "LOGDS_STUDENT: %s\n", experts::to_string(e)); }   // the ranking student (experts.hpp)
+        if (const char* rf = std::getenv("LOGDS_RECORD")) set_record_file(rf);   // query recorder (routes.cpp)
         if (const char* se = std::getenv("LOGDS_STUDENT_BWD")) { if (const auto e = load_student(se, 1); e != experts::LoadError::Ok) std::fprintf(stderr, "LOGDS_STUDENT_BWD: %s\n", experts::to_string(e)); }   // the backward student: its own small model
         if (const char* ge = std::getenv("LOGDS_GATEWAY_BWD")) { if (const auto e = load_gateway(ge, 1); e != experts::LoadError::Ok) std::fprintf(stderr, "LOGDS_GATEWAY_BWD: %s\n", experts::to_string(e)); }
         if (const char* ge = std::getenv("LOGDS_GATEWAY")) { if (const auto e = load_gateway(ge); e != experts::LoadError::Ok) std::fprintf(stderr, "LOGDS_GATEWAY: %s\n", experts::to_string(e)); }   // the small-query gateway (gateway.hpp)

@@ -11,6 +11,9 @@ bool probe_batched(const Equation& E, const std::vector<Arg>& a, Feat& f);
 bool probe_tspmm(const Equation& E, const std::vector<Arg>& a, Feat& f);
 bool probe_sddmm(const Equation& E, const std::vector<Arg>& a, Feat& f);
 bool run_sddmm(const Equation& E, const std::vector<Arg>& a, Output& o);
+bool run_sddmm_tiled(const Equation& E, const std::vector<Arg>& a, Output& o);     // row-panel GEMM + gather (separate route)
+bool run_sddmm_cellvec(const Equation& E, const std::vector<Arg>& a, Output& o);   // cell-vectorised gather-FMA (separate route)
+bool run_sddmm_blocked(const Equation& E, const std::vector<Arg>& a, Output& o);   // the same with the blocked dot kernel (separate route)
 std::function<bool(const Equation&, const std::vector<Arg>&, Output&)> run_tspmm(tspmm::Kernel k);
 bool probe_star(const Equation& E, const std::vector<Arg>& a, Feat& f);
 bool probe_outer(const Equation& E, const std::vector<Arg>& a, Feat& f);

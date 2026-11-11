@@ -886,9 +886,25 @@ std::vector<GatewayPick> gateway_scores(const Equation& E, const std::vector<Arg
     std::stable_sort(v.begin(), v.end(), [](const GatewayPick& a, const GatewayPick& b) { return a.score < b.score; });
     return v;
 }
+// ---- query recorder (LOGDS_RECORD=file, set once at registry start; off = one plain bool test): every DISTINCT query the registry is asked to run, with its direction, to compare the real backward queries of a
+// training step with the ones the tuner generates. One line per query: phase, class, equation, pattern (nnz or 0), operands (S:dims:nnz[:flags] sparse, D:dims dense).
+static bool g_record_on = false; static std::FILE* g_record_file = nullptr;
+static void record_query(const Equation& E, const std::vector<Arg>& args, const Coo* pat) {
+    static std::mutex mu; static std::set<std::string> seen;
+    std::string line = std::to_string(g_phase) + "\t" + query_class_name(E) + "\t" + std::string(E.text.data(), E.text_len) + "\t" + (pat ? std::to_string(pat->nnz()) : std::string("0")) + "\t";
+    for (const Arg& a : args) {
+        const Dims& d = a.sparse ? a.sparse->dims : a.dense_dims; std::string t = a.sparse ? "S:" : "D:";
+        for (std::size_t i = 0; i < d.size(); ++i) { if (i) t += 'x'; t += std::to_string(d[i]); }
+        if (a.sparse) { t += ":" + std::to_string(a.sparse->nnz()); if (a.ones) t += ":ones"; if (a.derived) t += ":derived"; }
+        line += t + ";";
+    }
+    std::lock_guard<std::mutex> lk(mu); if (seen.insert(line).second && g_record_file) { std::fprintf(g_record_file, "%s\n", line.c_str()); std::fflush(g_record_file); }
+}
+void set_record_file(const char* path) { if (g_record_file) { std::fclose(g_record_file); g_record_file = nullptr; } g_record_on = false; if (path && *path) { g_record_file = std::fopen(path, "w"); g_record_on = g_record_file != nullptr; } }
 static bool run_routed_impl(const Equation& E, const std::vector<Arg>& args, const Request& req_in, Output& out, RouteInfo* info) {
     Request req = req_in; if (req.force.empty() && !g_force.empty()) req.force = g_force;
     RequestScope rscope(req.out_pattern, req.phase);
+    if (g_record_on) record_query(E, args, req.out_pattern);
     if (info) *info = RouteInfo();
     if (!req.allow_specialised && req.force.empty()) return false;
     ensure_builtin_routes();   // the compiled-in parameters (routes.min_work ...) must be loaded BEFORE the gate reads them
