@@ -1,3 +1,5 @@
 experiments/
 results/
 config/machine.conf
+__pycache__/
+*.pyc
