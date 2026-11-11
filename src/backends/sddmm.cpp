@@ -97,18 +97,34 @@ NdVec einsum_at_pattern(std::string_view equation, const std::vector<NdVec>& ops
     const std::size_t nnz = pattern.nnz();
     if (nnz == 0) return result;
     std::vector<const float*> base(K); for (std::size_t k = 0; k < K; ++k) base[k] = ops[k].values().data();
-    // offsets of every stored cell in every operand (output-label part) and the flat output index
-    std::vector<std::vector<std::uint64_t>> off(K, std::vector<std::uint64_t>(nnz));
-    std::vector<std::uint64_t> flat(nnz);
-    for (std::size_t e = 0; e < nnz; ++e) {
-        std::uint64_t key = pattern.original_key(e); flat[e] = key;
-        std::uint64_t o[kMaxOps] = {};
-        for (std::size_t a = R; a-- > 0;) {
-            const std::uint64_t c = key % static_cast<std::uint64_t>(ext[a]); key /= static_cast<std::uint64_t>(ext[a]);
-            for (std::size_t k = 0; k < K; ++k) o[k] += c * stride[k][a];
+    // offsets of every stored cell in every operand (output-label part) and the flat output index: they depend only on the pattern, the equation and the operand shapes, so the backward pass of a
+    // step (and every later step) reuses what the first call built (a per-thread cache keyed by the pattern hash; ~100 ns per stored cell of div/mod otherwise)
+    struct Struct { std::uint64_t key = 0; std::vector<std::vector<std::uint64_t>> off; std::vector<std::uint64_t> flat; std::uint64_t used = 0; };
+    thread_local std::vector<Struct> cache; thread_local std::uint64_t tick = 0;
+    std::uint64_t ck = pattern.pattern_hash() * 0x9E3779B97F4A7C15ull ^ nnz; for (char ch : equation) ck = (ck ^ static_cast<unsigned char>(ch)) * 0x100000001B3ull;
+    for (const NdVec& o : ops) for (auto d : o.shape()) ck = (ck ^ static_cast<std::uint64_t>(d)) * 0x100000001B3ull;
+    Struct* hit = nullptr; for (Struct& c : cache) if (c.key == ck && c.flat.size() == nnz) { hit = &c; break; }
+    if (!hit) {
+        constexpr std::size_t kBudgetCells = std::size_t{1} << 25;   // 32M indices (256 MB) over the whole cache
+        std::size_t held = 0; for (const Struct& c : cache) held += c.flat.size() * (K + 1);
+        while (!cache.empty() && (cache.size() >= 8 || held + nnz * (K + 1) > kBudgetCells)) {   // evict the least recently used
+            std::size_t v = 0; for (std::size_t q = 1; q < cache.size(); ++q) if (cache[q].used < cache[v].used) v = q;
+            held -= cache[v].flat.size() * (K + 1); cache.erase(cache.begin() + static_cast<std::ptrdiff_t>(v));
         }
-        for (std::size_t k = 0; k < K; ++k) off[k][e] = o[k];
+        Struct st; st.key = ck; st.off.assign(K, std::vector<std::uint64_t>(nnz)); st.flat.resize(nnz);
+        for (std::size_t e = 0; e < nnz; ++e) {
+            std::uint64_t key = pattern.original_key(e); st.flat[e] = key;
+            std::uint64_t o[kMaxOps] = {};
+            for (std::size_t a = R; a-- > 0;) {
+                const std::uint64_t c = key % static_cast<std::uint64_t>(ext[a]); key /= static_cast<std::uint64_t>(ext[a]);
+                for (std::size_t k = 0; k < K; ++k) o[k] += c * stride[k][a];
+            }
+            for (std::size_t k = 0; k < K; ++k) st.off[k][e] = o[k];
+        }
+        cache.push_back(std::move(st)); hit = &cache.back();
     }
+    hit->used = ++tick;
+    const std::vector<std::vector<std::uint64_t>>& off = hit->off; const std::vector<std::uint64_t>& flat = hit->flat;
     if (C == 0) {                                                // pure scatter of a product of elements
         for (std::size_t e = 0; e < nnz; ++e) { float v = 1.f; for (std::size_t k = 0; k < K; ++k) v *= base[k][off[k][e]]; out[flat[e]] = v; }
         return result;
