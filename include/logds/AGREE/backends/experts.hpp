@@ -23,7 +23,7 @@ namespace logds::AGREE::coo::routes::experts {
 constexpr std::uint64_t id52(std::string_view name) noexcept { std::uint64_t h = 14695981039346656037ULL; for (unsigned char c : name) { h ^= c; h *= 1099511628211ULL; } return h & ((1ULL << 52) - 1); }
 using Key = std::uint64_t;
 // why a file could not be loaded: an enum, never a message (to_string gives the text for logs)
-enum class LoadError : std::uint8_t { Ok = 0, CannotOpen, NotExperts, NotStudent, BadFeatures, BadExpert, BadExpertKey, BadTimeModel, BadOkModel, BadTree, TruncatedTree, BadStudent, BadLayer, LayerMismatch, OutputWidth, ReadError };
+enum class LoadError : std::uint8_t { Ok = 0, CannotOpen, NotExperts, NotStudent, BadFeatures, BadExpert, BadExpertKey, BadTimeModel, BadOkModel, BadTree, TruncatedTree, BadStudent, BadLayer, LayerMismatch, OutputWidth, ReadError, NotGateway, BadGateway, BadGatewayClass };
 const char* to_string(LoadError e);
 constexpr Key expert_id(std::uint64_t family_id, int bwd) noexcept { return (family_id << 1) | static_cast<Key>(bwd & 1); }
 constexpr Key student_id(std::uint64_t route_id, int threads) noexcept { return route_id | (static_cast<Key>(threads < 1 ? 1 : threads > 1023 ? 1023 : threads) << 52); }
@@ -67,6 +67,7 @@ struct Student {
 // The decision model: ONE process-wide instance that OWNS the experts and the student (unique_ptr), set up once at initialisation - before any query; the JIT pipeline initialises the infrastructure ahead of the queries,
 // so loading is never part of a decision - and only read afterwards, by every auto node whatever its query. A read is a plain pointer load. Precondition: no auto node / pipeline runs while a model is (re)installed;
 // between experiments the held model is simply replaced (the old one is destroyed), nobody uses it any more.
+class Gateway;
 class DecisionModel {
 public:
     static DecisionModel& instance() noexcept;
@@ -77,9 +78,13 @@ public:
     void clear_student() noexcept { s_.reset(); }
     const Model* experts() const noexcept { return e_.get(); }                               // nullptr: none installed
     const Student* student() const noexcept { return s_.get(); }
+    LoadError load_gateway(const std::string& path);
+    void clear_gateway() noexcept;
+    const Gateway* gateway() const noexcept { return g_.get(); }                       // nullptr: none installed (gateway.hpp)
+~DecisionModel();
 private:
-    DecisionModel() = default;
-    std::unique_ptr<Model> e_; std::unique_ptr<Student> s_;
+    DecisionModel();
+    std::unique_ptr<Model> e_; std::unique_ptr<Student> s_; std::unique_ptr<Gateway> g_;
 };
 // the expert key of a route and a direction: "family.strategy|bwd" ("legacy.ndvec.dense" -> "ndvec|0", "plan.batched.join.coo" -> "batched.join|0", other routes by their full name)
 std::string expert_key(const std::string& route, int bwd);

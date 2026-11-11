@@ -801,3 +801,18 @@ What changed since configuration B: the new `outer.dense` kernel (write-once, Hi
 * **Not yet redone** on this table: the per-class decide-vs-default thresholds (`fit_class_thresholds.py`; previous result 99% vs 96% held-out faster-or-comparable on configuration B), so the 99% above is *without* them.
 * **Correction of an earlier figure:** a pick-tail of 21% reported earlier used a best-route denominator that included `stream.*` routes (`auto` cannot select them); with them excluded the tail is about 6.6-7.2%. The `best_ms` column of the ablation CSVs still includes `stream.*`.
 * Memory effects for huge dense outputs (fresh 4 KiB pages vs fresh huge pages vs warm pages; a lazily zeroed mmap re-zeroes pages per call; `hn::Stream` and software write-combining were slower than write-intent prefetch) are the reason for the 68 ms (fresh) / 40 ms (reused buffer) difference on the 400 MB case.
+
+## Piecewise-linear gateway for small queries (2026-11-11; `data/route_tree/1c_config_C/gateway`)
+
+* New: `experts::Gateway` (member of `DecisionModel`, `LOGDS_GATEWAY`, parameter `routes.gateway`): below the size tier the route is chosen by one SIMD scoring pass instead of the default planner. Trained on the small cases (dflops <= 1e7) of the TRAIN split only. The default planner stays the fallback (no model for the class, no applicable route, the pick is the planner, a failing pick).
+* Verification: C++ scores equal the Python fit to 2e-6 on 1633 (case, route) pairs of split 7 (same pick on 75 of 75 cases); route and COO tests pass with a gateway installed. Decision time (measured, core 0): 140-185 ns per call.
+* Held-out ablation (`run_ablation_cpp.sh`, variants baseline / studentok / gateway, same cases, deduplicated over the three splits), geomean speed-up over `torch.einsum` / over the best Python implementation and share of cases faster than `torch.einsum`:
+
+| cases | n | default planner | ForeSum (studentok) | ForeSum + gateway |
+|---|---|---|---|---|
+| dflops <= 1e5 | 199 | 2.37x / 1.50x, 75% | 6.16x / 3.89x, 100% | 7.79x / 4.92x, 100% |
+| dflops <= 1e6 | 258 | 2.42x / 1.43x, 74% | 6.08x / 3.59x, 100% | 7.55x / 4.45x, 100% |
+| all | 396 | 3.53x / 1.31x, 77% | 10.51x / 3.89x, 99% | 12.16x / 4.51x, 99% |
+
+* Caveat: the median small-case time is the same for ForeSum and the gateway (5-7 us): `autotime` repeats each case and the registry memoises measured times of a query (feedback), which hides ForeSum's decision on repeated calls; the gateway is stateless (the ~150 ns are paid on every call). The gains are in the mean and the geomean (bad picks), not the median.
+* Decision-path cleanup done together with it: 128-bit numeric gate key (was a string built per decision), lock-free registration-order route snapshot (was a mutex + vector copy), route flags `legacy` / `tspmm` (were `rfind` on the name), numeric probe ids (were string-keyed maps), numeric equation hash, per-thread lock-free feedback (the feedback of one thread is no longer visible to another). Still string/mutex based: plan-memory signatures and `param("mem.*")` (only used for out-of-range models).

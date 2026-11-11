@@ -1,6 +1,7 @@
 #include <stdexcept>
 #include <atomic>
 #include "logds/AGREE/backends/routes.hpp"
+#include "logds/AGREE/backends/gateway.hpp"
 #include "logds/AGREE/backends/machine.hpp"
 #include <algorithm>
 #include <chrono>
@@ -30,7 +31,8 @@ struct FeatTable { std::mutex mu; std::unordered_map<std::string, int> id; std::
 FeatTable& ft() { static FeatTable t; return t; }
 // Immutable id-sorted view of the registered routes, republished (never edited) by register_route: readers on the decision path binary-search it with one atomic load, no lock.
 struct IdSnap { std::vector<std::pair<std::uint64_t, Route*>> v; };
-struct Reg { std::mutex mu; std::vector<std::unique_ptr<Route>> routes; std::map<std::string, double> params; std::atomic<const IdSnap*> snap{nullptr}; std::vector<std::unique_ptr<IdSnap>> retired; };
+struct OrdSnap { std::vector<Route*> v; };   // the same routes in registration order
+struct Reg { std::mutex mu; std::vector<std::unique_ptr<Route>> routes; std::map<std::string, double> params; std::atomic<const IdSnap*> snap{nullptr}; std::atomic<const OrdSnap*> ord{nullptr}; std::vector<std::unique_ptr<IdSnap>> retired; std::vector<std::unique_ptr<OrdSnap>> retired_ord; };
 Reg& reg() { static Reg r; return r; }
 const std::map<std::string, double>& base_defaults() {
     // conversion costs (ns): named, tunable (tune::measure_conversions refits them), persisted with the models
@@ -39,7 +41,7 @@ const std::map<std::string, double>& base_defaults() {
         {"conv.coo_to_dense_cell", 0.43}, {"conv.coo_to_dense_nnz", 2.0},      // zero / first touch of the image + scatter
         {"conv.rs_to_dense_cell", 0.43}, {"conv.rs_to_dense_stored", 0.3},
         {"conv.rs_to_coo_stored", 2.5},
-        {"allow_mirror", 0.0}, {"routes.canon", 1.0}, {"routes.mask_ns_cell", 0.3}, {"routes.prior", 0.0}, {"routes.tree", 1.0}, {"routes.gate", 1.0}, {"routes.experts", 1.0}, {"experts.lambda", 1.0}, {"experts.min_ok", 0.5}, {"routes.student", 1.0}, {"routes.fast", 1.0}, {"routes.features", 1.0}, {"experts.topk", 1.0}, {"routes.gate_verify", 0.0}, {"rank.risk", 0.0}, {"threads.max", 0.0}, {"mem.near", 0.6}, {"mem.k", 3.0}, {"mem.beta", 1.0}, {"range.slack", 4.0}, {"routes.explore_unreliable", 1.0}, {"routes.min_work", 3e5}, {"rule.planner_density", 0.05}, {"routes.overhead_ms", 0.06}, {"llc_cells", 8e6}, {"hp4_us", 2.2}, {"hp2_us", 500.0},                                                  // 1: routes that need a dense mirror of a sparse operand may build it
+        {"allow_mirror", 0.0}, {"routes.canon", 1.0}, {"routes.mask_ns_cell", 0.3}, {"routes.prior", 0.0}, {"routes.tree", 1.0}, {"routes.gate", 1.0}, {"routes.experts", 1.0}, {"experts.lambda", 1.0}, {"experts.min_ok", 0.5}, {"routes.student", 1.0}, {"routes.fast", 1.0}, {"routes.features", 1.0}, {"experts.topk", 1.0}, {"routes.gate_verify", 0.0}, {"rank.risk", 0.0}, {"threads.max", 0.0}, {"mem.near", 0.6}, {"mem.k", 3.0}, {"mem.beta", 1.0}, {"range.slack", 4.0}, {"routes.explore_unreliable", 1.0}, {"routes.gateway", 1.0}, {"routes.min_work", 3e5}, {"rule.planner_density", 0.05}, {"routes.overhead_ms", 0.06}, {"llc_cells", 8e6}, {"hp4_us", 2.2}, {"hp2_us", 500.0},                                                  // 1: routes that need a dense mirror of a sparse operand may build it
     };
     return d;
 }
@@ -240,15 +242,21 @@ void register_route(Route rt) {
     if (!rt.exploits_pattern && rt.run) { auto inner = rt.run; rt.run = [inner](const Equation& E, const std::vector<Arg>& a, Output& o) { if (!inner(E, a, o)) return false; if (g_pat) { if (o.format != Format::Dense && o.dims.size() != g_pat->dims.size()) return false; apply_pattern_mask(o); if (o.dims != g_pat->dims) return false; } return true; }; }
     rt.model.compile();
     if (std::find(rt.library.begin(), rt.library.end(), "out_far") == rt.library.end()) rt.library.push_back("out_far");
-    rt.id = alg_id(rt.name); rt.xfam = experts::expert_family_id(rt.name); rt.legacy = rt.name.rfind("legacy.", 0) == 0;
+    rt.id = alg_id(rt.name); rt.xfam = experts::expert_family_id(rt.name); rt.legacy = rt.name.rfind("legacy.", 0) == 0; rt.tspmm = rt.name.rfind("tspmm.", 0) == 0;   // name -> number conversions happen here, once
+    rt.probe_id = rt.probe_key.empty() ? 0 : experts::id52(rt.probe_key);
     Reg& r = reg(); std::lock_guard<std::mutex> lk(r.mu);
     for (auto& p : r.routes) if (p->id == rt.id && p->name != rt.name) throw std::logic_error("routes: algorithm id clash between '" + p->name + "' and '" + rt.name + "'");
-    for (auto& p : r.routes) if (p->name == rt.name) { *p = std::move(rt); return; }
+    bool replaced = false;
+    for (std::size_t i = 0; i < r.routes.size(); ++i) if (r.routes[i]->name == rt.name) { rt.index = static_cast<std::uint32_t>(i); *r.routes[i] = std::move(rt); replaced = true; break; }   // the pointer and the position stay
+    if (replaced) return;
+    rt.index = static_cast<std::uint32_t>(r.routes.size());
     r.routes.push_back(std::make_unique<Route>(std::move(rt)));
+    { auto on = std::make_unique<OrdSnap>(); for (auto& p : r.routes) on->v.push_back(p.get()); r.ord.store(on.get(), std::memory_order_release); r.retired_ord.push_back(std::move(on)); }
     auto sn = std::make_unique<IdSnap>(); for (auto& p : r.routes) sn->v.emplace_back(p->id, p.get());
     std::sort(sn->v.begin(), sn->v.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     r.snap.store(sn.get(), std::memory_order_release); r.retired.push_back(std::move(sn));   // old snapshots stay alive: a concurrent reader never dangles
 }
+const std::vector<Route*>& route_order() { static const std::vector<Route*> none; const OrdSnap* o = reg().ord.load(std::memory_order_acquire); return o ? o->v : none; }
 Route* find_route_by_id(std::uint64_t id) {
     const IdSnap* sn = reg().snap.load(std::memory_order_acquire); if (!sn) return nullptr;
     const auto it = std::lower_bound(sn->v.begin(), sn->v.end(), id, [](const auto& a, std::uint64_t k) { return a.first < k; });
@@ -289,7 +297,7 @@ double header_work(const std::vector<Arg>& args) {
     }
     return w;
 }
-enum class QClass : std::uint8_t { Other, Outer, Batched, Chain3, Star, Triangle, kCount };
+using experts::QClass;   // gateway.hpp
 // the structure class of a query, from the compiled equation only (label masks, no text): decides which default-path cost the size threshold refers to
 static QClass query_class(const Equation& E) {
     const std::uint64_t o = E.out_mask;
@@ -314,7 +322,7 @@ static const Cutoffs& cutoffs() {
     return c;
 }
 // the decision's own parameters, read once per param version (thread-local copy): no mutex, no string, no map on the hot path
-struct DecParams { double fast, gate, features, experts, student, prior, gate_verify, topk, lambda, min_ok, tree, risk, planner_density, explore_unreliable, canon, mask_ns_cell; };
+struct DecParams { double fast, gate, features, experts, student, prior, gate_verify, topk, lambda, min_ok, tree, risk, planner_density, explore_unreliable, canon, mask_ns_cell, gateway; };
 static const DecParams& dp() {
     thread_local std::uint64_t ver = ~0ull; thread_local DecParams d{};
     if (const std::uint64_t cur = g_param_version.load(std::memory_order_acquire); cur != ver) {
@@ -334,6 +342,7 @@ static const DecParams& dp() {
         d.explore_unreliable = param("routes.explore_unreliable");
         d.canon = param("routes.canon");
         d.mask_ns_cell = param("routes.mask_ns_cell");
+        d.gateway = param("routes.gateway");
         ver = cur;
     }
     return d;
@@ -346,13 +355,14 @@ double gate_work(const Equation& E, const std::vector<Arg>& args) {
 }
 namespace {
 struct Fb { double ms = 0; int n = 0; };
-struct FbState { std::mutex mu; std::unordered_map<std::uint64_t, Fb> m; std::unordered_map<std::uint64_t, int> calls; std::unordered_set<std::uint64_t> queries; };   // queries: the query keys with any feedback (the fast path of choose needs none)
-FbState& fb() { static FbState s; return s; }
+// Feedback (measured times of the queries this thread ran) is per thread: the decision path reads and writes it without a lock. Auto nodes run one query at a time per thread; what another thread measured is not shared.
+struct FbState { std::unordered_map<std::uint64_t, Fb> m; std::unordered_map<std::uint64_t, int> calls; std::unordered_set<std::uint64_t> queries; };   // queries: the query keys with any feedback (the fast path of choose needs none)
+FbState& fb() { thread_local FbState s; return s; }
 std::atomic<bool> g_cold{false};
 std::string g_force;   // process-wide forced route name (benchmarks / dataset collection): applied by run_routed when the request names none
 std::uint64_t mix(std::uint64_t h, std::uint64_t v) { h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2); return h; }
-std::uint64_t route_hash(const std::string& n) { std::uint64_t h = 1469598103934665603ull; for (unsigned char c : n) { h ^= c; h *= 1099511628211ull; } return h; }
-bool fb_get(std::uint64_t q, std::uint64_t route, double& ms) { if (g_cold.load()) return false; FbState& s = fb(); std::lock_guard<std::mutex> lk(s.mu); const auto it = s.m.find(mix(q, route)); if (it == s.m.end() || it->second.n < 2) return false; ms = it->second.ms; return true; }
+std::uint64_t equation_hash(const Equation& E) { std::uint64_t h = 1469598103934665603ull; h = mix(h, E.nin); h = mix(h, E.nout); for (std::size_t q = 0; q < E.nin && q < E.rank.size(); ++q) { h = mix(h, 0x100 + E.rank[q]); for (std::size_t a = 0; a < E.rank[q]; ++a) h = mix(h, E.lab[q][a]); } for (std::size_t a = 0; a < E.nout && a < E.out.size(); ++a) h = mix(h, 0x200 + E.out[a]); return h; }   // structure as numbers (no text)
+bool fb_get(std::uint64_t q, std::uint64_t route, double& ms) { if (g_cold.load()) return false; FbState& s = fb(); const auto it = s.m.find(mix(q, route)); if (it == s.m.end() || it->second.n < 2) return false; ms = it->second.ms; return true; }
 }  // namespace
 PhaseScope::PhaseScope(int phase) : prev(g_phase_default) { g_phase_default = phase; }
 PhaseScope::~PhaseScope() { g_phase_default = prev; }
@@ -374,7 +384,7 @@ void apply_pattern_mask(Output& o) {
     for (std::size_t e = 0; e < m; ++e) if (at[e] < n) d[at[e]] = keep[e];
 }
 std::uint64_t query_key(const Equation& E, const std::vector<Arg>& args, Format want) {
-    std::uint64_t h = mix(0x1234, E.id ? E.id : route_hash(std::string(E.text.data(), E.text_len)));
+    std::uint64_t h = mix(0x1234, E.id ? E.id : equation_hash(E));
     for (const Arg& a : args) {
         if (a.sparse) { h = mix(h, a.sparse->pattern_hash()); h = mix(h, a.sparse->nnz()); }
         else { for (auto d : a.dense_dims) h = mix(h, static_cast<std::uint64_t>(d)); h = mix(h, 77); }
@@ -385,7 +395,7 @@ std::uint64_t query_key(const Equation& E, const std::vector<Arg>& args, Format 
 }
 void record(std::uint64_t q, RouteKey route, double ms) {
     if (g_cold.load()) return;
-    FbState& s = fb(); std::lock_guard<std::mutex> lk(s.mu);
+    FbState& s = fb();
     s.queries.insert(q); Fb& f = s.m[mix(q, route)];
     if (f.n == 0) { f.ms = ms; f.n = 1; }                 // the first run is cold (statistics, page faults): kept only as a placeholder
     else if (f.n == 1) { f.ms = ms; f.n = 2; }            // the second run replaces it
@@ -394,9 +404,9 @@ void record(std::uint64_t q, RouteKey route, double ms) {
 void set_force_route(const std::string& name) { g_force = name; }
 void set_cold(bool on) { g_cold.store(on); }
 bool cold() { return g_cold.load(); }
-void clear_feedback() { FbState& s = fb(); std::lock_guard<std::mutex> lk(s.mu); s.m.clear(); s.calls.clear(); s.queries.clear(); }
-bool has_feedback(std::uint64_t q) { FbState& s = fb(); std::lock_guard<std::mutex> lk(s.mu); return s.queries.count(q) != 0; }
-std::size_t feedback_size() { FbState& s = fb(); std::lock_guard<std::mutex> lk(s.mu); return s.m.size(); }
+void clear_feedback() { FbState& s = fb(); s.m.clear(); s.calls.clear(); s.queries.clear(); }
+bool has_feedback(std::uint64_t q) { FbState& s = fb(); return s.queries.count(q) != 0; }
+std::size_t feedback_size() { FbState& s = fb(); return s.m.size(); }
 
 // ---- plan memory ------------------------------------------------------------------------------------------------------------------------------
 namespace {
@@ -502,6 +512,8 @@ const experts::Model* expert_model() { return experts::DecisionModel::instance()
 const experts::Student* student_model() { return experts::DecisionModel::instance().student(); }
 experts::LoadError load_experts(const std::string& path) { return experts::DecisionModel::instance().load_experts(path); }
 experts::LoadError load_student(const std::string& path) { return experts::DecisionModel::instance().load_student(path); }
+experts::LoadError load_gateway(const std::string& path) { return experts::DecisionModel::instance().load_gateway(path); }
+void clear_gateway() { experts::DecisionModel::instance().clear_gateway(); }
 experts::LoadError init_decision_model(const std::string& e, const std::string& s) { return experts::DecisionModel::instance().init(e, s); }
 void clear_experts() { experts::DecisionModel::instance().clear_experts(); }
 void clear_student() { experts::DecisionModel::instance().clear_student(); }
@@ -521,35 +533,44 @@ std::vector<double> tree_row(const meta::RouteTree& t, const Equation& E, const 
 namespace {
 struct GateMask { std::size_t n = 0; std::vector<std::uint64_t> w; bool test(std::size_t i) const { return i < n && ((w[i >> 6] >> (i & 63)) & 1u); } };
 std::atomic<std::uint64_t> g_gate_mismatch{0}, g_gate_hit{0}, g_gate_build{0};
-std::string gate_signature(const Equation& E, const std::vector<Arg>& args, const Feat& hf) {
-    std::string s = plan_signature(E, args); s += '|';
-    // what the probes read about an operand besides its role: derived / ones / non-canonical-sparse flags, and whether a dense buffer (the operand itself, or the twin of a sparse one) is there
-    for (const Arg& x : args) s += static_cast<char>('0' + (x.derived ? 1 : 0) + (x.ones ? 2 : 0) + (x.nc_sparse ? 4 : 0) + ((x.sparse ? x.twin != nullptr : x.dense != nullptr) ? 8 : 0)); s += '|'; s += std::to_string(static_cast<int>(hf.v[feature_id("bwd")])); s += ','; s += std::to_string(static_cast<int>(hf.v[feature_id("opat")])); return s;
+// The structural signature of a query as a 128-bit number (two independent mixes of the same words): the equation as label ids (assigned by first appearance, so renaming-invariant), the operand roles, what the probes read about
+// an operand besides its role (derived / ones / non-canonical-sparse flags, whether a dense buffer or the twin of a sparse one is there), and the request (backward, output pattern). No string, no allocation.
+struct SigKey { std::uint64_t a = 0, b = 0; bool operator==(const SigKey& o) const { return a == o.a && b == o.b; } };
+struct SigHash { std::size_t operator()(const SigKey& k) const { return static_cast<std::size_t>(k.a); } };
+SigKey gate_key(const Equation& E, const std::vector<Arg>& args) {
+    SigKey k{0x243F6A8885A308D3ull, 0x13198A2E03707344ull};
+    auto put = [&k](std::uint64_t v) { k.a = mix(k.a, v); k.b = mix(k.b ^ 0xA4093822299F31D0ull, v * 0x9E3779B97F4A7C15ull + 1); };
+    put(E.nin); put(E.nout); for (std::size_t q = 0; q < E.nin && q < E.rank.size(); ++q) { put(0x100 + E.rank[q]); for (std::size_t a = 0; a < E.rank[q]; ++a) put(E.lab[q][a]); }
+    for (std::size_t a = 0; a < E.nout && a < E.out.size(); ++a) put(0x200 + E.out[a]);
+    put(0x300 + args.size());
+    for (const Arg& x : args) put(0x400 + (x.sparse ? 1 : 0) + (x.derived ? 2 : 0) + (x.ones ? 4 : 0) + (x.nc_sparse ? 8 : 0) + ((x.sparse ? x.twin != nullptr : x.dense != nullptr) ? 16 : 0));
+    put(0x500 + static_cast<std::uint64_t>(g_phase) * 2 + (g_pat ? 1u : 0u));   // the request: backward phase, output pattern (what header_features records as bwd / opat)
+    return k;
 }
-bool probe_applies(Route* r, const Equation& E, const std::vector<Arg>& args, std::map<std::string, std::pair<bool, Feat>>&) {
+bool probe_applies(Route* r, const Equation& E, const std::vector<Arg>& args) {
     // each route's own probe: the routes of a family share a probe_key for speed, but not always the same probe function (ndvec.einsum needs the dense twin of a sparse operand, the planner routes of the family do not),
     // so the first route of a key must not answer for the others. One call per route, once per signature.
     if (!r->probe) return false;
     Feat f; return r->probe(E, args, f);
 }
-std::shared_ptr<const GateMask> gate_mask(const Equation& E, const std::vector<Arg>& args, const Feat& hf, const std::vector<Route*>& rs) {
-    thread_local std::unordered_map<std::string, std::shared_ptr<const GateMask>> cache;
-    const std::string sig = gate_signature(E, args, hf);
+// The mask of the query's structure: a plain pointer into the per-thread cache (valid until the next gate_mask call on this thread: no reference count, no string, no allocation on a hit).
+const GateMask* gate_mask(const Equation& E, const std::vector<Arg>& args, const std::vector<Route*>& rs) {
+    thread_local std::unordered_map<SigKey, std::unique_ptr<GateMask>, SigHash> cache;
+    const SigKey sig = gate_key(E, args);
     const auto it = cache.find(sig);
-    if (it != cache.end() && it->second->n == rs.size()) { ++g_gate_hit; return it->second; }
-    auto m = std::make_shared<GateMask>(); m->n = rs.size(); m->w.assign((rs.size() + 63) / 64, 0);
-    std::map<std::string, std::pair<bool, Feat>> probed;
-    for (std::size_t i = 0; i < rs.size(); ++i) { const bool ap = probe_applies(rs[i], E, args, probed); if (ap) m->w[i >> 6] |= std::uint64_t{1} << (i & 63); if (std::getenv("LOGDS_DEBUG_GATE") && rs[i]->name.find("ndvec") != std::string::npos) std::fprintf(stderr, "gate: %s %s -> %d\n", sig.c_str(), rs[i]->name.c_str(), ap); }
+    if (it != cache.end() && it->second->n == rs.size()) { ++g_gate_hit; return it->second.get(); }
+    auto m = std::make_unique<GateMask>(); m->n = rs.size(); m->w.assign((rs.size() + 63) / 64, 0);
+    for (std::size_t i = 0; i < rs.size(); ++i) { const bool ap = probe_applies(rs[i], E, args); if (ap) m->w[i >> 6] |= std::uint64_t{1} << (i & 63); }
     ++g_gate_build;
     if (cache.size() > 4096) cache.clear();
-    cache[sig] = m; return m;
+    return (cache[sig] = std::move(m)).get();
 }
 }  // namespace
 std::uint64_t gate_mismatches() { return g_gate_mismatch.load(); }
 std::vector<std::string> applicable_routes(const Equation& E, const std::vector<Arg>& args, const Request& req) {
     RequestScope rs_(req.out_pattern, req.phase); ensure_builtin_routes();
-    std::vector<Route*> rs; { Reg& r = reg(); std::lock_guard<std::mutex> lk(r.mu); for (auto& p : r.routes) rs.push_back(p.get()); }
-    Feat hf; header_features(E, args, hf); const auto m = gate_mask(E, args, hf, rs);
+    const std::vector<Route*>& rs = route_order();
+    Feat hf; header_features(E, args, hf); const GateMask* m = gate_mask(E, args, rs);
     std::vector<std::string> v; for (std::size_t i = 0; i < rs.size(); ++i) if (m->test(i)) v.push_back(rs[i]->name); return v;
 }
 // the tree's class names (file text) as route keys, compiled once per loaded tree
@@ -584,16 +605,16 @@ static std::vector<Candidate> choose_inner(const Equation& E, const std::vector<
 }
 static std::vector<Candidate> choose_core(const Equation& E, const std::vector<Arg>& args, const Request& req, bool fast, bool* satisfied) {
     const double t_0 = now_s(); ensure_builtin_routes();
-    std::vector<Route*> rs;
-    { Reg& r = reg(); std::lock_guard<std::mutex> lk(r.mu); for (auto& p : r.routes) rs.push_back(p.get()); }
+    const std::vector<Route*>& rs = route_order();   // lock-free snapshot, no copy
     std::vector<Candidate> out;
     const std::uint64_t qk = query_key(E, args, req.want);
-    std::map<std::string, std::pair<bool, Feat>> probed;
+    struct PE { std::uint64_t key; bool ok; Feat f; };   // one probe call per probe id per decision (a handful of entries; the vector keeps its capacity)
+    thread_local std::vector<PE> probed; probed.clear();
     const int maxT = max_threads();
     Feat hf; header_features(E, args, hf);
-    const RouteKey force_key = parse_route(req.force); const std::uint64_t force_id = key_id(force_key); const int force_T = key_threads(force_key);
+    const RouteKey force_key = req.force.empty() ? RouteKey{0} : parse_route(req.force); const std::uint64_t force_id = key_id(force_key); const int force_T = key_threads(force_key);
     const bool use_gate = dp().gate != 0;
-    const std::shared_ptr<const GateMask> gm = use_gate ? gate_mask(E, args, hf, rs) : nullptr;
+    const GateMask* gm = use_gate ? gate_mask(E, args, rs) : nullptr;
     const double t_1 = now_s();
     CaseFeatures cf_store; bool have_cf = false; thread_local std::vector<float> fast_scores;   // reused across decisions (no allocation after the first)
     // features: the array form (numeric slots, no string, no map) unless routes.features = 0 (then the map form, the complete reference)
@@ -645,19 +666,18 @@ static std::vector<Candidate> choose_core(const Equation& E, const std::vector<A
         g_stage.sub[3] += now_s() - fp0;
     }
     const bool verify = use_gate && dp().gate_verify != 0;
-    std::map<std::string, std::pair<bool, Feat>> vprobed;
     for (std::size_t ri = 0; ri < rs.size(); ++ri) {
         Route* r = rs[ri];
         if (!req.force.empty() ? r->id != force_id : !r->automatic) continue;
         if (fast && std::none_of(whitelist.begin(), whitelist.end(), [ri](const auto& w) { return w.first == ri; })) continue;
         Feat base; const double p0 = now_s();
         if (!r->probe) continue;
-        if (gm && !gm->test(ri)) { if (verify && probe_applies(r, E, args, vprobed)) ++g_gate_mismatch; continue; }   // the mask says the route does not apply: no probe call
-        if (!r->probe_key.empty()) {   // one probe call per key per decision
-            auto it = probed.find(r->probe_key);
-            if (it == probed.end()) { Feat f; const bool ok = r->probe(E, args, f); it = probed.emplace(r->probe_key, std::make_pair(ok, f)).first; }
-            if (!it->second.first) { if (!gm || !r->probe(E, args, base)) continue; }   // the shared answer is the first route's: with the gate (which probed each route itself) the route's own probe decides
-            else base = it->second.second;
+        if (gm && !gm->test(ri)) { if (verify && probe_applies(r, E, args)) ++g_gate_mismatch; continue; }   // the mask says the route does not apply: no probe call
+        if (r->probe_id != 0) {   // one probe call per probe id per decision
+            auto it = std::find_if(probed.begin(), probed.end(), [r](const PE& e) { return e.key == r->probe_id; });
+            if (it == probed.end()) { probed.push_back(PE{r->probe_id, false, Feat{}}); it = probed.end() - 1; it->ok = r->probe(E, args, it->f); }
+            if (!it->ok) { if (!gm || !r->probe(E, args, base)) continue; }   // the shared answer is the first route's: with the gate (which probed each route itself) the route's own probe decides
+            else base = it->f;
         } else if (!r->probe(E, args, base)) continue;
         const double p1 = now_s(); g_stage.sub[0] += p1 - p0;
         static const int id_df = feature_id("dflops"), id_an = feature_id("anumel"), id_thr = feature_id("thr");
@@ -677,7 +697,7 @@ static std::vector<Candidate> choose_core(const Equation& E, const std::vector<A
             if ((r->native == Format::Dense || req.want == Format::Dense) && !memory::fits(memory::dense_bytes(static_cast<unsigned long long>(cells)))) continue;   // a dense result that does not fit is the planner's to refuse (OutOfBudget) or tile
             const double f0 = now_s();
             { double m; if (req.force.empty() && fb_get(qk, experts::student_id(r->id, T), m)) { c.predicted_ms = m; c.conversion_ms = 0; c.measured = true; } }   // measured includes the delivery conversion
-            c.reliable = c.measured || r->name.rfind("legacy.", 0) == 0 || in_range(*r, c.feat);   // the planner is structure-driven, not an extrapolating fit: always trusted
+            c.reliable = c.measured || r->legacy || in_range(*r, c.feat);   // the planner is structure-driven, not an extrapolating fit: always trusted
             c.basis = c.measured ? Basis::Measured : c.reliable ? Basis::Model : Basis::Extrapolated; g_stage.sub[2] += now_s() - f0;
             out.push_back(std::move(c));
         }
@@ -795,6 +815,76 @@ static std::vector<Candidate> choose_core(const Equation& E, const std::vector<A
     { const double t_4 = now_s(); g_stage.t[0] += t_1 - t_0; g_stage.t[1] += t_2 - t_1; g_stage.t[2] += t_3 - t_2; g_stage.t[3] += t_4 - t_3; g_stage.t[4] += t_4 - t_0; ++g_stage.n; }
     return out;
 }
+// The small-query path: below the size tier the ~17 us decision costs more than the computation, so the default planner ran. With a gateway installed (experts::Gateway) the route is picked by ONE SIMD scoring pass over the
+// routes of the query's class (tens of nanoseconds) and run directly. Anything it cannot answer (no model for the class, no applicable route, the pick is the planner, a pick that fails) returns false: the planner runs
+// as before (routes.gateway = 0 switches the path off). Forward, dense delivery, no output pattern only: that is what the gateway was trained on.
+static experts::GatewayX gateway_inputs(const std::vector<Arg>& args, const HeaderNums& hn) {
+    experts::GatewayX x; int ns = 0; double nnz = 0;
+    for (const Arg& a : args) { if (a.sparse || a.nc_sparse) ++ns; if (a.sparse) nnz += static_cast<double>(a.sparse->nnz()); }
+    x.d = std::log10(static_cast<float>(std::max(hn.dflops, 1.0))); x.oc = std::log10(static_cast<float>(std::max(hn.out_cells, 1.0)));
+    x.de = std::log10(static_cast<float>(std::max(ns > 0 ? nnz / std::max(hn.anumel, 1.0) : 0.0, 1e-6))); x.ns = static_cast<float>(ns); x.nd = static_cast<float>(static_cast<int>(args.size()) - ns);
+    return x;
+}
+struct GwRank { const experts::Gateway* gw = nullptr; const std::vector<const Route*>* rv = nullptr; const GateMask* gm = nullptr; std::size_t nr = 0; float* sc = nullptr; };
+// scores every route of the class (one SIMD pass) into a per-thread buffer and returns what the masked argmin needs; false: no model for the class
+static bool gateway_rank(const Equation& E, const std::vector<Arg>& args, QClass qc, const HeaderNums& hn, GwRank& g) {
+    const experts::Gateway* gw = experts::DecisionModel::instance().gateway(); if (!gw) return false;
+    const std::size_t nr = gw->routes(qc), np = gw->padded(qc); if (!nr) return false;
+    constexpr std::size_t kMaxScores = 256; if (np > kMaxScores) return false;
+    const experts::GatewayX x = gateway_inputs(args, hn);
+    thread_local float sc[kMaxScores];
+    gw->score(qc, x, sc);
+    // the routes of every class as pointers, resolved once per (model, registry size) on this thread: keys are numbers, the lookup is a binary search over the id snapshot
+    const std::vector<Route*>& order = route_order();
+    thread_local struct Res { const experts::Gateway* gw = nullptr; std::size_t nreg = 0; std::vector<const Route*> r[experts::kQClasses]; } res;
+    if (res.gw != gw || res.nreg != order.size()) {
+        res.gw = gw; res.nreg = order.size();
+        for (std::size_t q = 1; q < experts::kQClasses; ++q) { res.r[q].assign(gw->routes(static_cast<QClass>(q)), nullptr); for (std::size_t i = 0; i < res.r[q].size(); ++i) res.r[q][i] = find_route_by_id(key_id(gw->key(static_cast<QClass>(q), i))); }
+    }
+    g.gw = gw; g.rv = &res.r[static_cast<std::size_t>(qc)]; g.gm = gate_mask(E, args, order); g.nr = nr; g.sc = sc;
+    return true;
+}
+// the masked argmin: the best-scoring automatic route the structure admits; nr when none
+static std::size_t gateway_best(const GwRank& g) {
+    std::size_t best = g.nr; float bs = std::numeric_limits<float>::infinity();
+    for (std::size_t i = 0; i < g.nr; ++i) { const Route* r = (*g.rv)[i]; if (r && r->automatic && g.sc[i] < bs && g.gm->test(r->index)) { bs = g.sc[i]; best = i; } }
+    return best;
+}
+RouteKey gateway_decide(const Equation& E, const std::vector<Arg>& args) {   // the decision alone (no run): the pick's key, 0 when the gateway does not answer (timing of the decision, tests)
+    ensure_builtin_routes(); RequestScope rscope(nullptr, -1);
+    const QClass qc = query_class(E); if (qc == QClass::Other) return 0;
+    GwRank g; if (!gateway_rank(E, args, qc, header_nums(E, args), g)) return 0;
+    const std::size_t b = gateway_best(g); return b == g.nr ? RouteKey{0} : g.gw->key(qc, b);
+}
+static bool gateway_run(const Equation& E, const std::vector<Arg>& args, QClass qc, const HeaderNums& hn, Output& out, RouteInfo* info) {
+    GwRank g; if (!gateway_rank(E, args, qc, hn, g)) return false;
+    const experts::Gateway* gw = g.gw; const std::size_t nr = g.nr; float* sc = g.sc; const std::vector<const Route*>& rv = *g.rv;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        const std::size_t best = gateway_best(g); const float bs = best < nr ? sc[best] : 0.f;
+        if (best == nr) return false;
+        const Route* r = rv[best]; if (r->legacy) return false;   // the planner is the pick: the caller runs it
+        const int T = std::max(1, key_threads(gw->key(qc, best)));
+        FloatBuf seed = std::move(out.dense);   // destination reuse as in the registry path (forward only, guaranteed by the caller)
+        out = Output(); out.dense = std::move(seed);
+        g_threads = T; const bool ok = const_cast<Route*>(r)->run(E, args, out); g_threads = 1;
+        if (!ok) { sc[best] = std::numeric_limits<float>::infinity(); continue; }
+        out.convert(Format::Dense);
+        if (info) { info->route = make_route_key(r->id, T); info->predicted_ms = std::exp(static_cast<double>(bs)); info->ran_ms = 0; info->specialised = true; info->explored = false; info->measured = false; info->qkey = 0; }
+        return true;
+    }
+    return false;
+}
+std::vector<GatewayPick> gateway_scores(const Equation& E, const std::vector<Arg>& args, bool* modelled) {
+    std::vector<GatewayPick> v; if (modelled) *modelled = false;
+    ensure_builtin_routes(); RequestScope rscope(nullptr, -1);
+    const experts::Gateway* gw = experts::DecisionModel::instance().gateway(); const QClass qc = query_class(E); if (!gw || qc == QClass::Other || !gw->routes(qc)) return v;
+    const HeaderNums hn = header_nums(E, args); const experts::GatewayX x = gateway_inputs(args, hn);
+    std::vector<float> sc(gw->padded(qc)); gw->score(qc, x, sc.data()); if (modelled) *modelled = true;
+    const std::vector<Route*>& order = route_order(); const GateMask* gm = gate_mask(E, args, order);
+    for (std::size_t i = 0; i < gw->routes(qc); ++i) { const Route* r = find_route_by_id(key_id(gw->key(qc, i))); if (r && r->automatic && gm->test(r->index)) v.push_back({gw->key(qc, i), sc[i]}); }
+    std::stable_sort(v.begin(), v.end(), [](const GatewayPick& a, const GatewayPick& b) { return a.score < b.score; });
+    return v;
+}
 static bool run_routed_impl(const Equation& E, const std::vector<Arg>& args, const Request& req_in, Output& out, RouteInfo* info) {
     Request req = req_in; if (req.force.empty() && !g_force.empty()) req.force = g_force;
     RequestScope rscope(req.out_pattern, req.phase);
@@ -805,13 +895,21 @@ static bool run_routed_impl(const Equation& E, const std::vector<Arg>& args, con
     if (req.force.empty()) {
         const Cutoffs& co = cutoffs();   // plain loads: the parameters are cached per parameter version
         const QClass qc = co.by_class ? query_class(E) : QClass::Other;
+        bool small;   // is the decision worth its ~10 us? No: the default planner (or the gateway) runs
         if (qc != QClass::Other) {
-            // is the decision worth its ~10 us? That depends on what the DEFAULT path costs for this query structure (star / outer2: 40-140 us, batched / chain3 / triangle: 10-30 us), so the dense-flops
+            // that depends on what the DEFAULT path costs for this query structure (star / outer2: 40-140 us, batched / chain3 / triangle: 10-30 us), so the dense-flops
             // threshold is per structure class, fitted on the TRAIN split of the measured table (scripts/fit_class_thresholds.py): decide iff dflops >= thr[class]
-            if (header_nums(E, args).dflops < co.thr[static_cast<std::size_t>(qc)]) return false;
+            small = header_nums(E, args).dflops < co.thr[static_cast<std::size_t>(qc)];
         } else {   // a class without measurements (or routes.by_class=0): the former two scalar cut-offs
-            if (gate_work(E, args) < co.min_work && (req.want != Format::Dense || header_nums(E, args).out_cells < co.min_out)) return false;   // too small for the registry to pay ... unless the DENSE result is large
-            if (co.min_dflops > 0 && header_nums(E, args).dflops < co.min_dflops) return false;
+            small = (gate_work(E, args) < co.min_work && (req.want != Format::Dense || header_nums(E, args).out_cells < co.min_out)) || (co.min_dflops > 0 && header_nums(E, args).dflops < co.min_dflops);   // too small for the registry to pay ... unless the DENSE result is large
+        }
+        if (small) {
+            // small query: the gateway's pick (experts::Gateway, tens of ns) when one is installed, else the planner (the caller runs it)
+            if (dp().gateway != 0 && req.want == Format::Dense && !req.out_pattern && g_phase == 0 && experts::DecisionModel::instance().gateway()) {
+                const QClass qg = qc != QClass::Other ? qc : query_class(E);
+                if (qg != QClass::Other && gateway_run(E, args, qg, header_nums(E, args), out, info)) return true;
+            }
+            return false;
         }
     }
     std::vector<Candidate> c = choose(E, args, req);
@@ -826,7 +924,7 @@ static bool run_routed_impl(const Equation& E, const std::vector<Arg>& args, con
         if (!ex && !c[1].measured && c[1].predicted_ms + c[1].conversion_ms <= 3.0 * (c[0].predicted_ms + c[0].conversion_ms)) ex = 1;
         if (ex) {
             const int after = c[ex].reliable ? req.explore_after : std::max(0, static_cast<int>(dp().explore_unreliable));
-            FbState& s = fb(); int calls; { std::lock_guard<std::mutex> lk(s.mu); calls = ++s.calls[qk]; }
+            FbState& s = fb(); int calls; { calls = ++s.calls[qk]; }
             if (calls == after + 1 || calls == after + 2) { pick = ex; explored = true; }   // twice: the first run is cold
         }
     }
@@ -859,7 +957,8 @@ static bool run_routed_impl(const Equation& E, const std::vector<Arg>& args, con
 bool run_routed(const Equation& E, const std::vector<Arg>& args, const Request& req_in, Output& out, RouteInfo* info) {
     // a transposed sparse product (the backward pass of a sparse input) is the forward product of a permuted view: route that one when the equation as written has no taker
     const std::string& frc = !req_in.force.empty() ? req_in.force : g_force;
-    if (dp().canon != 0 && !req_in.out_pattern && E.nin == 2 && args.size() == 2 && frc.rfind("tspmm.", 0) != 0) {
+    const bool forced_tspmm = !frc.empty() && [&] { const Route* fr = find_route_by_id(key_id(parse_route(frc))); return fr && fr->tspmm; }();   // a forced name is converted to a route once, here; unforced calls build no string
+    if (dp().canon != 0 && !req_in.out_pattern && E.nin == 2 && args.size() == 2 && !forced_tspmm) {
         canon::Result cr; const bool cok = canon::canonicalise(E, args, cr);
         if (debug_routes()) std::fprintf(stderr, "routes: canon %.*s -> %s\n", static_cast<int>(E.text_len), E.text.data(), cok ? std::string(cr.eq->text.data(), cr.eq->text_len).c_str() : "none");
         if (cok) {

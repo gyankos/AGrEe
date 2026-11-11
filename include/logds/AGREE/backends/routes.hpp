@@ -116,6 +116,9 @@ struct Route {
     RouteMeta meta;
     std::uint64_t id = 0;                                 // alg_id(name), set at registration (the table column alg.id; what a trained gate returns)
     bool legacy = false;                                  // the name starts with "legacy." (set at registration)
+    std::uint32_t index = 0;                              // position in registration order (= the bit of the applicability mask), set at registration
+    std::uint64_t probe_id = 0;                           // id52(probe_key): routes with the same non-zero id share ONE probe call per decision (0 = none), set at registration
+    bool tspmm = false;                                   // the name starts with "tspmm." (set at registration)
     std::uint64_t xfam = 0;                               // id of the route's expert family (experts::expert_family_id(name)), set at registration
     std::string name;                                     // unique, e.g. "batched.mkl.rowsparse"
     std::string family;                                   // the shape class the route belongs to (groups of the cross-validation, reports)
@@ -142,6 +145,7 @@ std::vector<std::string> applicable_routes(const Equation& E, const std::vector<
 std::uint64_t gate_mismatches();
 void register_route(Route r);                             // replaces a route of the same name
 Route* find_route(std::string_view name);
+const std::vector<Route*>& route_order();                // every registered route in registration order: an immutable snapshot (lock-free read, valid for the life of the process)
 Route* find_route_by_id(std::uint64_t id);               // the route whose alg_id is `id` (nullptr when none); ids are unique, registration refuses a clash between two different names
 std::vector<std::string> route_names();
 void set_model(std::string_view route, Model m);
@@ -206,9 +210,15 @@ const experts::Model* expert_model();                 // the singleton's experts
 const experts::Student* student_model();               // the tiny ranking student in front of the experts, nullptr when none
 experts::LoadError load_experts(const std::string& path);     // installs into the singleton: call once at initialisation, never inside a query
 experts::LoadError load_student(const std::string& path);
+experts::LoadError load_gateway(const std::string& path);   // the piecewise-linear gateway for small queries (gateway.hpp); LOGDS_GATEWAY at registry start
+void clear_gateway();
 experts::LoadError init_decision_model(const std::string& experts_path, const std::string& student_path = "");   // both at once (the student optional)
 void clear_experts();
 void clear_student();
+struct GatewayPick { RouteKey route; float score; };   // score = predicted log(ms) of the piecewise-linear gateway
+// the applicable automatic routes of the query's gateway class, best first (tests, dumps, the verification against the Python fit); `modelled` = false when no gateway or no model for the class
+std::vector<GatewayPick> gateway_scores(const Equation& E, const std::vector<Arg>& args, bool* modelled = nullptr);
+RouteKey gateway_decide(const Equation& E, const std::vector<Arg>& args);   // the gateway's pick for the query (no run); 0 = none
 struct RouteInfo { RouteKey route = 0; double predicted_ms = 0, ran_ms = 0; bool specialised = false; bool explored = false, measured = false; std::uint64_t qkey = 0; std::vector<Candidate> ranked; };   // on a false return: route = the top-ranked route (a legacy.* one when the caller should run the planner and `record` its time under qkey)
 // Runs the best candidate and delivers `req.want`. Returns false when the legacy planner should run instead (no specialised route applies / it ranked first / allow_specialised = false).
 bool run_routed(const Equation& E, const std::vector<Arg>& args, const Request& req, Output& out, RouteInfo* info = nullptr);

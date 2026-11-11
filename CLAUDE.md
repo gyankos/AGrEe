@@ -13,6 +13,7 @@ These were set by the project owner and apply to all future development.
 * Tables that are read many times and written once are flat vectors filled in bulk, sorted once, searched by binary search (or direct index), never node-based maps keyed by strings.
 
 ## Decision cost
+* No lock, no string and no reference count on the decision's read path: routes are a lock-free snapshot (registration order and by id), the gate mask is keyed by a 128-bit numeric hash of the query structure, feedback is per thread (the auto nodes run sequentially), probe sharing is by numeric id. Small queries (below the size tier) are decided by the piecewise-linear gateway (`experts::Gateway`, Highway, ~150 ns) instead of falling back to the default planner.
 * The decision must stay in the microseconds: no per-candidate allocation, no `getenv`, no mutex+string `param()` in loops (cache per decision or per param version), no per-feature map lookup (merge joins over sorted names).
 * Keep the complete (slow) path as the fallback behind every fast path, selectable by a parameter, and verify that both give the same picks.
 

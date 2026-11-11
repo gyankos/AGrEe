@@ -532,6 +532,29 @@ int main(int argc, char** argv) {
         if (const int top = std::atoi(opt(argc, argv, "--rules", "0").c_str()); top > 0) std::printf("%s", tree.rules(static_cast<std::size_t>(top)).c_str());
         return 0;
     }
+    if (cmd == "gateway-time" && argc >= 4) {   // tune_routes gateway-time <cases_dir> <gateway.txt> --only s [--iters N]: ns per gateway decision (features + SIMD scoring + masked argmin, no run), median of 15 blocks
+        coo::routes::ensure_builtin_routes();
+        if (const auto e = coo::routes::load_gateway(argv[3]); e != coo::routes::experts::LoadError::Ok) { std::cerr << "gateway: " << coo::routes::experts::to_string(e) << "\n"; return 1; }
+        const int iters = std::stoi(opt(argc, argv, "--iters", "20000"));
+        for_each_case(argv[2], opt(argc, argv, "--only"), "", [&](Loaded& L) {
+            const coo::Equation* E = coo::compile_equation(L.tc.equation); if (!E) return;
+            const coo::routes::RouteKey k = coo::routes::gateway_decide(*E, L.tc.args); if (!k) return;
+            std::vector<double> ns; coo::routes::RouteKey sink = 0;
+            for (int b = 0; b < 15; ++b) { const auto t0 = std::chrono::steady_clock::now(); for (int i = 0; i < iters; ++i) sink ^= coo::routes::gateway_decide(*E, L.tc.args); ns.push_back(std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count() / iters); }
+            std::sort(ns.begin(), ns.end()); std::printf("%s\t%s\t%.1f ns\t%llu\n", L.tc.name.c_str(), coo::routes::route_name(k).c_str(), ns[7], static_cast<unsigned long long>(sink & 1));
+        });
+        return 0;
+    }
+    if (cmd == "gateway-scores" && argc >= 4) {   // tune_routes gateway-scores <cases_dir> <gateway.txt> [--only s]: per case the gateway's score of every applicable route (tab separated: case, route, log-ms score), best first; the check against scripts/model_selection/fit_gateway.py
+        coo::routes::ensure_builtin_routes();
+        if (const auto e = coo::routes::load_gateway(argv[3]); e != coo::routes::experts::LoadError::Ok) { std::cerr << "gateway: " << coo::routes::experts::to_string(e) << "\n"; return 1; }
+        for_each_case(argv[2], opt(argc, argv, "--only"), "", [&](Loaded& L) {
+            const coo::Equation* E = coo::compile_equation(L.tc.equation); if (!E) return;
+            bool m = false; const auto v = coo::routes::gateway_scores(*E, L.tc.args, &m); if (!m) return;
+            for (const auto& p : v) std::printf("%s\t%s\t%.7g\n", L.tc.name.c_str(), coo::routes::route_name(p.route).c_str(), static_cast<double>(p.score));
+        });
+        return 0;
+    }
     if (cmd == "tree-explain" && argc >= 5) {   // tune_routes tree-explain <cases_dir> <table.csv> <tree.txt> --only <case> [--want coo]: the feature row the decision reads for a case next to the row the table holds, and the leaf's best classes
         coo::tune::Table t; std::string why; if (!t.read_csv(argv[3], &why)) { std::cerr << why << "\n"; return 1; }
         if (!coo::routes::load_route_tree(argv[4], &why)) { std::cerr << why << "\n"; return 1; }
