@@ -212,6 +212,10 @@ void clear_student();
 struct RouteInfo { RouteKey route = 0; double predicted_ms = 0, ran_ms = 0; bool specialised = false; bool explored = false, measured = false; std::uint64_t qkey = 0; std::vector<Candidate> ranked; };   // on a false return: route = the top-ranked route (a legacy.* one when the caller should run the planner and `record` its time under qkey)
 // Runs the best candidate and delivers `req.want`. Returns false when the legacy planner should run instead (no specialised route applies / it ranked first / allow_specialised = false).
 bool run_routed(const Equation& E, const std::vector<Arg>& args, const Request& req, Output& out, RouteInfo* info = nullptr);
+// Output extents of an equation from the operand shapes (false: a label without extent).
+bool output_dims(const Equation& E, const std::vector<Arg>& args, Dims& od);
+// Destination reuse: an Output that the caller keeps between calls offers its previous `dense` buffer back. A route that overwrites every cell uses it in place when nobody else holds it (FloatBuf::shared() false), so
+// its pages are already faulted in (400 MB: 73 -> 38 ms). Backward requests (phase 1) and output patterns drop the seed: the gradient buffers are never reused.
 
 // ---- persistence (text, atomic, version-stamped, forward compatible; failures leave the defaults) ---------------------------------------------------
 bool save_models(const std::string& path, std::string* why = nullptr);   // models of every route + named parameters

@@ -2784,4 +2784,44 @@ TEST_CASE("bench: outer.dense on a reused result buffer (hidden, timing only)", 
     FloatBuf f; REQUIRE(einsum_outer_dense(*E, a, f, od));
     for (int r = 0; r < 10; ++r) { const double t0 = now(); REQUIRE(einsum_outer_dense(*E, a, f, od)); reuse = std::min(reuse, now() - t0); }
     std::printf("outer.dense 400 MB: fresh buffer %.1f ms | reused buffer (best of 10) %.1f ms\n", fresh, reuse);
+    for (const char* route : {"outer.dense", "legacy.outer.dense", "plan.outer.gemm.dense", "plan.outer.chain_fused.dense"}) {   // through the router: fresh Output per call vs one Output kept between calls (seeded)
+        routes::Request rq; rq.want = routes::Format::Dense; rq.force = route;
+        double tf = 1e30, tr = 1e30;
+        for (int r = 0; r < 4; ++r) { routes::Output o; const double t0 = now(); if (!routes::run_routed(*E, a, rq, o)) { tf = -1; break; } tf = std::min(tf, now() - t0); }
+        routes::Output keep; if (tf >= 0 && routes::run_routed(*E, a, rq, keep)) for (int r = 0; r < 6; ++r) { const double t0 = now(); routes::run_routed(*E, a, rq, keep); tr = std::min(tr, now() - t0); }
+        std::printf("  via router %-30s fresh Output %8.1f ms | kept Output %8.1f ms\n", route, tf, tr);
+    }
+}
+
+TEST_CASE("destination reuse: a seeded dense buffer is rewritten in place when unshared, never when held (tape), and gives the same values", "[coo][routes][reuse]") {
+    using namespace logds::AGREE::coo;
+    const Dims da{14, 14}, db{12, 12};
+    const Triplets Ta = make_triplets(da, 0.3, 0.0, 0.0, 21), Tb = make_triplets(db, 0.4, 0.0, 0.0, 22);
+    Coo A = Coo::from_triplets(da, Ta.coords.data(), Ta.vals.data(), Ta.vals.size()), B = Coo::from_triplets(db, Tb.coords.data(), Tb.vals.data(), Tb.vals.size());
+    std::vector<Arg> a(2); a[0].sparse = &A; a[1].sparse = &B;
+    const Equation* E = compile_equation("ab,cd->abcd");
+    REQUIRE(E != nullptr);
+    for (const char* route : {"outer.dense", "legacy.outer.dense"}) {
+        INFO(route);
+        routes::Request rq; rq.want = routes::Format::Dense; rq.force = route;
+        routes::Output o; REQUIRE(routes::run_routed(*E, a, rq, o));
+        const std::vector<float> ref(o.dense.data(), o.dense.data() + o.dense.size());
+        const float* p = o.dense.data();
+        REQUIRE(routes::run_routed(*E, a, rq, o));                         // seeded, unshared: in place
+        if (std::string(route) == "outer.dense") CHECK(o.dense.data() == p);   // the write-once kernel reuses; the planner routes allocate their own (the _into copy path measured slower)
+        for (std::size_t i = 0; i < ref.size(); ++i) REQUIRE(o.dense.data()[i] == ref[i]);
+        FloatBuf held = o.dense;                                          // a handle the tape would keep: must stay untouched
+        REQUIRE(routes::run_routed(*E, a, rq, o));
+        CHECK(o.dense.data() != held.data());
+        for (std::size_t i = 0; i < ref.size(); ++i) { REQUIRE(held.data()[i] == ref[i]); REQUIRE(o.dense.data()[i] == ref[i]); }
+        routes::Request bw = rq; bw.phase = 1;                            // backward: the seed is dropped, the result is still right
+        routes::Output ob; REQUIRE(routes::run_routed(*E, a, rq, ob));
+        REQUIRE(routes::run_routed(*E, a, bw, ob));
+        for (std::size_t i = 0; i < ref.size(); ++i) REQUIRE(ob.dense.data()[i] == ref[i]);
+    }
+    FloatBuf scratch; AutoOptions opt;
+    NdVec r1 = einsum_auto_dense_reuse(*E, a, scratch, nullptr, opt);
+    const std::vector<float> v1(r1.values().begin(), r1.values().end());
+    NdVec r2 = einsum_auto_dense_reuse(*E, a, scratch, nullptr, opt);        // r1 still alive: shares scratch, so r2 gets another buffer and r1 is intact
+    for (std::size_t i = 0; i < v1.size(); ++i) { REQUIRE(r1.values()[i] == v1[i]); REQUIRE(r2.values()[i] == v1[i]); }
 }

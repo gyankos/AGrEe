@@ -718,6 +718,18 @@ bool einsum_spgemm(const Equation& E, const std::vector<Arg>& args, Coo& out, bo
     return true;
 }
 
+NdVec einsum_auto_dense_reuse(const Equation& E, const std::vector<Arg>& args, FloatBuf& scratch, PlanInfo* info, const AutoOptions& opt) {
+    if (opt.routes && opt.force < 0 && E.valid) {
+        routes::Output ro; routes::Request rq; rq.want = routes::Format::Dense; routes::RouteInfo ri; ro.dense = std::move(scratch);
+        if (routes::run_routed(E, args, rq, ro, &ri)) {
+            if (info) { *info = PlanInfo{}; info->strategy = Strategy::Routed; info->route = ri.route; info->equation = std::string(eq_text(E)); info->exec_ms = ri.ran_ms; info->why = "route " + routes::route_name(ri.route); }
+            scratch = ro.dense;   // the caller's handle and the result share one buffer
+            return NdVec(IntShape(ro.dims.begin(), ro.dims.end()), std::move(ro.dense));
+        }
+        scratch = std::move(ro.dense);   // not routed: the seed goes back untouched
+    }
+    return einsum_auto_dense(E, args, info, opt);
+}
 NdVec einsum_auto_dense(const Equation& E, const std::vector<Arg>& args, PlanInfo* info, const AutoOptions& opt) {
     NdVec r;
     if (opt.routes && opt.force < 0 && E.valid) {

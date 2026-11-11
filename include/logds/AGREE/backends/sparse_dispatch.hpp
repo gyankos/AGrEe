@@ -146,6 +146,10 @@ NdVec einsum_auto_dense(std::string_view equation, const std::vector<Arg>& args,
 // coo::scratch::acquire() for a transient. It must not overlap an input (std::invalid_argument); a wrong size throws std::invalid_argument.
 // Compiled-equation overloads: no string is parsed, hashed or compared on the warm path (see equation.hpp); the string versions intern the text once and forward here.
 NdVec einsum_auto_dense(const Equation& E, const std::vector<Arg>& args, PlanInfo* info = nullptr, const AutoOptions& opt = {});
+// Like einsum_auto_dense, but the result lives in `scratch`, which the caller keeps between calls: when the previous result is gone (nobody else holds the buffer) and the size matches, the routes that overwrite every
+// cell write into it in place - pages already faulted in (400 MB output: 73 -> 38 ms). The returned NdVec shares the buffer; while it is alive the next call allocates a new one (copy-on-write rules), so a result a tape
+// still holds is never overwritten. FORWARD / INFERENCE ONLY: a backward einsum (phase 1) never reuses a buffer, and the tape does not call this.
+NdVec einsum_auto_dense_reuse(const Equation& E, const std::vector<Arg>& args, FloatBuf& scratch, PlanInfo* info = nullptr, const AutoOptions& opt = {});
 void einsum_auto_dense_into(const Equation& E, const std::vector<Arg>& args, float* out, std::size_t out_n, bool accumulate = false, PlanInfo* info = nullptr, const AutoOptions& opt = {});
 void einsum_auto_dense_into(std::string_view equation, const std::vector<Arg>& args, float* out, std::size_t out_n, bool accumulate = false, PlanInfo* info = nullptr, const AutoOptions& opt = {});
 

@@ -107,6 +107,14 @@ static HeaderNums header_nums(const Equation& E, const std::vector<Arg>& args) {
     for (int l = 0; l < nl; ++l) if (ext[l] > 0) { h.dflops *= ext[l]; if (E.kept(l)) h.out_cells *= ext[l]; else h.summed = true; }
     return h;
 }
+bool output_dims(const Equation& E, const std::vector<Arg>& args, Dims& od) {   // extents of the output labels (the same label bookkeeping as header_nums); false when a label has no extent
+    double ext[kEqMaxLabels]; const int nl = std::min<int>(E.nlab, kEqMaxLabels); for (int l = 0; l < nl; ++l) ext[l] = 0;
+    const std::size_t n = std::min<std::size_t>(args.size(), E.nin);
+    for (std::size_t k = 0; k < n; ++k) { const Dims& d = args[k].sparse ? args[k].sparse->dims : args[k].dense_dims; for (std::size_t a = 0; a < d.size() && a < E.rank[k]; ++a) { const int l = E.lab[k][a]; if (l < nl && static_cast<double>(d[a]) > ext[l]) ext[l] = static_cast<double>(d[a]); } }
+    od.clear();
+    for (int i = 0; i < E.nout; ++i) { const int l = E.out[static_cast<std::size_t>(i)]; if (l >= nl || ext[l] <= 0) return false; od.push_back(static_cast<std::int64_t>(ext[l])); }
+    return true;
+}
 void header_features(const Equation& E, const std::vector<Arg>& args, Feat& f) {
     static const int id_f = feature_id("dflops"), id_a = feature_id("anumel");
     const HeaderNums hn = header_nums(E, args); const double fl = hn.dflops, anumel = hn.anumel;
@@ -824,17 +832,21 @@ static bool run_routed_impl(const Equation& E, const std::vector<Arg>& args, con
     }
     auto fill = [&](const Candidate& cand, double ran) { if (info) { info->route = cand.route; info->predicted_ms = cand.predicted_ms + cand.conversion_ms; info->ran_ms = ran; info->specialised = !(cand.rp && cand.rp->legacy); info->explored = explored; info->measured = cand.measured; info->qkey = qk; info->ranked = c; } };
     if (req.force.empty() && c[pick].rp && c[pick].rp->legacy) { fill(c[pick], 0); return false; }   // the planner is the cheapest (or being explored): the caller runs it directly and `record`s its time
+    // A caller that keeps its Output between calls offers the previous dense buffer back (Output::dense seeded): a route that overwrites every cell reuses it in place when nobody else holds it (pages already faulted in:
+    // 400 MB output 73 -> 38 ms). Never in a backward einsum (the tape / the gradients own those buffers) and never with an output pattern: the seed is dropped there, the route allocates its own.
+    FloatBuf seed = std::move(out.dense);
+    if (g_phase != 0 || req.out_pattern) seed = FloatBuf();   // g_phase: the request scope above (explicit phase, else the enclosing PhaseScope)
     for (std::size_t i = pick; i < c.size(); ++i) {
         const Candidate& cand = c[i];
         Route* r = const_cast<Route*>(cand.rp);
         if (!r) continue;
         if (req.force.empty() && r->legacy) { fill(cand, 0); return false; }
         const auto t0 = std::chrono::steady_clock::now();
-        out = Output();
+        out = Output(); out.dense = std::move(seed);
         g_threads = cand.threads;
         const bool ok = r->run(E, args, out);
         g_threads = 1;
-        if (!ok) continue;   // could not run after all: the next candidate
+        if (!ok) { seed = std::move(out.dense); continue; }   // could not run after all: the next candidate (the seed goes back)
         out.convert(req.want);
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         record(qk, cand.route, ms);
