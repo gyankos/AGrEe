@@ -4,9 +4,9 @@
 import sys, os, argparse, io, contextlib
 import numpy as np, pandas as pd, torch, torch.nn as nn
 ap = argparse.ArgumentParser(); ap.add_argument('table'); ap.add_argument('test'); ap.add_argument('test_est')
-ap.add_argument('--seed', type=int, default=7); ap.add_argument('--hidden', type=int, default=32); ap.add_argument('--tau', type=float, default=0.3); ap.add_argument('--epochs', type=int, default=300); ap.add_argument('--topk', type=int, default=3); ap.add_argument('--export-student', default=None); ap.add_argument('--picks', default=None); ap.add_argument('--all', action='store_true')
+ap.add_argument('--seed', type=int, default=7); ap.add_argument('--hidden', type=int, default=32); ap.add_argument('--tau', type=float, default=0.3); ap.add_argument('--epochs', type=int, default=300); ap.add_argument('--topk', type=int, default=3); ap.add_argument('--export-student', default=None); ap.add_argument('--picks', default=None); ap.add_argument('--all', action='store_true'); ap.add_argument('--phase', choices=['all', 'fwd', 'bwd'], default='all', help='one direction only: its rows, its student')
 sb = ap.parse_args(); b = sb; here = os.path.dirname(os.path.abspath(__file__))
-sys.argv = ['expert_stack.py', sb.table, sb.test, sb.test_est, '--seed', str(sb.seed)] + (['--all'] if sb.all else [])
+sys.argv = ['expert_stack.py', sb.table, sb.test, sb.test_est, '--seed', str(sb.seed), '--phase', sb.phase] + (['--all'] if sb.all else [])
 with contextlib.redirect_stdout(io.StringIO()): exec(compile(open(os.path.join(here, 'expert_stack.py')).read(), 'expert_stack.py', 'exec'))
 torch.set_num_threads(1); torch.manual_seed(sb.seed)
 CASEF = F2 + ['dense_out']

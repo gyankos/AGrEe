@@ -20,11 +20,11 @@ ap = argparse.ArgumentParser()
 ap.add_argument('table'); ap.add_argument('test'); ap.add_argument('test_est')
 ap.add_argument('--trees', type=int, default=30); ap.add_argument('--leaf', type=int, default=3); ap.add_argument('--max-leaf-nodes', type=int, default=64)
 ap.add_argument('--lambda', dest='lam', type=float, default=1.0); ap.add_argument('--export', default=None); ap.add_argument('--seed', type=int, default=0)
-ap.add_argument('--dump', default=None); ap.add_argument('--all', action='store_true')
+ap.add_argument('--dump', default=None); ap.add_argument('--all', action='store_true'); ap.add_argument('--phase', choices=['all', 'fwd', 'bwd'], default='all')
 b = ap.parse_args()
 here = os.path.dirname(os.path.abspath(__file__))
 src = open(os.path.join(here, 'ablation.py')).read()
-sys.argv = ['ablation.py', b.table, b.test, b.test_est, '--seed', str(b.seed)]
+sys.argv = ['ablation.py', b.table, b.test, b.test_est, '--seed', str(b.seed), '--phase', b.phase]
 exec(compile(src[:src.index('# ---- L1: CART decides')], 'ablation.py(prefix)', 'exec'))   # R, train, test, evaluate, argmin_by, F2, ... (data preparation of the ablation)
 if b.all: train = R.copy()
 

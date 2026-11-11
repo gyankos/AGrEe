@@ -23,7 +23,7 @@ from sklearn.model_selection import GroupKFold, cross_val_predict
 from sklearn.linear_model import Ridge
 warnings.filterwarnings('ignore')
 ap = argparse.ArgumentParser(); ap.add_argument('table'); ap.add_argument('test'); ap.add_argument('test_est')
-ap.add_argument('--out', default=None); ap.add_argument('--dump', default=None); ap.add_argument('--student', type=int, default=0, help='hidden width of the distilled student (0: off)'); ap.add_argument('--student-out', default=None); ap.add_argument('--seed', type=int, default=0); ap.add_argument('--trees', type=int, default=150)
+ap.add_argument('--phase', choices=['all', 'fwd', 'bwd'], default='all', help='train and evaluate on ONE direction only (the forward and the backward small models are independent)'); ap.add_argument('--out', default=None); ap.add_argument('--dump', default=None); ap.add_argument('--student', type=int, default=0, help='hidden width of the distilled student (0: off)'); ap.add_argument('--student-out', default=None); ap.add_argument('--seed', type=int, default=0); ap.add_argument('--trees', type=int, default=150)
 a = ap.parse_args()
 rng = np.random.RandomState(a.seed)
 
@@ -47,7 +47,8 @@ test_cases = set(te.case.map(base_case))
 tb['base'] = tb.case.map(base_case); tb['test'] = tb.base.isin(test_cases)
 info = {r: route_info(r) for r in tb.route.unique()}
 tb['out'] = tb['r.native'].map({1: 'dense', 2: 'sparse', 3: 'rowsparse'}); tb['legacy'] = tb.route.map(lambda r: info[r][1]); tb['algo'] = tb.route.map(lambda r: info[r][2])
-tb = tb[tb.route != 'stream.auto'].copy()                                                                                                    # the stream route consumes through a cursor: not a candidate for a dense/coo delivery
+tb = tb[tb.route != 'stream.auto'].copy()
+if a.phase != 'all': tb = tb[tb.bwd == (1 if a.phase == 'bwd' else 0)].copy()   # one direction: its rows only                                                                                                    # the stream route consumes through a cursor: not a candidate for a dense/coo delivery
 tb['ok'] = (tb.status == 'ok').astype(int)
 tb = tb.drop(columns=['est_ms'], errors='ignore')
 tb = tb.merge(est.drop_duplicates(['case', 'route', 'want', 'thr']), how='left', on=['case', 'route', 'want', 'thr'])
