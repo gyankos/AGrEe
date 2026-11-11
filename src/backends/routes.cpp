@@ -509,14 +509,14 @@ bool load_route_tree(const std::string& path, std::string* why) {
     catch (const std::exception& e) { if (why) *why = e.what(); return false; }
 }
 const experts::Model* expert_model() { return experts::DecisionModel::instance().experts(); }
-const experts::Student* student_model() { return experts::DecisionModel::instance().student(); }
+const experts::Student* student_model(int bwd) { return experts::DecisionModel::instance().student(bwd); }
 experts::LoadError load_experts(const std::string& path) { return experts::DecisionModel::instance().load_experts(path); }
-experts::LoadError load_student(const std::string& path) { return experts::DecisionModel::instance().load_student(path); }
-experts::LoadError load_gateway(const std::string& path) { return experts::DecisionModel::instance().load_gateway(path); }
-void clear_gateway() { experts::DecisionModel::instance().clear_gateway(); }
+experts::LoadError load_student(const std::string& path, int bwd) { return experts::DecisionModel::instance().load_student(path, bwd); }
+experts::LoadError load_gateway(const std::string& path, int bwd) { return experts::DecisionModel::instance().load_gateway(path, bwd); }
+void clear_gateway(int bwd) { experts::DecisionModel::instance().clear_gateway(bwd); }
 experts::LoadError init_decision_model(const std::string& e, const std::string& s) { return experts::DecisionModel::instance().init(e, s); }
 void clear_experts() { experts::DecisionModel::instance().clear_experts(); }
-void clear_student() { experts::DecisionModel::instance().clear_student(); }
+void clear_student(int bwd) { experts::DecisionModel::instance().clear_student(bwd); }
 std::vector<double> tree_row(const meta::RouteTree& t, const Equation& E, const std::vector<Arg>& args, Format want) {
     const CaseFeatures cf = case_features(E, args, true);
     std::vector<double> x(t.features.size(), std::numeric_limits<double>::quiet_NaN());
@@ -630,7 +630,7 @@ static std::vector<Candidate> choose_core(const Equation& E, const std::vector<A
     const experts::Student* fstu = nullptr; const experts::Model* fxm = nullptr;
     const double fp0 = now_s();
     if (fast) {
-        fxm = dp().experts != 0 ? experts::DecisionModel::instance().experts() : nullptr; fstu = dp().student != 0 ? experts::DecisionModel::instance().student() : nullptr;
+        fxm = dp().experts != 0 ? experts::DecisionModel::instance().experts() : nullptr; fstu = dp().student != 0 ? experts::DecisionModel::instance().student(g_phase) : nullptr;   // the student of THIS direction
         if (!gm || !fxm || fxm->empty() || !fstu || fstu->empty() || dp().prior != 0 || has_feedback(qk)) { if (std::getenv("LOGDS_DEBUG_FAST")) std::fprintf(stderr, "fast: no (gm %d xm %d stu %d prior %g fb %d)\n", !!gm, !!fxm, !!fstu, dp().prior, (int)has_feedback(qk)); return {}; }
         try {
             const double q0 = now_s(); ensure_feats(); const double q1 = now_s(); g_stage.fp[0] += q1 - q0;
@@ -753,7 +753,7 @@ static std::vector<Candidate> choose_core(const Equation& E, const std::vector<A
             };
             bool done = false; (void)done;
             // the student: one pass ranks every route; the forests verify (ok) the top K, the first that passes is the pick; none passing -> the full forest search below
-            const experts::Student* stu = dp().student != 0 ? experts::DecisionModel::instance().student() : nullptr;
+            const experts::Student* stu = dp().student != 0 ? experts::DecisionModel::instance().student(g_phase) : nullptr;
             if (stu && !stu->empty() && std::none_of(out.begin(), out.end(), [](const Candidate& c) { return c.measured; })) {
                 std::vector<double> raw(stu->features.size(), 0.0);
                 if (have_arr) { const std::vector<int>& sl = slots_of(sl_stu, stu, stu->features); for (const int i : stu->order) { const int k = sl[static_cast<std::size_t>(i)]; if (k == -2) raw[i] = static_cast<double>(static_cast<int>(req.want)); else if (k >= 0 && cfa.has(k)) raw[i] = cfa.v[k]; } }
@@ -828,7 +828,7 @@ static experts::GatewayX gateway_inputs(const std::vector<Arg>& args, const Head
 struct GwRank { const experts::Gateway* gw = nullptr; const std::vector<const Route*>* rv = nullptr; const GateMask* gm = nullptr; std::size_t nr = 0; float* sc = nullptr; };
 // scores every route of the class (one SIMD pass) into a per-thread buffer and returns what the masked argmin needs; false: no model for the class
 static bool gateway_rank(const Equation& E, const std::vector<Arg>& args, QClass qc, const HeaderNums& hn, GwRank& g) {
-    const experts::Gateway* gw = experts::DecisionModel::instance().gateway(); if (!gw) return false;
+    const experts::Gateway* gw = experts::DecisionModel::instance().gateway(g_phase); if (!gw) return false;   // the gateway of this request's direction
     const std::size_t nr = gw->routes(qc), np = gw->padded(qc); if (!nr) return false;
     constexpr std::size_t kMaxScores = 256; if (np > kMaxScores) return false;
     const experts::GatewayX x = gateway_inputs(args, hn);
@@ -877,7 +877,7 @@ static bool gateway_run(const Equation& E, const std::vector<Arg>& args, QClass 
 std::vector<GatewayPick> gateway_scores(const Equation& E, const std::vector<Arg>& args, bool* modelled) {
     std::vector<GatewayPick> v; if (modelled) *modelled = false;
     ensure_builtin_routes(); RequestScope rscope(nullptr, -1);
-    const experts::Gateway* gw = experts::DecisionModel::instance().gateway(); const QClass qc = query_class(E); if (!gw || qc == QClass::Other || !gw->routes(qc)) return v;
+    const experts::Gateway* gw = experts::DecisionModel::instance().gateway(g_phase); const QClass qc = query_class(E); if (!gw || qc == QClass::Other || !gw->routes(qc)) return v;
     const HeaderNums hn = header_nums(E, args); const experts::GatewayX x = gateway_inputs(args, hn);
     std::vector<float> sc(gw->padded(qc)); gw->score(qc, x, sc.data()); if (modelled) *modelled = true;
     const std::vector<Route*>& order = route_order(); const GateMask* gm = gate_mask(E, args, order);
@@ -905,7 +905,7 @@ static bool run_routed_impl(const Equation& E, const std::vector<Arg>& args, con
         }
         if (small) {
             // small query: the gateway's pick (experts::Gateway, tens of ns) when one is installed, else the planner (the caller runs it)
-            if (dp().gateway != 0 && req.want == Format::Dense && !req.out_pattern && g_phase == 0 && experts::DecisionModel::instance().gateway()) {
+            if (dp().gateway != 0 && req.want == Format::Dense && !req.out_pattern && experts::DecisionModel::instance().gateway(g_phase)) {
                 const QClass qg = qc != QClass::Other ? qc : query_class(E);
                 if (qg != QClass::Other && gateway_run(E, args, qg, header_nums(E, args), out, info)) return true;
             }

@@ -207,14 +207,14 @@ std::vector<double> tree_row(const meta::RouteTree& t, const Equation& E, const 
 // ---- the expert stack (experts.hpp): one expert per (algorithm, forward/backward); while loaded and param("routes.experts") != 0, `choose` ranks the candidates whose expert exists by the predicted time of the delivered result
 // at experts.lambda standard deviations of the trees above the mean (basis "expert"), a candidate whose probability of a correct run is below experts.min_ok behind them; it replaces the route tree's scoring.
 const experts::Model* expert_model();                 // the singleton's experts (experts::DecisionModel), nullptr when none; owned by the singleton
-const experts::Student* student_model();               // the tiny ranking student in front of the experts, nullptr when none
+const experts::Student* student_model(int bwd = 0);               // the tiny ranking student in front of the experts, nullptr when none
 experts::LoadError load_experts(const std::string& path);     // installs into the singleton: call once at initialisation, never inside a query
-experts::LoadError load_student(const std::string& path);
-experts::LoadError load_gateway(const std::string& path);   // the piecewise-linear gateway for small queries (gateway.hpp); LOGDS_GATEWAY at registry start
-void clear_gateway();
+experts::LoadError load_student(const std::string& path, int bwd = 0);   // per direction: 0 forward, 1 backward (LOGDS_STUDENT / LOGDS_STUDENT_BWD)
+experts::LoadError load_gateway(const std::string& path, int bwd = 0);   // the piecewise-linear gateway for small queries (gateway.hpp); LOGDS_GATEWAY at registry start
+void clear_gateway(int bwd = -1);
 experts::LoadError init_decision_model(const std::string& experts_path, const std::string& student_path = "");   // both at once (the student optional)
 void clear_experts();
-void clear_student();
+void clear_student(int bwd = -1);
 struct GatewayPick { RouteKey route; float score; };   // score = predicted log(ms) of the piecewise-linear gateway
 // the applicable automatic routes of the query's gateway class, best first (tests, dumps, the verification against the Python fit); `modelled` = false when no gateway or no model for the class
 std::vector<GatewayPick> gateway_scores(const Equation& E, const std::vector<Arg>& args, bool* modelled = nullptr);

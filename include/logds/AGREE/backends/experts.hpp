@@ -73,18 +73,20 @@ public:
     static DecisionModel& instance() noexcept;
     LoadError init(const std::string& experts_path, const std::string& student_path = "");   // load the experts and (optionally) the student; nothing is installed on an error
     LoadError load_experts(const std::string& path);
-    LoadError load_student(const std::string& path);
+    // the student and the gateway exist PER DIRECTION (0 forward, 1 backward): two independent small models, trained on their own cases (a backward einsum is a different query from any forward one and the
+    // two sets are not paired). A direction without its own model has none: it never borrows the other direction's.
+    LoadError load_student(const std::string& path, int bwd = 0);
     void clear_experts() noexcept { e_.reset(); }
-    void clear_student() noexcept { s_.reset(); }
+    void clear_student(int bwd = -1) noexcept { if (bwd < 0) { s_[0].reset(); s_[1].reset(); } else s_[bwd > 0].reset(); }   // -1: both
     const Model* experts() const noexcept { return e_.get(); }                               // nullptr: none installed
-    const Student* student() const noexcept { return s_.get(); }
-    LoadError load_gateway(const std::string& path);
-    void clear_gateway() noexcept;
-    const Gateway* gateway() const noexcept { return g_.get(); }                       // nullptr: none installed (gateway.hpp)
+    const Student* student(int bwd = 0) const noexcept { return s_[bwd > 0].get(); }
+    LoadError load_gateway(const std::string& path, int bwd = 0);
+    void clear_gateway(int bwd = -1) noexcept;
+    const Gateway* gateway(int bwd = 0) const noexcept { return g_[bwd > 0].get(); }                       // nullptr: none installed (gateway.hpp)
 ~DecisionModel();
 private:
     DecisionModel();
-    std::unique_ptr<Model> e_; std::unique_ptr<Student> s_; std::unique_ptr<Gateway> g_;
+    std::unique_ptr<Model> e_; std::unique_ptr<Student> s_[2]; std::unique_ptr<Gateway> g_[2];
 };
 // the expert key of a route and a direction: "family.strategy|bwd" ("legacy.ndvec.dense" -> "ndvec|0", "plan.batched.join.coo" -> "batched.join|0", other routes by their full name)
 std::string expert_key(const std::string& route, int bwd);

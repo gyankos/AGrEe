@@ -726,6 +726,8 @@ int main(int argc, char** argv) {
         if (const auto e = coo::routes::load_experts(argv[4]); e != coo::routes::experts::LoadError::Ok) { std::cerr << "experts: " << coo::routes::experts::to_string(e) << "\n"; return 1; }
         coo::routes::set_route_tree(nullptr); coo::routes::set_param("routes.min_dflops", 0.0);
         if (const std::string sp = opt(argc, argv, "--student"); !sp.empty()) { if (const auto e = coo::routes::load_student(sp); e != coo::routes::experts::LoadError::Ok) { std::cerr << "student: " << coo::routes::experts::to_string(e) << "\n"; return 1; } } else coo::routes::clear_student();
+        if (const std::string sb = opt(argc, argv, "--student-bwd"); !sb.empty()) { if (const auto e = coo::routes::load_student(sb, 1); e != coo::routes::experts::LoadError::Ok) { std::cerr << "student-bwd: " << coo::routes::experts::to_string(e) << "\n"; return 1; } }   // the backward student: its own model
+        if (const std::string gb = opt(argc, argv, "--gateway-bwd"); !gb.empty()) { if (const auto e = coo::routes::load_gateway(gb, 1); e != coo::routes::experts::LoadError::Ok) { std::cerr << "gateway-bwd: " << coo::routes::experts::to_string(e) << "\n"; return 1; } }
         if (const std::string l = opt(argc, argv, "--lambda"); !l.empty()) coo::routes::set_param("experts.lambda", std::atof(l.c_str()));
         if (const std::string f = opt(argc, argv, "--fast"); !f.empty()) coo::routes::set_param("routes.fast", std::atof(f.c_str()));
         std::ofstream csv(argv[5]); csv << "sample,cand,mean,sd,pok,predicted_ms,rank,basis\n"; std::size_t n = 0;
