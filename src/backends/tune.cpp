@@ -368,8 +368,8 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                 const double cold = ms_since(t0);
                 std::vector<double> t;
                 const int reps = cold > 500 ? 0 : opt.reps;
-                for (int i = 0; i < reps; ++i) { routes::Output o2; const auto a = clk::now(); r->run(*E, tc.args, o2); t.push_back(ms_since(a)); }
-                if (t.empty()) { routes::Output o2; const auto a = clk::now(); r->run(*E, tc.args, o2); row.ms = std::min(cold, ms_since(a)); }   // a slow route runs twice, the faster counts (the first call may include one-time library start-up)
+                for (int i = 0; i < reps; ++i) { routes::Output o2_; routes::Output& o2 = opt.kept ? o : o2_; const auto a = clk::now(); r->run(*E, tc.args, o2); t.push_back(ms_since(a)); }
+                if (t.empty()) { routes::Output o2_; routes::Output& o2 = opt.kept ? o : o2_; const auto a = clk::now(); r->run(*E, tc.args, o2); row.ms = std::min(cold, ms_since(a)); }   // a slow route runs twice, the faster counts (the first call may include one-time library start-up)
                 else { std::sort(t.begin(), t.end()); row.ms = t[t.size() / 2]; }
                 std::size_t numel = 1; for (auto d : o.dims) numel *= static_cast<std::size_t>(d); cells = static_cast<double>(numel);
                 {   // counts of the actual output (untimed): non-zero cells, non-empty rows (slices of the last axis), stored entries

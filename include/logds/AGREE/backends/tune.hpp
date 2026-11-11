@@ -64,6 +64,7 @@ struct MeasureOptions {
     std::function<void(const std::string&)> marker;   // called with "<case>|<route>|<want>" before every run: the isolating child records what it is about to run
     double max_dense_cells = 3e7;              // never densify an operand beyond this (never OOM)
     int reps = 5;                              // warm repetitions (median); a route slower than 500 ms runs once
+    bool kept = false;                         // time the NATIVE rows on one Output kept between repetitions (a caller that reuses its result buffer: pages already faulted in) instead of a fresh Output per call; use a separate table for it
     std::vector<std::string> routes;           // empty = every registered route
     std::vector<int> threads;                  // thread counts to time parallel routes at, besides 1 (e.g. {2}); each becomes extra rows with feature "thr" set; empty = serial only
     std::vector<routes::Format> wants;         // formats to deliver besides the native one (Dense / Coo); each becomes extra rows with Row::want set; empty = native only

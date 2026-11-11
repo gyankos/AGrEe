@@ -235,7 +235,7 @@ int main(int argc, char** argv) {
     if ((cmd == "measure" || cmd == "add-eq") && !opt(argc, argv, "--models").empty()) { std::string w; if (!coo::routes::load_models(opt(argc, argv, "--models"), &w)) { std::cerr << w << "\n"; return 1; } }   // est_ms is computed with these models (default: the ones compiled in)
     if (cmd == "measure" && argc >= 4) {
         if (opt(argc, argv, "--allow-mirror", "0") == "1") coo::routes::set_param("allow_mirror", 1.0);   // mirror routes build their dense mirror on the probe run (outside the timed repetitions)
-        coo::tune::MeasureOptions mo; mo.reps = std::atoi(opt(argc, argv, "--reps", "5").c_str());
+        coo::tune::MeasureOptions mo; mo.reps = std::atoi(opt(argc, argv, "--reps", "5").c_str()); mo.kept = opt(argc, argv, "--kept", "0") == "1";
         { std::string r = opt(argc, argv, "--routes"); std::size_t p = 0; while (!r.empty() && p <= r.size()) { auto c = r.find(',', p); mo.routes.push_back(r.substr(p, c == std::string::npos ? c : c - p)); if (c == std::string::npos) break; p = c + 1; } }
         for (const std::string& w : split(opt(argc, argv, "--wants", "dense,coo"))) { if (w == "none") continue; coo::routes::Format f; if (coo::routes::parse_format(w, f)) mo.wants.push_back(f); else { std::cerr << "unknown format " << w << "\n"; return 2; } }
         for (const std::string& w : split(opt(argc, argv, "--threads"))) mo.threads.push_back(std::atoi(w.c_str()));
@@ -260,7 +260,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (cmd == "add-eq" && argc >= 5) {
-        coo::tune::MeasureOptions mo; mo.reps = std::atoi(opt(argc, argv, "--reps", "5").c_str());
+        coo::tune::MeasureOptions mo; mo.reps = std::atoi(opt(argc, argv, "--reps", "5").c_str()); mo.kept = opt(argc, argv, "--kept", "0") == "1";
         if (opt(argc, argv, "--allow-mirror", "1") == "1") coo::routes::set_param("allow_mirror", 1.0);
         for (const std::string& w : split(opt(argc, argv, "--wants", "dense,coo"))) { if (w == "none") continue; coo::routes::Format f; if (coo::routes::parse_format(w, f)) mo.wants.push_back(f); }
         if (!parse_binds(opt(argc, argv, "--bind", kAllBinds), mo)) return 2;
@@ -416,7 +416,7 @@ int main(int argc, char** argv) {
     }
     if (cmd == "cover" && argc >= 3) {   // tune_routes cover <table.csv>: every registered algorithm gets cases (its witness query at several sizes and densities), whatever the workload manifest contains
         if (opt(argc, argv, "--allow-mirror", "1") == "1") coo::routes::set_param("allow_mirror", 1.0);
-        coo::tune::MeasureOptions mo; mo.reps = std::atoi(opt(argc, argv, "--reps", "5").c_str());
+        coo::tune::MeasureOptions mo; mo.reps = std::atoi(opt(argc, argv, "--reps", "5").c_str()); mo.kept = opt(argc, argv, "--kept", "0") == "1";
         for (const std::string& w : split(opt(argc, argv, "--wants", "dense,coo"))) { coo::routes::Format f; if (coo::routes::parse_format(w, f)) mo.wants.push_back(f); }
         if (!parse_binds(opt(argc, argv, "--bind", "native"), mo)) return 2;
         mo.stream = opt(argc, argv, "--stream", "1") == "1";
