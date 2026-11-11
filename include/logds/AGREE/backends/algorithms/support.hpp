@@ -19,6 +19,10 @@ bool run_sddmm_colsorted(const Equation& E, const std::vector<Arg>& a, Output& o
 bool probe_sddmm_fused(const Equation& E, const std::vector<Arg>& a, Feat& f);       // >= 3 operands only
 bool run_sddmm_fused(const Equation& E, const std::vector<Arg>& a, Output& o);        // no dense intermediate: every stored cell walks all contracted labels
 bool run_sddmm_fused_coo(const Equation& E, const std::vector<Arg>& a, Output& o);
+bool run_sddmm_strip(const Equation& E, const std::vector<Arg>& a, Output& o);
+bool run_sddmm_strip_coo(const Equation& E, const std::vector<Arg>& a, Output& o);
+bool run_sddmm_tilemask(const Equation& E, const std::vector<Arg>& a, Output& o);
+bool run_sddmm_tilemask_coo(const Equation& E, const std::vector<Arg>& a, Output& o);
 bool run_sddmm_tiled(const Equation& E, const std::vector<Arg>& a, Output& o);     // row-panel GEMM + gather (separate route)
 bool run_sddmm_cellvec(const Equation& E, const std::vector<Arg>& a, Output& o);   // cell-vectorised gather-FMA (separate route)
 bool run_sddmm_blocked(const Equation& E, const std::vector<Arg>& a, Output& o);   // the same with the blocked dot kernel (separate route)

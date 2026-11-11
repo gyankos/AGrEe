@@ -203,6 +203,9 @@ public:
                     const IntShape target_shape = b.shape(val(i));
                     for (char label : plan.ones_labels) operands.push_back(b.adds(b.zeros({target_shape[spec_->inputs[i].find(label)]}), 1.0));
                     if (grad_pattern_ && b.has_einsum_pattern()) {   // a fixed-mask parameter: its gradient only at the stored cells (see EinsteinSumOp param grad_pattern)
+                        if (b.inplace() && b.has_einsum_pattern_values()) {   // compact: nnz floats, no dense buffer (see Tensor::cg)
+                            if (auto sp = grad_pattern_sp(*in[i], target_shape)) { this->accumulate_grad_compact(*in[i], sp, b.einsum_pattern_values(plan.equation, operands, *sp)); continue; }
+                        }
                         if (const coo::Coo* pat = grad_pattern_of(*in[i], target_shape)) { acc(*in[i], b.einsum_pattern(plan.equation, operands, *pat)); continue; }
                     }
                     if (operands.size() <= 2 || b.plans_einsum()) {

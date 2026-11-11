@@ -84,6 +84,11 @@ A StdBackend::einsum(std::string_view equation, const std::vector<A>& operands) 
 A StdBackend::einsum_hinted(std::string_view equation, const std::vector<A>& operands, std::uint32_t cand) const { return einsum_engine_run(equation, operands, cand); }
 A StdBackend::einsum_ctx(std::string_view equation, const std::vector<A>& operands, std::uint32_t cand, const std::vector<OperandCache*>& caches) const { return einsum_engine_run(equation, operands, cand, &caches); }
 
+std::vector<float> StdBackend::einsum_pattern_values(std::string_view equation, const std::vector<A>& operands, const coo::Coo& pattern) const { return coo::einsum_at_pattern_routed_values(equation, operands, pattern); }
+void StdBackend::scatter_pattern_add_(A& dense, const coo::Coo& pattern, const std::vector<float>& values) const {
+    float* d = dense.values().data(); const std::size_t n = dense.size();
+    for (std::size_t e = 0; e < values.size(); ++e) { const std::uint64_t k = pattern.original_key(e); if (k < n) d[k] += values[e]; }
+}
 A StdBackend::einsum_pattern(std::string_view equation, const std::vector<A>& operands, const coo::Coo& pattern) const { return coo::einsum_at_pattern_routed(equation, operands, pattern); }
 
 // ---------------------------------------------------------------------------------------------------------------------

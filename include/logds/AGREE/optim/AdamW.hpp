@@ -16,6 +16,7 @@ public:
     using Base::Base;
 
     void step() override {
+        this->dense_grads();
         auto& b = *this->b_;
         [[maybe_unused]] const double lr = this->lr(), wd = this->weight_decay();
         const double beta1 = *this->hp_.beta1, beta2 = *this->hp_.beta2, eps = *this->hp_.eps;

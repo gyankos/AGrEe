@@ -2336,6 +2336,7 @@ TEST_CASE("einsum_at_pattern (SDDMM) equals the dense einsum restricted to the s
         {"bh,bk,k->kh", {{12, 20}, {12, 33}, {33}}, {33, 20}, 0.1},     // a broadcast factor on the output label
         {"bn,kn->bk", {{700, 8}, {900, 8}}, {700, 900}, 0.02},         // several row panels of the tiled route, short contraction for cellvec
         {"bn,kn->bk", {{40, 19}, {300, 19}}, {40, 300}, 0.3},          // contraction not a multiple of the SIMD width
+        {"bn,kn->bk", {{12, 1100}, {9, 1100}}, {12, 9}, 0.4},          // contraction longer than the strip of 512
         {"bn,kn->bk", {{5, 3}, {4, 3}}, {5, 4}, 0.05},                 // fewer cells than lanes
         {"bk,hk,ih,i->bi", {{4, 3}, {5, 3}, {8, 5}, {8}}, {4, 8}, 0.51},   // density 0.51: the 1-D operand is all ones (ones-vector elimination in the new kernels)
     };
@@ -2357,7 +2358,7 @@ TEST_CASE("einsum_at_pattern (SDDMM) equals the dense einsum restricted to the s
         const NdVec got = einsum_at_pattern(c.eq, ops, P);
         REQUIRE(got.size() == cells); REQUIRE(ref.size() == cells);
         for (std::size_t i = 0; i < cells; ++i) CHECK(std::fabs(got.values().data()[i] - ref.values().data()[i] * mask[i]) <= 1e-4f * (1.f + std::fabs(ref.values().data()[i])));
-        for (PatKernel k : {PatKernel::Blocked, PatKernel::Tiled, PatKernel::CellVec, PatKernel::ColSorted, PatKernel::Fused}) {   // the new kernels (separate routes) equal the dense reference restricted to the pattern
+        for (PatKernel k : {PatKernel::Blocked, PatKernel::Tiled, PatKernel::CellVec, PatKernel::ColSorted, PatKernel::Fused, PatKernel::Strip, PatKernel::TileMask}) {   // the new kernels (separate routes) equal the dense reference restricted to the pattern
             const NdVec g2 = einsum_at_pattern_kernel(k, c.eq, ops, P);
             INFO("kernel " << static_cast<int>(k));
             REQUIRE(g2.size() == cells);

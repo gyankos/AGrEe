@@ -608,6 +608,39 @@ TEST_CASE("grad_pattern: the gradient of a sparse parameter is computed only at 
     }
 }
 
+TEST_CASE("compact gradient: a sparse parameter's gradient stays nnz floats through backward (two uses, several steps) and equals the dense gradient on request", "[einsum][sparse-input][sddmm][compact]") {
+    std::mt19937 g(5);
+    std::uniform_real_distribution<float> u(0.f, 1.f), w(-0.5f, 0.5f);
+    std::vector<float> X(16 * 16);
+    for (auto& v : X) v = u(g) < 0.2 ? w(g) * 4 : 0.f;
+    const A x = b->from_vector(X, {16, 16});
+    auto make = [&](const char* pattern) {
+        Builder bd(b);
+        bd.set_grad_clip(GradClip::off());
+        bd.register_parameter("X", x, {.requires_grad = true});
+        bd.register_parameter("W", param(1, {16, 16}, 0.4), {.requires_grad = true});
+        bd.add_operation("EinsteinSum", "e", {"X", "W", "X"}, {.params = {{"equation", "bi,ih,jh->bj"}, {"grad_pattern", pattern}}});   // X is used twice: two contributions to one gradient
+        return bd.build(true);
+    };
+    const A up = b->from_vector(std::vector<float>(16 * 16, 1.f), {16, 16});
+    auto full = make("off"); full->set_verbose(false);
+    auto pat = make("on"); pat->set_verbose(false); pat->set_keep_compact_grads(true);
+    std::map<std::string, std::shared_ptr<coo::Coo>> sp; sp.emplace("X", std::make_shared<coo::Coo>(coo::Coo::from_dense(X.data(), {16, 16})));
+    for (int step = 0; step < 3; ++step) {
+        INFO("step " << step);
+        full->forward({}); full->backward_with_external_grad("e", up);
+        pat->forward({}, sp); pat->backward_with_external_grad("e", up);
+        const std::vector<float> gX = b->to_vector(*full->tensor("X").grad);
+        auto& tx = pat->tensor("X");
+        if (step > 0) CHECK(tx.cg.valid);   // step 0 allocates the dense buffer; from step 1 on the gradient is compact
+        tx.materialize_compact(*b);
+        CHECK_FALSE(tx.cg.valid);
+        const std::vector<float> pX = b->to_vector(*tx.grad);
+        REQUIRE(pX.size() == gX.size());
+        for (std::size_t i = 0; i < gX.size(); ++i) { const float mask = X[i] != 0.f ? 1.f : 0.f; CHECK(std::abs(pX[i] - gX[i] * mask) <= 1e-4f * std::max(1.f, std::abs(gX[i]))); }
+    }
+}
+
 TEST_CASE("grad_pattern restricts parameters only: the gradient of an activation (and everything upstream of it) stays complete", "[einsum][sparse-input][sddmm]") {
     std::mt19937 g(11);
     std::uniform_real_distribution<float> u(0.f, 1.f), w(-0.5f, 0.5f);

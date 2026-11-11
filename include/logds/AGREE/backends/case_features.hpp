@@ -19,7 +19,7 @@ using CaseFeatures = std::map<std::string, CaseFeat>;
 // The decision path uses the ARRAY form: one fixed slot per feature (a numeric id, no string, no map, no allocation), filled by case_features_fast(); the map form above is the complete (slow) reference and the
 // table writer. Both give the same values (tests/test_coo.cpp, tune_routes `features-check`); case.touch (a cost-model prediction, avail 6) is only in the map.
 enum CF : int { kNnz, kNA, kNB, kCA, kCB, kN, kNnzN, kOutCells, kOutFar, kDflops, kAnumel, kBwd, kNsp, kNde, kOpat, kPatNnz, kPatWorkReal, kQNops, kQNlabels, kQNcontr, kQOutRank, kQNbatch, kQNrep, kQId,
-                kKReal, kNshReal, kTcellsReal, kRedReal, kWsCellsReal, kLiveReal, kLiveNReal, kRowsNZReal, kP4Real, kH2Real, kCFCount };
+                kKReal, kNshReal, kTcellsReal, kRedReal, kWsCellsReal, kLiveReal, kLiveNReal, kRowsNZReal, kP4Real, kH2Real, kPatRatio, kPatRows, kCFCount };   // kPatRatio = pat_nnz / out_cells (fill of the output pattern), kPatRows = pat_nnz / first output extent (stored cells per output row); 0 without a pattern
 struct CaseFeatArr { double v[kCFCount]; unsigned char avail[kCFCount]; std::uint64_t present = 0; bool has(int i) const noexcept { return (present >> i) & 1u; } };
 const char* case_feature_name(int id) noexcept;      // the table's column name of a slot
 int case_feature_id(const std::string& name) noexcept;   // slot of a column name, -1 if the name is not an array feature (done ONCE per model, at the edge)

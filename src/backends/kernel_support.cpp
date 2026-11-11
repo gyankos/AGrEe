@@ -58,7 +58,9 @@ bool probe_sddmm(const Equation& E, const std::vector<Arg>& a, Feat& f) {
     f.v[feature_id("pat_nnz")] = pc.nnz; f.v[feature_id("pat_work")] = pc.nnz * pc.contracted; f.v[feature_id("pat_fwork")] = pc.fused_work; f.v[feature_id("pat_tflops")] = pc.t_flops; f.v[feature_id("pat_tcells")] = pc.t_cells;
     { double oc = 0; for (const Arg& x : a) { double n = 1; for (auto d : x.dense_dims) n *= static_cast<double>(d); oc += n; } f.v[feature_id("pat_opcells")] = oc; }   // operand cells: what the operand transposes of the strided contraction copy
     f.v[feature_id("pat_dflops")] = pc.cells * pc.contracted;                       // work of the dense product of the binary stage (the tiled route does it per row panel)
-    f.v[feature_id("pat_ratio")] = pc.cells > 0 ? pc.nnz / pc.cells : 0;            // fill of the pattern
+    f.v[feature_id("pat_ratio")] = pc.cells > 0 ? pc.nnz / pc.cells : 0;
+    { const double r = pc.cells > 0 ? pc.nnz / pc.cells : 0, w = pc.nnz * pc.contracted;   // hinge terms of the dual-threshold cost model: the work in the sparse / mid / dense fill regime, the output cells beyond the LLC regime
+      f.v[feature_id("pat_work_lo")] = r < 0.02 ? w : 0; f.v[feature_id("pat_work_hi")] = r >= 0.2 ? w : 0; f.v[feature_id("cells_big")] = pc.cells > 4194304.0 ? pc.cells : 0; }            // fill of the pattern
     f.v[feature_id("pat_rows")] = pat->dims.empty() || pat->dims[0] == 0 ? 0 : pc.nnz / static_cast<double>(pat->dims[0]);   // stored cells per row of the first output label
     f.v[I().cells] = pc.cells; f.v[I().out_cells] = pc.cells; f.v[I().out_stored] = pc.nnz;
     return true;
@@ -94,6 +96,10 @@ bool run_sddmm_colsorted(const Equation& E, const std::vector<Arg>& a, Output& o
 bool probe_sddmm_fused(const Equation& E, const std::vector<Arg>& a, Feat& f) { return a.size() >= 3 && probe_sddmm(E, a, f); }
 bool run_sddmm_fused(const Equation& E, const std::vector<Arg>& a, Output& o) { return run_sddmm_k(PatKernel::Fused, E, a, o); }
 bool run_sddmm_fused_coo(const Equation& E, const std::vector<Arg>& a, Output& o) { return run_sddmm_c(PatKernel::Fused, E, a, o); }
+bool run_sddmm_strip(const Equation& E, const std::vector<Arg>& a, Output& o) { return run_sddmm_k(PatKernel::Strip, E, a, o); }
+bool run_sddmm_strip_coo(const Equation& E, const std::vector<Arg>& a, Output& o) { return run_sddmm_c(PatKernel::Strip, E, a, o); }
+bool run_sddmm_tilemask(const Equation& E, const std::vector<Arg>& a, Output& o) { return run_sddmm_k(PatKernel::TileMask, E, a, o); }
+bool run_sddmm_tilemask_coo(const Equation& E, const std::vector<Arg>& a, Output& o) { return run_sddmm_c(PatKernel::TileMask, E, a, o); }
 bool run_sddmm_blocked(const Equation& E, const std::vector<Arg>& a, Output& o) { return run_sddmm_k(PatKernel::Blocked, E, a, o); }
 bool run_sddmm_tiled(const Equation& E, const std::vector<Arg>& a, Output& o) { return run_sddmm_k(PatKernel::Tiled, E, a, o); }
 bool run_sddmm_cellvec(const Equation& E, const std::vector<Arg>& a, Output& o) { return run_sddmm_k(PatKernel::CellVec, E, a, o); }

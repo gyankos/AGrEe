@@ -41,7 +41,7 @@ struct SddmmBlockedTraits {
     static constexpr Witness witness = SddmmPatternTraits::witness;
     static constexpr Format native = Format::Dense;
     static constexpr bool automatic = true, parallel = false, exploits_pattern = true;
-    static constexpr std::array library = {Term{"1"}, Term{"pat_work"}, Term{"pat_tflops"}, Term{"pat_tcells"}, Term{"cells"}, Term{"out_far"}};
+    static constexpr std::array library = {Term{"pat_work_lo"}, Term{"pat_work_hi"}, Term{"1"}, Term{"pat_work"}, Term{"pat_tflops"}, Term{"pat_tcells"}, Term{"cells"}, Term{"out_far"}};
     static constexpr std::array cold = {Term{"1", 4e-3}, Term{"pat_work", 2e-7}, Term{"pat_tflops", 1.5e-7}, Term{"cells", 1.5e-7}};
     static constexpr std::array sources = {Source{SourceKind::Own, "own: four-cell register blocking with a shared A row and software prefetch over the stored-cell list of an SDDMM; the pattern product itself is the one of sddmm.pattern.dense", "", true},
                                            Source{SourceKind::Library, "Google Highway (portable SIMD): dot rows, prefetch", "", true}};
@@ -65,7 +65,7 @@ struct SddmmTiledTraits {
     static constexpr Witness witness = SddmmPatternTraits::witness;
     static constexpr Format native = Format::Dense;
     static constexpr bool automatic = true, parallel = false, exploits_pattern = true;
-    static constexpr std::array library = {Term{"1"}, Term{"pat_dflops"}, Term{"pat_nnz"}, Term{"pat_work"}, Term{"pat_tflops"}, Term{"pat_tcells"}, Term{"cells"}, Term{"out_far"}};
+    static constexpr std::array library = {Term{"pat_work_lo"}, Term{"pat_work_hi"}, Term{"1"}, Term{"pat_dflops"}, Term{"pat_nnz"}, Term{"pat_work"}, Term{"pat_tflops"}, Term{"pat_tcells"}, Term{"cells"}, Term{"out_far"}};
     static constexpr std::array cold = {Term{"1", 4e-3}, Term{"pat_dflops", 7e-8}, Term{"pat_nnz", 2e-6}, Term{"pat_tflops", 1.5e-7}, Term{"cells", 1.5e-7}};
     static constexpr std::array sources = {Source{SourceKind::Own, "own: row-panel (cache-blocked) GEMM followed by a gather of the stored cells; the sampled product itself is the one of sddmm.pattern.dense. Panel tiling of a masked GEMM as in Nisa et al. (HiPC 2018) and masked-GEMM work on tiles", "", true},
                                            Source{SourceKind::Library, "vendor BLAS sgemm (MKL / cblas)", "", true}};
@@ -87,7 +87,7 @@ struct SddmmCellvecTraits {
     static constexpr Witness witness = SddmmPatternTraits::witness;
     static constexpr Format native = Format::Dense;
     static constexpr bool automatic = true, parallel = false, exploits_pattern = true;
-    static constexpr std::array library = {Term{"1"}, Term{"pat_work"}, Term{"pat_nnz"}, Term{"pat_tflops"}, Term{"pat_tcells"}, Term{"cells"}, Term{"out_far"}};
+    static constexpr std::array library = {Term{"pat_work_lo"}, Term{"pat_work_hi"}, Term{"1"}, Term{"pat_work"}, Term{"pat_nnz"}, Term{"pat_tflops"}, Term{"pat_tcells"}, Term{"cells"}, Term{"out_far"}};
     static constexpr std::array cold = {Term{"1", 4e-3}, Term{"pat_work", 2.5e-7}, Term{"pat_nnz", 1e-6}, Term{"pat_tflops", 1.5e-7}, Term{"cells", 1.5e-7}};
     static constexpr std::array sources = {Source{SourceKind::Own, "own: lane-per-cell gather-FMA over the stored-cell list (the 'K-way' / multi-cell register blocking of the SDDMM literature, lanes as the cell block)", "", true},
                                            Source{SourceKind::Library, "Google Highway (portable SIMD): GatherIndex, MulAdd", "", true}};
@@ -109,7 +109,7 @@ struct SddmmCooTraits {
     static constexpr Witness witness = SddmmPatternTraits::witness;
     static constexpr Format native = Format::Coo;
     static constexpr bool automatic = true, parallel = false, exploits_pattern = true;
-    static constexpr std::array library = {Term{"1"}, Term{"pat_work"}, Term{"pat_nnz"}, Term{"pat_opcells"}, Term{"pat_tflops"}, Term{"pat_tcells"}};
+    static constexpr std::array library = {Term{"pat_work_lo"}, Term{"pat_work_hi"}, Term{"1"}, Term{"pat_work"}, Term{"pat_nnz"}, Term{"pat_opcells"}, Term{"pat_tflops"}, Term{"pat_tcells"}};
     static constexpr std::array cold = {Term{"1", 4e-3}, Term{"pat_work", 3e-07}, Term{"pat_nnz", 1e-06}, Term{"pat_opcells", 7e-07}, Term{"pat_tflops", 1.5e-7}};
     static constexpr std::array sources = {Source{SourceKind::Own, "own: compact (nnz-sized) result of the SDDMM; the gradient of a sparse parameter with a fixed mask has exactly the stored cells", "", true},
                                            Source{SourceKind::Library, "Google Highway (portable SIMD)", "", true}};
@@ -131,7 +131,7 @@ struct SddmmBlockedCooTraits {
     static constexpr Witness witness = SddmmPatternTraits::witness;
     static constexpr Format native = Format::Coo;
     static constexpr bool automatic = true, parallel = false, exploits_pattern = true;
-    static constexpr std::array library = {Term{"1"}, Term{"pat_work"}, Term{"pat_nnz"}, Term{"pat_opcells"}, Term{"pat_tflops"}, Term{"pat_tcells"}};
+    static constexpr std::array library = {Term{"pat_work_lo"}, Term{"pat_work_hi"}, Term{"1"}, Term{"pat_work"}, Term{"pat_nnz"}, Term{"pat_opcells"}, Term{"pat_tflops"}, Term{"pat_tcells"}};
     static constexpr std::array cold = {Term{"1", 4e-3}, Term{"pat_work", 2e-07}, Term{"pat_nnz", 1e-06}, Term{"pat_opcells", 7e-07}, Term{"pat_tflops", 1.5e-7}};
     static constexpr std::array sources = {Source{SourceKind::Own, "own: blocked dot kernel with a compact result", "", true},
                                            Source{SourceKind::Library, "Google Highway (portable SIMD)", "", true}};
@@ -153,7 +153,7 @@ struct SddmmCellvecCooTraits {
     static constexpr Witness witness = SddmmPatternTraits::witness;
     static constexpr Format native = Format::Coo;
     static constexpr bool automatic = true, parallel = false, exploits_pattern = true;
-    static constexpr std::array library = {Term{"1"}, Term{"pat_work"}, Term{"pat_nnz"}, Term{"pat_opcells"}, Term{"pat_tflops"}, Term{"pat_tcells"}};
+    static constexpr std::array library = {Term{"pat_work_lo"}, Term{"pat_work_hi"}, Term{"1"}, Term{"pat_work"}, Term{"pat_nnz"}, Term{"pat_opcells"}, Term{"pat_tflops"}, Term{"pat_tcells"}};
     static constexpr std::array cold = {Term{"1", 4e-3}, Term{"pat_work", 2.5e-07}, Term{"pat_nnz", 1e-06}, Term{"pat_opcells", 0}, Term{"pat_tflops", 1.5e-7}};
     static constexpr std::array sources = {Source{SourceKind::Own, "own: lane-per-cell gather-FMA with strides, compact result", "", true},
                                            Source{SourceKind::Library, "Google Highway (portable SIMD)", "", true}};
@@ -175,7 +175,7 @@ struct SddmmColsortedDenseTraits {
     static constexpr Witness witness = SddmmPatternTraits::witness;
     static constexpr Format native = Format::Dense;
     static constexpr bool automatic = true, parallel = false, exploits_pattern = true;
-    static constexpr std::array library = {Term{"1"}, Term{"pat_work"}, Term{"pat_nnz"}, Term{"pat_opcells"}, Term{"pat_tflops"}, Term{"pat_tcells"}, Term{"cells"}, Term{"out_far"}};
+    static constexpr std::array library = {Term{"pat_work_lo"}, Term{"pat_work_hi"}, Term{"1"}, Term{"pat_work"}, Term{"pat_nnz"}, Term{"pat_opcells"}, Term{"pat_tflops"}, Term{"pat_tcells"}, Term{"cells"}, Term{"out_far"}};
     static constexpr std::array cold = {Term{"1", 4e-3}, Term{"pat_work", 2e-07}, Term{"pat_nnz", 1.5e-06}, Term{"pat_opcells", 7e-07}, Term{"pat_tflops", 1.5e-7}, Term{"cells", 1.5e-7}};
     static constexpr std::array sources = {Source{SourceKind::Own, "own: asymmetric dual-format iteration (CSR order for A, CSC order for B) of the SDDMM", "", true},
                                            Source{SourceKind::Library, "Google Highway (portable SIMD)", "", true}};
@@ -197,7 +197,7 @@ struct SddmmColsortedCooTraits {
     static constexpr Witness witness = SddmmPatternTraits::witness;
     static constexpr Format native = Format::Coo;
     static constexpr bool automatic = true, parallel = false, exploits_pattern = true;
-    static constexpr std::array library = {Term{"1"}, Term{"pat_work"}, Term{"pat_nnz"}, Term{"pat_opcells"}, Term{"pat_tflops"}, Term{"pat_tcells"}};
+    static constexpr std::array library = {Term{"pat_work_lo"}, Term{"pat_work_hi"}, Term{"1"}, Term{"pat_work"}, Term{"pat_nnz"}, Term{"pat_opcells"}, Term{"pat_tflops"}, Term{"pat_tcells"}};
     static constexpr std::array cold = {Term{"1", 4e-3}, Term{"pat_work", 2e-07}, Term{"pat_nnz", 1.5e-06}, Term{"pat_opcells", 7e-07}, Term{"pat_tflops", 1.5e-7}};
     static constexpr std::array sources = {Source{SourceKind::Own, "own: CSC-order SDDMM with a compact result", "", true},
                                            Source{SourceKind::Library, "Google Highway (portable SIMD)", "", true}};
@@ -250,4 +250,92 @@ struct SddmmFusedCooAlg : SddmmFusedCooTraits {
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { return kernels::run_sddmm_fused_coo(E, a, o); }
 };
 inline const AutoRegisterAlgorithm<SddmmFusedCooAlg, 120> auto_register_sddmmfusedcoo{};
+
+// NEW route sddmm.strip.dense: blocked dot kernel over the contraction in chunks of 512 floats (long contractions stay in L1), dense result
+struct SddmmStripDenseTraits {
+    static constexpr std::string_view name = "sddmm.strip.dense", family = "sddmm.strip";
+    static constexpr std::string_view inputs = SddmmPatternTraits::inputs;
+    static constexpr std::string_view summary = "blocked dot kernel over the contraction in chunks of 512 floats (long contractions stay in L1), dense result";
+    static constexpr std::string_view backward_of = SddmmPatternTraits::backward_of;
+    static constexpr Phase phase = Phase::Bwd;
+    static constexpr Witness witness = SddmmPatternTraits::witness;
+    static constexpr Format native = Format::Dense;
+    static constexpr bool automatic = true, parallel = false, exploits_pattern = true;
+    static constexpr std::array library = {Term{"1"}, Term{"pat_work"}, Term{"pat_nnz"}, Term{"pat_opcells"}, Term{"pat_tflops"}, Term{"pat_tcells"}, Term{"pat_work_lo"}, Term{"pat_work_hi"}, Term{"cells"}, Term{"out_far"}, Term{"cells_big"}};
+    static constexpr std::array cold = {Term{"1", 4e-3}, Term{"pat_work", 2e-07}, Term{"pat_nnz", 1.5e-6}, Term{"pat_opcells", 7e-7}, Term{"pat_tflops", 1.5e-7}, Term{"cells", 1.5e-7}};
+    static constexpr std::array sources = {Source{SourceKind::Own, "own: strip-mined (contraction-blocked) SDDMM", "", true},
+                                           Source{SourceKind::Library, "Google Highway (portable SIMD)", "", true}};
+    static constexpr Complexity complexity = SddmmPatternTraits::complexity;
+};
+struct SddmmStripDenseAlg : SddmmStripDenseTraits {
+    static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_sddmm(E, a, f); }
+    static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { return kernels::run_sddmm_strip(E, a, o); }
+};
+inline const AutoRegisterAlgorithm<SddmmStripDenseAlg, 121> auto_register_sddmmstripdense{};
+
+// NEW route sddmm.strip.coo: strip-mined blocked dot kernel, compact (Coo) result
+struct SddmmStripCooTraits {
+    static constexpr std::string_view name = "sddmm.strip.coo", family = "sddmm.strip.coo";
+    static constexpr std::string_view inputs = SddmmPatternTraits::inputs;
+    static constexpr std::string_view summary = "strip-mined blocked dot kernel, compact (Coo) result";
+    static constexpr std::string_view backward_of = SddmmPatternTraits::backward_of;
+    static constexpr Phase phase = Phase::Bwd;
+    static constexpr Witness witness = SddmmPatternTraits::witness;
+    static constexpr Format native = Format::Coo;
+    static constexpr bool automatic = true, parallel = false, exploits_pattern = true;
+    static constexpr std::array library = {Term{"1"}, Term{"pat_work"}, Term{"pat_nnz"}, Term{"pat_opcells"}, Term{"pat_tflops"}, Term{"pat_tcells"}, Term{"pat_work_lo"}, Term{"pat_work_hi"}};
+    static constexpr std::array cold = {Term{"1", 4e-3}, Term{"pat_work", 2e-07}, Term{"pat_nnz", 1.5e-6}, Term{"pat_opcells", 7e-7}, Term{"pat_tflops", 1.5e-7}};
+    static constexpr std::array sources = {Source{SourceKind::Own, "own: strip-mined SDDMM, compact result", "", true},
+                                           Source{SourceKind::Library, "Google Highway (portable SIMD)", "", true}};
+    static constexpr Complexity complexity = SddmmPatternTraits::complexity;
+};
+struct SddmmStripCooAlg : SddmmStripCooTraits {
+    static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_sddmm(E, a, f); }
+    static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { return kernels::run_sddmm_strip_coo(E, a, o); }
+};
+inline const AutoRegisterAlgorithm<SddmmStripCooAlg, 122> auto_register_sddmmstripcoo{};
+
+// NEW route sddmm.tilemask.dense: block-masked GEMM: only the 32x64 tiles that hold a stored cell are multiplied (sgemm per tile), the cells are gathered from the tile; dense result
+struct SddmmTilemaskDenseTraits {
+    static constexpr std::string_view name = "sddmm.tilemask.dense", family = "sddmm.tilemask";
+    static constexpr std::string_view inputs = SddmmPatternTraits::inputs;
+    static constexpr std::string_view summary = "block-masked GEMM: only the 32x64 tiles that hold a stored cell are multiplied (sgemm per tile), the cells are gathered from the tile; dense result";
+    static constexpr std::string_view backward_of = SddmmPatternTraits::backward_of;
+    static constexpr Phase phase = Phase::Bwd;
+    static constexpr Witness witness = SddmmPatternTraits::witness;
+    static constexpr Format native = Format::Dense;
+    static constexpr bool automatic = true, parallel = false, exploits_pattern = true;
+    static constexpr std::array library = {Term{"1"}, Term{"pat_dflops"}, Term{"pat_nnz"}, Term{"pat_opcells"}, Term{"pat_tflops"}, Term{"pat_tcells"}, Term{"pat_work_lo"}, Term{"pat_work_hi"}, Term{"cells"}, Term{"out_far"}, Term{"cells_big"}};
+    static constexpr std::array cold = {Term{"1", 4e-3}, Term{"pat_dflops", 7e-08}, Term{"pat_nnz", 1.5e-6}, Term{"pat_opcells", 7e-7}, Term{"pat_tflops", 1.5e-7}, Term{"cells", 1.5e-7}};
+    static constexpr std::array sources = {Source{SourceKind::Own, "own: tile-occupancy (bitmask-level) masked GEMM for the sampled product", "", true},
+                                           Source{SourceKind::Library, "vendor BLAS sgemm (MKL / cblas)", "", true}};
+    static constexpr Complexity complexity = SddmmPatternTraits::complexity;
+};
+struct SddmmTilemaskDenseAlg : SddmmTilemaskDenseTraits {
+    static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_sddmm(E, a, f); }
+    static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { return kernels::run_sddmm_tilemask(E, a, o); }
+};
+inline const AutoRegisterAlgorithm<SddmmTilemaskDenseAlg, 123> auto_register_sddmmtilemaskdense{};
+
+// NEW route sddmm.tilemask.coo: block-masked GEMM, compact (Coo) result
+struct SddmmTilemaskCooTraits {
+    static constexpr std::string_view name = "sddmm.tilemask.coo", family = "sddmm.tilemask.coo";
+    static constexpr std::string_view inputs = SddmmPatternTraits::inputs;
+    static constexpr std::string_view summary = "block-masked GEMM, compact (Coo) result";
+    static constexpr std::string_view backward_of = SddmmPatternTraits::backward_of;
+    static constexpr Phase phase = Phase::Bwd;
+    static constexpr Witness witness = SddmmPatternTraits::witness;
+    static constexpr Format native = Format::Coo;
+    static constexpr bool automatic = true, parallel = false, exploits_pattern = true;
+    static constexpr std::array library = {Term{"1"}, Term{"pat_dflops"}, Term{"pat_nnz"}, Term{"pat_opcells"}, Term{"pat_tflops"}, Term{"pat_tcells"}, Term{"pat_work_lo"}, Term{"pat_work_hi"}};
+    static constexpr std::array cold = {Term{"1", 4e-3}, Term{"pat_dflops", 7e-08}, Term{"pat_nnz", 1.5e-6}, Term{"pat_opcells", 7e-7}, Term{"pat_tflops", 1.5e-7}};
+    static constexpr std::array sources = {Source{SourceKind::Own, "own: tile-occupancy masked GEMM, compact result", "", true},
+                                           Source{SourceKind::Library, "vendor BLAS sgemm (MKL / cblas)", "", true}};
+    static constexpr Complexity complexity = SddmmPatternTraits::complexity;
+};
+struct SddmmTilemaskCooAlg : SddmmTilemaskCooTraits {
+    static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_sddmm(E, a, f); }
+    static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { return kernels::run_sddmm_tilemask_coo(E, a, o); }
+};
+inline const AutoRegisterAlgorithm<SddmmTilemaskCooAlg, 124> auto_register_sddmmtilemaskcoo{};
 }  // namespace logds::AGREE::coo::routes::algo

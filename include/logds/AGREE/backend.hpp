@@ -108,6 +108,17 @@ public:
         throw std::logic_error("einsum_pattern: not implemented by this backend");
     }
 
+    // COMPACT pattern gradient: the einsum values at the stored cells only (storage order of `pattern`), no dense result; a dense buffer is only built on request (scatter_pattern_add_).
+    virtual bool has_einsum_pattern_values() const { return false; }
+    virtual std::vector<float> einsum_pattern_values(std::string_view equation, const std::vector<A>& operands, const coo::Coo& pattern) const {
+        (void)equation; (void)operands; (void)pattern;
+        throw std::logic_error("einsum_pattern_values: not implemented by this backend");
+    }
+    virtual void scatter_pattern_add_(A& dense, const coo::Coo& pattern, const std::vector<float>& values) const {
+        (void)dense; (void)pattern; (void)values;
+        throw std::logic_error("scatter_pattern_add_: not implemented by this backend");
+    }
+
     // ---------------------------------------------------------------------------------------------------------------
     // In-place / buffer-reuse layer (switched on by the JIT: build(optimize=true) calls set_inplace(true)).
     //

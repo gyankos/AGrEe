@@ -14,7 +14,7 @@ namespace {
 struct LiveCache { std::mutex mu; std::unordered_map<std::string, double> m; };
 struct LiveCacheN { std::mutex mu; std::unordered_map<std::uint64_t, double> m; };   // the same, keyed by a number (the decision path builds no string)
 LiveCacheN& live_cache_n() { static LiveCacheN c; return c; }
-constexpr const char* kCFNames[kCFCount] = {"nnz", "nA", "nB", "cA", "cB", "N", "nnzN", "out_cells", "out_far", "dflops", "anumel", "bwd", "nsp", "nde", "opat", "pat_nnz", "pat_work.real", "q.nops", "q.nlabels", "q.ncontr", "q.out_rank", "q.nbatch", "q.nrep", "q.id", "k.real", "nsh.real", "tcells.real", "red.real", "ws_cells.real", "live.real", "liveN.real", "rowsNZ.real", "P4.real", "H2.real"};
+constexpr const char* kCFNames[kCFCount] = {"nnz", "nA", "nB", "cA", "cB", "N", "nnzN", "out_cells", "out_far", "dflops", "anumel", "bwd", "nsp", "nde", "opat", "pat_nnz", "pat_work.real", "q.nops", "q.nlabels", "q.ncontr", "q.out_rank", "q.nbatch", "q.nrep", "q.id", "k.real", "nsh.real", "tcells.real", "red.real", "ws_cells.real", "live.real", "liveN.real", "rowsNZ.real", "P4.real", "H2.real", "pat_ratio", "pat_rows"};
 inline void fnv(std::uint64_t& h, std::uint64_t x) { h ^= x; h *= 1099511628211ull; }
 LiveCache& live_cache() { static LiveCache c; return c; }
 }  // namespace
@@ -63,7 +63,8 @@ CaseFeatures case_features(const Equation& E, const std::vector<Arg>& args, bool
     { Feat h; header_features(E, args, h); put("dflops", h.v[feature_id("dflops")], 3); put("anumel", h.v[feature_id("anumel")], 3);
       put("bwd", h.v[feature_id("bwd")], 3); put("nsp", h.v[feature_id("nsp")], 3); put("nde", h.v[feature_id("nde")], 3); put("opat", h.v[feature_id("opat")], 3); }
     { const Coo* pat = request_pattern(); double contracted = 1; for (auto& [c, e] : ext) if (!in_str(outl, c)) contracted *= e;
-      put("pat_nnz", pat ? static_cast<double>(pat->nnz()) : 0.0, 3); put("pat_work.real", pat ? static_cast<double>(pat->nnz()) * contracted : 0.0, 3); }   // exact work of the pattern-restricted contraction; the plain pat_work is the sddmm probe's own (its decomposition)
+      put("pat_nnz", pat ? static_cast<double>(pat->nnz()) : 0.0, 3); put("pat_work.real", pat ? static_cast<double>(pat->nnz()) * contracted : 0.0, 3);
+      put("pat_ratio", pat && out_cells > 0 ? static_cast<double>(pat->nnz()) / out_cells : 0.0, 3); put("pat_rows", pat && !pat->dims.empty() && pat->dims[0] > 0 ? static_cast<double>(pat->nnz()) / static_cast<double>(pat->dims[0]) : 0.0, 3); }   // exact work of the pattern-restricted contraction; the plain pat_work is the sddmm probe's own (its decomposition)
 
     // ---- the equation itself (route-independent): q.nops, q.nlabels, q.ncontr, q.out_rank, q.nbatch, q.nrep, q.id (hash of the equation with its labels renamed by first appearance)
     {   std::set<char> distinct; int nrep = 0, nbatch = 0, ncontr = 0;
@@ -171,7 +172,8 @@ bool case_features_fast(const Equation& E, const std::vector<Arg>& args, bool st
       Feat h; header_features(E, args, h);
       put(kDflops, h.v[i_df], 3); put(kAnumel, h.v[i_an], 3); put(kBwd, h.v[i_bw], 3); put(kNsp, h.v[i_ns], 3); put(kNde, h.v[i_nd], 3); put(kOpat, h.v[i_op], 3); }
     { const Coo* pat = request_pattern(); double contracted = 1; for (int l = 0; l < E.nlab; ++l) if (has_ext[l] && !E.kept(l)) contracted *= ext[l];
-      put(kPatNnz, pat ? static_cast<double>(pat->nnz()) : 0.0, 3); put(kPatWorkReal, pat ? static_cast<double>(pat->nnz()) * contracted : 0.0, 3); }
+      put(kPatNnz, pat ? static_cast<double>(pat->nnz()) : 0.0, 3); put(kPatWorkReal, pat ? static_cast<double>(pat->nnz()) * contracted : 0.0, 3);
+      put(kPatRatio, pat && out_cells > 0 ? static_cast<double>(pat->nnz()) / out_cells : 0.0, 3); put(kPatRows, pat && !pat->dims.empty() && pat->dims[0] > 0 ? static_cast<double>(pat->nnz()) / static_cast<double>(pat->dims[0]) : 0.0, 3); }
     {   std::uint64_t distinct = 0; for (std::size_t q = 0; q < nin; ++q) distinct |= E.in_mask[q];
         int nrep = 0, nbatch = 0, ncontr = 0;
         for (std::size_t q = 0; q < nin; ++q) { std::uint64_t own = 0; for (int a = 0; a < E.rank[q]; ++a) { const std::uint64_t b = 1ull << E.lab[q][a]; if (own & b) ++nrep; own |= b; } }

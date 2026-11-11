@@ -38,7 +38,7 @@ using clk = std::chrono::steady_clock;
 namespace {
 
 static bool g_open_gate = false;
-struct Args { bool profile = false, sparse_inputs = false, grad_pattern = false; std::string sparse_params;   // sparse_params: comma list of PARAMETERS bound as pinned COO (the fixed-mask parameter of the prototype memory); grad_pattern: their gradient only at the stored cells
+struct Args { bool profile = false, sparse_inputs = false, grad_pattern = false, keep_compact = false; std::string sparse_params;   // sparse_params: comma list of PARAMETERS bound as pinned COO (the fixed-mask parameter of the prototype memory); grad_pattern: their gradient only at the stored cells
      std::string model, tensors, reference, config, case_id, impl = "std", engine = "legacy", variant = "jit", csv, dump, phases = "fwd,fwd_bwd"; double min_time = -1; bool list = false; int threads = -1; };
 static std::string g_forced;   // --force-route
 // the run parameters appended to every row (key=value, '|'-separated, same keys as the Python bench where they exist): what is not in the engine / variant columns
@@ -46,7 +46,7 @@ static std::string params_extra(const Args& A) {
     static const coo::ParamList base = coo::run_parameters("bench_yaml", "");
     std::ostringstream o;
     for (const auto& kv : base) if (kv.first == "route_models" || kv.first == "learned_prior" || kv.first == "gemm" || kv.first == "cpu_affinity" || kv.first == "OMP_NUM_THREADS" || kv.first == "MKL_NUM_THREADS" || kv.first == "build" || kv.first == "machine") { std::string v = kv.second; for (char& c : v) if (c == '|' || c == ',' || c == '\n') c = ';'; o << "|" << kv.first << "=" << v; }
-    o << "|sparse_params=" << (A.sparse_params.empty() ? "-" : A.sparse_params) << "|grad_pattern=" << (A.grad_pattern ? 1 : 0) << "|forced_route=" << (g_forced.empty() ? "-" : g_forced) << "|open_gate=" << (g_open_gate ? 1 : 0) << "|min_time=" << A.min_time;
+    o << "|sparse_params=" << (A.sparse_params.empty() ? "-" : A.sparse_params) << "|grad_pattern=" << (A.grad_pattern ? 1 : 0) << "|keep_compact=" << (A.keep_compact ? 1 : 0) << "|forced_route=" << (g_forced.empty() ? "-" : g_forced) << "|open_gate=" << (g_open_gate ? 1 : 0) << "|min_time=" << A.min_time;
     return o.str();
 }
 
@@ -144,6 +144,7 @@ int run_case(const Args& A, const YAML::Node& cfg, const YAML::Node& cs, const f
     }
     auto tape = bd.build(jit);
     tape->set_verbose(false);
+    if (A.keep_compact) tape->set_keep_compact_grads(true);   // --keep-compact: the gradient of a sparse parameter stays nnz floats after backward (the timed loop never builds a dense one)
     const std::string out_node = model["output"].as<std::string>();
     Tp ext = bk->zeros({1, 1});
     {   // all-ones gradient of the output's shape, or a file
@@ -159,7 +160,7 @@ int run_case(const Args& A, const YAML::Node& cfg, const YAML::Node& cs, const f
         err_out = rel_err(bk->to_vector(*tape->tensor(out_node).data), npy::read((rdir / "out.npy").string()));
         err_grad = 0;
         for (const auto& p : params) {
-            const auto g = tape->tensor(p).grad; if (!g) { err_grad = std::numeric_limits<double>::infinity(); continue; }
+            tape->tensor(p).materialize_compact(*bk); const auto g = tape->tensor(p).grad; if (!g) { err_grad = std::numeric_limits<double>::infinity(); continue; }
             auto refg = npy::read((rdir / ("grad_" + p + ".npy")).string());
             if (A.grad_pattern && pmask.count(p)) { const auto& pm = pmask.at(p); for (std::size_t i = 0; i < refg.data.size() && i < pm.size(); ++i) if (pm[i] == 0.f) refg.data[i] = 0.f; }   // the gradient of a fixed-mask parameter lives on its stored cells
             err_grad = std::max(err_grad, rel_err(bk->to_vector(*g), refg));
@@ -169,7 +170,7 @@ int run_case(const Args& A, const YAML::Node& cfg, const YAML::Node& cs, const f
         fs::create_directories(A.dump);
         const auto o = bk->to_vector(*tape->tensor(out_node).data); const auto sh = bk->shape(*tape->tensor(out_node).data);
         npy::write((fs::path(A.dump) / (case_name + "_out.npy")).string(), std::vector<std::int64_t>(sh.begin(), sh.end()), o.data());
-        for (auto& p : params) { const auto g = bk->to_vector(*tape->tensor(p).grad); const auto s2 = bk->shape(*tape->tensor(p).grad);
+        for (auto& p : params) { tape->tensor(p).materialize_compact(*bk); const auto g = bk->to_vector(*tape->tensor(p).grad); const auto s2 = bk->shape(*tape->tensor(p).grad);
             npy::write((fs::path(A.dump) / (case_name + "_grad_" + p + ".npy")).string(), std::vector<std::int64_t>(s2.begin(), s2.end()), g.data()); }
     }
     if (A.profile) { tape->profile(true); for (int i = 0; i < 20; ++i) { tape->forward(inputs, sparse); tape->backward_with_external_grad(out_node, ext); } std::cerr << tape->profile_report(); tape->profile(false); }
@@ -202,7 +203,7 @@ int main(int argc, char** argv) {
         const std::string k = argv[i]; auto v = [&]() { if (i + 1 >= argc) { std::cerr << "missing value for " << k << "\n"; std::exit(2); } return std::string(argv[++i]); };
         if (k == "--config") A.config = v(); else if (k == "--case") A.case_id = v(); else if (k == "--model") A.model = v(); else if (k == "--tensors") A.tensors = v(); else if (k == "--reference") A.reference = v(); else if (k == "--impl") A.impl = v(); else if (k == "--engine") A.engine = v();
         else if (k == "--variant") A.variant = v(); else if (k == "--csv") A.csv = v(); else if (k == "--dump") A.dump = v(); else if (k == "--phases") A.phases = v();
-        else if (k == "--sparse-params") A.sparse_params = v(); else if (k == "--grad-pattern") A.grad_pattern = true; else if (k == "--profile") A.profile = true; else if (k == "--min-time") A.min_time = std::stod(v()); else if (k == "--tensors") A.tensors = v(); else if (k == "--reference") A.reference = v(); else if (k == "--threads") A.threads = std::stoi(v()); else if (k == "--list") A.list = true; else if (k == "--sparse-inputs") A.sparse_inputs = true;
+        else if (k == "--sparse-params") A.sparse_params = v(); else if (k == "--grad-pattern") A.grad_pattern = true; else if (k == "--keep-compact") A.keep_compact = true; else if (k == "--profile") A.profile = true; else if (k == "--min-time") A.min_time = std::stod(v()); else if (k == "--tensors") A.tensors = v(); else if (k == "--reference") A.reference = v(); else if (k == "--threads") A.threads = std::stoi(v()); else if (k == "--list") A.list = true; else if (k == "--sparse-inputs") A.sparse_inputs = true;
         else if (k == "--force-route") { g_forced = argv[++i]; coo::routes::set_force_route(g_forced.c_str()); auto& P = einsum_engine_params(); P.meta_gate = false; P.gate_ratio = -1; P.spmm_over_gemm = 0; P.min_dense_work_ns = 0; } else if (k == "--list-routes") { coo::routes::ensure_builtin_routes(); for (const auto& n : coo::routes::route_names()) std::printf("%s\n", n.c_str()); return 0; } else if (k == "--prior") { coo::routes::ensure_builtin_routes(); std::string why; if (!coo::prior::load_file(argv[++i], &why)) { std::fprintf(stderr, "%s\n", why.c_str()); return 2; } coo::routes::set_param("routes.prior", 1.0); } else if (k == "--open-gate") { auto& P = einsum_engine_params(); P.meta_gate = false; P.gate_ratio = -1; P.spmm_over_gemm = 0; P.min_dense_work_ns = 0; g_open_gate = true; } else if (k == "--cold") coo::routes::set_cold(true); else if (k == "--no-meta-gate") einsum_engine_params().meta_gate = false;
         else { std::cerr << "unknown option " << k << "\n"; return 2; }
     }

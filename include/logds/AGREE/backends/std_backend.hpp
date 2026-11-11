@@ -60,6 +60,9 @@ public:
     bool plans_einsum() const override { return true; }
     bool has_einsum_pattern() const override { return true; }
     A einsum_pattern(std::string_view equation, const std::vector<A>& operands, const coo::Coo& pattern) const override;
+    bool has_einsum_pattern_values() const override { return true; }
+    std::vector<float> einsum_pattern_values(std::string_view equation, const std::vector<A>& operands, const coo::Coo& pattern) const override;
+    void scatter_pattern_add_(A& dense, const coo::Coo& pattern, const std::vector<float>& values) const override;
     // ---- in-place layer (see Backend): OpenMP / SIMD kernels on the contiguous buffer ----
     void add_(A& x, const A& y) const override;
     void sub_(A& x, const A& y) const override;

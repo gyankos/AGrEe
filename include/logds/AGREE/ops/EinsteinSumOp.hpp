@@ -87,6 +87,9 @@ public:
                 caches.push_back(nullptr);
             }
             if (grad_pattern_ && this->b().has_einsum_pattern()) {
+                if (this->b().inplace() && this->b().has_einsum_pattern_values()) {   // compact: nnz floats, no dense buffer (see Tensor::cg)
+                    if (auto sp = grad_pattern_sp(*in[i], b.shape(val(i)))) { this->accumulate_grad_compact(*in[i], sp, this->b().einsum_pattern_values(plan.equation, operands, *sp)); continue; }
+                }
                 if (const coo::Coo* pat = grad_pattern_of(*in[i], b.shape(val(i)))) { acc(*in[i], this->b().einsum_pattern(plan.equation, operands, *pat)); continue; }
             }
             acc(*in[i], scoped_einsum(plan.equation, operands, einsum_grad_mask(sparse_mask_, i, in.size()), &caches));

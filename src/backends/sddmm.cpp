@@ -143,6 +143,7 @@ static NdVec einsum_at_pattern_impl(std::string_view equation, const std::vector
     }
     hit->used = ++tick;
     const std::vector<std::vector<std::uint64_t>>& off = hit->off; const std::vector<std::uint64_t>& flat = hit->flat;
+    auto emit = [&](std::size_t e, float v) { if (cv) (*cv)[e] = v; else out[hit->flat[e]] = v; };
     if (C == 0) {                                                // pure scatter of a product of elements
         for (std::size_t e = 0; e < nnz; ++e) { float v = 1.f; for (std::size_t k = 0; k < K; ++k) v *= base[k][off[k][e]]; if (cv) (*cv)[e] = v; else out[flat[e]] = v; }
         if (ckeys) *ckeys = flat;
@@ -164,7 +165,7 @@ static NdVec einsum_at_pattern_impl(std::string_view equation, const std::vector
     }
     if (K == 2 && C == 1 && stride[0][R] == 1 && stride[1][R] == 1) {   // g[.., n] D[.., n]: a dot product per stored cell
         const std::size_t N = static_cast<std::size_t>(ext[R]);
-        if (kern == PatKernel::Tiled && K == 2) {   // row-panel GEMM + gather of the stored cells; needs every output label in exactly one operand (no batch label)
+        if ((kern == PatKernel::Tiled || kern == PatKernel::TileMask) && K == 2) {   // row-panel GEMM + gather of the stored cells; needs every output label in exactly one operand (no batch label)
             bool ok = N > 0 && ops[0].size() % N == 0 && ops[1].size() % N == 0;
             for (std::size_t a = 0; a < R && ok; ++a) ok = has[0][a] != has[1][a];
             const std::size_t MA = ok ? ops[0].size() / N : 0, MB = ok ? ops[1].size() / N : 0;
@@ -179,6 +180,26 @@ static NdVec einsum_at_pattern_impl(std::string_view equation, const std::vector
                 }
                 const std::vector<std::uint64_t>& ptr = hit->t_ptr;   // ptr[r] = start of row r in the sorted list (ptr[MA] = nnz)
                 auto start = [&](std::size_t r) -> std::uint64_t { return ptr[r]; };
+                if (kern == PatKernel::TileMask) {   // block-masked GEMM: only the (RT x CT) tiles that hold a stored cell are multiplied (the mask is the tile occupancy), the cells are gathered from the tile
+                    constexpr std::size_t RT = 32, CT = 64;
+                    const std::size_t ncol = (MB + CT - 1) / CT;
+                    std::vector<std::uint32_t> cnt(ncol + 1), ord; std::vector<float> tile(RT * CT);
+                    for (std::size_t r0 = 0; r0 < MA; r0 += RT) {
+                        const std::size_t r1 = std::min(MA, r0 + RT); const std::uint64_t j0 = start(r0), j1 = start(r1);
+                        if (j0 == j1) continue;
+                        std::fill(cnt.begin(), cnt.end(), 0u);
+                        for (std::uint64_t j = j0; j < j1; ++j) ++cnt[hit->t_col[j] / CT + 1];
+                        for (std::size_t c = 0; c < ncol; ++c) cnt[c + 1] += cnt[c];
+                        ord.resize(j1 - j0); { std::vector<std::uint32_t> pos(cnt.begin(), cnt.end() - 1); for (std::uint64_t j = j0; j < j1; ++j) ord[pos[hit->t_col[j] / CT]++] = static_cast<std::uint32_t>(j - j0); }
+                        for (std::size_t c = 0; c < ncol; ++c) {
+                            if (cnt[c] == cnt[c + 1]) continue;   // empty tile: skipped
+                            const std::size_t c0 = c * CT, cw = std::min(CT, MB - c0);
+                            kernels::sgemm(false, true, r1 - r0, cw, N, base[0] + r0 * N, base[1] + c0 * N, tile.data(), 0.f);
+                            for (std::uint32_t q = cnt[c]; q < cnt[c + 1]; ++q) { const std::uint64_t j = j0 + ord[q]; emit(hit->t_e[j], tile[(hit->t_row[j] - r0) * cw + (hit->t_col[j] - c0)]); }
+                        }
+                    }
+                    return result;
+                }
                 const std::size_t panel = std::max<std::size_t>(1, std::min<std::size_t>(MA, (std::size_t{1} << 18) / std::max<std::size_t>(1, MB)));   // panel x MB floats ~ 1 MB (L2)
                 std::vector<float> cbuf(panel * MB);
                 for (std::size_t r0 = 0; r0 < MA; r0 += panel) {
@@ -209,6 +230,15 @@ static NdVec einsum_at_pattern_impl(std::string_view equation, const std::vector
             std::vector<float> tmp(nnz);
             sddmm_simd::dot_rows_blocked(hit->c_b.data(), hit->c_a.data(), nnz, base[1], base[0], N, tmp.data());   // roles swapped: runs of cells that share the B row share one vector load
             for (std::size_t j = 0; j < nnz; ++j) vals[hit->c_e[j]] = tmp[j];
+            done = true;
+        }
+        if (kern == PatKernel::Strip && N > 0) {   // strip-mined contraction: chunks of 512 floats so the A/B rows of a pass stay in L1 for long contractions
+            constexpr std::size_t CH = 512; std::vector<float> tmp(nnz); std::fill(vals.begin(), vals.end(), 0.f);
+            for (std::size_t c0 = 0; c0 < N; c0 += CH) {
+                const std::size_t len = std::min(CH, N - c0);
+                sddmm_simd::dot_rows_blocked(off[0].data(), off[1].data(), nnz, base[0] + c0, base[1] + c0, len, tmp.data());
+                for (std::size_t e = 0; e < nnz; ++e) vals[e] += tmp[e];
+            }
             done = true;
         }
         if (!done) switch (kern) {
@@ -250,7 +280,12 @@ NdVec einsum_at_pattern_kernel(PatKernel k, std::string_view equation, const std
 Coo einsum_at_pattern_compact(PatKernel k, std::string_view equation, const std::vector<NdVec>& ops, const Coo& pattern) {
     std::vector<float> vals; std::vector<std::uint64_t> keys;
     einsum_at_pattern_impl(equation, ops, pattern, k, &vals, &keys);
-    return Coo::from_sorted_unique(pattern.dims, keys, vals);   // the cached original keys are in storage (= ascending) order
+    Coo r(pattern);                                   // same keys, same storage order (the values below are indexed by storage position)
+    std::copy(vals.begin(), vals.end(), r.val.begin());
+    return r;
+}
+std::vector<float> einsum_at_pattern_values(PatKernel k, std::string_view equation, const std::vector<NdVec>& ops, const Coo& pattern) {
+    std::vector<float> vals; einsum_at_pattern_impl(equation, ops, pattern, k, &vals, nullptr); return vals;
 }
 
 bool pattern_cost(std::string_view equation, const std::vector<IntShape>& shapes, const Coo& pattern, PatternCost& pc) {

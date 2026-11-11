@@ -70,6 +70,7 @@ protected:
     // silently *grow* the buffer, so the shape is checked explicitly and the same error is raised.
     void accumulate_grad(TensorT& tensor, const A& grad_value) const {
         if (!tensor.requires_grad) return;
+        tensor.materialize_compact(b());   // a dense contribution joins a compact one: make the dense gradient first
         if (!tensor.grad) {
             tensor.grad = b().zeros_like(tensor.data ? *tensor.data : grad_value);
             tensor.grad_stale = false;
@@ -93,11 +94,36 @@ protected:
                                                    tensor.name, repr(b().shape(*tensor.grad))));
         tensor.grad = std::move(sum);
     }
+    // COMPACT gradient contribution of a sparse parameter: `v` are the values at the stored cells of `pat` (storage order). Every contribution is clipped to [-c, c] like accumulate_grad.
+    // In JIT mode with a logically zero buffer (stale, or none) the values are kept as nnz floats (Tensor::cg) and further contributions add nnz vectors; anything else (another pattern, a
+    // dense contribution already there, a non-JIT backend) is added into the dense gradient by a scatter, so the result is always the dense gradient times nothing else: same values.
+    void accumulate_grad_compact(TensorT& tensor, const std::shared_ptr<const coo::Coo>& pat, std::vector<float>&& v) const {
+        if (!tensor.requires_grad) return;
+        const double c = clip_.contribution; const bool clipping = !std::isinf(c); const float lo = static_cast<float>(-c), hi = static_cast<float>(c);
+        auto clip_all = [&]() { if (clipping) for (float& x : v) x = std::min(std::max(x, lo), hi); };
+        auto dense_add = [&]() {   // fallback: scatter into the dense gradient
+            clip_all();
+            if (!tensor.grad) { tensor.grad = b().zeros_like(tensor.data ? *tensor.data : b().zeros({})); tensor.grad_stale = false; }
+            else tensor.ensure_zero_grad(b());
+            b().scatter_pattern_add_(*tensor.grad, *pat, v);
+        };
+        if (!b().inplace()) { tensor.materialize_compact(b()); dense_add(); return; }
+        if (tensor.cg.valid) {
+            if (tensor.cg.pattern.get() == pat.get() && tensor.cg.v.size() == v.size()) {   // epilogue fused into the accumulation: one pass, clip + add (no separate clip pass, no temporary)
+                float* d = tensor.cg.v.data(); for (std::size_t i = 0; i < v.size(); ++i) d[i] += clipping ? std::min(std::max(v[i], lo), hi) : v[i];
+                return;
+            }
+            tensor.materialize_compact(b()); dense_add(); return;
+        }
+        if (tensor.grad && !tensor.grad_stale) { dense_add(); return; }   // a dense contribution may already be there (or the buffer holds zeros of a fresh step: correct either way)
+        clip_all(); tensor.cg.pattern = pat; tensor.cg.v = std::move(v); tensor.cg.valid = true;
+    }
     // JIT in-place mode: the gradient buffer of `t` for a one-pass accumulation, or nullptr when its shape differs from `like` (the generic
     // accumulate_grad then raises / handles the mismatch exactly as before). Allocates the zeroed buffer on first use.
     // `overwrite` is set when the buffer was stale (logically zero): the caller must then WRITE its contribution instead of adding to the old
     // content. The stale mark is cleared only when a pointer is returned, so on nullptr nothing has changed.
     A* grad_buffer_like(TensorT& t, const A& like, bool& overwrite) const {
+        t.materialize_compact(b());
         if (!t.grad) {
             t.grad = b().zeros_like(t.data ? *t.data : like);
             t.grad_stale = false;

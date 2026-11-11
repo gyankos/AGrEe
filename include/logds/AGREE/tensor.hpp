@@ -11,6 +11,9 @@ template <class A>
 struct Tensor {
     std::optional<A> data;
     std::optional<A> grad;
+    // COMPACT gradient of a sparse parameter with a fixed mask (JIT / in-place mode): only the nnz values at the stored cells (storage order of `pattern`), no dense buffer. The dense `grad` is
+    // built from it only when somebody reads it (materialize_compact: optimisers, clipping, users). While `cg.valid` the dense `grad` is logically zero plus this.
+    struct CompactGrad { std::shared_ptr<const coo::Coo> pattern; std::vector<float> v; bool valid = false; } cg;
     std::string name;
     bool requires_grad = false;
     Shape shape_prototype;
@@ -39,6 +42,7 @@ struct Tensor {
     // step. Whoever reads a gradient outside the accumulation paths calls ensure_zero_grad() first; GradientTape sweeps the tensors that received no
     // contribution at the end of backward (materialize_grads), so after a backward pass every gradient holds real values.
     void zero_grad(const Backend<A>& b) {
+        cg.valid = false; cg.pattern.reset();
         // Inputs and frozen parameters never receive a gradient (accumulate_grad returns early for them): allocating and zero-filling a
         // buffer the size of the tensor every step was pure overhead (8 MB per step for a sparse [8,1024,128] input).
         if (kind != TensorKind::Intermediate && !requires_grad) { grad.reset(); grad_stale = false; return; }
@@ -62,6 +66,13 @@ struct Tensor {
     void ensure_zero_grad(const Backend<A>& b) {
         if (grad && grad_stale) b.fill_zero_(*grad);
         grad_stale = false;
+    }
+    // Builds the dense gradient from the compact one (zero buffer + scatter) and drops the compact form; a no-op when there is none.
+    void materialize_compact(const Backend<A>& b) {
+        if (!cg.valid) return;
+        if (!grad) { grad = b.zeros_like(value_of_data()); grad_stale = false; } else ensure_zero_grad(b);
+        b.scatter_pattern_add_(*grad, *cg.pattern, cg.v);
+        cg.valid = false; cg.pattern.reset();
     }
     bool grad_stale = false;
     std::optional<IntShape> scratch_shape;  // set when `data` is intentionally empty because the value was computed into a shared scratch

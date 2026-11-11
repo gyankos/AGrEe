@@ -15,4 +15,11 @@ const coo::Coo* grad_pattern_of(const Tensor<A>& t, const IntShape& shape) {
     for (std::size_t a = 0; a < shape.size(); ++a) if (p->dims[a] != shape[a]) return nullptr;
     return p;
 }
+// the same pattern as a shared pointer (the compact gradient keeps it until the gradient is read, possibly after the step's COO view has been replaced)
+template <class A>
+std::shared_ptr<const coo::Coo> grad_pattern_sp(const Tensor<A>& t, const IntShape& shape) {
+    if (!grad_pattern_of(t, shape)) return nullptr;
+    const OperandCache* c = t.cache.get();
+    return c->pinned ? std::shared_ptr<const coo::Coo>(c->pinned) : std::shared_ptr<const coo::Coo>(c->coo);
+}
 }  // namespace logds::AGREE
