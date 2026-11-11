@@ -2769,3 +2769,19 @@ TEST_CASE("route keys: parse_route / route_name round trip, threads, permuted va
     CHECK(make_route_key(key_id(a), 1) == experts::student_id(key_id(a), 1));                // the student's keys are route keys
     CHECK(std::string(to_string(Basis::Expert)) == "expert");
 }
+
+TEST_CASE("bench: outer.dense on a reused result buffer (hidden, timing only)", "[.bench_outer]") {
+    using namespace logds::AGREE::coo;
+    const Dims da{10, 10, 10, 10};
+    const Triplets Ta = make_triplets(da, 0.2, 0.0, 0.0, 11), Tb = make_triplets(da, 0.2, 0.0, 0.0, 12);
+    Coo A = Coo::from_triplets(da, Ta.coords.data(), Ta.vals.data(), Ta.vals.size()), B = Coo::from_triplets(da, Tb.coords.data(), Tb.vals.data(), Tb.vals.size());
+    std::vector<Arg> a(2); a[0].sparse = &A; a[1].sparse = &B;
+    const Equation* E = compile_equation("abcd,efgh->abcdefgh");
+    REQUIRE(E != nullptr);
+    auto now = [] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+    Dims od; double fresh = 0, reuse = 1e30;
+    { FloatBuf f; const double t0 = now(); REQUIRE(einsum_outer_dense(*E, a, f, od)); fresh = now() - t0; }
+    FloatBuf f; REQUIRE(einsum_outer_dense(*E, a, f, od));
+    for (int r = 0; r < 10; ++r) { const double t0 = now(); REQUIRE(einsum_outer_dense(*E, a, f, od)); reuse = std::min(reuse, now() - t0); }
+    std::printf("outer.dense 400 MB: fresh buffer %.1f ms | reused buffer (best of 10) %.1f ms\n", fresh, reuse);
+}

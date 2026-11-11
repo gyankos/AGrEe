@@ -98,7 +98,8 @@ bool einsum_outer_dense(const Equation& E, const std::vector<Arg>& args, FloatBu
     const std::size_t cells = nX * nY;
     // ordinary (malloc) storage, not the lazily zeroed mmap: every cell is overwritten, the zero pages would only cost the kernel's zeroing of fresh pages per call, while a freed malloc block is reused without a fault
     // above malloc's reuse range (~32 MB) every call would get fresh 4 KiB pages (one fault per page, ~100k for 400 MB): ask for huge pages there (lazily zeroed mmap; every page is overwritten once)
-    out = cells >= (std::size_t{8} << 20) ? FloatBuf::zeroed(cells, true) : FloatBuf::uninitialised(cells);
+    if (out.size() != cells || out.shared())   // a result buffer of the right size that nobody else holds is rewritten in place: its pages are already faulted in (fresh 400 MB: 66 ms of page faults; warm: 27-50 ms)
+        out = cells >= (std::size_t{8} << 20) ? FloatBuf::zeroed(cells, true) : FloatBuf::uninitialised(cells);
     outer_simd::outer_rows(dx.data(), nX, dy.data(), nY, out.data());
     return true;
 }
