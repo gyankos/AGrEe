@@ -11,6 +11,14 @@ bool probe_batched(const Equation& E, const std::vector<Arg>& a, Feat& f);
 bool probe_tspmm(const Equation& E, const std::vector<Arg>& a, Feat& f);
 bool probe_sddmm(const Equation& E, const std::vector<Arg>& a, Feat& f);
 bool run_sddmm(const Equation& E, const std::vector<Arg>& a, Output& o);
+bool run_sddmm_coo(const Equation& E, const std::vector<Arg>& a, Output& o);          // compact (Coo) results of the pattern product, one per kernel
+bool run_sddmm_blocked_coo(const Equation& E, const std::vector<Arg>& a, Output& o);
+bool run_sddmm_cellvec_coo(const Equation& E, const std::vector<Arg>& a, Output& o);
+bool run_sddmm_colsorted_coo(const Equation& E, const std::vector<Arg>& a, Output& o);
+bool run_sddmm_colsorted(const Equation& E, const std::vector<Arg>& a, Output& o);
+bool probe_sddmm_fused(const Equation& E, const std::vector<Arg>& a, Feat& f);       // >= 3 operands only
+bool run_sddmm_fused(const Equation& E, const std::vector<Arg>& a, Output& o);        // no dense intermediate: every stored cell walks all contracted labels
+bool run_sddmm_fused_coo(const Equation& E, const std::vector<Arg>& a, Output& o);
 bool run_sddmm_tiled(const Equation& E, const std::vector<Arg>& a, Output& o);     // row-panel GEMM + gather (separate route)
 bool run_sddmm_cellvec(const Equation& E, const std::vector<Arg>& a, Output& o);   // cell-vectorised gather-FMA (separate route)
 bool run_sddmm_blocked(const Equation& E, const std::vector<Arg>& a, Output& o);   // the same with the blocked dot kernel (separate route)

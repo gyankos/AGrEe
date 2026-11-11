@@ -59,18 +59,31 @@ NdVec move_last(const NdVec& v, std::string& lab, char label) {
 }
 }  // namespace
 
-static NdVec einsum_at_pattern_impl(std::string_view equation, const std::vector<NdVec>& ops, const Coo& pattern, PatKernel kern) {
+static NdVec einsum_at_pattern_impl(std::string_view equation, const std::vector<NdVec>& ops, const Coo& pattern, PatKernel kern, std::vector<float>* cv, std::vector<std::uint64_t>* ckeys) {
     const Parsed P = parse(equation);
     if (P.in.size() != ops.size()) throw std::invalid_argument("einsum_at_pattern: operand count does not match the equation");
     const std::size_t K = ops.size(), R = P.out.size();
     if (K > kMaxOps) throw std::invalid_argument("einsum_at_pattern: too many operands");
-    if (K >= 3) {   // decompose: contract the dense operands into one dense intermediate T first, then one binary pattern product (SDDMM) with the remaining "carrier" operand
+    if (kern != PatKernel::Dot && K >= 3) {   // ones-vector elimination (the new kernels only): a 1-D operand that is all ones and whose label is carried by another operand or the output multiplies by 1 - drop it (the star backward carries one per summed label)
+        for (std::size_t k = 0; k < K; ++k) {
+            if (ops[k].shape().size() != 1) continue;
+            const char lab = P.in[k][0]; bool carried = P.out.find(lab) != std::string::npos;
+            for (std::size_t q = 0; q < K && !carried; ++q) if (q != k && P.in[q].find(lab) != std::string::npos) carried = true;
+            if (!carried) continue;
+            const float* v = ops[k].values().data(); const std::size_t n = ops[k].size(); bool ones = true; for (std::size_t i = 0; i < n && ones; ++i) ones = v[i] == 1.f;
+            if (!ones) continue;
+            std::string eq; std::vector<NdVec> rest;
+            for (std::size_t q = 0; q < K; ++q) if (q != k) { if (!rest.empty()) eq += ','; eq += P.in[q]; rest.push_back(ops[q]); }
+            return einsum_at_pattern_impl(eq + "->" + P.out, rest, pattern, kern, cv, ckeys);
+        }
+    }
+    if (K >= 3 && kern != PatKernel::Fused) {   // decompose: contract the dense operands into one dense intermediate T first, then one binary pattern product (SDDMM) with the remaining "carrier" operand
         std::vector<IntShape> shapes; for (const NdVec& o : ops) shapes.push_back(o.shape());
         const Decomp D = plan_decomposition(P, shapes);
         std::string eq_t; std::vector<NdVec> others;
         for (std::size_t k = 0; k < K; ++k) if (k != D.carrier) { if (!others.empty()) eq_t += ','; eq_t += P.in[k]; others.push_back(ops[k]); }
         const NdVec T = NdVec::einsum(eq_t + "->" + D.t_labels, others);
-        return einsum_at_pattern_impl(P.in[D.carrier] + "," + D.t_labels + "->" + P.out, {ops[D.carrier], T}, pattern, kern);
+        return einsum_at_pattern_impl(P.in[D.carrier] + "," + D.t_labels + "->" + P.out, {ops[D.carrier], T}, pattern, kern, cv, ckeys);
     }
     if (pattern.dims.size() != R) throw std::invalid_argument("einsum_at_pattern: pattern rank does not match the output labels");
     std::string labels = P.out;                                  // output labels first, then the contracted ones
@@ -93,15 +106,18 @@ static NdVec einsum_at_pattern_impl(std::string_view equation, const std::vector
         for (std::size_t a = P.in[k].size(); a-- > 0;) { const auto pos = labels.find(P.in[k][a]); stride[k][pos] = s; has[k][pos] = true; s *= static_cast<std::uint64_t>(ops[k].shape()[a]); }
     }
     IntShape oshape(pattern.dims.begin(), pattern.dims.end());
-    NdVec result(oshape, FloatBuf::zeroed(static_cast<std::size_t>(pattern.numel()), pattern.numel() * 4 >= (1u << 21)));
-    float* out = result.values().data();
+    // cv != nullptr: COMPACT output - only the stored values (in storage order) go to *cv, and the original keys to *ckeys; no dense result, no zero fill, no scatter
+    NdVec result = cv ? NdVec() : NdVec(oshape, FloatBuf::zeroed(static_cast<std::size_t>(pattern.numel()), pattern.numel() * 4 >= (1u << 21)));
+    float* out = cv ? nullptr : result.values().data();
     const std::size_t nnz = pattern.nnz();
+    if (cv) cv->assign(nnz, 0.f);
     if (nnz == 0) return result;
     std::vector<const float*> base(K); for (std::size_t k = 0; k < K; ++k) base[k] = ops[k].values().data();
     // offsets of every stored cell in every operand (output-label part) and the flat output index: they depend only on the pattern, the equation and the operand shapes, so the backward pass of a
     // step (and every later step) reuses what the first call built (a per-thread cache keyed by the pattern hash; ~100 ns per stored cell of div/mod otherwise)
     struct Struct { std::uint64_t key = 0; std::vector<std::vector<std::uint64_t>> off; std::vector<std::uint64_t> flat; std::uint64_t used = 0;
-                    std::vector<std::uint32_t> t_row, t_col; std::vector<std::uint64_t> t_flat, t_ptr; bool t_ready = false; };   // t_*: the cells sorted by A row (sddmm.tiled.dense), built on first use
+                    std::vector<std::uint32_t> t_row, t_col; std::vector<std::uint64_t> t_flat, t_ptr, t_e; bool t_ready = false;
+                    std::vector<std::uint64_t> c_a, c_b, c_e; bool c_ready = false; };   // c_*: the cells in B-row order (sddmm.colsorted.*): the two offsets and the storage index   // t_*: the cells sorted by A row (sddmm.tiled.dense), built on first use
     thread_local std::vector<Struct> cache; thread_local std::uint64_t tick = 0;
     std::uint64_t ck = pattern.pattern_hash() * 0x9E3779B97F4A7C15ull ^ nnz; for (char ch : equation) ck = (ck ^ static_cast<unsigned char>(ch)) * 0x100000001B3ull;
     for (const NdVec& o : ops) for (auto d : o.shape()) ck = (ck ^ static_cast<std::uint64_t>(d)) * 0x100000001B3ull;
@@ -128,7 +144,14 @@ static NdVec einsum_at_pattern_impl(std::string_view equation, const std::vector
     hit->used = ++tick;
     const std::vector<std::vector<std::uint64_t>>& off = hit->off; const std::vector<std::uint64_t>& flat = hit->flat;
     if (C == 0) {                                                // pure scatter of a product of elements
-        for (std::size_t e = 0; e < nnz; ++e) { float v = 1.f; for (std::size_t k = 0; k < K; ++k) v *= base[k][off[k][e]]; out[flat[e]] = v; }
+        for (std::size_t e = 0; e < nnz; ++e) { float v = 1.f; for (std::size_t k = 0; k < K; ++k) v *= base[k][off[k][e]]; if (cv) (*cv)[e] = v; else out[flat[e]] = v; }
+        if (ckeys) *ckeys = flat;
+        return result;
+    }
+    if (kern == PatKernel::CellVec && K == 2 && C == 1 && has[0][R] && has[1][R] && ops[0].size() + 1 < (std::size_t{1} << 31) && ops[1].size() + 1 < (std::size_t{1} << 31)) {   // lane per cell, strided gather: no operand transposes at all
+        std::vector<float> tmp; std::vector<float>& vals = cv ? *cv : tmp; if (!cv) tmp.resize(nnz);
+        sddmm_simd::dot_cells_vec(off[0].data(), off[1].data(), nnz, base[0], base[1], static_cast<std::size_t>(ext[R]), stride[0][R], stride[1][R], vals.data());
+        if (cv) { if (ckeys) *ckeys = flat; } else for (std::size_t e = 0; e < nnz; ++e) out[flat[e]] = vals[e];
         return result;
     }
     if (K == 2 && C == 1 && (stride[0][R] != 1 || stride[1][R] != 1) && has[0][R] && has[1][R]) {   // strided contraction (bh,bk->kh): one copy of each operand puts the label last
@@ -136,7 +159,7 @@ static NdVec einsum_at_pattern_impl(std::string_view equation, const std::vector
         if (static_cast<double>(ops[0].size() + ops[1].size()) <= work) {
             std::string l0 = P.in[0], l1 = P.in[1]; const char lab = labels[R];
             NdVec a = stride[0][R] == 1 ? ops[0] : move_last(ops[0], l0, lab), b = stride[1][R] == 1 ? ops[1] : move_last(ops[1], l1, lab);
-            return einsum_at_pattern_impl(l0 + "," + l1 + "->" + P.out, {a, b}, pattern, kern);
+            return einsum_at_pattern_impl(l0 + "," + l1 + "->" + P.out, {a, b}, pattern, kern, cv, ckeys);
         }
     }
     if (K == 2 && C == 1 && stride[0][R] == 1 && stride[1][R] == 1) {   // g[.., n] D[.., n]: a dot product per stored cell
@@ -150,8 +173,8 @@ static NdVec einsum_at_pattern_impl(std::string_view equation, const std::vector
                     std::vector<std::uint64_t> cnt(MA + 1, 0);
                     for (std::size_t e = 0; e < nnz; ++e) ++cnt[static_cast<std::size_t>(off[0][e] / N) + 1];
                     for (std::size_t r = 0; r < MA; ++r) cnt[r + 1] += cnt[r];
-                    hit->t_ptr = cnt; hit->t_row.resize(nnz); hit->t_col.resize(nnz); hit->t_flat.resize(nnz);
-                    for (std::size_t e = 0; e < nnz; ++e) { const std::size_t r = static_cast<std::size_t>(off[0][e] / N); const std::uint64_t j = cnt[r]++; hit->t_row[j] = static_cast<std::uint32_t>(r); hit->t_col[j] = static_cast<std::uint32_t>(off[1][e] / N); hit->t_flat[j] = flat[e]; }
+                    hit->t_ptr = cnt; hit->t_row.resize(nnz); hit->t_col.resize(nnz); hit->t_flat.resize(nnz); hit->t_e.resize(nnz);
+                    for (std::size_t e = 0; e < nnz; ++e) { const std::size_t r = static_cast<std::size_t>(off[0][e] / N); const std::uint64_t j = cnt[r]++; hit->t_row[j] = static_cast<std::uint32_t>(r); hit->t_col[j] = static_cast<std::uint32_t>(off[1][e] / N); hit->t_flat[j] = flat[e]; hit->t_e[j] = e; }
                     hit->t_ready = true;
                 }
                 const std::vector<std::uint64_t>& ptr = hit->t_ptr;   // ptr[r] = start of row r in the sorted list (ptr[MA] = nnz)
@@ -164,19 +187,35 @@ static NdVec einsum_at_pattern_impl(std::string_view equation, const std::vector
                     if (j0 == j1) continue;
                     std::size_t lo = r0, hi = r1; while (lo < hi && start(lo) == start(lo + 1)) ++lo; while (hi > lo && start(hi - 1) == start(hi)) --hi;   // trim empty rows at both ends
                     kernels::sgemm(false, true, hi - lo, MB, N, base[0] + lo * N, base[1], cbuf.data(), 0.f);
-                    for (std::uint64_t j = j0; j < j1; ++j) out[hit->t_flat[j]] = cbuf[(hit->t_row[j] - lo) * MB + hit->t_col[j]];
+                    if (cv) for (std::uint64_t j = j0; j < j1; ++j) (*cv)[hit->t_e[j]] = cbuf[(hit->t_row[j] - lo) * MB + hit->t_col[j]];
+                    else for (std::uint64_t j = j0; j < j1; ++j) out[hit->t_flat[j]] = cbuf[(hit->t_row[j] - lo) * MB + hit->t_col[j]];
                 }
+                if (cv && ckeys) *ckeys = flat;
                 return result;
             }
         }
         std::vector<float> vals(nnz);
-        const bool vec_ok = ops[0].size() + N < (std::size_t{1} << 31) && ops[1].size() + N < (std::size_t{1} << 31);
-        switch (kern) {
+        bool done = false;
+        if (kern == PatKernel::ColSorted && N > 0 && ops[1].size() % N == 0) {   // the cells in B-row order: one B row stays hot while the A rows stream (the CSC counterpart of the blocked kernel)
+            const std::size_t MB = ops[1].size() / N;
+            if (!hit->c_ready) {
+                std::vector<std::uint64_t> cnt(MB + 1, 0);
+                for (std::size_t e = 0; e < nnz; ++e) ++cnt[static_cast<std::size_t>(off[1][e] / N) + 1];
+                for (std::size_t r = 0; r < MB; ++r) cnt[r + 1] += cnt[r];
+                hit->c_a.resize(nnz); hit->c_b.resize(nnz); hit->c_e.resize(nnz);
+                for (std::size_t e = 0; e < nnz; ++e) { const std::uint64_t j = cnt[static_cast<std::size_t>(off[1][e] / N)]++; hit->c_a[j] = off[0][e]; hit->c_b[j] = off[1][e]; hit->c_e[j] = e; }
+                hit->c_ready = true;
+            }
+            std::vector<float> tmp(nnz);
+            sddmm_simd::dot_rows_blocked(hit->c_b.data(), hit->c_a.data(), nnz, base[1], base[0], N, tmp.data());   // roles swapped: runs of cells that share the B row share one vector load
+            for (std::size_t j = 0; j < nnz; ++j) vals[hit->c_e[j]] = tmp[j];
+            done = true;
+        }
+        if (!done) switch (kern) {
             case PatKernel::Blocked: sddmm_simd::dot_rows_blocked(off[0].data(), off[1].data(), nnz, base[0], base[1], N, vals.data()); break;
-            case PatKernel::CellVec: if (vec_ok) { sddmm_simd::dot_cells_vec(off[0].data(), off[1].data(), nnz, base[0], base[1], N, vals.data()); break; } [[fallthrough]];
             default: sddmm_simd::dot_rows(off[0].data(), off[1].data(), nnz, base[0], base[1], N, vals.data());
         }
-        for (std::size_t e = 0; e < nnz; ++e) out[flat[e]] = vals[e];
+        if (cv) { *cv = std::move(vals); if (ckeys) *ckeys = flat; } else for (std::size_t e = 0; e < nnz; ++e) out[flat[e]] = vals[e];
         return result;
     }
     // general case: walk the contracted labels with an odometer; the innermost one is the label with most unit strides
@@ -200,13 +239,19 @@ static NdVec einsum_at_pattern_impl(std::string_view equation, const std::vector
             }
             if (j == static_cast<std::size_t>(-1) || outer.empty()) break;
         }
-        out[flat[e]] = acc;
+        if (cv) (*cv)[e] = acc; else out[flat[e]] = acc;
     }
+    if (cv && ckeys) *ckeys = flat;
     return result;
 }
 
-NdVec einsum_at_pattern(std::string_view equation, const std::vector<NdVec>& ops, const Coo& pattern) { return einsum_at_pattern_impl(equation, ops, pattern, PatKernel::Dot); }
-NdVec einsum_at_pattern_kernel(PatKernel k, std::string_view equation, const std::vector<NdVec>& ops, const Coo& pattern) { return einsum_at_pattern_impl(equation, ops, pattern, k); }
+NdVec einsum_at_pattern(std::string_view equation, const std::vector<NdVec>& ops, const Coo& pattern) { return einsum_at_pattern_impl(equation, ops, pattern, PatKernel::Dot, nullptr, nullptr); }
+NdVec einsum_at_pattern_kernel(PatKernel k, std::string_view equation, const std::vector<NdVec>& ops, const Coo& pattern) { return einsum_at_pattern_impl(equation, ops, pattern, k, nullptr, nullptr); }
+Coo einsum_at_pattern_compact(PatKernel k, std::string_view equation, const std::vector<NdVec>& ops, const Coo& pattern) {
+    std::vector<float> vals; std::vector<std::uint64_t> keys;
+    einsum_at_pattern_impl(equation, ops, pattern, k, &vals, &keys);
+    return Coo::from_sorted_unique(pattern.dims, keys, vals);   // the cached original keys are in storage (= ascending) order
+}
 
 bool pattern_cost(std::string_view equation, const std::vector<IntShape>& shapes, const Coo& pattern, PatternCost& pc) {
     Parsed P; try { P = parse(equation); } catch (const std::exception&) { return false; }
@@ -218,6 +263,7 @@ bool pattern_cost(std::string_view equation, const std::vector<IntShape>& shapes
         for (std::size_t a = 0; a < P.in[k].size(); ++a) { const char c = P.in[k][a]; if (P.in[k].find(c) != a) return false; const auto pos = labels.find(c); if (pos == std::string::npos) { labels += c; ext.push_back(shapes[k][a]); } else if (ext[pos] != shapes[k][a]) return false; }
     }
     double kc = 1; for (std::size_t l = P.out.size(); l < labels.size(); ++l) kc *= static_cast<double>(ext[l]);
+    pc.fused_work = static_cast<double>(pattern.nnz()) * kc;   // all contracted extents: the work of the fused walk (no dense intermediate)
     pc.nnz = static_cast<double>(pattern.nnz()); pc.cells = static_cast<double>(pattern.numel()); pc.contracted = kc; pc.t_flops = 0; pc.t_cells = 0;
     if (K >= 3) { const Decomp D = plan_decomposition(P, shapes); pc.t_flops = D.t_flops; pc.t_cells = D.t_cells; pc.contracted = 1; for (char ch : P.in[D.carrier]) if (P.out.find(ch) == std::string::npos) pc.contracted *= static_cast<double>(ext[labels.find(ch)]); }
     return true;

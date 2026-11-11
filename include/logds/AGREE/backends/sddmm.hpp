@@ -12,11 +12,16 @@ namespace logds::AGREE::coo {
 NdVec einsum_at_pattern(std::string_view equation, const std::vector<NdVec>& operands, const Coo& pattern);
 // the same result with another kernel for the binary pattern product (separate routes, einsum_at_pattern is unchanged): Blocked = four cells sharing the A row + prefetch (sddmm.blocked.dense);
 // Tiled = row-panel GEMM then gather of the stored cells (sddmm.tiled.dense; falls back to Dot when an output label is in both operands); CellVec = cell-vectorised gather-FMA for a short contraction (sddmm.cellvec.dense)
-enum class PatKernel { Dot, Blocked, Tiled, CellVec };
+// ColSorted = the blocked kernel over the cells in B-row order (a B row stays hot, the A rows stream: the CSC counterpart); CellVec also takes a strided contraction directly (no operand transposes)
+// Fused = >= 3 operands walked per stored cell with no dense intermediate T (cost nnz * all contracted extents).
+// The new kernels (every kernel but Dot) also drop all-ones 1-D operands whose label another operand carries (ones-vector elimination).
+enum class PatKernel { Dot, Blocked, Tiled, CellVec, ColSorted, Fused };
 NdVec einsum_at_pattern_kernel(PatKernel k, std::string_view equation, const std::vector<NdVec>& operands, const Coo& pattern);
+// COMPACT result: only the stored values, as a Coo with the pattern's cells (no dense output: no zero fill of rows*cols floats, no scatter); the routes sddmm.*.coo (native format Coo). Same kernels as above.
+Coo einsum_at_pattern_compact(PatKernel k, std::string_view equation, const std::vector<NdVec>& operands, const Coo& pattern);
 // What the kernel will do, from the header only (route features): nnz of the pattern, the product of the contracted extents of the binary stage, and for >= 3 operands the dense
 // intermediate T (cells, and the dense work of forming it).
-struct PatternCost { double nnz = 0, cells = 0, contracted = 1, t_cells = 0, t_flops = 0; };
+struct PatternCost { double fused_work = 0, nnz = 0, cells = 0, contracted = 1, t_cells = 0, t_flops = 0; };
 bool pattern_cost(std::string_view equation, const std::vector<IntShape>& operand_shapes, const Coo& pattern, PatternCost& pc);
 // The same result through the route registry: sddmm.pattern.dense or a full route (masked) - whichever the cost model / feedback ranks first (the legacy planner included). Falls back to einsum_at_pattern.
 NdVec einsum_at_pattern_routed(std::string_view equation, const std::vector<NdVec>& operands, const Coo& pattern);

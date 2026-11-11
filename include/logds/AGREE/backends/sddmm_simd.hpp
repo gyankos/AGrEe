@@ -8,5 +8,5 @@ void dot_rows(const std::uint64_t* offA, const std::uint64_t* offB, std::size_t 
 // the same result, four consecutive cells that share the A row done together + prefetch of the next B rows (the route sddmm.blocked.dense; dot_rows above is untouched)
 void dot_rows_blocked(const std::uint64_t* offA, const std::uint64_t* offB, std::size_t nnz, const float* A, const float* B, std::size_t n, float* out);
 // cell-vectorised: one SIMD lane per stored cell, gather-FMA over the contraction index t (short contractions; offsets must fit in int32, caller checks)
-void dot_cells_vec(const std::uint64_t* offA, const std::uint64_t* offB, std::size_t nnz, const float* A, const float* B, std::size_t n, float* out);
+void dot_cells_vec(const std::uint64_t* offA, const std::uint64_t* offB, std::size_t nnz, const float* A, const float* B, std::size_t n, std::uint64_t sA, std::uint64_t sB, float* out);   // sA, sB: stride of the contracted label in A, B (1 = contiguous); offsets + n*stride must fit int32
 }  // namespace logds::AGREE::coo::sddmm_simd

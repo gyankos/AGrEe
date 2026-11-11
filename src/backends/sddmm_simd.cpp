@@ -57,17 +57,18 @@ void DotRowsBlocked(const std::uint64_t* offA, const std::uint64_t* offB, std::s
 }
 // NEW: cell-vectorised kernel for the route sddmm.cellvec.dense: a vector of cells, a gather of A[offA+t] and B[offB+t] per contraction index t, one FMA per gather pair; no horizontal reduction and no operand transposes,
 // which dominate when the contraction n is short (the dot-row kernel does n/L vector FMAs plus a ReduceSum per cell).
-void DotCellsVec(const std::uint64_t* offA, const std::uint64_t* offB, std::size_t nnz, const float* A, const float* B, std::size_t n, float* out) {
+void DotCellsVec(const std::uint64_t* offA, const std::uint64_t* offB, std::size_t nnz, const float* A, const float* B, std::size_t n, std::uint64_t sA, std::uint64_t sB, float* out) {
     const hn::ScalableTag<float> d; const hn::RebindToSigned<decltype(d)> di; const std::size_t L = hn::Lanes(d);
     HWY_ALIGN std::int32_t ia[HWY_MAX_BYTES / 4]; HWY_ALIGN std::int32_t ib[HWY_MAX_BYTES / 4];
+    const auto vsA = hn::Set(di, static_cast<std::int32_t>(sA)), vsB = hn::Set(di, static_cast<std::int32_t>(sB));
     std::size_t e = 0;
     for (; e + L <= nnz; e += L) {
         for (std::size_t q = 0; q < L; ++q) { ia[q] = static_cast<std::int32_t>(offA[e + q]); ib[q] = static_cast<std::int32_t>(offB[e + q]); }
-        const auto va = hn::Load(di, ia), vb = hn::Load(di, ib); auto acc = hn::Zero(d);
-        for (std::size_t t = 0; t < n; ++t) acc = hn::MulAdd(hn::GatherIndex(d, A + t, va), hn::GatherIndex(d, B + t, vb), acc);
+        auto va = hn::Load(di, ia), vb = hn::Load(di, ib); auto acc = hn::Zero(d);
+        for (std::size_t t = 0; t < n; ++t) { acc = hn::MulAdd(hn::GatherIndex(d, A, va), hn::GatherIndex(d, B, vb), acc); va = hn::Add(va, vsA); vb = hn::Add(vb, vsB); }
         hn::StoreU(acc, d, out + e);
     }
-    for (; e < nnz; ++e) { float s = 0.f; const float* a = A + offA[e]; const float* b = B + offB[e]; for (std::size_t t = 0; t < n; ++t) s += a[t] * b[t]; out[e] = s; }
+    for (; e < nnz; ++e) { float s = 0.f; for (std::size_t t = 0; t < n; ++t) s += A[offA[e] + t * sA] * B[offB[e] + t * sB]; out[e] = s; }
 }
 }  // namespace HWY_NAMESPACE
 }  // namespace logds::AGREE::coo::sddmm_simd
@@ -79,6 +80,6 @@ HWY_EXPORT(DotRowsBlocked);
 HWY_EXPORT(DotCellsVec);
 void dot_rows(const std::uint64_t* offA, const std::uint64_t* offB, std::size_t nnz, const float* A, const float* B, std::size_t n, float* out) { HWY_DYNAMIC_DISPATCH(DotRows)(offA, offB, nnz, A, B, n, out); }
 void dot_rows_blocked(const std::uint64_t* offA, const std::uint64_t* offB, std::size_t nnz, const float* A, const float* B, std::size_t n, float* out) { HWY_DYNAMIC_DISPATCH(DotRowsBlocked)(offA, offB, nnz, A, B, n, out); }
-void dot_cells_vec(const std::uint64_t* offA, const std::uint64_t* offB, std::size_t nnz, const float* A, const float* B, std::size_t n, float* out) { HWY_DYNAMIC_DISPATCH(DotCellsVec)(offA, offB, nnz, A, B, n, out); }
+void dot_cells_vec(const std::uint64_t* offA, const std::uint64_t* offB, std::size_t nnz, const float* A, const float* B, std::size_t n, std::uint64_t sA, std::uint64_t sB, float* out) { HWY_DYNAMIC_DISPATCH(DotCellsVec)(offA, offB, nnz, A, B, n, sA, sB, out); }
 }  // namespace logds::AGREE::coo::sddmm_simd
 #endif
