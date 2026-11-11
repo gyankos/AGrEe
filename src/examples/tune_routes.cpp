@@ -545,6 +545,18 @@ int main(int argc, char** argv) {
         });
         return 0;
     }
+    if (cmd == "classes" && argc >= 3) {   // tune_routes classes <cases_dir>: per case and per operand gradient (":bwdN", the equation measure --backward builds) the query class the decision sees, and the operand count (tab separated: case, class, nin)
+        coo::routes::ensure_builtin_routes();
+        for_each_case(argv[2], opt(argc, argv, "--only"), "", [&](Loaded& L) {
+            if (const coo::Equation* E = coo::compile_equation(L.tc.equation)) std::printf("%s\t%s\t%zu\n", L.tc.name.c_str(), coo::routes::query_class_name(*E), L.tc.args.size());
+            using logds::AGREE::EinsumSpec; EinsumSpec sp; try { sp = EinsumSpec::parse(L.tc.equation, L.tc.args.size()); } catch (...) { return; }
+            for (std::size_t i = 0; i < L.tc.args.size(); ++i) {
+                EinsumSpec::GradPlan plan; try { plan = sp.grad_plan(i); } catch (...) { continue; }
+                if (const coo::Equation* B = coo::compile_equation(plan.equation)) std::printf("%s:bwd%zu\t%s\t%zu\n", L.tc.name.c_str(), i, coo::routes::query_class_name(*B), static_cast<std::size_t>(B->nin));
+            }
+        });
+        return 0;
+    }
     if (cmd == "gateway-scores" && argc >= 4) {   // tune_routes gateway-scores <cases_dir> <gateway.txt> [--only s]: per case the gateway's score of every applicable route (tab separated: case, route, log-ms score), best first; the check against scripts/model_selection/fit_gateway.py
         coo::routes::ensure_builtin_routes();
         if (const auto e = coo::routes::load_gateway(argv[3]); e != coo::routes::experts::LoadError::Ok) { std::cerr << "gateway: " << coo::routes::experts::to_string(e) << "\n"; return 1; }

@@ -13,14 +13,21 @@ With --test the script also scores the held-out cases of that split (table time 
 import sys, math, collections, argparse
 import numpy as np, pandas as pd
 ap = argparse.ArgumentParser(); ap.add_argument('table'); ap.add_argument('out'); ap.add_argument('--train'); ap.add_argument('--test'); ap.add_argument('--small', type=float, default=1e7); ap.add_argument('--dump-scores')
+ap.add_argument('--phase', choices=['fwd', 'bwd'], default='fwd', help='fit the gateway of ONE direction only: its rows, its classes (backward einsums are a different query population, not paired with the forward ones)')
+ap.add_argument('--classes', help='TSV case<TAB>class<TAB>nin written by `tune_routes classes <cases_dir>`: the query class the decision sees (needed for --phase bwd; the family prefix of the case name is not the class of its gradient)')
 a = ap.parse_args()
 t = pd.read_csv(a.table, low_memory=False)
-t = t[(t.status == 'ok') & (~t.case.str.startswith('cover.')) & (~t.case.str.contains(':bwd')) & (~t.route.str.contains('stream'))]
+t = t[(t.status == 'ok') & (~t.case.str.startswith('cover.')) & (t.bwd == (1 if a.phase == 'bwd' else 0)) & (t.opat == 0) & (~t.route.str.contains('stream'))]   # opat: pattern-output requests do not use the gateway
 t = t[(t.want == 'dense') | ((t.want == 'any') & (t['r.native'] == 1))]
 t = t.sort_values('ms').drop_duplicates(['case', 'route'])
 FAM = {'batched', 'chain3', 'star', 'triangle', 'outer2'}
-t['fam'] = t.case.str.split('_').str[0]; t = t[t.fam.isin(FAM)]
-t['base'] = t.case.str.split('@').str[0]
+if a.classes:
+    cl = pd.read_csv(a.classes, sep='\t', names=['case', 'cls', 'nin']).drop_duplicates('case').set_index('cls' if False else 'case').cls
+    t['fam'] = t.case.map(cl).fillna('other')
+else:
+    t['fam'] = t.case.str.split('_').str[0]
+t = t[t.fam.isin(FAM)]
+t['base'] = t.case.str.split(':').str[0].str.split('@').str[0]   # a gradient case (X:bwdN) belongs to the base case of its forward query
 KN = list(range(1, 9)); NSEG = 9
 def feats(r):   # r: a row (or Series) with dflops anumel out_cells nnz nsp nde
     d = math.log10(max(r['dflops'], 1.0)); nnzs = r['nnz'] if r['nsp'] > 0 else 0.0

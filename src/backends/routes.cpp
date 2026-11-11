@@ -874,6 +874,7 @@ static bool gateway_run(const Equation& E, const std::vector<Arg>& args, QClass 
     }
     return false;
 }
+const char* query_class_name(const Equation& E) { static const char* n[] = {"other", "outer2", "batched", "chain3", "star", "triangle"}; return n[static_cast<std::size_t>(query_class(E))]; }
 std::vector<GatewayPick> gateway_scores(const Equation& E, const std::vector<Arg>& args, bool* modelled) {
     std::vector<GatewayPick> v; if (modelled) *modelled = false;
     ensure_builtin_routes(); RequestScope rscope(nullptr, -1);
