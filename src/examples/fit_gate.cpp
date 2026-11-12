@@ -69,6 +69,7 @@ static int measure(const std::string& g, int index, const std::string& csv, doub
     const auto pts = grid(g);
     if (index < 0) { std::printf("%zu\n", pts.size()); return 0; }
     const Pt p = pts.at(static_cast<std::size_t>(index));
+    coo::routes::set_cold(true); coo::routes::clear_feedback();   // exactly bench_yaml --cold: no feedback is read or recorded. Without it the dense/legacy timings leave feedback for the query and the routes timing falls to the complete (slow, ~300 us) decision instead of the fast path (~13 us): small points were labelled Dense by decision overhead alone
     const coo::routes::PhaseScope bwd_phase(p.bwd >= 0 ? 1 : 0);   // a gradient einsum is a backward case for the registry (backward student / experts / gate feature), exactly as in the tape
     std::string eq; std::vector<NdVec> ops; std::uint32_t mask = 0;
     if (p.wl == "spmm") { eq = "bi,ih->bh"; ops = {make({p.B, p.n}, p.rho, p.seed), make({p.n, 64}, 1, p.seed + 1)}; mask = 1; }
