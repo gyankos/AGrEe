@@ -41,7 +41,7 @@ const std::map<std::string, double>& base_defaults() {
         {"conv.coo_to_dense_cell", 0.43}, {"conv.coo_to_dense_nnz", 2.0},      // zero / first touch of the image + scatter
         {"conv.rs_to_dense_cell", 0.43}, {"conv.rs_to_dense_stored", 0.3},
         {"conv.rs_to_coo_stored", 2.5},
-        {"allow_mirror", 0.0}, {"routes.canon", 1.0}, {"routes.mask_ns_cell", 0.3}, {"routes.prior", 0.0}, {"routes.tree", 1.0}, {"routes.gate", 1.0}, {"routes.experts", 1.0}, {"experts.lambda", 1.0}, {"experts.min_ok", 0.5}, {"routes.student", 1.0}, {"routes.fast", 1.0}, {"routes.features", 1.0}, {"experts.topk", 1.0}, {"routes.gate_verify", 0.0}, {"rank.risk", 0.0}, {"threads.max", 0.0}, {"mem.near", 0.6}, {"mem.k", 3.0}, {"mem.beta", 1.0}, {"range.slack", 4.0}, {"routes.explore_unreliable", 1.0}, {"routes.gateway", 1.0}, {"routes.min_work", 3e5}, {"rule.planner_density", 0.05}, {"routes.overhead_ms", 0.06}, {"llc_cells", 8e6}, {"hp4_us", 2.2}, {"hp2_us", 500.0},                                                  // 1: routes that need a dense mirror of a sparse operand may build it
+        {"allow_mirror", 0.0}, {"routes.canon", 1.0}, {"routes.canon_legacy", 1.0}, {"routes.mask_ns_cell", 0.3}, {"routes.prior", 0.0}, {"routes.tree", 1.0}, {"routes.gate", 1.0}, {"routes.experts", 1.0}, {"experts.lambda", 1.0}, {"experts.min_ok", 0.5}, {"routes.student", 1.0}, {"routes.fast", 1.0}, {"routes.features", 1.0}, {"experts.topk", 1.0}, {"routes.gate_verify", 0.0}, {"rank.risk", 0.0}, {"threads.max", 0.0}, {"mem.near", 0.6}, {"mem.k", 3.0}, {"mem.beta", 1.0}, {"range.slack", 4.0}, {"routes.explore_unreliable", 1.0}, {"routes.gateway", 1.0}, {"routes.min_work", 3e5}, {"rule.planner_density", 0.05}, {"routes.overhead_ms", 0.06}, {"llc_cells", 8e6}, {"hp4_us", 2.2}, {"hp2_us", 500.0},                                                  // 1: routes that need a dense mirror of a sparse operand may build it
     };
     return d;
 }
@@ -322,7 +322,7 @@ static const Cutoffs& cutoffs() {
     return c;
 }
 // the decision's own parameters, read once per param version (thread-local copy): no mutex, no string, no map on the hot path
-struct DecParams { double fast, gate, features, experts, student, prior, gate_verify, topk, lambda, min_ok, tree, risk, planner_density, explore_unreliable, canon, mask_ns_cell, gateway; };
+struct DecParams { double fast, gate, features, experts, student, prior, gate_verify, topk, lambda, min_ok, tree, risk, planner_density, explore_unreliable, canon, canon_legacy, mask_ns_cell, gateway; };
 static const DecParams& dp() {
     thread_local std::uint64_t ver = ~0ull; thread_local DecParams d{};
     if (const std::uint64_t cur = g_param_version.load(std::memory_order_acquire); cur != ver) {
@@ -341,6 +341,7 @@ static const DecParams& dp() {
         d.planner_density = param("rule.planner_density");
         d.explore_unreliable = param("routes.explore_unreliable");
         d.canon = param("routes.canon");
+        d.canon_legacy = param("routes.canon_legacy");
         d.mask_ns_cell = param("routes.mask_ns_cell");
         d.gateway = param("routes.gateway");
         ver = cur;
@@ -982,6 +983,12 @@ bool run_routed(const Equation& E, const std::vector<Arg>& args, const Request& 
         if (cok) {
             Output o2; RouteInfo i2;
             if (run_routed_impl(*cr.eq, cr.args, req_in, o2, &i2) && i2.route != 0 && !route_is_legacy(i2.route)) { out = std::move(o2); if (info) { *info = i2; info->route = make_route_key(key_id(i2.route), key_threads(i2.route), true); } return true; }
+            // the judged pick was the planner (legacy) of the CANONICAL form: that is the time the models learned, so it runs there (on the original form the planner may choose differently - for the backward of a sparse
+            // input it chose sparse_join, 3-10x slower than the mkl_spmm it chooses on the canonical form), instead of being thrown away and re-decided on the form as written
+            else if (req_in.force.empty() && i2.route != 0 && route_is_legacy(i2.route) && dp().canon_legacy != 0) {
+                const Route* lr = find_route_by_id(key_id(i2.route)); Output o3; o3.dense = FloatBuf();
+                if (lr && lr->run && lr->run(*cr.eq, cr.args, o3)) { o3.convert(req_in.want); out = std::move(o3); if (info) { *info = i2; info->route = make_route_key(key_id(i2.route), key_threads(i2.route), true); } return true; }
+            }
         }
     }
     return run_routed_impl(E, args, req_in, out, info);

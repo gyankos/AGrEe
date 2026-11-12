@@ -431,12 +431,14 @@ TEST_CASE("einsum engine: auto == reference on every equation and density (value
 TEST_CASE("einsum engine: the gate declines tiny and clearly-dense queries before converting, and the step cache serves forward and backward", "[einsum][engine]") {
     EinsumEngineScope scope(EinsumEngine::Auto);
     reset_einsum_engine_stats();
-    // tiny query: declined (legacy engine, same value)
+    // tiny query: declined by the hand-set gate (the learned gate decides tiny queries itself, so it is off here)
+    const EinsumEngineParams saved_tiny = einsum_engine_params(); einsum_engine_params().meta_gate = false;
     const auto small = make_ops("ij,jk->ik", 0.05, 11);
     const NdVec a = einsum_engine_run("ij,jk->ik", small, ~0u);
     double sc = 1;
     CHECK(max_err(a, NdVec::einsum_reference("ij,jk->ik", small), sc) <= 1e-3 * sc);
     CHECK(einsum_engine_stats().gated_tiny >= 1);
+    einsum_engine_params() = saved_tiny;
     // the step cache: a second einsum on the same tensor in the same step reuses the count and the COO view
     const EinsumEngineParams saved = einsum_engine_params();
     einsum_engine_params().min_dense_work_ns = 0; einsum_engine_params().gate_ratio = 0; einsum_engine_params().meta_gate = false;

@@ -110,7 +110,7 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
         }
         std::lock_guard<std::mutex> lk(g_smu);
         bool meta_decided = false;   // the learned gate said Routes: the hand-set ratio below must not overrule it (it charged the conversion even to bound operands)
-        if (P.meta_gate && gate_meta::tree_loaded() && !(c.dense_ns < P.min_dense_work_ns && sparse_ns < P.min_dense_work_ns)) {
+        if (P.meta_gate && gate_meta::tree_loaded()) {   // the learned gate decides every query, tiny ones included (its grid covers them); min_dense_work_ns is only the fallback of the hand gate
             gate_meta::Inputs in; in.rho = 0; in.rho_max = 0; in.rho_min = 1; int nf = 0;
             for (std::size_t k = 0; k < ops.size(); ++k) if (cand[k]) { in.rho += rho[k]; in.rho_max = std::max(in.rho_max, rho[k]); in.rho_min = std::min(in.rho_min, rho[k]); in.numel_flag += static_cast<double>(ops[k].size()); ++nf; }
             in.rho /= std::max(nf, 1); in.dense_ns = std::min(c.dense_ns, 1e299); in.sparse_ns = std::min(c.sparse_ns, 1e299); in.fact_ns = std::min(c.factorised_ns, 1e299); in.out_elems = c.out_elems; in.nops = static_cast<double>(ops.size()); in.bwd = coo::routes::current_default_phase() == 1 ? 1.0 : 0.0; for (std::size_t k = 0; k < ops.size(); ++k) if (cand[k]) if (OperandCache* c2 = cache_of(k); c2 && c2->pinned && c2->pinned->numel() == ops[k].size()) in.bound = 1.0;

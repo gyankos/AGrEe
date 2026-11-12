@@ -18,6 +18,7 @@
 #include "logds/AGREE/ops/einsum_equation.hpp"
 #include "logds/AGREE/backends/nd_vec.hpp"
 #include "logds/AGREE/backends/gate_meta.hpp"
+#include "logds/AGREE/backends/routes.hpp"
 #include "logds/AGREE/backends/sparse_coo.hpp"
 #include "logds/AGREE/operand_cache.hpp"
 #include <memory>
@@ -29,9 +30,9 @@ struct Pt { std::string wl; int n; double rho; unsigned seed; int B; int bwd = -
 static std::vector<Pt> grid(const std::string& g) {
     std::vector<Pt> v;
     const bool tr = g == "train";
-    const std::vector<int> ns = tr ? std::vector<int>{256, 512, 1024, 2048, 4096, 6144} : std::vector<int>{384, 768, 1536, 3072, 5000};
+    const std::vector<int> ns = tr ? std::vector<int>{64, 128, 256, 512, 1024, 2048, 4096, 6144} : std::vector<int>{96, 192, 384, 768, 1536, 3072, 5000};
     const std::vector<double> ds = tr ? std::vector<double>{0.002, 0.005, 0.02, 0.05, 0.15, 0.3} : std::vector<double>{0.003, 0.01, 0.03, 0.1, 0.2};
-    const std::vector<int> Bs = tr ? std::vector<int>{256, 1024, 4096} : std::vector<int>{512, 2048};
+    const std::vector<int> Bs = tr ? std::vector<int>{64, 256, 1024, 4096} : std::vector<int>{128, 512, 2048};
     unsigned seed = tr ? 100 : 900;
     for (const char* w : {"spmm", "chain3"}) for (int n : ns) for (double d : ds) for (int B : Bs) v.push_back({w, n, d, seed++, B});
     for (int S : tr ? std::vector<int>{64, 512, 2048, 4096} : std::vector<int>{128, 1024, 3000}) for (double d : ds) { v.push_back({"star", S, d, seed++, 8}); v.push_back({"star_mixed", S, d, seed++, 8}); }
@@ -68,6 +69,7 @@ static int measure(const std::string& g, int index, const std::string& csv, doub
     const auto pts = grid(g);
     if (index < 0) { std::printf("%zu\n", pts.size()); return 0; }
     const Pt p = pts.at(static_cast<std::size_t>(index));
+    const coo::routes::PhaseScope bwd_phase(p.bwd >= 0 ? 1 : 0);   // a gradient einsum is a backward case for the registry (backward student / experts / gate feature), exactly as in the tape
     std::string eq; std::vector<NdVec> ops; std::uint32_t mask = 0;
     if (p.wl == "spmm") { eq = "bi,ih->bh"; ops = {make({p.B, p.n}, p.rho, p.seed), make({p.n, 64}, 1, p.seed + 1)}; mask = 1; }
     else if (p.wl == "chain3") { eq = "bi,ih,hk->bk"; ops = {make({p.B, p.n}, p.rho, p.seed), make({p.n, 64}, 1, p.seed + 1), make({64, 32}, 1, p.seed + 2)}; mask = 1; }
