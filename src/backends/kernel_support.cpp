@@ -9,6 +9,7 @@
 #include <mutex>
 #include "logds/AGREE/backends/batched.hpp"
 #include "logds/AGREE/backends/chainsp.hpp"
+#include "logds/AGREE/backends/dense_fused.hpp"
 #include "logds/AGREE/backends/tspmm.hpp"
 #include "logds/AGREE/backends/sddmm.hpp"
 #include "logds/AGREE/backends/learned_prior.hpp"
@@ -114,6 +115,28 @@ std::function<bool(const Equation&, const std::vector<Arg>&, Output&)> run_tspmm
         o.dense = FloatBuf::zeroed(static_cast<std::size_t>(rows * N), batched::prefer_huge(live, rows, N));
         return tspmm::run(eq, a, k, o.dense.data());
     };
+}
+// dense star (forward "sbx,sby,sbz->s" and the gradient of one star input): operands read from their dense buffers (a sparse operand through its dense twin), nothing of size S*B*X written
+static bool dfstar_plan(const Equation& E, const std::vector<Arg>& a, std::vector<const float*>& p, std::vector<std::vector<std::int64_t>>& sh, dense_fused::Kernel& k, std::vector<std::int64_t>& os) {
+    if (!E.valid || a.size() < 2 || a.size() > 5) return false;
+    for (const Arg& x : a) { const float* q = x.sparse ? x.twin : x.dense; if (!q || x.ones) return false; p.push_back(q); const Dims& d = x.sparse ? x.sparse->dims : x.dense_dims; sh.emplace_back(d.begin(), d.end()); }
+    if (!dense_fused::plan(text_of(E), sh, k, os)) return false;
+    return k == dense_fused::Kernel::StarFused || k == dense_fused::Kernel::StarPresum || k == dense_fused::Kernel::StarBwd;
+}
+bool probe_dfstar(const Equation& E, const std::vector<Arg>& a, Feat& f) {
+    std::vector<const float*> p; std::vector<std::vector<std::int64_t>> sh; dense_fused::Kernel k; std::vector<std::int64_t> os;
+    if (!dfstar_plan(E, a, p, sh, k, os)) return false;
+    double oc = 1; for (auto d : os) oc *= static_cast<double>(d);
+    f.v[I().cells] = oc; f.v[I().out_cells] = oc; f.v[I().out_stored] = oc;
+    return true;
+}
+bool run_dfstar(const Equation& E, const std::vector<Arg>& a, Output& o) {
+    std::vector<const float*> p; std::vector<std::vector<std::int64_t>> sh; dense_fused::Kernel k; std::vector<std::int64_t> os;
+    if (!dfstar_plan(E, a, p, sh, k, os)) return false;
+    std::size_t n = 1; for (auto d : os) n *= static_cast<std::size_t>(d);
+    o.format = Format::Dense; o.dims.assign(os.begin(), os.end()); o.dense = FloatBuf::uninitialised(n);
+    dense_fused::run_into(k, text_of(E), sh, p.data(), o.dense.data());
+    return true;
 }
 bool probe_chainsp(const Equation& E, const std::vector<Arg>& a, Feat& f) {
     chainsp::Plan pl;

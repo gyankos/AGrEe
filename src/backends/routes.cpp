@@ -364,6 +364,7 @@ std::uint64_t mix(std::uint64_t h, std::uint64_t v) { h ^= v + 0x9e3779b97f4a7c1
 std::uint64_t equation_hash(const Equation& E) { std::uint64_t h = 1469598103934665603ull; h = mix(h, E.nin); h = mix(h, E.nout); for (std::size_t q = 0; q < E.nin && q < E.rank.size(); ++q) { h = mix(h, 0x100 + E.rank[q]); for (std::size_t a = 0; a < E.rank[q]; ++a) h = mix(h, E.lab[q][a]); } for (std::size_t a = 0; a < E.nout && a < E.out.size(); ++a) h = mix(h, 0x200 + E.out[a]); return h; }   // structure as numbers (no text)
 bool fb_get(std::uint64_t q, std::uint64_t route, double& ms) { if (g_cold.load()) return false; FbState& s = fb(); const auto it = s.m.find(mix(q, route)); if (it == s.m.end() || it->second.n < 2) return false; ms = it->second.ms; return true; }
 }  // namespace
+int current_default_phase() { return g_phase_default; }
 PhaseScope::PhaseScope(int phase) : prev(g_phase_default) { g_phase_default = phase; }
 PhaseScope::~PhaseScope() { g_phase_default = prev; }
 RequestScope::RequestScope(const Coo* pattern, int phase) : prev_pat(g_pat), prev_phase(g_phase) { g_pat = pattern; g_phase = phase >= 0 ? phase : g_phase_default; }

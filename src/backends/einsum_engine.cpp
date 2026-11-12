@@ -1,10 +1,12 @@
 #include "logds/AGREE/backends/einsum_engine.hpp"
 #include "logds/AGREE/backends/dense_fused.hpp"
 #include "logds/AGREE/backends/gate_meta.hpp"
+#include "logds/AGREE/backends/routes.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <exception>
 #include <mutex>
@@ -107,17 +109,21 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
             if (sp < sparse_ns) { sparse_ns = sp; ratio = std::max(ratio, 1.0); }   // a calibrated estimate (not the join model's guess): no extra margin in favour of the sparse plan
         }
         std::lock_guard<std::mutex> lk(g_smu);
+        bool meta_decided = false;   // the learned gate said Routes: the hand-set ratio below must not overrule it (it charged the conversion even to bound operands)
         if (P.meta_gate && gate_meta::tree_loaded() && !(c.dense_ns < P.min_dense_work_ns && sparse_ns < P.min_dense_work_ns)) {
             gate_meta::Inputs in; in.rho = 0; in.rho_max = 0; in.rho_min = 1; int nf = 0;
             for (std::size_t k = 0; k < ops.size(); ++k) if (cand[k]) { in.rho += rho[k]; in.rho_max = std::max(in.rho_max, rho[k]); in.rho_min = std::min(in.rho_min, rho[k]); in.numel_flag += static_cast<double>(ops[k].size()); ++nf; }
-            in.rho /= std::max(nf, 1); in.dense_ns = std::min(c.dense_ns, 1e299); in.sparse_ns = std::min(c.sparse_ns, 1e299); in.fact_ns = std::min(c.factorised_ns, 1e299); in.out_elems = c.out_elems;
+            in.rho /= std::max(nf, 1); in.dense_ns = std::min(c.dense_ns, 1e299); in.sparse_ns = std::min(c.sparse_ns, 1e299); in.fact_ns = std::min(c.factorised_ns, 1e299); in.out_elems = c.out_elems; in.nops = static_cast<double>(ops.size()); in.bwd = coo::routes::current_default_phase() == 1 ? 1.0 : 0.0; for (std::size_t k = 0; k < ops.size(); ++k) if (cand[k]) if (OperandCache* c2 = cache_of(k); c2 && c2->pinned && c2->pinned->numel() == ops[k].size()) in.bound = 1.0;
             { std::vector<std::vector<std::int64_t>> sh; for (const auto& s2 : shapes) sh.emplace_back(s2.begin(), s2.end()); dense_fused::StarShape ss; in.star = dense_fused::parse_star(std::string(equation), sh, ss); }
-            const gate_meta::C d = gate_meta::decide(in);
+            double gmargin = 0; const gate_meta::C d = gate_meta::decide(in, &gmargin);
+            static const bool dbg = std::getenv("LOGDS_DEBUG_GATE") != nullptr;   // read once, never on the decision path afterwards
+            if (dbg) std::fprintf(stderr, "gate: %.*s rho=%.4g numel=%.3g dense_ms=%.4g sparse_ms=%.4g fact_ms=%.4g out=%.3g nops=%g bwd=%g bound=%g star=%d -> %s (margin %.3g)\n", static_cast<int>(equation.size()), equation.data(), in.rho, in.numel_flag, in.dense_ns * 1e-6, in.sparse_ns * 1e-6, in.fact_ns * 1e-6, in.out_elems, in.nops, in.bwd, in.bound, in.star ? 1 : 0, d == gate_meta::C::Dense ? "DENSE" : d == gate_meta::C::Legacy ? "LEGACY" : "ROUTES", gmargin);
             if (d == gate_meta::C::Dense) { g_stats.gated_dense++; g_stats.convert_ms += ms_since(t0); if (legacy_mask) *legacy_mask = 0; memo_put(mkey); return false; }
             if (d == gate_meta::C::Legacy) { g_stats.gated_legacy++; g_stats.convert_ms += ms_since(t0); return false; }   // legacy_mask keeps the candidates: the library engine plans its own sparse/dense mixture
+            meta_decided = true;
         } else
         if (c.dense_ns < P.min_dense_work_ns && sparse_ns < P.min_dense_work_ns) { g_stats.gated_tiny++; if (legacy_mask) *legacy_mask = 0; memo_put(mkey); return false; }
-        if (c.dense_ns <= ratio * sparse_ns) { g_stats.gated_dense++; g_stats.convert_ms += ms_since(t0); if (legacy_mask) *legacy_mask = 0; memo_put(mkey); return false; }
+        if (!meta_decided && c.dense_ns <= ratio * sparse_ns) { g_stats.gated_dense++; g_stats.convert_ms += ms_since(t0); if (legacy_mask) *legacy_mask = 0; memo_put(mkey); return false; }
     } catch (const std::exception&) {}
     // pass 2: convert the candidates (the counted nnz is reused: two passes over a dense operand in all)
     std::vector<coo::Coo> store; store.reserve(ops.size());

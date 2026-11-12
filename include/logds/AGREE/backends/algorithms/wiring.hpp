@@ -2,6 +2,7 @@
 #pragma once
 #include "logds/AGREE/backends/algorithms/batched.hpp"
 #include "logds/AGREE/backends/algorithms/chainsp.hpp"
+#include "logds/AGREE/backends/algorithms/dfused.hpp"
 #include "logds/AGREE/backends/algorithms/ndvec.hpp"
 #include "logds/AGREE/backends/algorithms/outer.hpp"
 #include "logds/AGREE/backends/algorithms/rows_chain.hpp"
@@ -24,6 +25,7 @@ inline constexpr std::uint64_t kRegisteredIds[] = {
     alg_id(BatchedStreamAlg<true, false>::name),
     alg_id(BatchedStreamAlg<true, true>::name),
     alg_id(ChainspAlg::name),
+    alg_id(DfstarAlg::name),
     alg_id(NdvecEinsumAlg::name),
     alg_id(StreamAutoAlg::name),
     alg_id(OuterEmitAlg::name),

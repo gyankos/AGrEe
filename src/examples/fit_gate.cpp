@@ -18,28 +18,34 @@
 #include "logds/AGREE/ops/einsum_equation.hpp"
 #include "logds/AGREE/backends/nd_vec.hpp"
 #include "logds/AGREE/backends/gate_meta.hpp"
+#include "logds/AGREE/backends/sparse_coo.hpp"
+#include "logds/AGREE/operand_cache.hpp"
+#include <memory>
 #include "logds/AGREE/meta/cart.hpp"
 using namespace logds::AGREE; namespace meta = logds::AGREE::meta;
 using clk = std::chrono::steady_clock;
 
-struct Pt { std::string wl; int n; double rho; unsigned seed; int B; int bwd = -1; };   // bwd >= 0: the gradient einsum of operand `bwd` (operands: upstream, the other inputs, ones) instead of the forward one
+struct Pt { std::string wl; int n; double rho; unsigned seed; int B; int bwd = -1; int bound = 0; };   // bound = 1: the flagged operands are bound sparse inputs (OperandCache::pinned), as in GradientTape::forward(dense, sparse)   // bwd >= 0: the gradient einsum of operand `bwd` (operands: upstream, the other inputs, ones) instead of the forward one
 static std::vector<Pt> grid(const std::string& g) {
     std::vector<Pt> v;
     const bool tr = g == "train";
-    const std::vector<int> ns = tr ? std::vector<int>{256, 512, 1024, 2048, 4096} : std::vector<int>{384, 768, 1536, 3072};
+    const std::vector<int> ns = tr ? std::vector<int>{256, 512, 1024, 2048, 4096, 6144} : std::vector<int>{384, 768, 1536, 3072, 5000};
     const std::vector<double> ds = tr ? std::vector<double>{0.002, 0.005, 0.02, 0.05, 0.15, 0.3} : std::vector<double>{0.003, 0.01, 0.03, 0.1, 0.2};
-    const std::vector<int> Bs = tr ? std::vector<int>{256, 1024} : std::vector<int>{512, 2048};
+    const std::vector<int> Bs = tr ? std::vector<int>{256, 1024, 4096} : std::vector<int>{512, 2048};
     unsigned seed = tr ? 100 : 900;
     for (const char* w : {"spmm", "chain3"}) for (int n : ns) for (double d : ds) for (int B : Bs) v.push_back({w, n, d, seed++, B});
     for (int S : tr ? std::vector<int>{64, 512, 2048, 4096} : std::vector<int>{128, 1024, 3000}) for (double d : ds) { v.push_back({"star", S, d, seed++, 8}); v.push_back({"star_mixed", S, d, seed++, 8}); }
     for (int n : ns) for (double d : ds) for (int B : Bs) v.push_back({"batched", n, d, seed++, B});
+    for (int n : tr ? std::vector<int>{256, 512, 1024, 2048, 4096} : std::vector<int>{384, 768, 1536, 3072}) for (double d : ds) for (int B : tr ? std::vector<int>{256, 1024} : std::vector<int>{512, 2048}) v.push_back({"batched_wide", n, d, seed++, B});   // few batches, many rows (the I axis = n)
     const std::size_t nf = v.size();   // the gradient einsums of the parameters (what the backward pass of the tape runs): same shapes, the equation of EinsumSpec::grad_plan
     for (std::size_t i = 0; i < nf; ++i) {
         const Pt q = v[i]; const bool star = q.wl.rfind("star", 0) == 0;
         (void)star;   // every batch size: the failing end-to-end case was a B=1024 chain3 gradient at low density
-        const std::vector<int> which = (q.wl == "spmm" || q.wl == "batched") ? std::vector<int>{1} : std::vector<int>{1, 2};
+        const std::vector<int> which = (q.wl == "spmm" || q.wl == "batched" || q.wl == "batched_wide") ? std::vector<int>{1} : std::vector<int>{1, 2};
         for (int w : which) { Pt b = q; b.bwd = w; b.seed += 5000; v.push_back(b); }
     }
+    const std::size_t nu = v.size();   // every point again with BOUND sparse inputs (no count, no conversion for the routes): what the engine sees when the caller binds COO tensors
+    for (std::size_t i = 0; i < nu; ++i) { Pt b = v[i]; b.bound = 1; v.push_back(b); }
     return v;
 }
 template <class F> double med_ms(F&& f, double min_time) {
@@ -66,6 +72,7 @@ static int measure(const std::string& g, int index, const std::string& csv, doub
     if (p.wl == "spmm") { eq = "bi,ih->bh"; ops = {make({p.B, p.n}, p.rho, p.seed), make({p.n, 64}, 1, p.seed + 1)}; mask = 1; }
     else if (p.wl == "chain3") { eq = "bi,ih,hk->bk"; ops = {make({p.B, p.n}, p.rho, p.seed), make({p.n, 64}, 1, p.seed + 1), make({64, 32}, 1, p.seed + 2)}; mask = 1; }
     else if (p.wl == "batched") { const int Bb = p.B / 16, K = p.n / 8; eq = "bik,bkj->bij"; ops = {make({Bb, 64, K}, p.rho, p.seed), make({Bb, K, 32}, 1, p.seed + 1)}; mask = 1; }
+    else if (p.wl == "batched_wide") { const int Bb = p.B / 64, K = p.n / 4; eq = "bik,bkj->bij"; ops = {make({Bb, p.n, K}, p.rho, p.seed), make({Bb, K, 32}, 1, p.seed + 1)}; mask = 1; }
     else if (p.wl == "star_mixed") { eq = "sbx,sby,sbz->s"; ops = {make({p.n, p.B, 16}, p.rho, p.seed), make({p.n, p.B, 16}, std::min(0.5, 3 * p.rho), p.seed + 1), make({p.n, p.B, 16}, 1.0, p.seed + 2)}; mask = 3; }   // one operand dense, two sparse with different densities
     else { eq = "sbx,sby,sbz->s"; for (int j = 0; j < 3; ++j) ops.push_back(make({p.n, p.B, 16}, p.rho, p.seed + j)); mask = 7; }
     std::string wlname = p.wl;
@@ -87,13 +94,21 @@ static int measure(const std::string& g, int index, const std::string& csv, doub
     NdVec ref, y1, y2;
     auto t_legacy = [&] { EinsumEngineScope s(EinsumEngine::Legacy); ref = einsum_engine_run(eq, ops, mask, nullptr); };
     auto t_dense = [&] { EinsumEngineScope s(EinsumEngine::Auto); y1 = einsum_engine_run(eq, ops, 0, nullptr); };
-    auto t_routes = [&] { EinsumEngineScope s(EinsumEngine::Auto); P.gate_ratio = 0; P.min_dense_work_ns = 0; y2 = einsum_engine_run(eq, ops, mask, nullptr); };
-    const double ml = med_ms(t_legacy, min_time), md = med_ms(t_dense, min_time), mr = med_ms(t_routes, min_time);
+    std::vector<std::unique_ptr<OperandCache>> own; std::vector<OperandCache*> cptr;
+    if (p.bound) for (std::size_t k = 0; k < ops.size(); ++k) {
+        own.push_back(std::make_unique<OperandCache>()); cptr.push_back(own.back().get());
+        if ((mask >> k) & 1u) { coo::Dims dims(ops[k].shape().begin(), ops[k].shape().end()); own.back()->pinned = std::make_shared<coo::Coo>(coo::Coo::from_dense(ops[k].values().data(), dims)); }
+    }
+    auto t_routes = [&] { EinsumEngineScope s(EinsumEngine::Auto); P.gate_ratio = -1; P.spmm_over_gemm = 0; P.min_dense_work_ns = 0;   /* exactly --open-gate: no hand-set pre-gate (the spmm_over_gemm one declined every batched / spmm point to dense, so "Routes" was a dense timing) */ y2 = einsum_engine_run(eq, ops, mask, p.bound ? &cptr : nullptr); };
+    const double ml = med_ms(t_legacy, min_time), md = med_ms(t_dense, min_time);
+    reset_einsum_engine_stats(); P.memo_revalidate = 0;
+    const double mr = med_ms(t_routes, min_time);
+    if (std::getenv("FIT_GATE_STATS")) { const auto st = einsum_engine_stats(); std::fprintf(stderr, "routes run: calls %llu auto_used %llu gated_dense %llu gated_legacy %llu gated_tiny %llu fallback_dense %llu fallback_other %llu memo_hits %llu\n", (unsigned long long)st.calls, (unsigned long long)st.auto_used, (unsigned long long)st.gated_dense, (unsigned long long)st.gated_legacy, (unsigned long long)st.gated_tiny, (unsigned long long)st.fallback_dense, (unsigned long long)st.fallback_other, (unsigned long long)st.memo_hits); }
     std::ofstream fo; std::ostream* os = &std::cout; bool fresh = false;
     if (!csv.empty()) { fresh = !std::ifstream(csv).good() || std::ifstream(csv).peek() == std::ifstream::traits_type::eof(); fo.open(csv, std::ios::app); os = &fo; }
-    if (fresh) *os << "grid,wl,n,B,rho,rho_max,rho_min,nops,numel_flag,dense_ns,sparse_ns,fact_ns,out_elems,t_legacy,t_dense,t_routes,err_dense,err_routes\n";
+    if (fresh) *os << "grid,wl,n,B,rho,rho_max,rho_min,nops,numel_flag,dense_ns,sparse_ns,fact_ns,out_elems,t_legacy,t_dense,t_routes,err_dense,err_routes,bound,bwd\n";
     *os << g << ',' << wlname << ',' << p.n << ',' << p.B << ',' << rho_flag / std::max(nflag, 1) << ',' << rho_max << ',' << rho_min << ',' << ops.size() << ',' << numel_flag << ',' << std::min(c.dense_ns, 1e299) << ',' << std::min(c.sparse_ns, 1e299) << ',' << std::min(c.factorised_ns, 1e299) << ',' << c.out_elems << ','
-        << ml << ',' << md << ',' << mr << ',' << maxrel(y1, ref) << ',' << maxrel(y2, ref) << '\n';
+        << ml << ',' << md << ',' << mr << ',' << maxrel(y1, ref) << ',' << maxrel(y2, ref) << ',' << p.bound << ',' << (p.bwd >= 0 ? 1 : 0) << '\n';
     return 0;
 }
 
@@ -108,6 +123,7 @@ static std::vector<Row> read(const std::string& path) {
         std::stringstream ss(line); std::string c; std::vector<std::string> x; while (std::getline(ss, c, ',')) x.push_back(c);
         if (x.size() < 18) continue;
         Row r; r.wl = x[1]; r.in.rho = std::stod(x[4]); r.in.rho_max = std::stod(x[5]); r.in.rho_min = std::stod(x[6]); r.in.numel_flag = std::stod(x[8]); r.in.dense_ns = std::stod(x[9]); r.in.sparse_ns = std::stod(x[10]); r.in.fact_ns = std::stod(x[11]); r.in.out_elems = std::stod(x[12]);
+        if (x.size() >= 20) { r.in.bound = std::stod(x[18]); r.in.bwd = std::stod(x[19]); } r.in.nops = std::stod(x[7]);
         r.in.star = r.wl == "star" || r.wl == "star_mixed"; r.t[0] = std::stod(x[13]); r.t[1] = std::stod(x[14]); r.t[2] = std::stod(x[15]); v.push_back(r);
     }
     return v;

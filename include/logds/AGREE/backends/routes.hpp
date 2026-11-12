@@ -79,6 +79,7 @@ struct Request {
     int phase = -1;                                       // 0 forward, 1 backward (the gradient einsum of an op); -1: the enclosing PhaseScope (default forward). A feature ("bwd") and part of the feedback key.
 };
 // The enclosing phase of requests that do not name one: EinsteinSumOp::backward opens a PhaseScope(1) around its gradient einsums.
+int current_default_phase();   // the enclosing PhaseScope (0 forward, 1 backward): a feature of the pre-conversion gate
 struct PhaseScope { explicit PhaseScope(int phase); ~PhaseScope(); PhaseScope(const PhaseScope&) = delete; PhaseScope& operator=(const PhaseScope&) = delete; int prev; };
 // What the request being processed on this thread carries (valid inside choose / probe / run / run_routed / tune::measure): the output pattern (or nullptr) and the phase.
 const Coo* request_pattern();
