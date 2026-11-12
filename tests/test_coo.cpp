@@ -23,6 +23,7 @@
 #include "logds/AGREE/backends/profile.hpp"
 #include "logds/AGREE/backends/canon.hpp"
 #include "logds/AGREE/backends/sddmm.hpp"
+#include "logds/AGREE/backends/chainsp.hpp"
 #include <fstream>
 #include <sstream>
 #include "logds/AGREE/memory_budget.hpp"
@@ -2840,4 +2841,46 @@ TEST_CASE("destination reuse: a seeded dense buffer is rewritten in place when u
     const std::vector<float> v1(r1.values().begin(), r1.values().end());
     NdVec r2 = einsum_auto_dense_reuse(*E, a, scratch, nullptr, opt);        // r1 still alive: shares scratch, so r2 gets another buffer and r1 is intact
     for (std::size_t i = 0; i < v1.size(); ++i) { REQUIRE(r1.values()[i] == v1[i]); REQUIRE(r2.values()[i] == v1[i]); }
+}
+
+TEST_CASE("chainsp: one sparse operand x dense operands equals the dense reference for every plan (dense-first and each sparse-first), also after the pattern was re-stored", "[coo][chainsp]") {
+    using namespace logds::AGREE::coo;
+    struct C { const char* eq; int si; std::vector<std::vector<std::int64_t>> d; double dens; };
+    const std::vector<C> cases = {
+        {"bk,bi,hk->ih", 1, {{40, 7}, {40, 30}, {9, 7}}, 0.1},              // dW1 of the chain X W1 W2
+        {"bk,bi,ih->hk", 1, {{40, 7}, {40, 30}, {30, 9}}, 0.1},             // dW2
+        {"bi,ih,hk->bk", 0, {{40, 30}, {30, 9}, {9, 7}}, 0.1},              // the forward chain
+        {"bi,ih,hk->bk", 0, {{40, 30}, {30, 9}, {9, 7}}, 0.9},              // dense-ish sparse operand
+        {"ab,bc,cd->ad", 1, {{6, 11}, {11, 13}, {13, 5}}, 0.2},             // the sparse operand in the middle
+        {"sbx,sby,sbz->s", 0, {{4, 6, 8}, {4, 6, 5}, {4, 6, 3}}, 0.2},    // star: a label of the sparse operand that is summed only there
+        {"bik,bkj,jl->bil", 0, {{3, 10, 12}, {3, 12, 5}, {5, 4}}, 0.15},   // batched label shared and kept
+        {"bi,ih,hk,kl->bl", 0, {{20, 15}, {15, 6}, {6, 7}, {7, 3}}, 0.1},  // four operands
+    };
+    int ci = 0;
+    for (const auto& c : cases) {
+        std::vector<NdVec> ops; std::vector<std::vector<float>> store(c.d.size());
+        for (std::size_t i = 0; i < c.d.size(); ++i) {
+            std::size_t n = 1; for (auto x : c.d[i]) n *= static_cast<std::size_t>(x);
+            store[i].resize(n);
+            for (std::size_t j = 0; j < n; ++j) { const bool z = static_cast<int>(i) == c.si && ((j * 2654435761u + static_cast<unsigned>(ci) * 97u) % 1000) >= static_cast<unsigned>(c.dens * 1000); store[i][j] = z ? 0.f : 0.05f * static_cast<float>((j * 7 + i * 3 + static_cast<std::size_t>(ci)) % 17) - 0.4f; }
+            ops.emplace_back(IntShape(c.d[i].begin(), c.d[i].end()), store[i]);
+        }
+        const NdVec ref = NdVec::einsum_reference(c.eq, ops);
+        auto S = std::make_shared<Coo>(Coo::from_dense(store[static_cast<std::size_t>(c.si)].data(), Dims(c.d[static_cast<std::size_t>(c.si)].begin(), c.d[static_cast<std::size_t>(c.si)].end())));
+        for (int reordered = 0; reordered < 2; ++reordered) {
+            if (reordered) { std::vector<int> o(S->dims.size()); for (std::size_t a = 0; a < o.size(); ++a) o[a] = static_cast<int>(o.size() - 1 - a); S->reorder(o); }
+            std::vector<Arg> args(c.d.size());
+            for (std::size_t i = 0; i < c.d.size(); ++i) { if (static_cast<int>(i) == c.si) args[i].sparse = S.get(); else { args[i].dense = store[i].data(); args[i].dense_dims = Dims(c.d[i].begin(), c.d[i].end()); } }
+            chainsp::Plan pl; REQUIRE(chainsp::plan(c.eq, args, pl));
+            for (int first = -1; first < static_cast<int>(c.d.size()); ++first) {
+                if (first == c.si) continue;
+                chainsp::Plan q = pl; q.first = first; FloatBuf out;
+                INFO(c.eq << " first=" << first << " reordered=" << reordered);
+                REQUIRE(chainsp::run(c.eq, args, q, out));
+                REQUIRE(out.size() == ref.size());
+                for (std::size_t i = 0; i < ref.size(); ++i) CHECK(std::fabs(out.data()[i] - ref.values().data()[i]) <= 1e-4f * (1.f + std::fabs(ref.values().data()[i])));
+            }
+        }
+        ++ci;
+    }
 }

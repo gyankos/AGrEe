@@ -9,6 +9,8 @@ namespace logds::AGREE::coo::routes::kernels {
 std::string text_of(const Equation& E);
 bool probe_batched(const Equation& E, const std::vector<Arg>& a, Feat& f);
 bool probe_tspmm(const Equation& E, const std::vector<Arg>& a, Feat& f);
+bool probe_chainsp(const Equation& E, const std::vector<Arg>& a, Feat& f);        // one sparse operand x >= 2 dense ones (chain / its gradients), never densified
+bool run_chainsp(const Equation& E, const std::vector<Arg>& a, Output& o);
 bool probe_sddmm(const Equation& E, const std::vector<Arg>& a, Feat& f);
 bool run_sddmm(const Equation& E, const std::vector<Arg>& a, Output& o);
 bool run_sddmm_coo(const Equation& E, const std::vector<Arg>& a, Output& o);          // compact (Coo) results of the pattern product, one per kernel

@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <mutex>
 #include "logds/AGREE/backends/batched.hpp"
+#include "logds/AGREE/backends/chainsp.hpp"
 #include "logds/AGREE/backends/tspmm.hpp"
 #include "logds/AGREE/backends/sddmm.hpp"
 #include "logds/AGREE/backends/learned_prior.hpp"
@@ -113,6 +114,20 @@ std::function<bool(const Equation&, const std::vector<Arg>&, Output&)> run_tspmm
         o.dense = FloatBuf::zeroed(static_cast<std::size_t>(rows * N), batched::prefer_huge(live, rows, N));
         return tspmm::run(eq, a, k, o.dense.data());
     };
+}
+bool probe_chainsp(const Equation& E, const std::vector<Arg>& a, Feat& f) {
+    chainsp::Plan pl;
+    if (!E.valid || E.has_repeat || !chainsp::plan(text_of(E), a, pl)) return false;
+    const double nnz = static_cast<double>(a[static_cast<std::size_t>(pl.si)].sparse->nnz()); double oc = 1; for (auto d : pl.out_dims) oc *= static_cast<double>(d);
+    f.v[I().nnz] = nnz; f.v[I().nnzN] = pl.sparse_flops; f.v[I().cells] = oc; f.v[I().out_cells] = oc; f.v[I().out_stored] = oc;
+    f.v[feature_id("chain_dflops")] = pl.dense_flops; f.v[feature_id("chain_sflops")] = pl.sparse_flops;
+    return true;
+}
+bool run_chainsp(const Equation& E, const std::vector<Arg>& a, Output& o) {
+    chainsp::Plan pl; const std::string eq = text_of(E);
+    if (!E.valid || !chainsp::plan(eq, a, pl)) return false;
+    o.format = Format::Dense; o.dims = pl.out_dims;
+    return chainsp::run(eq, a, pl, o.dense);
 }
 bool probe_star(const Equation& E, const std::vector<Arg>& a, Feat& f) {
     star::Shape sh;
