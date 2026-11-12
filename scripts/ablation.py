@@ -30,6 +30,7 @@ rng = np.random.RandomState(a.seed)
 F0 = ['nnz', 'nA', 'nB', 'cA', 'cB', 'out_cells', 'out_far', 'dflops', 'anumel', 'bwd', 'nsp', 'nde', 'opat']                 # what the cost models' columns describe
 F1 = F0 + ['q.nops', 'q.nlabels', 'q.ncontr', 'q.out_rank', 'q.nbatch', 'q.nrep', 'k.real', 'nsh.real', 'tcells.real', 'red.real', 'ws_cells.real', 'pat_nnz', 'pat_work.real']   # + the equation
 F2 = F1 + ['live.real', 'liveN.real', 'rowsNZ.real', 'P4.real', 'H2.real']                                                        # + statistics of the data (a pass over the operands)
+if a.phase == 'bwd': F2 = F2 + ['pat_ratio', 'pat_rows']   # the backward direction also sees the fill and the stored cells per row of the output pattern (0 for a backward case without a pattern); the forward models are unchanged
 INTERMEDIATE_OUT = ['out_nnz.real', 'out_rows.real', 'out_stored.real', 'rows_ne.real']                                              # known after the run; predicted by the expert (out_cells, out_far are exact)
 
 def base_case(c): return c.split(':')[0].split('@')[0]
