@@ -141,12 +141,15 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
     }   // !replayed
     // pass 2: convert the candidates (the counted nnz is reused: two passes over a dense operand in all)
     std::vector<coo::Coo> store_coo; store_coo.reserve(ops.size());
+    // a replayed decision whose route reads dense buffers only (dfused.star.dense ...): the operands stay dense, nothing is converted to COO (the conversion of the sparse-ish parameters was most of the call)
+    bool keep_dense = false;
+    if (replayed && slot->verdict == coo::routes::Verdict::Routed) if (const coo::routes::Route* rr = coo::routes::find_route_by_id(coo::routes::key_id(slot->route))) keep_dense = rr->dense_args;
     std::vector<coo::Arg> args(ops.size());
     for (std::size_t k = 0; k < ops.size(); ++k) {
         const NdVec& x = ops[k];
         coo::Dims dims(x.shape().begin(), x.shape().end());
         args[k].dense = x.values().data(); args[k].dense_dims = dims;
-        if (!cand[k]) continue;
+        if (!cand[k] || keep_dense) continue;
         const float* v = x.values().data();
         const coo::Coo* view = nullptr;
         if (OperandCache* c = cache_of(k); c && c->pinned && c->pinned->numel() == x.size()) view = c->pinned.get();   // bound sparse input: used as it is
@@ -165,7 +168,9 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
         if (replayed && slot->verdict == coo::routes::Verdict::Planner) { coo::AutoOptions o; o.routes = false; out = coo::einsum_auto_dense(equation, args, nullptr, o); }   // the node's decision was the default planner: no registry decision
         else out = coo::einsum_auto_dense(equation, args);
         if (slot && !(replayed && slot->verdict == coo::routes::Verdict::Planner)) {
-            if (slot->out == coo::routes::Verdict::Routed) { if (!(replayed && slot->verdict == coo::routes::Verdict::Routed && slot->route == slot->out_route)) store(coo::routes::Verdict::Routed, cmask, slot->out_route); }
+            constexpr std::uint64_t kDfstar = coo::routes::alg_id("dfused.star.dense");
+            if (slot->out == coo::routes::Verdict::Routed && coo::routes::key_id(slot->out_route) == kDfstar) store(coo::routes::Verdict::Dense, 0, 0);   // the same fused dense kernels, through the engine's dense path: forward and gradient einsums of a step share the operands' row sums (share_rowsums) instead of recomputing them
+            else if (slot->out == coo::routes::Verdict::Routed) { if (!(replayed && slot->verdict == coo::routes::Verdict::Routed && slot->route == slot->out_route)) store(coo::routes::Verdict::Routed, cmask, slot->out_route); }
             else if (slot->out == coo::routes::Verdict::Planner) store(coo::routes::Verdict::Planner, cmask, 0);
             else slot->verdict = coo::routes::Verdict::None;
         }

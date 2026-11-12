@@ -152,6 +152,7 @@ struct Route {
     std::map<Format, Model> into;                         // measured DELIVERY models: total ms (run + conversion + whatever the pair costs) when `want` is the key; used instead of model + conversion_ms when present
     std::vector<std::string> library;                     // candidate terms for tune::fit
     bool exploits_pattern = false;                        // computes only the cells of Request::out_pattern (otherwise the registry masks its full result)
+    bool dense_args = false;                              // reads every operand through its dense buffer (a sparse one through its twin): needs no COO view, so a replayed node decision does not convert the operands (trait `dense_args`, set at registration)
     std::string phase = "any";                            // annotation: "fwd", "bwd" or "any" - the case the kernel was written for (documentation, reports, the learner's tags); not a restriction
     bool automatic = true;                                // eligible when the request does not name a route
     bool parallel = false;                                // the kernel honours current_threads(): `choose` offers it at 1 and at max_threads() threads (candidate "name@T")

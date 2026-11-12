@@ -14,7 +14,7 @@ struct DfstarTraits {
     static constexpr Phase phase = Phase::Any;
     static constexpr Witness witness = Witness{"sbx,sby,sbz->s", "D:3x4x5 D:3x4x6 D:3x4x2", false};
     static constexpr Format native = Format::Dense;
-    static constexpr bool automatic = true, parallel = false, exploits_pattern = false;
+    static constexpr bool automatic = true, parallel = false, exploits_pattern = false, dense_args = true;   // reads the dense buffers (a sparse operand through its twin): no COO view needed
     static constexpr std::array library = {Term{"1"}, Term{"anumel"}, Term{"cells"}, Term{"out_far"}};
     static constexpr std::array cold = {Term{"1", 3e-3}, Term{"anumel", 3.5e-7}, Term{"cells", 1e-7}};
     static constexpr std::array sources = {Source{SourceKind::Literature, "factorised / aggregate push-down and loop fusion for sum-product queries", "Standard technique (e.g. Olteanu and Schleich, Factorized Databases, SIGMOD Record 45(2), 2016); only the Highway implementation is ours.", false}};
