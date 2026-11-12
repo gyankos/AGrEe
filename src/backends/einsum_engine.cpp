@@ -68,6 +68,16 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
     if (ops.empty() || ops.size() > 8) return false;
     const std::uint64_t mkey = memo_key(equation, ops, mask);
     if (memo_skip(mkey, P.memo_revalidate)) { if (legacy_mask) *legacy_mask = 0; std::lock_guard<std::mutex> lk(g_smu); g_stats.memo_hits++; return false; }
+    coo::routes::DecisionSlot* slot = P.node_memo > 0 ? coo::routes::current_decision_slot() : nullptr;
+    auto store = [&](coo::routes::Verdict v, std::uint32_t m, coo::routes::RouteKey r) { if (!slot) return; slot->key = mkey; slot->verdict = v; slot->cand_mask = m; slot->route = r; slot->age = 0; slot->decisions++; };
+    bool replayed = false; std::uint32_t replay_mask = 0;
+    if (slot && slot->verdict != coo::routes::Verdict::None && slot->key == mkey && slot->age < static_cast<std::uint32_t>(P.node_memo)) {   // the node's last decision holds for this query structure
+        const coo::routes::Verdict v = slot->verdict; ++slot->age; ++slot->replays;
+        if (v == coo::routes::Verdict::Dense) { if (legacy_mask) *legacy_mask = 0; std::lock_guard<std::mutex> lk(g_smu); g_stats.node_hits++; return false; }
+        if (v == coo::routes::Verdict::Legacy) { if (legacy_mask) *legacy_mask = slot->cand_mask; std::lock_guard<std::mutex> lk(g_smu); g_stats.node_hits++; return false; }
+        replayed = true; replay_mask = slot->cand_mask; if (v == coo::routes::Verdict::Routed) slot->replay = true;
+        { std::lock_guard<std::mutex> lk(g_smu); g_stats.node_hits++; }
+    }
     const auto t0 = clk::now();
     const std::uint64_t epoch = step_epoch();
     auto cache_of = [&](std::size_t k) -> OperandCache* { return caches && k < caches->size() ? (*caches)[k] : nullptr; };
@@ -80,7 +90,9 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
     Unlock unlock{locked};
     // pass 1 (Highway count): which flagged operands are sparse enough to be worth a COO view
     std::vector<IntShape> shapes; std::vector<double> rho(ops.size(), 1.0); std::vector<bool> cand(ops.size(), false);
-    std::size_t ncand = 0;
+    std::size_t ncand = 0; std::uint32_t cmask = 0;
+    if (replayed) for (std::size_t k = 0; k < ops.size() && k < 32; ++k) if ((replay_mask >> k) & 1u) { cand[k] = true; ++ncand; cmask |= 1u << k; }   // the node's decision names the candidates: no count, no estimate, no gate
+    if (!replayed) {
     for (std::size_t k = 0; k < ops.size(); ++k) {
         const NdVec& x = ops[k];
         shapes.push_back(x.shape());
@@ -95,8 +107,9 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
         if (rho[k] > P.sparse_max_density) continue;
         cand[k] = true; ++ncand;
     }
-    if (legacy_mask) { std::uint32_t m = 0; for (std::size_t k = 0; k < ops.size() && k < 32; ++k) if (cand[k]) m |= 1u << k; *legacy_mask = m; }
-    if (ncand == 0) { memo_put(mkey); std::lock_guard<std::mutex> lk(g_smu); g_stats.fallback_dense++; g_stats.convert_ms += ms_since(t0); return false; }
+    for (std::size_t k = 0; k < ops.size() && k < 32; ++k) if (cand[k]) cmask |= 1u << k;
+    if (legacy_mask) *legacy_mask = cmask;
+    if (ncand == 0) { store(coo::routes::Verdict::Dense, 0, 0); memo_put(mkey); std::lock_guard<std::mutex> lk(g_smu); g_stats.fallback_dense++; g_stats.convert_ms += ms_since(t0); return false; }
     // economics, from the legacy cost model (header-only): too small to route, or the dense plan clearly beats every sparse plan -> do not convert
     try {
         const NdVec::EinsumCost c = NdVec::estimate_einsum_cost(equation, shapes, rho, cand, false);
@@ -118,15 +131,16 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
             double gmargin = 0; const gate_meta::C d = gate_meta::decide(in, &gmargin);
             static const bool dbg = std::getenv("LOGDS_DEBUG_GATE") != nullptr;   // read once, never on the decision path afterwards
             if (dbg) std::fprintf(stderr, "gate: %.*s rho=%.4g numel=%.3g dense_ms=%.4g sparse_ms=%.4g fact_ms=%.4g out=%.3g nops=%g bwd=%g bound=%g star=%d -> %s (margin %.3g)\n", static_cast<int>(equation.size()), equation.data(), in.rho, in.numel_flag, in.dense_ns * 1e-6, in.sparse_ns * 1e-6, in.fact_ns * 1e-6, in.out_elems, in.nops, in.bwd, in.bound, in.star ? 1 : 0, d == gate_meta::C::Dense ? "DENSE" : d == gate_meta::C::Legacy ? "LEGACY" : "ROUTES", gmargin);
-            if (d == gate_meta::C::Dense) { g_stats.gated_dense++; g_stats.convert_ms += ms_since(t0); if (legacy_mask) *legacy_mask = 0; memo_put(mkey); return false; }
-            if (d == gate_meta::C::Legacy) { g_stats.gated_legacy++; g_stats.convert_ms += ms_since(t0); return false; }   // legacy_mask keeps the candidates: the library engine plans its own sparse/dense mixture
+            if (d == gate_meta::C::Dense) { store(coo::routes::Verdict::Dense, 0, 0); g_stats.gated_dense++; g_stats.convert_ms += ms_since(t0); if (legacy_mask) *legacy_mask = 0; memo_put(mkey); return false; }
+            if (d == gate_meta::C::Legacy) { store(coo::routes::Verdict::Legacy, cmask, 0); g_stats.gated_legacy++; g_stats.convert_ms += ms_since(t0); return false; }   // legacy_mask keeps the candidates: the library engine plans its own sparse/dense mixture
             meta_decided = true;
         } else
-        if (c.dense_ns < P.min_dense_work_ns && sparse_ns < P.min_dense_work_ns) { g_stats.gated_tiny++; if (legacy_mask) *legacy_mask = 0; memo_put(mkey); return false; }
-        if (!meta_decided && c.dense_ns <= ratio * sparse_ns) { g_stats.gated_dense++; g_stats.convert_ms += ms_since(t0); if (legacy_mask) *legacy_mask = 0; memo_put(mkey); return false; }
+        if (c.dense_ns < P.min_dense_work_ns && sparse_ns < P.min_dense_work_ns) { store(coo::routes::Verdict::Dense, 0, 0); g_stats.gated_tiny++; if (legacy_mask) *legacy_mask = 0; memo_put(mkey); return false; }
+        if (!meta_decided && c.dense_ns <= ratio * sparse_ns) { store(coo::routes::Verdict::Dense, 0, 0); g_stats.gated_dense++; g_stats.convert_ms += ms_since(t0); if (legacy_mask) *legacy_mask = 0; memo_put(mkey); return false; }
     } catch (const std::exception&) {}
+    }   // !replayed
     // pass 2: convert the candidates (the counted nnz is reused: two passes over a dense operand in all)
-    std::vector<coo::Coo> store; store.reserve(ops.size());
+    std::vector<coo::Coo> store_coo; store_coo.reserve(ops.size());
     std::vector<coo::Arg> args(ops.size());
     for (std::size_t k = 0; k < ops.size(); ++k) {
         const NdVec& x = ops[k];
@@ -138,16 +152,23 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
         if (OperandCache* c = cache_of(k); c && c->pinned && c->pinned->numel() == x.size()) view = c->pinned.get();   // bound sparse input: used as it is
         else if (OperandCache* c = cache_of(k); c && c->coo && c->coo_epoch == epoch && c->coo->numel() == x.size()) { view = c->coo.get(); std::lock_guard<std::mutex> lk(g_smu); g_stats.view_hits++; }
         else {
-            const std::size_t nz = static_cast<std::size_t>(rho[k] * static_cast<double>(x.size()) + 0.5);
-            if (c) { c->coo = std::make_shared<coo::Coo>(coo::Coo::from_dense_counted(v, dims, nz)); c->coo_epoch = epoch; view = c->coo.get(); }
-            else { store.push_back(coo::Coo::from_dense_counted(v, dims, nz)); view = &store.back(); }
+            const std::size_t nz = static_cast<std::size_t>(rho[k] * static_cast<double>(x.size()) + 0.5);   // (a replayed decision has no count: from_dense counts itself)
+            if (c) { c->coo = std::make_shared<coo::Coo>(replayed ? coo::Coo::from_dense(v, dims) : coo::Coo::from_dense_counted(v, dims, nz)); c->coo_epoch = epoch; view = c->coo.get(); }
+            else { store_coo.push_back(replayed ? coo::Coo::from_dense(v, dims) : coo::Coo::from_dense_counted(v, dims, nz)); view = &store_coo.back(); }
         }
         args[k].dense = nullptr; args[k].dense_dims.clear(); args[k].sparse = view; args[k].twin = v;   // the tape's dense buffer doubles as the twin: routes that want dense operands use it for free
     }
     const double conv = ms_since(t0);
     const auto t1 = clk::now();
     try {
-        out = coo::einsum_auto_dense(equation, args);
+        if (slot) { slot->out = coo::routes::Verdict::None; slot->out_route = 0; }
+        if (replayed && slot->verdict == coo::routes::Verdict::Planner) { coo::AutoOptions o; o.routes = false; out = coo::einsum_auto_dense(equation, args, nullptr, o); }   // the node's decision was the default planner: no registry decision
+        else out = coo::einsum_auto_dense(equation, args);
+        if (slot && !(replayed && slot->verdict == coo::routes::Verdict::Planner)) {
+            if (slot->out == coo::routes::Verdict::Routed) { if (!(replayed && slot->verdict == coo::routes::Verdict::Routed && slot->route == slot->out_route)) store(coo::routes::Verdict::Routed, cmask, slot->out_route); }
+            else if (slot->out == coo::routes::Verdict::Planner) store(coo::routes::Verdict::Planner, cmask, 0);
+            else slot->verdict = coo::routes::Verdict::None;
+        }
     } catch (const std::exception&) {
         std::lock_guard<std::mutex> lk(g_smu); g_stats.fallback_other++; g_stats.convert_ms += conv; return false;
     }

@@ -63,6 +63,16 @@ public:
     }
 
     std::string_view type_name() const override { return type_; }
+    // the routing decisions the Einsum node cached (routes::DecisionSlot) for the .dot graph; the route text is built here, at the dump
+    void decision_notes(std::vector<std::pair<std::string, std::string>>& out) const override {
+        for (std::size_t j = 0; j < slots_.size(); ++j) {
+            const coo::routes::DecisionSlot& d = slots_[j]; if (d.decisions == 0) continue;
+            std::string v = d.verdict == coo::routes::Verdict::Routed ? coo::routes::route_name(d.route) : coo::routes::verdict_name(d.verdict);
+            v += " (" + std::to_string(d.replays) + " replays / " + std::to_string(d.decisions) + " decisions)";
+            out.emplace_back(j == 0 ? "route.fwd" : "route.bwd" + std::to_string(j - 1), std::move(v));
+        }
+    }
+    const std::vector<coo::routes::DecisionSlot>& decision_slots() const { return slots_; }
     // Einsum only: bit k = leaf k may be sparse (JIT sparsity analysis); decides which operands the einsum engine measures, never the value
     void set_sparse_candidates(std::uint32_t m) { sparse_mask_ = m; }
 
@@ -107,6 +117,7 @@ public:
                 if (n <= 2 || b.plans_einsum()) {   // the operands' caches reach the registry: a pinned COO parameter is read as it is (no nnz scan / conversion per call)
                     std::vector<OperandCache*> caches;
                     for (std::size_t i = 0; i < n; ++i) caches.push_back(this->inputs_[i]->cache.get());
+                    const coo::routes::DecisionScope ds(&slot(0));   // the node caches how its forward einsum was decided (routes::DecisionSlot)
                     r = b.einsum_ctx(equation_, ops, sparse_mask_, caches);
                 } else r = einsum_planned<A>(b, equation_, ops, sparse_mask_);
                 break;
@@ -212,6 +223,7 @@ public:
                         std::vector<OperandCache*> caches{nullptr};   // the upstream gradient is never cached
                         for (std::size_t j = 0; j < n; ++j) if (j != i) caches.push_back(in[j]->cache.get());
                         caches.resize(operands.size(), nullptr);
+                        const coo::routes::DecisionScope ds(&slot(1 + i));
                         acc(*in[i], b.einsum_ctx(plan.equation, operands, einsum_grad_mask(sparse_mask_, i, in.size()), caches));
                     } else acc(*in[i], einsum_planned<A>(b, plan.equation, operands, einsum_grad_mask(sparse_mask_, i, in.size())));
                 }
@@ -250,6 +262,8 @@ public:
     }
 
 private:
+    coo::routes::DecisionSlot& slot(std::size_t j) const { if (slots_.size() <= j) slots_.resize(std::max<std::size_t>(j + 1, this->inputs_.size() + 1)); return slots_[j]; }
+    mutable std::vector<coo::routes::DecisionSlot> slots_;   // Einsum: [0] forward, [1 + i] the gradient of input i
     static std::string describe(const std::vector<OpPtr>& ops) {
         std::string s;
         for (auto& op : ops) s += (s.empty() ? "" : "+") + std::string(op->type_name());

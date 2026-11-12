@@ -973,7 +973,7 @@ static bool run_routed_impl(const Equation& E, const std::vector<Arg>& args, con
     return false;
 }
 
-bool run_routed(const Equation& E, const std::vector<Arg>& args, const Request& req_in, Output& out, RouteInfo* info) {
+static bool run_routed_full(const Equation& E, const std::vector<Arg>& args, const Request& req_in, Output& out, RouteInfo* info) {
     // a transposed sparse product (the backward pass of a sparse input) is the forward product of a permuted view: route that one when the equation as written has no taker
     const std::string& frc = !req_in.force.empty() ? req_in.force : g_force;
     const bool forced_tspmm = !frc.empty() && [&] { const Route* fr = find_route_by_id(key_id(parse_route(frc))); return fr && fr->tspmm; }();   // a forced name is converted to a route once, here; unforced calls build no string
@@ -1050,5 +1050,41 @@ bool load_models_stream(std::istream& f, std::string* why) {
     if (!mems.empty()) { clear_memory(); for (auto& e : mems) add_memory(std::move(e)); }
     for (auto& [k, v] : params) set_param(k, v);
     return true;
+}
+
+// ---- per-node decision cache (routes.hpp) ---------------------------------------------------------------------------------------------------------
+namespace { thread_local DecisionSlot* t_slot = nullptr; }
+const char* verdict_name(Verdict v) { switch (v) { case Verdict::Dense: return "dense"; case Verdict::Legacy: return "legacy"; case Verdict::Planner: return "planner"; case Verdict::Routed: return "routed"; default: return "none"; } }
+DecisionSlot* current_decision_slot() { return t_slot; }
+DecisionScope::DecisionScope(DecisionSlot* s) : prev(t_slot) { t_slot = s; }
+DecisionScope::~DecisionScope() { t_slot = prev; }
+// Run exactly the route a previous decision of this node picked (no choose, no probes, no student, no experts). false = it could not run (the caller decides afresh).
+static bool replay_route(const Equation& E, const std::vector<Arg>& args, const Request& req, RouteKey rk, Output& out, RouteInfo* info) {
+    const Route* r = find_route_by_id(key_id(rk)); if (!r || !r->run) return false;
+    RequestScope rscope(req.out_pattern, req.phase);
+    Output o; bool ok;
+    g_threads = key_threads(rk);
+    if (key_perm(rk)) { canon::Result cr; if (!canon::canonicalise(E, args, cr)) { g_threads = 1; return false; } ok = r->run(*cr.eq, cr.args, o); }
+    else { if (g_phase == 0 && !req.out_pattern) o.dense = std::move(out.dense); ok = r->run(E, args, o); }   // the seed rule of run_routed_impl: never in a backward einsum, never with a pattern
+    g_threads = 1;
+    if (!ok) return false;
+    o.convert(req.want); out = std::move(o);
+    if (info) { *info = RouteInfo(); info->route = rk; info->specialised = !r->legacy; }
+    return true;
+}
+bool run_routed(const Equation& E, const std::vector<Arg>& args, const Request& req_in, Output& out, RouteInfo* info) {
+    DecisionSlot* sl = t_slot;
+    if (!sl) return run_routed_full(E, args, req_in, out, info);
+    t_slot = nullptr;   // the routes (and the planner they fall back to) run einsums of their own: those are not this node's
+    struct Restore { DecisionSlot* s; ~Restore() { t_slot = s; } } restore{sl};
+    RouteInfo local; RouteInfo* ip = info ? info : &local;
+    sl->out = Verdict::None; sl->out_route = 0;
+    if (sl->replay) {
+        sl->replay = false;
+        if (sl->route != 0 && req_in.force.empty() && !req_in.out_pattern && replay_route(E, args, req_in, sl->route, out, ip)) { sl->out = Verdict::Routed; sl->out_route = sl->route; return true; }
+    }
+    const bool ok = run_routed_full(E, args, req_in, out, ip);
+    sl->out = ok ? (ip->route != 0 ? Verdict::Routed : Verdict::None) : Verdict::Planner; sl->out_route = ip->route;
+    return ok;
 }
 }  // namespace logds::AGREE::coo::routes

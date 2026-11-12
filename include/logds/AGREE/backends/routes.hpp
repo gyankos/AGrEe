@@ -113,6 +113,25 @@ constexpr RouteKey key_base(RouteKey k) noexcept { return make_route_key(key_id(
 RouteKey parse_route(std::string_view text);                         // 0 for ""
 std::string route_name(RouteKey k, bool always_threads = false);      // "name", "name@T" (T > 1, or always), + "@perm"; "?<id>" for an id no route has
 bool route_is_legacy(RouteKey k);                                     // the id of a registered route whose name starts with "legacy."
+// ---- per-node decision cache ----------------------------------------------------------------------------------------------------------------
+// An op node of the graph (EinsteinSumOp) owns one slot per einsum it runs (the forward one, the gradient of every input) and opens a DecisionScope around the call. The engine reuses the verdict of the last full decision
+// for `node_memo` calls while the structure of the query (equation, shapes, mask) is the same - the parameters of a node keep their distribution from step to step - and then decides afresh (so a drifting density, a
+// changed route model or new feedback is picked up). Everything here is a NUMBER (route keys, enums): the text of a route appears only when the graph is dumped (to_dot).
+enum class Verdict : std::uint8_t { None = 0, Dense, Legacy, Planner, Routed };   // Dense: the dense library path; Legacy: the library engine with the candidate mask; Planner: the default planner; Routed: `route` of the registry
+const char* verdict_name(Verdict v);
+struct DecisionSlot {
+    std::uint64_t key = 0;        // engine memo key of the decided query (equation, shapes, mask)
+    Verdict verdict = Verdict::None;
+    std::uint32_t cand_mask = 0;  // the operands that were sparse candidates
+    RouteKey route = 0;           // Routed: the route that ran (bit 62: on the canonical form of the query)
+    std::uint32_t age = 0;        // replays since the last full decision
+    std::uint32_t decisions = 0, replays = 0;   // counters (the graph dump)
+    bool replay = false;          // engine -> run_routed: run `route` without deciding
+    Verdict out = Verdict::None;  // run_routed -> engine: what the call just decided / ran
+    RouteKey out_route = 0;
+};
+DecisionSlot* current_decision_slot();
+struct DecisionScope { explicit DecisionScope(DecisionSlot* s); ~DecisionScope(); DecisionScope(const DecisionScope&) = delete; DecisionScope& operator=(const DecisionScope&) = delete; DecisionSlot* prev; };
 struct Route {
     RouteMeta meta;
     std::uint64_t id = 0;                                 // alg_id(name), set at registration (the table column alg.id; what a trained gate returns)

@@ -61,7 +61,7 @@ public:
         for (std::size_t i = 0; i < this->inputs_.size(); ++i) operands.push_back(x(i));
         std::vector<OperandCache*> caches;
         for (std::size_t i = 0; i < this->inputs_.size(); ++i) caches.push_back(this->inputs_[i]->cache.get());
-        out = scoped_einsum(equation_, operands, sparse_mask_, &caches);
+        { const coo::routes::DecisionScope ds(&slot(0)); out = scoped_einsum(equation_, operands, sparse_mask_, &caches); }   // the node remembers how its forward einsum was decided
         return this->output_;
     }
 
@@ -92,7 +92,7 @@ public:
                 }
                 if (const coo::Coo* pat = grad_pattern_of(*in[i], b.shape(val(i)))) { acc(*in[i], this->b().einsum_pattern(plan.equation, operands, *pat)); continue; }
             }
-            acc(*in[i], scoped_einsum(plan.equation, operands, einsum_grad_mask(sparse_mask_, i, in.size()), &caches));
+            { const coo::routes::DecisionScope ds(&slot(1 + i)); acc(*in[i], scoped_einsum(plan.equation, operands, einsum_grad_mask(sparse_mask_, i, in.size()), &caches)); }   // ... and each gradient einsum (one slot per input)
         }
     }
 
@@ -100,8 +100,20 @@ public:
     void set_sparse_candidates(std::uint32_t m) { sparse_mask_ = m; }
     const std::string& equation() const { return equation_; }
     bool grad_pattern() const { return grad_pattern_; }
+    // the routing decisions this node cached (routes::DecisionSlot), for the .dot graph: "route.fwd=<route>[ (replays/decisions)]", "route.bwd<i>=..."; the route text is built here, at the dump
+    void decision_notes(std::vector<std::pair<std::string, std::string>>& out) const override {
+        for (std::size_t j = 0; j < slots_.size(); ++j) {
+            const coo::routes::DecisionSlot& d = slots_[j]; if (d.decisions == 0) continue;
+            std::string v = d.verdict == coo::routes::Verdict::Routed ? coo::routes::route_name(d.route) : coo::routes::verdict_name(d.verdict);
+            v += " (" + std::to_string(d.replays) + " replays / " + std::to_string(d.decisions) + " decisions)";
+            out.emplace_back(j == 0 ? "route.fwd" : "route.bwd" + std::to_string(j - 1), std::move(v));
+        }
+    }
+    const std::vector<coo::routes::DecisionSlot>& decision_slots() const { return slots_; }
 
 private:
+    coo::routes::DecisionSlot& slot(std::size_t j) const { if (slots_.size() <= j) slots_.resize(std::max<std::size_t>(j + 1, this->inputs_.size() + 1)); return slots_[j]; }
+    mutable std::vector<coo::routes::DecisionSlot> slots_;   // [0] the forward einsum, [1 + i] the gradient of input i
     bool grad_pattern_ = false;
     // the node's engine (param `engine`) applies to the forward einsum and to every gradient einsum of the backward pass
     A scoped_einsum(const std::string& eq, const std::vector<A>& operands, std::uint32_t mask, const std::vector<OperandCache*>* caches) const {

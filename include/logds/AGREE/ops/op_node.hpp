@@ -47,6 +47,8 @@ public:
     virtual void backward(const A& upstream_grad) = 0;
 
     const OpParams& effective_params() const { return params_; }  // user values merged with defaults
+    // properties the node has accumulated at run time (the einsum's cached routing decisions ...): (key, text) pairs added to the node of the .dot graph. Text is built here, on dump, never on the decision path.
+    virtual void decision_notes([[maybe_unused]] std::vector<std::pair<std::string, std::string>>& out) const {}
 
     // JIT support. A fused operator stands for several original operators: expanded() returns them in execution order
     // (a plain operator returns itself) so that checkpoints / .dot can describe the un-fused architecture, and

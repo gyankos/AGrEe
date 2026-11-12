@@ -255,6 +255,7 @@ public:
             auto& op = g_->op_of[n];
             std::string extra;
             for (auto& [k, v] : op->effective_params().items()) extra += std::format("\\n{}={}", k, dot_escape(v.to_string()));
+            { std::vector<std::pair<std::string, std::string>> notes; op->decision_notes(notes); for (auto& [k, v] : notes) extra += std::format("\\n{}={}", k, dot_escape(v)); }
             os << "  " << q(g_->name_of[n]) << " [shape=ellipse, style=filled, fillcolor=palegreen, label=\"" << g_->name_of[n] << "\\n"
                << op->type_name() << extra << "\\n-> " << bracket(op->output_shape()) << "\"];\n";
         }

@@ -102,7 +102,8 @@ static int measure(const std::string& g, int index, const std::string& csv, doub
         own.push_back(std::make_unique<OperandCache>()); cptr.push_back(own.back().get());
         if ((mask >> k) & 1u) { coo::Dims dims(ops[k].shape().begin(), ops[k].shape().end()); own.back()->pinned = std::make_shared<coo::Coo>(coo::Coo::from_dense(ops[k].values().data(), dims)); }
     }
-    auto t_routes = [&] { EinsumEngineScope s(EinsumEngine::Auto); P.gate_ratio = -1; P.spmm_over_gemm = 0; P.min_dense_work_ns = 0;   /* exactly --open-gate: no hand-set pre-gate (the spmm_over_gemm one declined every batched / spmm point to dense, so "Routes" was a dense timing) */ y2 = einsum_engine_run(eq, ops, mask, p.bound ? &cptr : nullptr); };
+    coo::routes::DecisionSlot node_slot;   // the graph node of the deployment: it replays its decision (node_memo calls out of node_memo+1), so that is the cost the label must carry
+    auto t_routes = [&] { const coo::routes::DecisionScope node(&node_slot); EinsumEngineScope s(EinsumEngine::Auto); P.gate_ratio = -1; P.spmm_over_gemm = 0; P.min_dense_work_ns = 0;   /* exactly --open-gate: no hand-set pre-gate (the spmm_over_gemm one declined every batched / spmm point to dense, so "Routes" was a dense timing) */ y2 = einsum_engine_run(eq, ops, mask, p.bound ? &cptr : nullptr); };
     const double ml = med_ms(t_legacy, min_time), md = med_ms(t_dense, min_time);
     reset_einsum_engine_stats(); P.memo_revalidate = 0;
     const double mr = med_ms(t_routes, min_time);
