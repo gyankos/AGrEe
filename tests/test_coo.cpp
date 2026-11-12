@@ -2338,6 +2338,7 @@ TEST_CASE("einsum_at_pattern (SDDMM) equals the dense einsum restricted to the s
         {"bn,kn->bk", {{40, 19}, {300, 19}}, {40, 300}, 0.3},          // contraction not a multiple of the SIMD width
         {"bn,kn->bk", {{12, 1100}, {9, 1100}}, {12, 9}, 0.4},          // contraction longer than the strip of 512
         {"bn,kn->bk", {{5, 3}, {4, 3}}, {5, 4}, 0.05},                 // fewer cells than lanes
+        {"bh,ih->bi", {{1024, 64}, {512, 64}}, {1024, 512}, 0.01},     // dX of a sparse parameter X[B,I] in bi,ih->bh (experiment 3, sparse-parameter suite)
         {"bk,hk,ih,i->bi", {{4, 3}, {5, 3}, {8, 5}, {8}}, {4, 8}, 0.51},   // density 0.51: the 1-D operand is all ones (ones-vector elimination in the new kernels)
     };
     int ci = 0;
