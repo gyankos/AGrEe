@@ -109,6 +109,7 @@ protected:
         };
         if (!b().inplace()) { tensor.materialize_compact(b()); dense_add(); return; }
         if (tensor.cg.valid) {
+            tensor.cg.realign();   // the shared pattern may have been re-stored by another einsum since the first contribution
             if (tensor.cg.pattern.get() == pat.get() && tensor.cg.v.size() == v.size()) {   // epilogue fused into the accumulation: one pass, clip + add (no separate clip pass, no temporary)
                 float* d = tensor.cg.v.data(); for (std::size_t i = 0; i < v.size(); ++i) d[i] += clipping ? std::min(std::max(v[i], lo), hi) : v[i];
                 return;
@@ -116,7 +117,7 @@ protected:
             tensor.materialize_compact(b()); dense_add(); return;
         }
         if (tensor.grad && !tensor.grad_stale) { dense_add(); return; }   // a dense contribution may already be there (or the buffer holds zeros of a fresh step: correct either way)
-        clip_all(); tensor.cg.pattern = pat; tensor.cg.v = std::move(v); tensor.cg.valid = true;
+        clip_all(); tensor.cg.pattern = pat; tensor.cg.v = std::move(v); tensor.cg.valid = true; tensor.cg.stamp();
     }
     // JIT in-place mode: the gradient buffer of `t` for a one-pass accumulation, or nullptr when its shape differs from `like` (the generic
     // accumulate_grad then raises / handles the mismatch exactly as before). Allocates the zeroed buffer on first use.

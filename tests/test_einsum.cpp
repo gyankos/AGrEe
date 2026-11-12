@@ -608,6 +608,42 @@ TEST_CASE("grad_pattern: the gradient of a sparse parameter is computed only at 
     }
 }
 
+TEST_CASE("grad_pattern: the gradient of a sparse parameter is LARGE shape (1024x512, 1%): the forward SpMM may re-store the pinned pattern; the gradient must still equal the dense one times the mask", "[einsum][sparse-input][sddmm]") {
+    for (double density : {0.01}) for (bool jit : {false, true}) {
+        std::mt19937 g(9);
+        std::uniform_real_distribution<float> u(0.f, 1.f), w(-0.5f, 0.5f);
+        std::vector<float> X(1024 * 512);
+        for (auto& v : X) v = u(g) < density ? w(g) * 4 : 0.f;
+        const A x = b->from_vector(X, {1024, 512});
+        auto make = [&](const char* pattern) {
+            Builder bd(b);
+            bd.set_grad_clip(GradClip::off());
+            bd.register_parameter("X", x, {.requires_grad = true});
+            bd.register_parameter("W", param(1, {512, 64}, 0.4), {.requires_grad = true});
+            bd.add_operation("EinsteinSum", "e", {"X", "W"}, {.params = {{"equation", "bi,ih->bh"}, {"engine", "auto"}, {"grad_pattern", pattern}}});
+            return bd.build(jit);
+        };
+        const A up = b->from_vector(std::vector<float>(1024 * 64, 1.f), {1024, 64});
+        auto full = make("off"); full->set_verbose(false);
+        full->forward({}); full->backward_with_external_grad("e", up);
+        const std::vector<float> gX = b->to_vector(*full->tensor("X").grad), gW = b->to_vector(*full->tensor("W").grad);
+        auto pat = make("on"); pat->set_verbose(false);
+        std::map<std::string, std::shared_ptr<coo::Coo>> sp;
+        sp.emplace("X", std::make_shared<coo::Coo>(coo::Coo::from_dense(X.data(), {1024, 512})));
+        pat->forward({}, sp); pat->backward_with_external_grad("e", up);
+        const std::vector<float> pX = b->to_vector(*pat->tensor("X").grad), pW = b->to_vector(*pat->tensor("W").grad);
+        INFO("density " << density << (jit ? " jit" : " plain"));
+        REQUIRE(pX.size() == gX.size());
+        std::size_t nz = 0;
+        for (std::size_t i = 0; i < gX.size(); ++i) {
+            const float mask = X[i] != 0.f ? 1.f : 0.f; nz += mask > 0;
+            CHECK(std::abs(pX[i] - gX[i] * mask) <= 1e-4f * std::max(1.f, std::abs(gX[i])));
+        }
+        CHECK(nz > 0);
+        for (std::size_t i = 0; i < gW.size(); ++i) CHECK(std::abs(pW[i] - gW[i]) <= 1e-4f * std::max(1.f, std::abs(gW[i])));
+    }
+}
+
 TEST_CASE("compact gradient: a sparse parameter's gradient stays nnz floats through backward (two uses, several steps) and equals the dense gradient on request", "[einsum][sparse-input][sddmm][compact]") {
     std::mt19937 g(5);
     std::uniform_real_distribution<float> u(0.f, 1.f), w(-0.5f, 0.5f);
@@ -639,6 +675,21 @@ TEST_CASE("compact gradient: a sparse parameter's gradient stays nnz floats thro
         REQUIRE(pX.size() == gX.size());
         for (std::size_t i = 0; i < gX.size(); ++i) { const float mask = X[i] != 0.f ? 1.f : 0.f; CHECK(std::abs(pX[i] - gX[i] * mask) <= 1e-4f * std::max(1.f, std::abs(gX[i]))); }
     }
+}
+
+TEST_CASE("compact gradient: values computed before a planner re-stores the shared pattern in another loop order are realigned (scatter equals the dense gradient)", "[einsum][sparse-input][compact]") {
+    std::mt19937 g(21); std::uniform_real_distribution<float> u(0.f, 1.f), w(-1.f, 1.f);
+    const std::int64_t R = 37, C = 53; std::vector<float> X(R * C), G(R * C, 0.f);
+    for (std::size_t i = 0; i < X.size(); ++i) if (u(g) < 0.08) { X[i] = w(g) + 2.f; G[i] = w(g); }
+    auto P = std::make_shared<coo::Coo>(coo::Coo::from_dense(X.data(), {R, C}));
+    Tensor<A>::CompactGrad cg; cg.pattern = P; cg.valid = true; cg.stamp();
+    cg.v.resize(P->nnz()); for (std::size_t e = 0; e < P->nnz(); ++e) cg.v[e] = G[P->original_key(e)];   // values in the storage order of the moment
+    P->reorder({1, 0});                                                                                  // the forward / transposed SpMM re-stores the pinned pattern column-major
+    REQUIRE(P->reorders() > 0);
+    cg.realign();
+    for (std::size_t e = 0; e < P->nnz(); ++e) CHECK(cg.v[e] == G[P->original_key(e)]);
+    cg.realign();   // idempotent
+    for (std::size_t e = 0; e < P->nnz(); ++e) CHECK(cg.v[e] == G[P->original_key(e)]);
 }
 
 TEST_CASE("grad_pattern restricts parameters only: the gradient of an activation (and everything upstream of it) stays complete", "[einsum][sparse-input][sddmm]") {
