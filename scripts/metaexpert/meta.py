@@ -24,10 +24,11 @@ MAD_TO_SIGMA = 1.4826
 # ------------------------------------------------------------------------------------------------------------------------------------------------------------- data
 class Obs:
     """Xg (G,d) features of each query; rows: g, a, status, t (ms, OK rows), limit (ms, TIMEOUT rows), comps (n,3) (OK rows, optional); est (G,K) analytical cost-model ms (NaN allowed -> per-action median)."""
-    def __init__(self, Xg, g, a, status, t, est, comps=None, limit=None, action_names=None, feature_names=None):
+    def __init__(self, Xg, g, a, status, t, est, comps=None, limit=None, action_names=None, feature_names=None, session=None):
         self.Xg = np.asarray(Xg, float); self.g = np.asarray(g, np.int64); self.a = np.asarray(a, np.int64); self.status = np.asarray(status, np.int8)
         self.t = np.asarray(t, float); self.est = np.asarray(est, float); self.K = self.est.shape[1]; self.comps = None if comps is None else np.asarray(comps, float)
         self.limit = np.full(len(self.g), np.nan) if limit is None else np.asarray(limit, float); self.action_names = action_names or [f'a{i}' for i in range(self.K)]; self.feature_names = feature_names; self._cells = None
+        self.session = np.zeros(len(self.g), np.int32) if session is None else np.asarray(session, np.int32)      # measurement session of each row (between-session jitter)
 
     def est_filled(self):
         e = self.est.copy(); ok = self.status == OK
@@ -39,7 +40,7 @@ class Obs:
 
     def subset(self, groups):
         groups = np.asarray(sorted(set(int(x) for x in groups))); remap = -np.ones(self.Xg.shape[0], np.int64); remap[groups] = np.arange(len(groups)); keep = remap[self.g] >= 0
-        return Obs(self.Xg[groups], remap[self.g[keep]], self.a[keep], self.status[keep], self.t[keep], self.est[groups], None if self.comps is None else self.comps[keep], self.limit[keep], self.action_names, self.feature_names)
+        return Obs(self.Xg[groups], remap[self.g[keep]], self.a[keep], self.status[keep], self.t[keep], self.est[groups], None if self.comps is None else self.comps[keep], self.limit[keep], self.action_names, self.feature_names, self.session[keep])
 
     def cells(self):
         """per (query, action): n rows, n_ok, n_fail, n_timeout, ok-times median / q25 / q75 / mad (NaN without OK rows)."""
