@@ -86,7 +86,10 @@ def mode_routes(a, cpus):
         order = list(range(len(Q))); random.Random(1000 + s).shuffle(order)
         for qi in order:
             r = Q[qi]; eq, specs, name = r[6], r[7:], r[5]; tag = f's{s}_q{int(r[0]):03d}'; part = os.path.join(a.out, 'parts', tag + '.csv')
-            cmd = [tune, 'add-eq', '{PART}', eq] + specs + ['--group', 'exp3', '--name', name, '--reps', str(a.reps), '--wants', 'dense,coo', '--bind', a.bind, '--backward', '1', '--stream', '1', '--seed', str(int(r[0]) + 1)]
+            if a.cases_dir:      # the EXACT tensors of experiment 3 (make_exp3_cases.py): tune_routes measure on that case directory, one case per process
+                cmd = [tune, 'measure', a.cases_dir, '{PART}', '--only', r[1], '--reps', str(a.reps), '--wants', 'dense,coo', '--bind', a.bind, '--backward', '1', '--stream', '1']
+            else:      # same shapes / densities, tensors drawn by tune_routes from the spec (uniform pattern, fixed seed per query: identical in every session)
+                cmd = [tune, 'add-eq', '{PART}', eq] + specs + ['--group', 'exp3', '--name', name, '--reps', str(a.reps), '--wants', 'dense,coo', '--bind', a.bind, '--backward', '1', '--stream', '1', '--seed', str(int(r[0]) + 1)]
             if a.isolate: cmd += ['--isolate', '1', '--mem-limit-gb', str(a.mem_gb), '--case-timeout', str(a.case_timeout)]
             plan[amap[s]].append((tag, cmd, part, a.item_timeout))
     print(f'{len(Q)} queries x {a.sessions} sessions on cores {cpus} (session -> core: {amap})')
@@ -140,7 +143,7 @@ def mode_check(a, cpus):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); ap.add_argument('mode', choices=['routes', 'e2e', 'check']); ap.add_argument('--queries', default='exp3/queries.tsv'); ap.add_argument('--build-dir', required=True); ap.add_argument('--out', required=True)
-    ap.add_argument('--cores', type=int, default=1); ap.add_argument('--cpus', help='explicit physical-core list instead of select_cores (comma list)'); ap.add_argument('--sessions', type=int, default=3); ap.add_argument('--reps', type=int, default=7)
+    ap.add_argument('--cases-dir', help='routes: measure the exact experiment-3 tensors (directory from make_exp3_cases.py) instead of tensors generated from the shape / density'); ap.add_argument('--cores', type=int, default=1); ap.add_argument('--cpus', help='explicit physical-core list instead of select_cores (comma list)'); ap.add_argument('--sessions', type=int, default=3); ap.add_argument('--reps', type=int, default=7)
     ap.add_argument('--bind', default='native', help="operand bindings per query; exp3 binds the sparse input natively. 'native,all:pinned,all:fresh' is the training-table set: it costs ~10-15x more per query (chain3 n512 d0.1 took 480 s per session)"); ap.add_argument('--isolate', type=int, default=1); ap.add_argument('--mem-gb', type=float, default=6.0); ap.add_argument('--case-timeout', type=int, default=600); ap.add_argument('--item-timeout', type=int, default=3600)
     ap.add_argument('--shield', action='store_true', help='cset shield the selected physical cores (primary + SMT siblings); needs sudo'); ap.add_argument('--dry-run', action='store_true'); ap.add_argument('--force', action='store_true', help='redo items already done')
     ap.add_argument('--config', help='e2e: experiments/einsum.yaml (from scripts/gen_experiments.py --suite einsum)'); ap.add_argument('--models', help='e2e: directory with experts.txt student_fwd.txt student_bwd.txt gateway.txt gateway_bwd.txt'); ap.add_argument('--arms', help='e2e: comma list of legacy,cold,fs_gate,fs_open,python')

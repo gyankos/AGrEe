@@ -17,6 +17,9 @@ python3 scripts/exp3/run_exp3.py check --queries exp3/queries.tsv --build-dir BU
 It times 3 queries alone on one core and then on all selected cores AT THE SAME TIME and prints the slowdown. About 1.00-1.03: running cores in parallel is safe. Above 1.10: use `--cores 1`. (Shared L3 and memory bandwidth can make parallel timing differ; I will not assume it.)
 
 ## 2. Route labels (the data for the experts / student / teacher)
+Which tensors are timed (choose one):
+* **exact experiment-3 tensors (recommended)**: `python3 scripts/exp3/make_exp3_cases.py --exp experiments --out exp3/cases` links the files that `gen_experiments.py --suite einsum` wrote into a `tune_routes measure` case directory; add `--cases-dir exp3/cases` to the `routes` command below. Every session and repeat times the SAME tensors.
+* default (no `--cases-dir`): same shapes and densities, but `tune_routes add-eq` draws its own tensor from the spec (uniform random pattern, a fixed seed per query: identical in every session, but not the .npy files of experiment 3).
 ```
 python3 scripts/exp3/run_exp3.py routes --queries exp3/queries.tsv --build-dir BUILD --out exp3/routes --cores 2 --sessions 4 --reps 7 [--shield]
 python3 scripts/exp3/merge_exp3.py exp3/routes
