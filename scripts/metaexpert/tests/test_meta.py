@@ -171,3 +171,11 @@ def test_four_quantiles_ordered_and_cliff_head_discriminates(world):
 
 def test_mine_policy_includes_gates(world):
     tr = world['tr']; res = world['m'].predict_all(tr.Xg, tr.est); pol, rep = M.mine_policy(res, tr, M.Policy()); assert rep['cost'] <= rep['cost_before_gates'] + 1e-9 and rep['gates']
+
+
+def test_ladder_pieces_shapes_and_student_shrinkage():
+    from metaexpert import ladder as Ld
+    tr, _ = make_meta_mock(G=60, seed=41, profile=PROF, limit=1e18); XF, pF, _ = Ld.forest_fp(tr, tr.Xg, tr.est_filled()); assert XF.shape == (60, tr.K) and (XF > 0).all() and ((pF >= 0) & (pF <= 1)).all()
+    XN = XF * np.exp(np.random.default_rng(0).normal(0, .1, XF.shape)); st = Ld.Student(kappa=1e9).fit(tr, XF, XN, pF, pF); assert np.allclose(st.off, 0, atol=1e-6)        # huge kappa: every per-action offset shrinks to the global stacker
+    X, p, dis = Ld.Student().fit(tr, XF, XN, pF, pF).predict(XF, XN, tr.est_filled(), pF, pF); assert X.shape == XF.shape and (dis >= 1 - 1e-9).all()
+    assert Ld.oof(Ld.forest_fp, tr, 3)[0].shape == (60, tr.K)
