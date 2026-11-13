@@ -11,3 +11,11 @@ Adjustments to the written formulation: MAD of y = ln2 * b (not b); the margin i
     python scripts/metaexpert/train_eval.py eval --table T.csv --model-dir DIR
 Evaluation is of f itself (not distilled): regret, best-pick %, tie-aware pick quality, status distribution, clear-winner precision, calibration (coverage of the 50 %/90 % intervals), pair accuracy.
 The C++ decision path reads only the CART forest format; deploying the dual head there needs an export (not built).
+
+## Stage 1 of the multi-task teacher (`meta.py`, `meta_mock.py`, `tests/test_meta.py`)
+Per action: validity logit, 3 component log-residuals (training-only), 3 non-crossing quantiles of ln(T/est_a(x)); M-member ensemble (`arch='shared'` trunk + M heads, or `'independent'`); clamped inputs; S_OOD from the unclamped features.
+Loss: BCE(valid) + L1(components) + pinball (OK) + censored pinball tau*max(0, r_lim - q) (TIMEOUT) + bounded rank terms. Post-hoc: out-of-fold conformalised quantile shifts and hierarchical Platt scaling.
+Policy `decide_meta`: validity gate -> aleatoric spike filter -> speed-first top two -> OOD flag -> 4-state matrix; 8 statuses (the 6 of `core.py` + `extrapolation_warning`, `high_failure_risk`).
+Mined from data, not hardcoded: `mine_policy` (eta_max, p_min on out-of-fold predictions), `mine_ood_thresholds` / `audit_epistemic` / `audit_scores` / `choose_architecture` (Spearman + AUROC with bootstrap CIs on a regime hold-out),
+`spread_reliability` (IQR vs MAD, split-half), `repeat_curve` / `suggest_repeats` (label-flip rate vs repeats). Evaluated on MOCK data only so far (known structure); nothing here has been run on the real table.
+Not yet built: student distillation (stage 2), the C++ export of this model (stage 3), MAD/component/status columns in the table writer (stage 4).

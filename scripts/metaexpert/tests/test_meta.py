@@ -1,0 +1,111 @@
+"""Stage-1 teacher on the mock world: quantile coverage, censoring, validity calibration, extrapolation with the cost-model baseline, policy states, mined thresholds, epistemic audit, repeats / spread estimators.
+Run (repo root, core 1): python -m pytest scripts/metaexpert/tests/test_meta.py -q"""
+import os, sys
+import numpy as np, pytest
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
+import torch; torch.set_num_threads(1)
+from metaexpert import meta as M
+from metaexpert.meta_mock import make_meta_mock
+from sklearn.metrics import roc_auc_score
+
+CFG = dict(epochs=30, hidden=(32, 32), cqr_folds=3, seed=0)
+
+
+@pytest.fixture(scope='module')
+def world():
+    tr, it = make_meta_mock(G=320, seed=1, limit_q=0.8); te, ite = make_meta_mock(G=150, seed=2, limit=it['limit']); ood, iood = make_meta_mock(G=150, seed=3, u0_range=(3.7, 4.7), limit=1e18)
+    m = M.MetaTeacher(M.MetaCfg(**CFG)).fit(tr); return {'tr': tr, 'it': it, 'te': te, 'ite': ite, 'ood': ood, 'iood': iood, 'm': m}
+
+
+def _cov(m, obs, info):
+    r = m.predict_all(obs.Xg, obs.est); T = info['T_full']; return [float(np.mean(T <= r[k][obs.g, obs.a])) for k in ('Q25', 'X', 'Q75')]
+
+
+def test_quantile_coverage_in_domain(world):
+    c = _cov(world['m'], world['te'], world['ite']); assert abs(c[0] - .25) < .07 and abs(c[1] - .5) < .07 and abs(c[2] - .75) < .07, c
+
+
+def test_quantiles_are_ordered_and_positive(world):
+    r = world['m'].predict_all(world['te'].Xg, world['te'].est); assert (r['Q25'] <= r['X'] + 1e-12).all() and (r['X'] <= r['Q75'] + 1e-12).all() and (r['Q25'] > 0).all()
+
+
+def test_censored_loss_beats_dropping_timeouts(world):
+    tr = world['tr']; assert (tr.status == M.TIMEOUT).mean() > 0.05
+    drop = M.MetaTeacher(M.MetaCfg(**CFG, censored=False)).fit(tr); cc = _cov(world['m'], world['te'], world['ite']); cd = _cov(drop, world['te'], world['ite'])
+    assert cc[2] > cd[2] and abs(cc[2] - .75) < abs(cd[2] - .75), (cc, cd)       # dropping the right-censored rows biases the upper quantile down
+
+
+def test_validity_head_discriminates_and_is_calibrated(world):
+    te = world['te']; r = world['m'].predict_all(te.Xg, te.est); p = r['p'][te.g, te.a]; v = (te.status != M.FAIL)
+    assert (~v).sum() > 10 and roc_auc_score(v, p) > 0.85 and M._ece(p, v.astype(float)) < 0.08
+
+
+def test_cost_model_baseline_extrapolates_where_a_plain_clamped_model_plateaus(world):
+    tr, ood, iood = world['tr'], world['ood'], world['iood']; plain = M.MetaTeacher(M.MetaCfg(**CFG, use_est=False)).fit(tr)
+    err = lambda m: float(np.mean(np.abs(np.log(m.predict_all(ood.Xg, ood.est)['X'][ood.g, ood.a]) - np.log(iood['T_full']))))
+    e_res, e_plain = err(world['m']), err(plain); assert e_res < 0.5 * e_plain and e_res < 0.6, (e_res, e_plain)
+    world['plain'] = plain
+
+
+def test_s_ood_zero_inside_and_grows_outside(world):
+    m = world['m']; assert np.median(m.s_ood(world['te'].Xg)) == 0.0 and m.s_ood(world['ood'].Xg).min() > 0 and m.s_ood(world['ood'].Xg).mean() > 0.3
+
+
+def test_rank_pairs_contain_valid_winners_and_failed_candidates(world):
+    tr = world['tr']; W, L, O, F = M.build_pairs_meta(tr, .002, .05, 2.0); c = tr.cells(); sg = tr.cell_sigma('iqr'); assert len(W) > 100 and len(O) > 5
+    for w, l in list(zip(W, L))[:300]: assert c['g'][w] == c['g'][l] and M.verdict_sigma(c['med'][w], sg[w], c['med'][l], sg[l], .002, .05, 2.0) == 'A'
+    assert (c['n_ok'][F] == 0).all() and (c['n_ok'][O] > 0).all()
+
+
+def _arr(**kw): return {k: np.array(v, float) for k, v in kw.items()}
+
+
+def test_policy_states():
+    P = M.Policy(p_min=0.85, eta_max=0.5, eps_max=0.5, tau_ood=1.0)
+    d = lambda p, X, s, e, ood=0.0, pol=P, **kw: M.decide_meta(np.array(p, float), np.array(X, float), np.array(s, float), np.array(e, float), ood, pol, **kw)
+    assert d([.99, .99], [1, 3], [.01, .01], [0, 0])[:2] == (0, M.CLEAR_WINNER)
+    assert d([.99, .99], [1, 1.01], [.0001, .0001], [0, 0])[:2] == (0, M.COMPARABLE_NEGLIGIBLE)
+    assert d([.99, .99], [1, 1.01], [.2, .2], [0, 0])[:2] == (0, M.COMPARABLE_NOISE)
+    assert d([.99, .99], [1, 3], [1.5, 1.5], [0, 0], pol=M.Policy(eta_max=10))[:2] == (0, M.INCONCLUSIVE)
+    assert d([.99, .99, .99], [1, 2, 3], [2.0, .1, .1], [0, 0, 0])[:2] == (1, M.CLEAR_WINNER)      # the fastest is 200 % jittery: dropped
+    assert d([.99, .99], [1, 2], [4, 4], [0, 0])[1] == M.FALLBACK_ALL_NOISY
+    assert d([.99, .5], [1, 2], [.1, .1], [0, 0])[:2] == (0, M.SINGLE_VALID)                                  # the second fails the validity gate
+    pick, st, *_ = d([.2, .6], [1, 2], [.1, .1], [0, 0]); assert (pick, st) == (1, M.HIGH_FAILURE_RISK)           # nobody passes p_min: the safest
+    assert d([.99, .99], [1, 3], [.01, .01], [0, 0], ood=2.0)[:2] == (0, M.EXTRAPOLATION_WARNING)
+    assert d([.99, .99], [1, 3], [.01, .01], [.9, .9])[:2] == (0, M.EXTRAPOLATION_WARNING)                      # epistemic spread / X above eps_max
+    assert d([.99, .99], [1, 3], [.01, .01], [0, 0], ood=2.0, pol=M.Policy(tau_ood=1.0, ood_action='est'), est=[5, 1])[0] == 1   # blend toward the analytical pick
+    assert d([.99, .99], [1, 3], [.01, .01], [0, 0], avail=np.array([False, True]))[0] == 1                       # gate mask
+    assert d([.99], [1], [.01], [0], avail=np.array([False]))[:2] == (-1, M.HIGH_FAILURE_RISK)
+    assert d([.99, .99], [1, 3], [.01, .01], [0, 0], pol=M.Policy(k=0.5))[2] == pytest.approx(1.005)
+
+
+def test_mined_policy_is_not_worse_than_the_default_on_the_data_it_was_mined_on(world):
+    m, tr = world['m'], world['tr']; res = m.oof_pred(tr); assert res is not None
+    pol, rep = M.mine_policy(res, tr, M.Policy(p_min=0.99, eta_max=0.05)); assert rep['cost'] <= rep['cost_default'] + 1e-9 and np.isfinite(pol.p_min)
+    S, df = M.evaluate_meta(m.predict_all(world['te'].Xg, world['te'].est), world['te'], pol); assert S['queries'] > 100 and abs(sum(S['status_pct'].values()) - 100) < 1e-6 and 'pick_failed_pct' in S
+
+
+def test_epistemic_audit_is_computed_and_architecture_rule_is_data_driven(world):
+    plain = world.get('plain') or M.MetaTeacher(M.MetaCfg(**CFG, use_est=False)).fit(world['tr'])
+    ins = M.audit_epistemic(plain, world['te']); out = M.audit_epistemic(plain, world['ood']); import pandas as pd; df = pd.concat([ins, out]); sc = M.audit_scores(df, B=50)
+    assert set(sc) == {'D_epi', 'S_ood'} and sc['S_ood']['rho'] > 0.3, sc        # a model without the baseline errs more the farther out: S_OOD must rank that
+    mk = lambda lo, r, hi: {'D_epi': {'rho': r, 'rho_ci': (lo, hi)}}
+    assert M.choose_architecture(mk(.5, .6, .7), mk(.3, .4, .5)) == 'shared' and M.choose_architecture(mk(.1, .2, .3), mk(.55, .65, .75)) == 'independent'
+    assert M.choose_architecture(mk(-.1, 0.0, .1), mk(-.1, 0.05, .15)) == 'drop_epi'
+
+
+def test_mined_ood_thresholds():
+    import pandas as pd; rng = np.random.default_rng(0); s = rng.exponential(1, 600); h = rng.random(600) < 1 / (1 + np.exp(-(s - 1.5) * 3))
+    df = pd.DataFrame({'S_ood': s, 'D_epi': rng.random(600), 'harmful': h}); pol, rep = M.mine_ood_thresholds(df)
+    assert rep['S_ood']['auc'] > 0.7 and 0.5 < pol.tau_ood < 3.0 and pol.eps_max == float('inf')               # informative score -> cut found; random score -> disabled
+
+
+def test_shared_and_independent_ensembles_run():
+    tr, _ = make_meta_mock(G=60, seed=4, reps=2)
+    for arch in ('shared', 'independent'):
+        m = M.MetaTeacher(M.MetaCfg(epochs=3, hidden=(16, 16), cqr_folds=0, arch=arch)).fit(tr); r = m.predict_all(tr.Xg, tr.est); assert r['X'].shape == (60, 4) and np.isfinite(r['sig_epi']).all()
+
+
+def test_spread_estimator_and_repeat_count_are_mined_from_repeats():
+    obs, _ = make_meta_mock(G=30, seed=5, reps=16, limit_q=0.999); rel = M.spread_reliability(obs, n_min=8); assert rel['best'] in ('iqr', 'mad') and rel['cells'] > 20 and np.isfinite(rel['iqr'])
+    ns, fl = M.repeat_curve(obs, ns=[2, 3, 4, 6, 8], trials=3); assert fl[-1] <= fl[0] + 0.02 and M.suggest_repeats(ns, fl) in ns
