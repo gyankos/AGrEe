@@ -266,6 +266,8 @@ def evaluate_meta(res, obs, pol: Policy, spread='iqr'):
     df = pd.DataFrame(rows); S = {'queries': len(df)}; ran = df.ratio.notna()
     S['pick_failed_pct'] = 100 * float(df.pick_failed.mean()); S['regret_mean_pct_of_ran'] = 100 * float(df.ratio[ran].mean() - 1) if ran.any() else float('nan')
     S['regret_p90_pct_of_ran'] = 100 * float(df.ratio[ran].quantile(.9) - 1) if ran.any() else float('nan'); S['best_pick_pct'] = 100 * float((df.ratio[ran] <= 1.0 + 1e-12).sum() / max(1, len(df)))
+    if ran.any():     # tail-aware: the mean ratio of a heavy-tailed regret is dominated by the tail, so report the distribution (and CVaR = mean of the worst 5%) for tuning / checkpoint selection
+        r_ = df.ratio[ran].values; S['ratio_p50'] = float(np.quantile(r_, .5)); S['ratio_p95'] = float(np.quantile(r_, .95)); S['ratio_p99'] = float(np.quantile(r_, .99)); S['ratio_cvar95'] = float(np.sort(r_)[int(np.floor(.95 * len(r_))):].mean()); S['within5_pct'] = 100 * float((r_ <= 1.05).sum() / max(1, len(df)))
     S['status_pct'] = {META_STATUS_NAMES[i]: 100 * float((df.status == i).mean()) for i in range(8)}
     ok = obs.status == OK; q = {}
     for i, key in enumerate(('Q25', 'X', 'Q75')): q[key] = float(np.mean(obs.t[ok] <= res[key][obs.g[ok], obs.a[ok]]))

@@ -51,6 +51,48 @@ def mine_profile(table_csv, est_csv, rowmeasure_csvs, failed_log=None, max_route
     P['failures'] = {'table_non_ok_share': float(1 - (t.status == 'ok').mean()), 'rowmeasure': nf}; return P
 
 
+def mine_dependence(table_csv, est_csv, max_routes=40, seed=0, fam_depth=2):
+    """What the first mock lacked, mined from the real data (OOF per-route forests of ln(ms), 3 folds grouped by case, the project's expert settings):
+    (1) dependence of the unexplained residual between routes of one query: correlation for same-family pairs (family = first `fam_depth` dotted tokens of the route name) vs different-family pairs, and the within-case shared share;
+    (2) tail shape of that residual (excess kurtosis, Student-t df fit);
+    (3) the OOF regret DISTRIBUTION of per-route forests: P50 / P90 / P99 of picked/best, best-pick and within-5% shares, over queries (case, want, bwd) with >= 3 candidate routes among the routes used."""
+    from sklearn.ensemble import RandomForestRegressor
+    from scipy import stats
+    e = pd.read_csv(est_csv, low_memory=False); e = e[(e.ms > 0) & (e.status == 'ok')].copy(); e['ly'] = np.log(e.ms); e['fam'] = e.route.map(lambda s: '.'.join(s.split('.')[:fam_depth]))
+    num = [c for c in e.columns if e[c].dtype.kind in 'fiub' and c not in ('ms', 'est_ms', 'err', 'ly')]; const = e.groupby('case')[num].nunique(dropna=False).max(); feats = [c for c in num if const[c] <= 1 or c == 'bwd']
+    top = e.route.value_counts().head(max_routes).index; parts = []
+    for rt_ in top:
+        g = e[e.route == rt_]
+        if len(g) < 200: continue
+        X = g[feats].astype(np.float32).fillna(0).values; y = g.ly.values; fold = pd.factorize(g.case)[0] % 3; oof = np.zeros(len(g))
+        for k in range(3): oof[fold == k] = RandomForestRegressor(n_estimators=30, min_samples_leaf=3, n_jobs=1, random_state=seed).fit(X[fold != k], y[fold != k]).predict(X[fold == k])
+        d = g[['case', 'want', 'bwd', 'route', 'fam', 'ly', 'est_ms']].copy(); d['pred'] = oof; d['u'] = y - oof; parts.append(d)
+    A = pd.concat(parts, ignore_index=True); q = A.groupby(['case', 'want', 'bwd'])
+    # (3) regret distribution of the OOF forests
+    rat, rat_e = [], []
+    for _, g in q:
+        if len(g) < 3: continue
+        rat.append(float(np.exp(g.ly.values[int(np.argmin(g.pred.values))] - g.ly.min())))
+        if g.est_ms.notna().all(): rat_e.append(float(np.exp(g.ly.values[int(np.argmin(g.est_ms.values))] - g.ly.min())))
+    rat = np.array(rat); re_ = np.array(rat_e); reg = {'n_queries': int(len(rat)), 'mean_ratio': float(rat.mean()), 'p50': float(np.quantile(rat, .5)), 'p90': float(np.quantile(rat, .9)), 'p99': float(np.quantile(rat, .99)), 'best_pct': 100 * float((rat <= 1 + 1e-12).mean()), 'within5_pct': 100 * float((rat <= 1.05).mean())}
+    qs = lambda v: {'n_queries': int(len(v)), 'mean_ratio': float(v.mean()), 'p50': float(np.quantile(v, .5)), 'p90': float(np.quantile(v, .9)), 'p99': float(np.quantile(v, .99)), 'best_pct': 100 * float((v <= 1 + 1e-12).mean()), 'within5_pct': 100 * float((v <= 1.05).mean())}; reg_est = qs(re_)
+    # (1) pairwise residual correlation across routes inside the same query, same vs different family
+    A['uc'] = A.u - A.groupby('case').u.transform('mean'); same, diff = [], []
+    piv = A.pivot_table(index=['case', 'want', 'bwd'], columns='route', values='u'); fam = A.drop_duplicates('route').set_index('route').fam; cols = [c for c in piv.columns if piv[c].notna().sum() >= 100]
+    C = piv[cols].corr(min_periods=100).values; n = len(cols)
+    for i in range(n):
+        for j in range(i + 1, n):
+            if np.isfinite(C[i, j]): (same if fam[cols[i]] == fam[cols[j]] else diff).append(C[i, j])
+    u = A.u.values; u = u - u.mean(); ek = float(stats.kurtosis(u)); df = float(stats.t.fit(u / (1.4826 * np.median(np.abs(u))))[0])
+    dep = {'family_depth': fam_depth, 'n_families': int(A.fam.nunique()), 'corr_same_family_mean': float(np.mean(same)) if same else None, 'corr_diff_family_mean': float(np.mean(diff)), 'pairs_same': len(same), 'pairs_diff': len(diff),
+           'corr_all_pairs_mean': float(np.mean(same + diff)), 'resid_excess_kurtosis': ek, 'resid_t_df': df, 'resid_sd': float(u.std()), 'resid_robust_sigma': _robust_sigma(u)}
+    return {'dependence': dep, 'oof_regret_forests': reg, 'oof_regret_est': reg_est, 'routes_used': len(parts), 'protocol': 'same query set for both: queries with >=3 candidate routes among the top routes; forests = per-route RF(30 trees, leaf 3) OOF 3-fold grouped by case; est = argmin of est_ms'}
+
+
+if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] == 'dependence':
+    P = json.load(open(sys.argv[4])); P.update(mine_dependence(sys.argv[2], sys.argv[3])); json.dump(P, open(sys.argv[4], 'w'), indent=1); print(json.dumps({k: P[k] for k in ('dependence', 'oof_regret_forests', 'oof_regret_est')}, indent=1)); sys.exit()
+
+
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(); ap.add_argument('--table', required=True); ap.add_argument('--est', required=True); ap.add_argument('--rowmeasure', nargs='+', required=True); ap.add_argument('--failed'); ap.add_argument('--out', required=True)
     a = ap.parse_args(); P = mine_profile(a.table, a.est, a.rowmeasure, a.failed); json.dump(P, open(a.out, 'w'), indent=1); print(json.dumps(P, indent=1))

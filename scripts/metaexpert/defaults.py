@@ -20,4 +20,4 @@ def load_defaults(path=None, cfg=None, policy=None):
 
 def fast_cfg(**over):
     """the SMALLER configuration the unit tests use for speed; named so that nobody mistakes it for the production one"""
-    c, _, _ = load_defaults(); return replace(c, epochs=30, hidden=(32, 32), cqr_folds=3, **over)
+    c, _, _ = load_defaults(); return replace(c, **{**dict(epochs=30, hidden=(32, 32), cqr_folds=3), **over})

@@ -7,7 +7,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 import torch; torch.set_num_threads(1)
 from metaexpert import meta as M
 from metaexpert.defaults import load_defaults, fast_cfg, DEFAULTS_PATH
-from metaexpert.meta_mock import make_meta_mock, load_profile
+from metaexpert.meta_mock import make_meta_mock, load_profile, reference_scores
 PROF = load_profile()
 from sklearn.metrics import roc_auc_score
 
@@ -124,7 +124,7 @@ def test_headline_unmodified_defaults_on_realistic_mock():
     cfg, pol, _ = load_defaults()
     tr, it = make_meta_mock(G=260, seed=11, profile=PROF, limit_q=0.999, sessions=(0, 1)); te, _ = make_meta_mock(G=120, seed=12, profile=PROF, sessions=(7,), limit=it['limit'])
     m = M.MetaTeacher(cfg).fit(tr); r = M.evaluate_meta(m.predict_all(te.Xg, te.est), te, pol)
-    s, _ = r; print({k: s[k] for k in ('queries', 'pick_failed_pct', 'regret_mean_pct_of_ran', 'regret_p90_pct_of_ran')}); assert s['pick_failed_pct'] < 5 and s['regret_mean_pct_of_ran'] < 84   # real cost-model argmin: +84%
+    s, _ = r; print({k: s[k] for k in ('queries', 'pick_failed_pct', 'regret_mean_pct_of_ran', 'regret_p90_pct_of_ran')}); base = 100 * (reference_scores(tr, te)['est']['mean_ratio'] - 1); print('cost-model argmin regret %', base); assert s['pick_failed_pct'] < 5 and s['regret_mean_pct_of_ran'] < base   # must beat the cost-model argmin on the SAME mock
 
 
 def test_train_meta_uses_the_shared_defaults(tmp_path):
@@ -135,3 +135,12 @@ def test_train_meta_uses_the_shared_defaults(tmp_path):
     r = json.load(open(tmp_path / 'meta_cfg.json')); c, p, _ = load_defaults()
     exp = {k: (list(v) if isinstance(v, tuple) else v) for k, v in __import__('dataclasses').asdict(c).items()}; exp.update(epochs=2, cqr_folds=0)
     assert r['cfg'] == exp and r['overrides']['cfg'] == {'epochs': 2, 'cqr_folds': 0} and r['policy'] == __import__('dataclasses').asdict(p)
+
+
+def test_tail_metrics_reported_and_mock_has_dependence():
+    """tail-aware metrics exist and are ordered; the realistic mock carries the mined route dependence (same-family residuals correlate more than different-family ones)"""
+    tr, it = make_meta_mock(G=120, seed=21, profile=PROF, limit_q=0.999); m = M.MetaTeacher(fast_cfg(epochs=8, cqr_folds=0)).fit(tr); s, _ = M.evaluate_meta(m.predict_all(tr.Xg, tr.est), tr, M.Policy())
+    assert s['ratio_p50'] <= s['ratio_p95'] <= s['ratio_p99'] <= s['ratio_cvar95'] * 1.0001 and 0 <= s['within5_pct'] <= 100
+    _, inf = make_meta_mock(G=1500, K=15, reps=1, seed=22, profile=PROF, limit=1e18); R = inf['lnr'] - inf['lnr'].mean(0)[None]; R = R - R.mean(1, keepdims=True); C = np.corrcoef(R.T)    # centering removes the query-shared part
+    K = C.shape[0]; nf = max(1, int(round(K / max(1.0, 133 / PROF['dependence']['n_families'])))); fam = np.arange(K) * nf // K; same = [C[i, j] for i in range(K) for j in range(i + 1, K) if fam[i] == fam[j]]; diff = [C[i, j] for i in range(K) for j in range(i + 1, K) if fam[i] != fam[j]]
+    assert np.mean(same) > np.mean(diff) + 0.02

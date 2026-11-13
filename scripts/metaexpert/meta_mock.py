@@ -46,11 +46,22 @@ def _realistic(G, K, reps, seed, u0_range, world_seed, limit, limit_q, d, P, ses
     c = np.exp(w.normal(-3, .5, K)); pw = w.uniform(0.8, 1.6, K); off = w.normal(E['route_offset_mean'], E['route_offset_sd'], K); slope = E['drift_per_decade_flops'] + w.normal(0, .1, K)
     es = P.get('mock_calibration', {}).get('est_scale', 1.0) if est_scale is None else est_scale; off = E['route_offset_mean'] + es * (off - E['route_offset_mean']); slope = E['drift_per_decade_flops'] + es * (slope - E['drift_per_decade_flops'])
     Wl = w.normal(0, 1.0, (K, d - 1)); learn_sd = float(np.sqrt(max(E['within_route_sd'] ** 2 - E['unlearnable_sd'] ** 2, 0.0))); us = P.get('mock_calibration', {}).get('unl_scale', 1.0) if unl_scale is None else unl_scale; unl_c = us * E.get('unlearnable_case_shared_sd', E['unlearnable_sd']); unl_r = us * E.get('unlearnable_route_within_case_sd', 0.0); unl = E['unlearnable_sd']; sig_s = S['pass_offset_sd']
+    D = P.get('dependence')
+    if D and 'corr_diff_family_mean' in D:     # mined dependence: query-shared shock (corr of different-family pairs), family shock (same-family excess), route-specific Student-t part (tight core, heavy tail)
+        tot = us * E['unlearnable_sd']; r_all = float(np.clip(D['corr_diff_family_mean'], 0, .9)); r_fam = float(np.clip((D.get('corr_same_family_mean') or r_all) - r_all, 0, .9 - r_all)); nf = max(1, int(round(K / max(1.0, 133 / max(D.get('n_families', 19), 1)))))
+        fam = np.arange(K) * nf // K; df_t = float(np.clip(D.get('resid_t_df', 3.0), 2.5, 6.0)); tt = lambda size: rng.standard_t(df_t, size) / np.sqrt(df_t / (df_t - 2))
+        unlc = tot * (np.sqrt(r_all) * rng.normal(size=(G, 1)) + np.sqrt(r_fam) * rng.normal(size=(G, nf))[:, fam] + np.sqrt(max(1 - r_all - r_fam, 0)) * tt((G, K)))
+    else: unlc = unl_c * rng.normal(size=(G, 1)) + unl_r * rng.normal(size=(G, K))
     thr = np.full(K, np.inf); case_fail = (F.get('rowmeasure') or {}).get('case_fail_rate', 0.07); big = u0_range[0] + (1 - case_fail) * (u0_range[1] - u0_range[0]); thr[1] = big
     if K > 3: thr[3] = big - 0.1 * (u0_range[1] - u0_range[0])
     X = np.column_stack([rng.uniform(*u0_range, G)] + [rng.uniform(-1, 1, G) for _ in range(d - 1)]); est = c[None] * 10.0 ** (pw[None] * (X[:, :1] - 2.0))
+    # learnable part = REGIME steps (route-specific axis-aligned thresholds with heavy-tailed Laplace amplitudes, the structure trees learn and that makes one route dominate a regime) + a smooth part
+    nst = 4; sj = w.integers(0, d - 1, (K, nst)); st = w.uniform(-.7, .7, (K, nst)); amp = w.laplace(0, 1.0, (K, nst)); lrn = np.zeros((G, K))
+    for k in range(K):
+        for m in range(nst): lrn[:, k] += amp[k, m] * (X[:, 1 + sj[k, m]] > st[k, m])
+    lrn = 0.8 * lrn / max(float(lrn.std()), 1e-9) + 0.6 * np.tanh(X[:, 1:] @ Wl.T / np.sqrt(d - 1)); lrn = lrn / max(float(lrn.std()), 1e-9)
     spread = P.get('route_spread', {}).get('within_case_sd_ln_ms_median')
-    lnr = off[None] + slope[None] * (X[:, :1] - 2.0) + learn_sd * np.tanh(X[:, 1:] @ Wl.T / np.sqrt(d - 1)) + unl_c * rng.normal(size=(G, 1)) + unl_r * rng.normal(size=(G, K))     # ln(median time / est): learnable + persistent unlearnable (case-shared + route-within-case)
+    lnr = off[None] + slope[None] * (X[:, :1] - 2.0) + learn_sd * lrn + unlc     # ln(median time / est): learnable + persistent unlearnable (case-shared + route-within-case)
     if spread:      # rescale the action-level spread so the across-route sd of ln(median) within a case matches the real tables (the routes are far apart, not near-identical)
         lnmed = np.log(est) + lnr; cur = float(np.mean(lnmed.std(1))); act = np.log(c) + off; av = float(act.std()); other = np.sqrt(max(cur ** 2 - av ** 2, 0.0)); fct = np.sqrt(max(spread ** 2 - other ** 2, 0.0)) / max(av, 1e-9)
         shift = (act - act.mean()) * (fct - 1.0); est = est * np.exp(shift)[None]
@@ -83,31 +94,35 @@ def reference_scores(obs_tr, obs_te, seed=0):
         acts = c['a'][okc]; best = c['med'][okc].min()
         pe = np.array([models[a].predict(obs_te.Xg[g][None])[0] if a in models else np.inf for a in acts]); pc = obs_te.est[g, acts]
         out['experts'].append(c['med'][okc][int(np.argmin(pe))] / best); out['est'].append(c['med'][okc][int(np.argmin(pc))] / best)
-    f = lambda v: {'mean_ratio': float(np.mean(v)), 'best_pct': 100 * float(np.mean(np.array(v) <= 1 + 1e-12)), 'within5_pct': 100 * float(np.mean(np.array(v) <= 1.05))}
+    f = lambda v: (lambda v: {'mean_ratio': float(v.mean()), 'p50': float(np.quantile(v, .5)), 'p90': float(np.quantile(v, .9)), 'p99': float(np.quantile(v, .99)), 'best_pct': 100 * float(np.mean(v <= 1 + 1e-12)), 'within5_pct': 100 * float(np.mean(v <= 1.05))})(np.array(v))
     return {'experts': f(out['experts']), 'est': f(out['est'])}
 
 
-def calibrate_unlearnable(P, G=500, K=15, reps=3, iters=8, rounds=2, seed=0):
-    """two knobs, two reference numbers from the REAL held-out tables: the scale of the unexplained misfit (unl_scale) so that per-route forests reach the real mean ratio of the CART experts, and the scale of the cost-model's
-    per-route offsets / drift (est_scale) so that argmin(est) reaches the real mean ratio of the fitted cost models. Alternating bisection; the best-pick / within-5% shares of both are reported as UNFITTED validation."""
-    ref = P['reference']; t_exp, t_est = ref['experts_mean_ratio'], ref['est_argmin_mean_ratio']; us, es = 0.3, 1.0; hist = []
+def _qloss(sc, tg):
+    """distribution distance on QUANTILES, not on the mean (the mean of a heavy-tailed ratio is dominated by the tail): log-ratio errors of p90 / p99 and of the unclipped-shares (within-5%) via logit-free absolute difference in points/100"""
+    l = 0.0
+    for k in ('experts', 'est'):
+        a_, t = sc[k], tg[k]; l += (np.log(a_['p90']) - np.log(t['p90'])) ** 2 + 0.5 * (np.log(a_['p99']) - np.log(t['p99'])) ** 2 + ((a_['within5_pct'] - t['within5_pct']) / 25) ** 2 + ((a_['best_pct'] - t['best_pct']) / 25) ** 2
+    return float(l)
+
+
+def calibrate_unlearnable(P, G=500, K=15, reps=3, seed=0, grid=(0.1, 0.25, 0.5, 0.8), est_grid=(0.3, 0.6, 1.0, 1.5)):
+    """fit (unl_scale, est_scale) to the real distribution of regret ON ONE PROTOCOL: per-route forests (the project's expert settings) OOF and the cost-model argmin, on the same real queries (mine_dependence -> P['oof_regret_forests'], P['oof_regret_est']);
+    the loss is on p90 / p99 / best-pick / within-5% of both (mean ratio is NOT fitted: it is tail-dominated). Coarse grid then one refinement around the best cell."""
+    tg = {'experts': P['oof_regret_forests'], 'est': P['oof_regret_est']}; hist = []
     def gen(us_, es_):
         tr, it = make_meta_mock(G=G, K=K, reps=reps, seed=seed + 1, profile=P, unl_scale=us_, est_scale=es_, limit_q=0.999); te, _ = make_meta_mock(G=G // 2, K=K, reps=reps, seed=seed + 2, profile=P, unl_scale=us_, est_scale=es_, sessions=(7,), limit=it['limit']); return reference_scores(tr, te, seed)
-    for _ in range(rounds):
-        lo, hi = 0.0, 3.0
-        for _ in range(iters):
-            mid = (lo + hi) / 2; sc = gen(mid, es); hist.append(('unl', mid, sc['experts']['mean_ratio'], sc['est']['mean_ratio']))
-            if sc['experts']['mean_ratio'] < t_exp: lo = mid
-            else: hi = mid
-        us = (lo + hi) / 2; lo, hi = 0.0, 1.5
-        for _ in range(iters):
-            mid = (lo + hi) / 2; sc = gen(us, mid); hist.append(('est', mid, sc['experts']['mean_ratio'], sc['est']['mean_ratio']))
-            if sc['est']['mean_ratio'] > t_est: hi = mid
-            else: lo = mid
-        es = (lo + hi) / 2
-    return us, es, {'final': gen(us, es), 'targets': {'experts_mean_ratio': t_exp, 'est_argmin_mean_ratio': t_est}, 'bisection': hist}
+    def run(us_l, es_l):
+        best = None
+        for u in us_l:
+            for e in es_l:
+                sc = gen(u, e); l = _qloss(sc, tg); hist.append({'unl_scale': u, 'est_scale': e, 'loss': l})
+                if best is None or l < best[0]: best = (l, u, e, sc)
+        return best
+    b = run(grid, est_grid); u0, e0 = b[1], b[2]; b = min(b, run([u0 * f for f in (0.7, 1.0, 1.4)], [e0 * f for f in (0.7, 1.0, 1.4)]), key=lambda x: x[0])
+    return b[1], b[2], {'final': b[3], 'loss': b[0], 'targets': tg, 'search': hist}
 
 
 if __name__ == '__main__':
     import argparse; ap = argparse.ArgumentParser(); ap.add_argument('cmd', choices=['calibrate']); ap.add_argument('--profile', default=REAL_PROFILE); a = ap.parse_args(); P = load_profile(a.profile)
-    us, es, rep = calibrate_unlearnable(P); P['mock_calibration'] = {'unl_scale': us, 'est_scale': es, 'achieved': rep['final'], 'targets': rep['targets'], 'real': {k: ref_ for k, ref_ in P['reference'].items() if k != 'source'}}; json.dump(P, open(a.profile, 'w'), indent=1); print(json.dumps(P['mock_calibration'], indent=1))
+    us, es, rep = calibrate_unlearnable(P); P['mock_calibration'] = {'unl_scale': us, 'est_scale': es, 'achieved': rep['final'], 'loss': rep['loss'], 'targets': rep['targets'], 'search': rep['search']}; json.dump(P, open(a.profile, 'w'), indent=1); print(json.dumps(P['mock_calibration'], indent=1))
