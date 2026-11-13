@@ -16,7 +16,8 @@ OK, TIMEOUT, FAIL = 0, 1, 2
 (CLEAR_WINNER, COMPARABLE_NEGLIGIBLE, COMPARABLE_NOISE, INCONCLUSIVE, SINGLE_VALID, FALLBACK_ALL_NOISY, EXTRAPOLATION_WARNING, HIGH_FAILURE_RISK) = range(8)
 META_STATUS_NAMES = ('clear_winner', 'comparable_negligible', 'comparable_noise', 'inconclusive_high_variance', 'single_valid', 'fallback_all_noisy', 'extrapolation_warning', 'high_failure_risk')
 D2 = {2: 1.128, 3: 1.693, 4: 2.059, 5: 2.326, 6: 2.534, 7: 2.704, 8: 2.847}
-TAUS = (0.25, 0.5, 0.75)
+TAUS = (0.25, 0.5, 0.75)      # + cfg.q_tail (4th, high-tail quantile head)
+NOUT = 9       # per (query, action) outputs: 0 validity logit | 1-3 component log-residuals | 4 median z | 5,6 spreads of Q25 / Q75 | 7 cliff (blow-up) logit | 8 spread of the high-tail quantile
 IQR_TO_SIGMA = 1.349
 MAD_TO_SIGMA = 1.4826
 
@@ -94,6 +95,7 @@ class MetaCfg:
     M: int = 4; arch: str = 'shared'; hidden: tuple = (64, 64); epochs: int = 40; batch: int = 512; pair_batch: int = 256; lr: float = 2e-3; wd: float = 1e-5
     alpha_comp: float = 0.3; beta: float = 1.0; gamma: float = 0.05; margin_cap: float = 0.25; delta_prob: float = 1.0
     at: float = 0.002; rt: float = 0.05; es: float = 2.0; spread: str = 'iqr'
+    q_tail: float = 0.9; w_cliff: float = 1.0; cliff_kappa: float = 1.5; rank_pow: float = 0.0; rank_w_cap: float = 10.0
     use_est: bool = True; clamp: bool = True; bootstrap: bool = True; cqr_folds: int = 5; kappa_cal: float = 50.0; lam_cal: float = 1.0; censored: bool = True; seed: int = 0; verbose: bool = False
 
 
@@ -109,16 +111,29 @@ def _build_net(d, K, cfg):
     class Ens(nn.Module):
         def __init__(s):
             super().__init__(); s.shared = cfg.arch == 'shared'; n = 1 if s.shared else cfg.M
-            ts = [trunk(cfg.hidden) for _ in range(n)]; s.trunks = nn.ModuleList(t for t, _ in ts); w = ts[0][1]; s.heads = nn.ModuleList(nn.Linear(w, K * 7) for _ in range(cfg.M))
+            ts = [trunk(cfg.hidden) for _ in range(n)]; s.trunks = nn.ModuleList(t for t, _ in ts); w = ts[0][1]; s.heads = nn.ModuleList(nn.Linear(w, K * NOUT) for _ in range(cfg.M))
         def forward(s, x):    # (B,d) -> (M,B,K,7)
-            if s.shared: z = s.trunks[0](x); return torch.stack([h(z) for h in s.heads]).reshape(cfg.M, x.shape[0], K, 7)
-            return torch.stack([h(t(x)) for t, h in zip(s.trunks, s.heads)]).reshape(cfg.M, x.shape[0], K, 7)
+            if s.shared: z = s.trunks[0](x); return torch.stack([h(z) for h in s.heads]).reshape(cfg.M, x.shape[0], K, NOUT)
+            return torch.stack([h(t(x)) for t, h in zip(s.trunks, s.heads)]).reshape(cfg.M, x.shape[0], K, NOUT)
     return Ens()
 
 
-def _quantiles(o):   # o (...,7) -> (...,3) non-crossing residual quantiles
+def _quantiles(o):   # o (...,NOUT) -> (...,4) non-crossing residual quantiles Q25 < Q50 < Q75 < Q_tail
     import torch, torch.nn.functional as F
-    z = o[..., 4]; return torch.stack([z - F.softplus(o[..., 5]), z, z + F.softplus(o[..., 6])], -1)
+    z = o[..., 4]; hi = z + F.softplus(o[..., 6]); return torch.stack([z - F.softplus(o[..., 5]), z, hi, hi + F.softplus(o[..., 8])], -1)
+
+
+def cliff_labels(obs, kappa=1.5):
+    """y_cliff per row = status != OK  OR  T > kappa * (best measured median of the query): the blow-ups a regressor under-weights (cache / memory cliffs)."""
+    c = obs.cells(); best = np.full(obs.Xg.shape[0], np.inf); np.fmin.at(best, c['g'], np.where(np.isfinite(c['med']), c['med'], np.inf)); ok = obs.status == OK
+    return ((~ok) | (np.where(ok, obs.t, 0.0) > kappa * best[obs.g])).astype(np.float32)
+
+
+def censor_at_reference(obs, ref_ms):
+    """Treat a per-query REFERENCE time (e.g. the best Python / PyTorch variant of that query) as a timeout: every OK row slower than ref_ms[g] becomes TIMEOUT censored at ref_ms[g] (the route is not worth running); failures stay failures."""
+    ref = np.asarray(ref_ms, float)[obs.g]; slow = (obs.status == OK) & (obs.t > ref); st = obs.status.copy(); st[slow] = TIMEOUT; t = np.where(slow, np.nan, obs.t)
+    lim = np.where(st == TIMEOUT, np.where(np.isfinite(obs.limit), obs.limit, ref), np.nan); lim = np.where(slow, ref, lim); comps = None if obs.comps is None else np.where(slow[:, None], np.nan, obs.comps)
+    return Obs(obs.Xg, obs.g, obs.a, st, t, obs.est, comps, lim, obs.action_names, obs.feature_names, obs.session)
 
 
 class MetaTeacher:
@@ -146,11 +161,13 @@ class MetaTeacher:
         has_c = obs.comps is not None; rc = torch.from_numpy((np.log(np.maximum(obs.comps, 1e-12)).astype(np.float32) if has_c else np.zeros((n, 3), np.float32))) - lest[:, None]
         Wc, Lc, Oc, Fc = build_pairs_meta(obs, cfg.at, cfg.rt, cfg.es, cfg.spread, seed=seed) if cfg.beta > 0 else (np.zeros(0, int),) * 4
         cells = obs.cells(); cg = torch.from_numpy(cells['g']); ca = torch.from_numpy(cells['a']); clest = lest_g[cg, ca]
+        ycl = torch.from_numpy(cliff_labels(obs, cfg.cliff_kappa)); med_c = cells['med']
+        pw = np.ones(len(Wc)) if (cfg.rank_pow <= 0 or len(Wc) == 0) else np.clip((med_c[Lc] / med_c[Wc]) ** cfg.rank_pow, 1.0, cfg.rank_w_cap); pw = torch.from_numpy((pw / max(pw.mean(), 1e-12)).astype(np.float32)) if len(Wc) else torch.zeros(0)       # regret-ratio weights of the ranking pairs (mean 1: redistribution, not rescaling)
         net = _build_net(Xz.shape[1], K, cfg); opt = torch.optim.AdamW(net.parameters(), lr=cfg.lr, weight_decay=cfg.wd)
         steps = cfg.epochs * max(1, math.ceil(n / cfg.batch)); sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=cfg.lr, total_steps=steps)
-        tau = torch.tensor(TAUS); M = cfg.M; lm = math.log1p(cfg.rt); la = math.log(cfg.at); net.train(); self.history = []
+        tau = torch.tensor(TAUS + (cfg.q_tail,)); M = cfg.M; lm = math.log1p(cfg.rt); la = math.log(cfg.at); net.train(); self.history = []
         for st in range(steps):
-            idx = torch.from_numpy(rng.integers(0, n, min(cfg.batch, n))); B = len(idx); o = net(Xz[g[idx]])[:, torch.arange(B), a[idx], :]    # (M,B,7)
+            idx = torch.from_numpy(rng.integers(0, n, min(cfg.batch, n))); B = len(idx); o = net(Xz[g[idx]])[:, torch.arange(B), a[idx], :]    # (M,B,NOUT)
             w = torch.from_numpy(rng.poisson(1.0, (M, B)).astype(np.float32)) if cfg.bootstrap else torch.ones(M, B)
             Lv = (F.binary_cross_entropy_with_logits(o[..., 0], valid[idx].expand(M, B), reduction='none') * w).mean()
             okb = ok[idx].float(); nok = okb.sum().clamp(min=1.0)
@@ -159,12 +176,13 @@ class MetaTeacher:
             Lq = (pin * okb * w).sum() / (nok * M)
             if cfg.censored:
                 tob = to[idx].float(); cens = (tau * F.relu(rlim[idx][None, :, None] - q)).sum(-1); Lq = Lq + (cens * tob * w).sum() / (tob.sum().clamp(min=1.0) * M)
-            loss = Lv + cfg.alpha_comp * Lc_ + Lq; rk = torch.zeros(())
+            Lcl = (F.binary_cross_entropy_with_logits(o[..., 7], ycl[idx].expand(M, B), reduction='none') * w).mean() if cfg.w_cliff > 0 else torch.zeros(())
+            loss = Lv + cfg.alpha_comp * Lc_ + Lq + cfg.w_cliff * Lcl; rk = torch.zeros(())
             if cfg.beta > 0 and len(Wc):
                 p = torch.from_numpy(rng.integers(0, len(Wc), min(cfg.pair_batch, len(Wc)))); wi, li = torch.from_numpy(Wc)[p], torch.from_numpy(Lc)[p]; P = len(p)
                 xw = net(Xz[cg[wi]])[:, torch.arange(P), ca[wi], :]; xl = net(Xz[cg[li]])[:, torch.arange(P), ca[li], :]
                 lXw = clest[wi][None] + _quantiles(xw)[..., 1]; lXl = clest[li][None] + _quantiles(xl)[..., 1]          # log of the predicted medians (ms)
-                rk = F.relu(lm - (torch.logaddexp(lXl, torch.tensor(la)) - torch.logaddexp(lXw, torch.tensor(la)))).mean(); loss = loss + cfg.beta * rk
+                rk = (F.relu(lm - (torch.logaddexp(lXl, torch.tensor(la)) - torch.logaddexp(lXw, torch.tensor(la)))) * pw[p][None]).mean(); loss = loss + cfg.beta * rk
                 if len(Oc) and cfg.gamma > 0:
                     p2 = torch.from_numpy(rng.integers(0, len(Oc), min(cfg.pair_batch, len(Oc)))); oi, fi = torch.from_numpy(Oc)[p2], torch.from_numpy(Fc)[p2]; P2 = len(p2)
                     lo_ = net(Xz[cg[oi]])[:, torch.arange(P2), ca[oi], 0]; lf_ = net(Xz[cg[fi]])[:, torch.arange(P2), ca[fi], 0]
@@ -180,9 +198,9 @@ class MetaTeacher:
     # ---- fit with out-of-fold calibration
     def fit(self, obs):
         cfg = self.cfg; self.K = obs.K; self.action_names = obs.action_names; self._fit_scaler(obs.Xg); G = obs.Xg.shape[0]; est = obs.est_filled() if cfg.use_est else np.ones_like(obs.est); self.n_rows_a = np.bincount(obs.a, minlength=obs.K)
-        self.delta = np.zeros((obs.K, 3)); self.alpha = 1.0; self.beta_a = np.zeros(obs.K)
+        self.delta = np.zeros((obs.K, 4)); self.alpha = 1.0; self.beta_a = np.zeros(obs.K); self.alpha_c = 1.0; self.beta_c = np.zeros(obs.K)
         if cfg.cqr_folds > 1 and G >= 2 * cfg.cqr_folds:
-            rng = np.random.default_rng(cfg.seed + 1); perm = rng.permutation(G); folds = np.array_split(perm, cfg.cqr_folds); raw = np.zeros((cfg.M, G, obs.K, 7), np.float32)
+            rng = np.random.default_rng(cfg.seed + 1); perm = rng.permutation(G); folds = np.array_split(perm, cfg.cqr_folds); raw = np.zeros((cfg.M, G, obs.K, NOUT), np.float32)
             for fi, te in enumerate(folds):
                 tr = np.setdiff1d(perm, te); sub = obs.subset(tr); keep = {int(x): i for i, x in enumerate(sorted(tr))}; net = self._train(sub, cfg.seed + 10 + fi); raw[:, te] = self._raw(net, obs.Xg[te])
             self.oof_raw = raw; self._calibrate(obs, raw, est)
@@ -190,32 +208,37 @@ class MetaTeacher:
 
     def _calibrate(self, obs, raw, est):
         import torch
-        cfg = self.cfg; K = obs.K; ok = obs.status == OK; q = np.median(raw[..., 4:7].copy(), axis=0) if False else None
-        qm = np.median(self._q_np(raw), axis=0)        # (G,K,3) OOF median-over-members residual quantiles
-        lest = np.log(est)[obs.g, obs.a]; r = np.log(np.maximum(obs.t, 1e-12)) - lest; res = np.stack([r[ok] - qm[obs.g[ok], obs.a[ok], i] for i in range(3)], 1); aa = obs.a[ok]
-        for i, tau in enumerate(TAUS):
+        cfg = self.cfg; K = obs.K; ok = obs.status == OK;         qm = np.median(self._q_np(raw), axis=0)        # (G,K,3) OOF median-over-members residual quantiles
+        lest = np.log(est)[obs.g, obs.a]; r = np.log(np.maximum(obs.t, 1e-12)) - lest; res = np.stack([r[ok] - qm[obs.g[ok], obs.a[ok], i] for i in range(4)], 1); aa = obs.a[ok]
+        for i, tau in enumerate(TAUS + (cfg.q_tail,)):
             gl = np.quantile(res[:, i], tau) if len(res) else 0.0
             for k in range(K):
                 sel = res[aa == k, i]; w = len(sel) / (len(sel) + cfg.kappa_cal); self.delta[k, i] = w * (np.quantile(sel, tau) if len(sel) else gl) + (1 - w) * gl
         lg = np.median(raw[..., 0], axis=0)[obs.g, obs.a]; v = (obs.status != FAIL).astype(np.float32)
-        if v.min() < 1:      # Platt: shared temperature, L2-shrunk per-action offsets, minimised by LBFGS
-            la = torch.zeros((), requires_grad=True); be = torch.zeros(K, requires_grad=True); L = torch.from_numpy(lg.astype(np.float32)); A = torch.from_numpy(obs.a); V = torch.from_numpy(v)
-            opt = torch.optim.LBFGS([la, be], lr=0.5, max_iter=60)
-            def closure():
-                opt.zero_grad(); z = torch.exp(la) * L + be[A]; loss = torch.nn.functional.binary_cross_entropy_with_logits(z, V, reduction='sum') + cfg.lam_cal * (be ** 2).sum(); loss.backward(); return loss
-            opt.step(closure); self.alpha = float(torch.exp(la.detach())); self.beta_a = be.detach().numpy().astype(float)
+        if v.min() < 1: self.alpha, self.beta_a = self._platt(lg, v, obs.a, K)
+        lc = np.median(raw[..., 7], axis=0)[obs.g, obs.a]; yc = cliff_labels(obs, cfg.cliff_kappa)
+        if 0 < yc.mean() < 1: self.alpha_c, self.beta_c = self._platt(lc, yc, obs.a, K)
+
+    def _platt(self, lg, v, a, K):
+        """hierarchical Platt: one shared temperature, L2-shrunk per-action offsets, minimised by LBFGS"""
+        import torch
+        cfg = self.cfg; la = torch.zeros((), requires_grad=True); be = torch.zeros(K, requires_grad=True); L = torch.from_numpy(np.asarray(lg, np.float32)); A = torch.from_numpy(a); V = torch.from_numpy(np.asarray(v, np.float32)); opt = torch.optim.LBFGS([la, be], lr=0.5, max_iter=60)
+        def closure():
+            opt.zero_grad(); z = torch.exp(la) * L + be[A]; loss = torch.nn.functional.binary_cross_entropy_with_logits(z, V, reduction='sum') + cfg.lam_cal * (be ** 2).sum(); loss.backward(); return loss
+        opt.step(closure); return float(torch.exp(la.detach())), be.detach().numpy().astype(float)
 
     @staticmethod
     def _q_np(raw):
-        z = raw[..., 4]; sp = lambda x: np.logaddexp(0, x); return np.stack([z - sp(raw[..., 5]), z, z + sp(raw[..., 6])], -1)
+        z = raw[..., 4]; sp = lambda x: np.logaddexp(0, x); hi = z + sp(raw[..., 6]); return np.stack([z - sp(raw[..., 5]), z, hi, hi + sp(raw[..., 8])], -1)
 
     # ---- inference
     def aggregate(self, raw, Xg, est):
         """raw (M,G,K,7) -> dict of (G,K) arrays: p (calibrated validity), X (median ms), Q25, Q75, sig_ale, sig_epi, and s_ood (G,)."""
         cfg = self.cfg; est = est if cfg.use_est else np.ones_like(est); lest = np.log(est)[None]; q = self._q_np(raw) + self.delta[None, None]      # (M,G,K,3)
-        qm = np.median(q, axis=0); X = np.exp(lest[0] + qm[..., 1]); Q25 = np.exp(lest[0] + qm[..., 0]); Q75 = np.exp(lest[0] + qm[..., 2])
+        qm = np.median(q, axis=0); X = np.exp(lest[0] + qm[..., 1]); Q25 = np.exp(lest[0] + qm[..., 0]); Q75 = np.exp(lest[0] + qm[..., 2]); Qh = np.exp(lest[0] + qm[..., 3])
         Xm = np.exp(lest + q[..., 1]); sig_epi = (Xm.max(0) - Xm.min(0)) / D2.get(cfg.M, 3.0); lg = np.median(raw[..., 0], axis=0); p = 1 / (1 + np.exp(-(self.alpha * lg + self.beta_a[None])))
-        return {'p': p, 'X': X, 'Q25': Q25, 'Q75': Q75, 'sig_ale': (Q75 - Q25) / IQR_TO_SIGMA, 'sig_epi': sig_epi, 's_ood': self.s_ood(Xg)}
+        pc = 1 / (1 + np.exp(-(self.alpha_c * np.median(raw[..., 7], axis=0) + self.beta_c[None])))
+        return {'p': p, 'p_cliff': pc, 'Q_hi': Qh, 'tail_ratio': Qh / np.maximum(X, 1e-300), 'X': X, 'Q25': Q25, 'Q75': Q75, 'sig_ale': (Q75 - Q25) / IQR_TO_SIGMA, 'sig_epi': sig_epi, 's_ood': self.s_ood(Xg)}
 
     def predict_all(self, Xg, est):
         est = np.asarray(est, float); fill = np.where(np.isfinite(est) & (est > 0), est, 1.0); return self.aggregate(self._raw(self.net, Xg), Xg, fill)
@@ -227,14 +250,20 @@ class MetaTeacher:
 # ------------------------------------------------------------------------------------------------------------------------------------------------------------- policy
 @dataclass
 class Policy:
-    p_min: float = 0.85; eta_max: float = 0.5; eps_max: float = float('inf'); tau_ood: float = float('inf'); at: float = 0.002; rt: float = 0.05; es: float = 2.0; k: float = 0.0; ood_action: str = 'a1'
+    p_min: float = 0.85; eta_max: float = 0.5; eps_max: float = float('inf'); tau_ood: float = float('inf'); at: float = 0.002; rt: float = 0.05; es: float = 2.0; k: float = 0.0; ood_action: str = 'a1'; cliff_max: float = float('inf'); tail_max: float = float('inf')
 
 
-def decide_meta(p, X, sig_ale, sig_epi, s_ood, pol: Policy, est=None, avail=None):
+def decide_meta(p, X, sig_ale, sig_epi, s_ood, pol: Policy, est=None, avail=None, p_cliff=None, tail=None):
     """one query. Arrays over the K actions; avail = bool mask (the gate mask). Returns (pick, status, T_hat, (a1, a2)). Order: validity gate -> aleatoric spike filter -> speed-first top two -> OOD flag -> 4-state matrix."""
     K = len(X); idx = np.flatnonzero(np.ones(K, bool) if avail is None else avail)
     if len(idx) == 0: return -1, HIGH_FAILURE_RISK, float('nan'), (-1, -1)
     good = idx[p[idx] >= pol.p_min]
+    if len(good) and ((p_cliff is not None and np.isfinite(pol.cliff_max)) or (tail is not None and np.isfinite(pol.tail_max))):      # blow-up gates: calibrated cliff probability and tail-spike ratio Q_hi / median
+        keep = np.ones(len(good), bool)
+        if p_cliff is not None and np.isfinite(pol.cliff_max): keep &= np.asarray(p_cliff)[good] <= pol.cliff_max
+        if tail is not None and np.isfinite(pol.tail_max): keep &= np.asarray(tail)[good] <= pol.tail_max
+        if not keep.any(): a = int(good[np.argmin(np.asarray(p_cliff)[good] if p_cliff is not None else np.asarray(tail)[good])]); return a, HIGH_FAILURE_RISK, float(X[a] + pol.k * sig_ale[a]), (a, a)
+        good = good[keep]
     if len(good) == 0: a = int(idx[np.argmax(p[idx])]); return a, HIGH_FAILURE_RISK, float(X[a] + pol.k * sig_ale[a]), (a, a)
     rel = sig_ale[good] / np.maximum(X[good], 1e-300); surv = good[rel <= pol.eta_max]; fallback = len(surv) == 0
     if fallback: a1 = int(good[np.argmin(rel)]); rest = good[good != a1]
@@ -264,7 +293,7 @@ def evaluate_meta(res, obs, pol: Policy, spread='iqr'):
     for g, idx in by.items():
         acts = c['a'][idx]; avail = np.zeros(obs.K, bool); avail[acts] = True; okc = idx[c['n_ok'][idx] > 0]
         if len(okc) == 0: continue
-        pick, st, th, (a1, a2) = decide_meta(res['p'][g], res['X'][g], res['sig_ale'][g], res['sig_epi'][g], res['s_ood'][g], pol, avail=avail)
+        pick, st, th, (a1, a2) = decide_meta(res['p'][g], res['X'][g], res['sig_ale'][g], res['sig_epi'][g], res['s_ood'][g], pol, avail=avail, p_cliff=res['p_cliff'][g] if 'p_cliff' in res else None, tail=res['tail_ratio'][g] if 'tail_ratio' in res else None)
         best = c['med'][okc].min(); ci = cellpos.get((g, pick)); ran = ci is not None and c['n_ok'][ci] > 0 and c['n_fail'][ci] == 0
         rows.append({'group': g, 'status': st, 'pick': pick, 'best_ms': best, 'pick_ms': c['med'][ci] if ran else np.nan, 'ratio': c['med'][ci] / best if ran else np.nan,
                      'pick_failed': bool(ci is not None and c['n_fail'][ci] > 0 and c['n_ok'][ci] == 0), 'that': th, 's_ood': res['s_ood'][g]})
@@ -275,7 +304,7 @@ def evaluate_meta(res, obs, pol: Policy, spread='iqr'):
         r_ = df.ratio[ran].values; S['ratio_p50'] = float(np.quantile(r_, .5)); S['ratio_p95'] = float(np.quantile(r_, .95)); S['ratio_p99'] = float(np.quantile(r_, .99)); S['ratio_cvar95'] = float(np.sort(r_)[int(np.floor(.95 * len(r_))):].mean()); S['within5_pct'] = 100 * float((r_ <= 1.05).sum() / max(1, len(df)))
     S['status_pct'] = {META_STATUS_NAMES[i]: 100 * float((df.status == i).mean()) for i in range(8)}
     ok = obs.status == OK; q = {}
-    for i, key in enumerate(('Q25', 'X', 'Q75')): q[key] = float(np.mean(obs.t[ok] <= res[key][obs.g[ok], obs.a[ok]]))
+    for i, key in enumerate(('Q25', 'X', 'Q75', 'Q_hi')): q[key] = float(np.mean(obs.t[ok] <= res[key][obs.g[ok], obs.a[ok]]))
     S['coverage'] = q; v = (obs.status != FAIL); p = res['p'][obs.g, obs.a]; S['ece_validity'] = _ece(p, v.astype(float)); S['brier_validity'] = float(np.mean((p - v) ** 2)); return S, df
 
 
@@ -294,7 +323,7 @@ def _group_cost(res, obs, pol):
     for g, idx in by.items():
         okc = idx[c['n_ok'][idx] > 0]
         if len(okc) == 0: continue
-        avail = np.zeros(obs.K, bool); avail[c['a'][idx]] = True; pick = decide_meta(res['p'][g], res['X'][g], res['sig_ale'][g], res['sig_epi'][g], res['s_ood'][g], pol, avail=avail)[0]
+        avail = np.zeros(obs.K, bool); avail[c['a'][idx]] = True; pick = decide_meta(res['p'][g], res['X'][g], res['sig_ale'][g], res['sig_epi'][g], res['s_ood'][g], pol, avail=avail, p_cliff=res['p_cliff'][g] if 'p_cliff' in res else None, tail=res['tail_ratio'][g] if 'tail_ratio' in res else None)[0]
         best = c['med'][okc].min(); ci = pos.get((g, pick))
         if ci is not None and c['n_ok'][ci] > 0 and c['n_fail'][ci] == 0: tot.append(c['med'][ci] / best - 1)
         else: tot.append(c['med'][okc].max() / best - 1); nfail += 1
@@ -309,7 +338,14 @@ def mine_policy(res, obs, base: Policy | None = None, n_grid=15):
         for pm in pmins:
             cost, nf = _group_cost(res, obs, replace(base, eta_max=float(e), p_min=float(pm))); rep.append((float(e), float(pm), cost, nf))
             if best is None or cost < best[0] - 1e-12: best = (cost, float(e), float(pm))
-    return replace(base, eta_max=best[1], p_min=best[2]), {'cost': best[0], 'grid': rep, 'cost_default': _group_cost(res, obs, base)[0]}
+    pol = replace(base, eta_max=best[1], p_min=best[2]); cost_default = _group_cost(res, obs, base)[0]; cur = best[0]; gates = []
+    for key, arr in (('cliff_max', res.get('p_cliff')), ('tail_max', res.get('tail_ratio'))):      # blow-up gates: coordinate search over the empirical quantiles of the gated quantity (+ off), objective = the same mean cost
+        if arr is None: continue
+        v = arr[gi, ai]; v = v[np.isfinite(v)]
+        for thr in np.unique(np.r_[np.quantile(v, np.linspace(0.05, 0.95, n_grid)), np.inf]):
+            cost, nf = _group_cost(res, obs, replace(pol, **{key: float(thr)})); gates.append((key, float(thr), cost, nf))
+            if cost < cur - 1e-12: cur = cost; pol = replace(pol, **{key: float(thr)})
+    return pol, {'cost': cur, 'cost_before_gates': best[0], 'grid': rep, 'gates': gates, 'cost_default': cost_default}
 
 
 def audit_epistemic(model, obs, truth_cells=True):

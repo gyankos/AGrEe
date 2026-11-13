@@ -144,3 +144,30 @@ def test_tail_metrics_reported_and_mock_has_dependence():
     _, inf = make_meta_mock(G=1500, K=15, reps=1, seed=22, profile=PROF, limit=1e18); R = inf['lnr'] - inf['lnr'].mean(0)[None]; R = R - R.mean(1, keepdims=True); C = np.corrcoef(R.T)    # centering removes the query-shared part
     K = C.shape[0]; nf = max(1, int(round(K / max(1.0, 133 / PROF['dependence']['n_families'])))); fam = np.arange(K) * nf // K; same = [C[i, j] for i in range(K) for j in range(i + 1, K) if fam[i] == fam[j]]; diff = [C[i, j] for i in range(K) for j in range(i + 1, K) if fam[i] != fam[j]]
     assert np.mean(same) > np.mean(diff) + 0.02
+
+
+def test_cliff_labels_and_reference_censoring():
+    tr, it = make_meta_mock(G=60, seed=31, limit=1e18); y = M.cliff_labels(tr, 1.5); c = tr.cells(); best = np.full(60, np.inf); np.fmin.at(best, c['g'], np.where(np.isfinite(c['med']), c['med'], np.inf)); ok = tr.status == M.OK
+    assert (y[~ok] == 1).all() and ((tr.t[ok] > 1.5 * best[tr.g[ok]]) == (y[ok] == 1)).all()
+    ref = best * 2.0; cz = M.censor_at_reference(tr, ref); slow = ok & (tr.t > ref[tr.g])
+    assert (cz.status[slow] == M.TIMEOUT).all() and np.allclose(cz.limit[slow], ref[tr.g][slow]) and np.isnan(cz.t[slow]).all() and (cz.status[ok & ~slow] == M.OK).all() and (cz.status[tr.status == M.FAIL] == M.FAIL).all()
+    assert (cz.cells()['med'][np.isfinite(cz.cells()['med'])] <= 2.0 * best[cz.cells()['g']][np.isfinite(cz.cells()['med'])] + 1e-9).all()      # nothing slower than the reference survives as OK
+
+
+def test_blowup_gates_in_policy():
+    P = M.Policy(p_min=0.5, eta_max=10.0)
+    d = lambda pol, **kw: M.decide_meta(np.array([.9, .9, .9]), np.array([1.0, 2.0, 3.0]), np.array([.01] * 3), np.zeros(3), 0.0, pol, **kw)
+    assert d(P, p_cliff=np.array([.5, .05, .05]), tail=np.array([1, 1, 1.]))[0] == 0                                        # gates off: fastest wins
+    assert d(M.Policy(p_min=0.5, eta_max=10.0, cliff_max=.10), p_cliff=np.array([.5, .05, .05]), tail=np.array([1, 1, 1.]))[0] == 1       # the fast route is a likely blow-up
+    assert d(M.Policy(p_min=0.5, eta_max=10.0, tail_max=1.8), p_cliff=np.zeros(3), tail=np.array([2.5, 1.2, 1.1]))[0] == 1
+    pick, st, *_ = d(M.Policy(p_min=0.5, eta_max=10.0, cliff_max=.10), p_cliff=np.array([.5, .3, .2]), tail=np.ones(3)); assert (pick, st) == (2, M.HIGH_FAILURE_RISK)    # all gated: the least risky
+
+
+def test_four_quantiles_ordered_and_cliff_head_discriminates(world):
+    r = world['m'].predict_all(world['te'].Xg, world['te'].est); assert (r['X'] <= r['Q75'] + 1e-12).all() and (r['Q75'] <= r['Q_hi'] + 1e-12).all() and (r['tail_ratio'] >= 1 - 1e-9).all()
+    y = M.cliff_labels(world['te'], 1.5); p = r['p_cliff'][world['te'].g, world['te'].a]
+    if 0 < y.mean() < 1: assert roc_auc_score(y, p) > 0.7
+
+
+def test_mine_policy_includes_gates(world):
+    tr = world['tr']; res = world['m'].predict_all(tr.Xg, tr.est); pol, rep = M.mine_policy(res, tr, M.Policy()); assert rep['cost'] <= rep['cost_before_gates'] + 1e-9 and rep['gates']
