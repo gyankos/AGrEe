@@ -84,27 +84,27 @@
   "experts_within5_pct": 94.1
  },
  "mock_calibration": {
-  "unl_scale": 1.1199999999999999,
-  "est_scale": 2.0999999999999996,
+  "unl_scale": 0.9,
+  "est_scale": 3.0,
   "achieved": {
    "experts": {
-    "mean_ratio": 2.7516755738533982,
-    "p50": 1.1436656278081134,
-    "p90": 3.6265968008151788,
-    "p99": 32.64827946070661,
-    "best_pct": 43.2,
-    "within5_pct": 45.2
+    "mean_ratio": 2.2507148517196707,
+    "p50": 1.0,
+    "p90": 3.5360661928777586,
+    "p99": 21.045223059778053,
+    "best_pct": 57.599999999999994,
+    "within5_pct": 59.199999999999996
    },
    "est": {
-    "mean_ratio": 9.437920138011771,
-    "p50": 3.6801461139370026,
-    "p90": 14.658033274908478,
-    "p99": 114.4186171170007,
-    "best_pct": 4.8,
-    "within5_pct": 5.2
+    "mean_ratio": 11.296445532086949,
+    "p50": 4.908623127273851,
+    "p90": 19.012824922020503,
+    "p99": 131.95205859322047,
+    "best_pct": 7.199999999999999,
+    "within5_pct": 8.4
    }
   },
-  "loss": 3.0764445970025114,
+  "loss": 1.8503170699833744,
   "targets": {
    "experts": {
     "n_queries": 8967,
@@ -127,129 +127,129 @@
   },
   "search": [
    {
-    "unl_scale": 0.1,
-    "est_scale": 0.3,
-    "loss": 14.359562339005409
-   },
-   {
-    "unl_scale": 0.1,
-    "est_scale": 0.6,
-    "loss": 15.464659356390523
-   },
-   {
-    "unl_scale": 0.1,
+    "unl_scale": 0.6,
     "est_scale": 1.0,
-    "loss": 15.531684732239444
+    "loss": 9.10029223186542
    },
    {
-    "unl_scale": 0.1,
+    "unl_scale": 0.6,
     "est_scale": 1.5,
-    "loss": 13.889851840672863
+    "loss": 5.9735615701298395
    },
    {
-    "unl_scale": 0.25,
-    "est_scale": 0.3,
-    "loss": 12.673073946446138
+    "unl_scale": 0.6,
+    "est_scale": 2.1,
+    "loss": 4.505217521278399
    },
    {
-    "unl_scale": 0.25,
-    "est_scale": 0.6,
-    "loss": 14.264005225524715
+    "unl_scale": 0.6,
+    "est_scale": 3.0,
+    "loss": 2.7084391773476453
    },
    {
-    "unl_scale": 0.25,
+    "unl_scale": 0.9,
     "est_scale": 1.0,
-    "loss": 14.56273321752353
+    "loss": 5.618719496830134
    },
    {
-    "unl_scale": 0.25,
+    "unl_scale": 0.9,
     "est_scale": 1.5,
-    "loss": 13.146887401971536
+    "loss": 3.5733158451315603
    },
    {
-    "unl_scale": 0.5,
-    "est_scale": 0.3,
-    "loss": 8.7276980428235
+    "unl_scale": 0.9,
+    "est_scale": 2.1,
+    "loss": 3.506010761339555
    },
    {
-    "unl_scale": 0.5,
-    "est_scale": 0.6,
-    "loss": 10.685675256285917
+    "unl_scale": 0.9,
+    "est_scale": 3.0,
+    "loss": 1.8503170699833744
    },
    {
-    "unl_scale": 0.5,
+    "unl_scale": 1.3,
     "est_scale": 1.0,
-    "loss": 11.048902125198763
+    "loss": 7.2548417449288145
    },
    {
-    "unl_scale": 0.5,
+    "unl_scale": 1.3,
     "est_scale": 1.5,
-    "loss": 9.322916179353482
+    "loss": 5.616181078037158
    },
    {
-    "unl_scale": 0.8,
-    "est_scale": 0.3,
-    "loss": 5.277108639547232
+    "unl_scale": 1.3,
+    "est_scale": 2.1,
+    "loss": 6.456833385254387
    },
    {
-    "unl_scale": 0.8,
-    "est_scale": 0.6,
-    "loss": 5.397927358758798
+    "unl_scale": 1.3,
+    "est_scale": 3.0,
+    "loss": 5.280631594698715
    },
    {
-    "unl_scale": 0.8,
+    "unl_scale": 1.8,
     "est_scale": 1.0,
-    "loss": 5.445360281634495
+    "loss": 22.663798678095628
    },
    {
-    "unl_scale": 0.8,
+    "unl_scale": 1.8,
     "est_scale": 1.5,
-    "loss": 5.058489318957995
+    "loss": 16.589585774837133
    },
    {
-    "unl_scale": 0.5599999999999999,
-    "est_scale": 1.0499999999999998,
-    "loss": 9.808236701987205
+    "unl_scale": 1.8,
+    "est_scale": 2.1,
+    "loss": 20.81211659196076
    },
    {
-    "unl_scale": 0.5599999999999999,
-    "est_scale": 1.5,
-    "loss": 8.432522080900803
+    "unl_scale": 1.8,
+    "est_scale": 3.0,
+    "loss": 18.656130257660664
    },
    {
-    "unl_scale": 0.5599999999999999,
+    "unl_scale": 0.63,
     "est_scale": 2.0999999999999996,
-    "loss": 7.062932265629522
+    "loss": 4.293146498501663
    },
    {
-    "unl_scale": 0.8,
-    "est_scale": 1.0499999999999998,
-    "loss": 5.522888305048542
+    "unl_scale": 0.63,
+    "est_scale": 3.0,
+    "loss": 2.4705011715426477
    },
    {
-    "unl_scale": 0.8,
-    "est_scale": 1.5,
-    "loss": 5.058489318957995
+    "unl_scale": 0.63,
+    "est_scale": 4.199999999999999,
+    "loss": 2.1067297674793917
    },
    {
-    "unl_scale": 0.8,
+    "unl_scale": 0.9,
     "est_scale": 2.0999999999999996,
-    "loss": 3.837292783943959
+    "loss": 3.52471960220049
    },
    {
-    "unl_scale": 1.1199999999999999,
-    "est_scale": 1.0499999999999998,
-    "loss": 3.756539415965089
+    "unl_scale": 0.9,
+    "est_scale": 3.0,
+    "loss": 1.8503170699833744
    },
    {
-    "unl_scale": 1.1199999999999999,
-    "est_scale": 1.5,
-    "loss": 3.2310215065369663
+    "unl_scale": 0.9,
+    "est_scale": 4.199999999999999,
+    "loss": 3.2841898031294456
    },
    {
-    "unl_scale": 1.1199999999999999,
+    "unl_scale": 1.26,
     "est_scale": 2.0999999999999996,
-    "loss": 3.0764445970025114
+    "loss": 6.376951414095638
+   },
+   {
+    "unl_scale": 1.26,
+    "est_scale": 3.0,
+    "loss": 4.969815972838119
+   },
+   {
+    "unl_scale": 1.26,
+    "est_scale": 4.199999999999999,
+    "loss": 6.123683313157731
    }
   ]
  },
@@ -285,5 +285,16 @@
   "best_pct": 14.83216237314598,
   "within5_pct": 21.166499386639902
  },
- "protocol": "same query set for both: queries with >=3 candidate routes among the top routes; forests = per-route RF(30 trees, leaf 3) OOF 3-fold grouped by case; est = argmin of est_ms"
+ "protocol": "same query set for both: queries with >=3 candidate routes among the top routes; forests = per-route RF(30 trees, leaf 3) OOF 3-fold grouped by case; est = argmin of est_ms",
+ "spike": {
+  "definition": "|u - median| > 3 * robust sigma, per route; u = OOF residual of the per-route forest of ln ms",
+  "spike_share": 0.08731234623688307,
+  "bulk_robust_sigma_median": 0.34964339887416207,
+  "spike_median_offset": 0.9341797357538376,
+  "spike_sd": 1.5272680109343626,
+  "routes": 40,
+  "predictability_auc_median": 0.8422255588266507,
+  "predictability_auc_routes": 31,
+  "auc_weighted": 0.865007933455996
+ }
 }

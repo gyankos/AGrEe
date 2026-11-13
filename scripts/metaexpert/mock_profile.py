@@ -60,13 +60,19 @@ def mine_dependence(table_csv, est_csv, max_routes=40, seed=0, fam_depth=2):
     from scipy import stats
     e = pd.read_csv(est_csv, low_memory=False); e = e[(e.ms > 0) & (e.status == 'ok')].copy(); e['ly'] = np.log(e.ms); e['fam'] = e.route.map(lambda s: '.'.join(s.split('.')[:fam_depth]))
     num = [c for c in e.columns if e[c].dtype.kind in 'fiub' and c not in ('ms', 'est_ms', 'err', 'ly')]; const = e.groupby('case')[num].nunique(dropna=False).max(); feats = [c for c in num if const[c] <= 1 or c == 'bwd']
-    top = e.route.value_counts().head(max_routes).index; parts = []
+    top = e.route.value_counts().head(max_routes).index; parts = []; spk_stats = []; spk_auc = []
     for rt_ in top:
         g = e[e.route == rt_]
         if len(g) < 200: continue
         X = g[feats].astype(np.float32).fillna(0).values; y = g.ly.values; fold = pd.factorize(g.case)[0] % 3; oof = np.zeros(len(g))
         for k in range(3): oof[fold == k] = RandomForestRegressor(n_estimators=30, min_samples_leaf=3, n_jobs=1, random_state=seed).fit(X[fold != k], y[fold != k]).predict(X[fold == k])
         d = g[['case', 'want', 'bwd', 'route', 'fam', 'ly', 'est_ms']].copy(); d['pred'] = oof; d['u'] = y - oof; parts.append(d)
+        u_ = y - oof; sg_ = _robust_sigma(u_); sp_ = np.abs(u_ - np.median(u_)) > 3 * sg_; spk_stats.append((len(u_), int(sp_.sum()), sg_, float(np.median(u_[sp_] - np.median(u_))) if sp_.any() else 0.0, float(np.std(u_[sp_])) if sp_.sum() > 2 else 0.0))
+        if sp_.sum() >= 20 and (~sp_).sum() >= 20:     # is the spike predictable from the case features? (OOF classifier AUC, folds grouped by case)
+            from sklearn.ensemble import RandomForestClassifier; from sklearn.metrics import roc_auc_score
+            pr = np.zeros(len(g))
+            for k in range(3): pr[fold == k] = RandomForestClassifier(n_estimators=30, min_samples_leaf=5, n_jobs=1, random_state=seed).fit(X[fold != k], sp_[fold != k]).predict_proba(X[fold == k])[:, -1] if sp_[fold != k].any() else 0
+            spk_auc.append((int(sp_.sum()), float(roc_auc_score(sp_, pr))))
     A = pd.concat(parts, ignore_index=True); q = A.groupby(['case', 'want', 'bwd'])
     # (3) regret distribution of the OOF forests
     rat, rat_e = [], []
@@ -86,11 +92,14 @@ def mine_dependence(table_csv, est_csv, max_routes=40, seed=0, fam_depth=2):
     u = A.u.values; u = u - u.mean(); ek = float(stats.kurtosis(u)); df = float(stats.t.fit(u / (1.4826 * np.median(np.abs(u))))[0])
     dep = {'family_depth': fam_depth, 'n_families': int(A.fam.nunique()), 'corr_same_family_mean': float(np.mean(same)) if same else None, 'corr_diff_family_mean': float(np.mean(diff)), 'pairs_same': len(same), 'pairs_diff': len(diff),
            'corr_all_pairs_mean': float(np.mean(same + diff)), 'resid_excess_kurtosis': ek, 'resid_t_df': df, 'resid_sd': float(u.std()), 'resid_robust_sigma': _robust_sigma(u)}
-    return {'dependence': dep, 'oof_regret_forests': reg, 'oof_regret_est': reg_est, 'routes_used': len(parts), 'protocol': 'same query set for both: queries with >=3 candidate routes among the top routes; forests = per-route RF(30 trees, leaf 3) OOF 3-fold grouped by case; est = argmin of est_ms'}
+    n_ = np.array([x[0] for x in spk_stats]); k_ = np.array([x[1] for x in spk_stats]); w_ = np.array([x[0] for x in spk_stats], float)
+    spike = {'definition': '|u - median| > 3 * robust sigma, per route; u = OOF residual of the per-route forest of ln ms', 'spike_share': float(k_.sum() / n_.sum()), 'bulk_robust_sigma_median': float(np.median([x[2] for x in spk_stats])), 'spike_median_offset': float(np.median([x[3] for x in spk_stats if x[3] != 0] or [0])),
+             'spike_sd': float(np.median([x[4] for x in spk_stats if x[4] > 0] or [0])), 'routes': len(spk_stats), 'predictability_auc_median': float(np.median([a for _, a in spk_auc])) if spk_auc else None, 'predictability_auc_routes': len(spk_auc), 'auc_weighted': float(np.average([a for _, a in spk_auc], weights=[n for n, _ in spk_auc])) if spk_auc else None}
+    return {'spike': spike, 'dependence': dep, 'oof_regret_forests': reg, 'oof_regret_est': reg_est, 'routes_used': len(parts), 'protocol': 'same query set for both: queries with >=3 candidate routes among the top routes; forests = per-route RF(30 trees, leaf 3) OOF 3-fold grouped by case; est = argmin of est_ms'}
 
 
 if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] == 'dependence':
-    P = json.load(open(sys.argv[4])); P.update(mine_dependence(sys.argv[2], sys.argv[3])); json.dump(P, open(sys.argv[4], 'w'), indent=1); print(json.dumps({k: P[k] for k in ('dependence', 'oof_regret_forests', 'oof_regret_est')}, indent=1)); sys.exit()
+    P = json.load(open(sys.argv[4])); P.update(mine_dependence(sys.argv[2], sys.argv[3])); json.dump(P, open(sys.argv[4], 'w'), indent=1); print(json.dumps({k: P[k] for k in ('spike', 'dependence', 'oof_regret_forests', 'oof_regret_est')}, indent=1)); sys.exit()
 
 
 if __name__ == '__main__':

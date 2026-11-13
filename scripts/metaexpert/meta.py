@@ -251,6 +251,11 @@ def decide_meta(p, X, sig_ale, sig_epi, s_ood, pol: Policy, est=None, avail=None
     return a1, st, t_hat, (a1, a2)
 
 
+def normalized_gain(model_ratio, base_ratio):
+    """scale-free improvement of a regret quantile over a baseline's: 1 - (model - 1) / (base - 1) (1 = oracle, 0 = baseline, < 0 worse); stable across mock revisions"""
+    return float(1 - (model_ratio - 1) / max(base_ratio - 1, 1e-12))
+
+
 def evaluate_meta(res, obs, pol: Policy, spread='iqr'):
     """Held-out evaluation against the measured cells of `obs` (res = aggregate/predict_all output for obs.Xg): per query the pick, its regret vs the best measured OK cell, failures of the pick (reported
     SEPARATELY from picks that ran), status distribution, quantile coverage on the OK rows, calibration of p. Returns (summary, per-query DataFrame)."""
