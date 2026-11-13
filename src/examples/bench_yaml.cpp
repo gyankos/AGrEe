@@ -38,7 +38,7 @@ using clk = std::chrono::steady_clock;
 namespace {
 
 static bool g_open_gate = false;
-struct Args { bool profile = false, sparse_inputs = false, grad_pattern = false, keep_compact = false; std::string sparse_params;   // sparse_params: comma list of PARAMETERS bound as pinned COO (the fixed-mask parameter of the prototype memory); grad_pattern: their gradient only at the stored cells
+struct Args { bool profile = false, sparse_inputs = false, grad_pattern = false, keep_compact = false; std::string dot; std::string sparse_params;   // sparse_params: comma list of PARAMETERS bound as pinned COO (the fixed-mask parameter of the prototype memory); grad_pattern: their gradient only at the stored cells
      std::string model, tensors, reference, config, case_id, impl = "std", engine = "legacy", variant = "jit", csv, dump, phases = "fwd,fwd_bwd"; double min_time = -1; bool list = false; int threads = -1; };
 static std::string g_forced;   // --force-route
 // the run parameters appended to every row (key=value, '|'-separated, same keys as the Python bench where they exist): what is not in the engine / variant columns
@@ -191,6 +191,7 @@ int run_case(const Args& A, const YAML::Node& cfg, const YAML::Node& cs, const f
         *os << suite << ',' << case_name << ',' << attrs_string(!cs.IsNull() ? cs["attrs"] : YAML::Node()) << ',' << "logds-" << Bk::kName << ',' << (jit ? "jit" : "plain") << ',' << (A.engine + (A.engine != "auto" ? "" : coo::routes::cold() ? "-cold" : (!einsum_engine_params().meta_gate && !g_open_gate) ? "-prev" : A.sparse_inputs ? "+bound" : "") + (A.engine == "auto" && g_open_gate ? "+open" : "") + (A.engine == "auto" && coo::routes::param("routes.prior") != 0 ? "+prior" : "")) << ',' << ph << ',' << threads << ','
             << st.reps << ',' << st.median_ms << ',' << st.min_ms << ',' << err_out << ',' << err_grad << ',' << extra.str() << '\n';
     }
+    if (!A.dot.empty()) std::ofstream(A.dot) << tape->to_dot();   // per-node decisions (route, replays / decisions)
     return 0;
 }
 
@@ -203,7 +204,7 @@ int main(int argc, char** argv) {
         const std::string k = argv[i]; auto v = [&]() { if (i + 1 >= argc) { std::cerr << "missing value for " << k << "\n"; std::exit(2); } return std::string(argv[++i]); };
         if (k == "--config") A.config = v(); else if (k == "--case") A.case_id = v(); else if (k == "--model") A.model = v(); else if (k == "--tensors") A.tensors = v(); else if (k == "--reference") A.reference = v(); else if (k == "--impl") A.impl = v(); else if (k == "--engine") A.engine = v();
         else if (k == "--variant") A.variant = v(); else if (k == "--csv") A.csv = v(); else if (k == "--dump") A.dump = v(); else if (k == "--phases") A.phases = v();
-        else if (k == "--sparse-params") A.sparse_params = v(); else if (k == "--grad-pattern") A.grad_pattern = true; else if (k == "--keep-compact") A.keep_compact = true; else if (k == "--profile") A.profile = true; else if (k == "--min-time") A.min_time = std::stod(v()); else if (k == "--tensors") A.tensors = v(); else if (k == "--reference") A.reference = v(); else if (k == "--threads") A.threads = std::stoi(v()); else if (k == "--list") A.list = true; else if (k == "--sparse-inputs") A.sparse_inputs = true;
+        else if (k == "--sparse-params") A.sparse_params = v(); else if (k == "--grad-pattern") A.grad_pattern = true; else if (k == "--keep-compact") A.keep_compact = true; else if (k == "--profile") A.profile = true; else if (k == "--dot") A.dot = v(); else if (k == "--min-time") A.min_time = std::stod(v()); else if (k == "--tensors") A.tensors = v(); else if (k == "--reference") A.reference = v(); else if (k == "--threads") A.threads = std::stoi(v()); else if (k == "--list") A.list = true; else if (k == "--sparse-inputs") A.sparse_inputs = true;
         else if (k == "--force-route") { g_forced = argv[++i]; coo::routes::set_force_route(g_forced.c_str()); auto& P = einsum_engine_params(); P.meta_gate = false; P.gate_ratio = -1; P.spmm_over_gemm = 0; P.min_dense_work_ns = 0; } else if (k == "--list-routes") { coo::routes::ensure_builtin_routes(); for (const auto& n : coo::routes::route_names()) std::printf("%s\n", n.c_str()); return 0; } else if (k == "--prior") { coo::routes::ensure_builtin_routes(); std::string why; if (!coo::prior::load_file(argv[++i], &why)) { std::fprintf(stderr, "%s\n", why.c_str()); return 2; } coo::routes::set_param("routes.prior", 1.0); } else if (k == "--open-gate") { auto& P = einsum_engine_params(); P.meta_gate = false; P.gate_ratio = -1; P.spmm_over_gemm = 0; P.min_dense_work_ns = 0; g_open_gate = true; } else if (k == "--cold") coo::routes::set_cold(true); else if (k == "--no-meta-gate") einsum_engine_params().meta_gate = false; else if (k == "--share-rowsums") einsum_engine_params().share_rowsums = std::atoi(argv[++i]) != 0; else if (k == "--node-memo") einsum_engine_params().node_memo = std::atoi(argv[++i]);   // per-node decision cache: replays per full decision (0 = off)
         else { std::cerr << "unknown option " << k << "\n"; return 2; }
     }
