@@ -1,20 +1,23 @@
 """Stage-1 teacher on the mock world: quantile coverage, censoring, validity calibration, extrapolation with the cost-model baseline, policy states, mined thresholds, epistemic audit, repeats / spread estimators.
 Run (repo root, core 1): python -m pytest scripts/metaexpert/tests/test_meta.py -q"""
 import os, sys
+from dataclasses import replace
 import numpy as np, pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 import torch; torch.set_num_threads(1)
 from metaexpert import meta as M
-from metaexpert.meta_mock import make_meta_mock
+from metaexpert.defaults import load_defaults, fast_cfg, DEFAULTS_PATH
+from metaexpert.meta_mock import make_meta_mock, load_profile
+PROF = load_profile()
 from sklearn.metrics import roc_auc_score
 
-CFG = dict(epochs=30, hidden=(32, 32), cqr_folds=3, seed=0)
+FAST = fast_cfg()     # unit-test size; the headline tests below use load_defaults() unmodified
 
 
 @pytest.fixture(scope='module')
 def world():
     tr, it = make_meta_mock(G=320, seed=1, limit_q=0.8); te, ite = make_meta_mock(G=150, seed=2, limit=it['limit']); ood, iood = make_meta_mock(G=150, seed=3, u0_range=(3.7, 4.7), limit=1e18)
-    m = M.MetaTeacher(M.MetaCfg(**CFG)).fit(tr); return {'tr': tr, 'it': it, 'te': te, 'ite': ite, 'ood': ood, 'iood': iood, 'm': m}
+    m = M.MetaTeacher(FAST).fit(tr); return {'tr': tr, 'it': it, 'te': te, 'ite': ite, 'ood': ood, 'iood': iood, 'm': m}
 
 
 def _cov(m, obs, info):
@@ -31,7 +34,7 @@ def test_quantiles_are_ordered_and_positive(world):
 
 def test_censored_loss_beats_dropping_timeouts(world):
     tr = world['tr']; assert (tr.status == M.TIMEOUT).mean() > 0.05
-    drop = M.MetaTeacher(M.MetaCfg(**CFG, censored=False)).fit(tr); cc = _cov(world['m'], world['te'], world['ite']); cd = _cov(drop, world['te'], world['ite'])
+    drop = M.MetaTeacher(replace(FAST, censored=False)).fit(tr); cc = _cov(world['m'], world['te'], world['ite']); cd = _cov(drop, world['te'], world['ite'])
     assert cc[2] > cd[2] and abs(cc[2] - .75) < abs(cd[2] - .75), (cc, cd)       # dropping the right-censored rows biases the upper quantile down
 
 
@@ -41,7 +44,7 @@ def test_validity_head_discriminates_and_is_calibrated(world):
 
 
 def test_cost_model_baseline_extrapolates_where_a_plain_clamped_model_plateaus(world):
-    tr, ood, iood = world['tr'], world['ood'], world['iood']; plain = M.MetaTeacher(M.MetaCfg(**CFG, use_est=False)).fit(tr)
+    tr, ood, iood = world['tr'], world['ood'], world['iood']; plain = M.MetaTeacher(replace(FAST, use_est=False)).fit(tr)
     err = lambda m: float(np.mean(np.abs(np.log(m.predict_all(ood.Xg, ood.est)['X'][ood.g, ood.a]) - np.log(iood['T_full']))))
     e_res, e_plain = err(world['m']), err(plain); assert e_res < 0.5 * e_plain and e_res < 0.6, (e_res, e_plain)
     world['plain'] = plain
@@ -86,7 +89,7 @@ def test_mined_policy_is_not_worse_than_the_default_on_the_data_it_was_mined_on(
 
 
 def test_epistemic_audit_is_computed_and_architecture_rule_is_data_driven(world):
-    plain = world.get('plain') or M.MetaTeacher(M.MetaCfg(**CFG, use_est=False)).fit(world['tr'])
+    plain = world.get('plain') or M.MetaTeacher(replace(FAST, use_est=False)).fit(world['tr'])
     ins = M.audit_epistemic(plain, world['te']); out = M.audit_epistemic(plain, world['ood']); import pandas as pd; df = pd.concat([ins, out]); sc = M.audit_scores(df, B=50)
     assert set(sc) == {'D_epi', 'S_ood'} and sc['S_ood']['rho'] > 0.3, sc        # a model without the baseline errs more the farther out: S_OOD must rank that
     mk = lambda lo, r, hi: {'D_epi': {'rho': r, 'rho_ci': (lo, hi)}}
@@ -109,3 +112,26 @@ def test_shared_and_independent_ensembles_run():
 def test_spread_estimator_and_repeat_count_are_mined_from_repeats():
     obs, _ = make_meta_mock(G=30, seed=5, reps=16, limit_q=0.999); rel = M.spread_reliability(obs, n_min=8); assert rel['best'] in ('iqr', 'mad') and rel['cells'] > 20 and np.isfinite(rel['iqr'])
     ns, fl = M.repeat_curve(obs, ns=[2, 3, 4, 6, 8], trials=3); assert fl[-1] <= fl[0] + 0.02 and M.suggest_repeats(ns, fl) in ns
+
+
+def test_defaults_are_the_dataclass_defaults():
+    """defaults.json and the dataclasses must not drift apart"""
+    c, p, raw = load_defaults(); assert c == M.MetaCfg() and p == M.Policy(**{k: v for k, v in raw['policy'].items()}) and p.at == c.at and p.rt == c.rt and p.es == c.es
+
+
+def test_headline_unmodified_defaults_on_realistic_mock():
+    """the production configuration (defaults.json, unmodified) on the mock that carries the mined real-data perturbations: trained on one session, evaluated on a NEW session"""
+    cfg, pol, _ = load_defaults()
+    tr, it = make_meta_mock(G=260, seed=11, profile=PROF, limit_q=0.999, sessions=(0, 1)); te, _ = make_meta_mock(G=120, seed=12, profile=PROF, sessions=(7,), limit=it['limit'])
+    m = M.MetaTeacher(cfg).fit(tr); r = M.evaluate_meta(m.predict_all(te.Xg, te.est), te, pol)
+    s, _ = r; print({k: s[k] for k in ('queries', 'pick_failed_pct', 'regret_mean_pct_of_ran', 'regret_p90_pct_of_ran')}); assert s['pick_failed_pct'] < 5 and s['regret_mean_pct_of_ran'] < 84   # real cost-model argmin: +84%
+
+
+def test_train_meta_uses_the_shared_defaults(tmp_path):
+    """the training entry point must record exactly the defaults.json configuration (plus explicit, recorded overrides)"""
+    import json
+    from metaexpert import train_meta
+    train_meta.main(['--mock', '--out', str(tmp_path), '--groups', '40', '--set', 'epochs=2', 'cqr_folds=0'])
+    r = json.load(open(tmp_path / 'meta_cfg.json')); c, p, _ = load_defaults()
+    exp = {k: (list(v) if isinstance(v, tuple) else v) for k, v in __import__('dataclasses').asdict(c).items()}; exp.update(epochs=2, cqr_folds=0)
+    assert r['cfg'] == exp and r['overrides']['cfg'] == {'epochs': 2, 'cqr_folds': 0} and r['policy'] == __import__('dataclasses').asdict(p)
