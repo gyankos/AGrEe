@@ -15,9 +15,9 @@ def main(out):
         s = int(m.group(1)); rest = m.group(2)
         try: d = pd.read_csv(p, low_memory=False)
         except Exception as e: print('unreadable', p, e); continue
-        d['session'] = s; d['core'] = smap.get(s, -1); d['tag'] = tag
+        d = d.assign(session=s, core=smap.get(s, -1), tag=tag)
         if mode == 'e2e':
-            mm = re.match(r'(.*)_r(\d+)_(\w+)$', rest); d['case_id'] = mm.group(1); d['rep'] = int(mm.group(2)); arm = mm.group(3)
+            mm = re.match(r'(.*)_r(\d+)_(\w+)$', rest); d = d.assign(case_id=mm.group(1), rep=int(mm.group(2))); arm = mm.group(3)
         else: arm = 'routes'
         fr.setdefault(arm, []).append(d)
     for arm, L in fr.items():

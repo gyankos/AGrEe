@@ -21,7 +21,7 @@ It times 3 queries alone on one core and then on all selected cores AT THE SAME 
 python3 scripts/exp3/run_exp3.py routes --queries exp3/queries.tsv --build-dir BUILD --out exp3/routes --cores 2 --sessions 4 --reps 7 [--shield]
 python3 scripts/exp3/merge_exp3.py exp3/routes
 ```
-* 36 queries = the 36 cases of experiment 3 with exactly their shapes and densities (spmm, chain3, star, batched; forward + the gradient einsums), every applicable route, bindings native / all:pinned / all:fresh, deliveries dense / coo / stream.
+* 36 queries = the 36 cases of experiment 3 with exactly their shapes and densities (spmm, chain3, star, batched; forward + the gradient einsums), every applicable route, binding `native` (the sparse input bound as in experiment 3), deliveries dense / coo / stream. Add `--bind native,all:pinned,all:fresh` for the training-table bindings: ~10-15x more time per query (a single chain3 n=512 query took 480 s per session with them).
 * One SESSION = one pass over the 36 queries in a seeded random order on one core; sessions are spread over the cores. Between-session offsets and heavy outliers are real and I model them, so use >= 3 sessions (4 recommended); `--reps 7` repeats inside every (query, route) and stores median / quartiles / min / max / MAD.
 * One process per query (`taskset`), failures recorded as rows (`--isolate 1`: killed / timeout / oom), resumable: re-run the same command and finished items are skipped (`exp3/routes/done/`). Parts are written atomically.
 * Do not build or run anything else on the selected cores while it runs. `runlog.csv` records the load and the clock frequency before every item.
