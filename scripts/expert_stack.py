@@ -27,6 +27,10 @@ src = open(os.path.join(here, 'ablation.py')).read()
 sys.argv = ['ablation.py', b.table, b.test, b.test_est, '--seed', str(b.seed), '--phase', b.phase]
 exec(compile(src[:src.index('# ---- L1: CART decides')], 'ablation.py(prefix)', 'exec'))   # R, train, test, evaluate, argmin_by, F2, ... (data preparation of the ablation)
 if b.all: train = R.copy()
+import gc   # memory: the table grew (232k candidate rows) and the training copies of R exceeded the 5.3 GB cgroup limit; float32 columns halve them (the features are cast to float32 below anyway)
+for _df in (R, train, test):
+    _f = _df.select_dtypes('float64').columns; _df[_f] = _df[_f].astype(np.float32)
+gc.collect()
 
 FEATS = F2 + ['thr', 'pin', 'legacy', 'dense_out', 'native_row', 'rep']
 def X_of(df): return df[FEATS].astype(np.float32).values
