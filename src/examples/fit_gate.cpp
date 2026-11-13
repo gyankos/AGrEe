@@ -29,6 +29,15 @@ using clk = std::chrono::steady_clock;
 struct Pt { std::string wl; int n; double rho; unsigned seed; int B; int bwd = -1; int bound = 0; };   // bound = 1: the flagged operands are bound sparse inputs (OperandCache::pinned), as in GradientTape::forward(dense, sparse)   // bwd >= 0: the gradient einsum of operand `bwd` (operands: upstream, the other inputs, ones) instead of the forward one
 static std::vector<Pt> grid(const std::string& g) {
     std::vector<Pt> v;
+    if (g == "trainstar") {   // EXTRA training points for the star family only (appended to the train set; the train grid itself is unchanged so its indices stay valid): sizes and densities that are NOT the experiments' cells (n 64/512/4096, d 0.01/0.1/0.3)
+        unsigned seed = 300000;
+        for (int S : {32, 96, 160, 256, 384}) for (double d : {0.03, 0.07, 0.12, 0.2, 0.25}) { v.push_back({"star", S, d, seed++, 8}); v.push_back({"star_mixed", S, d, seed++, 8}); }
+        const std::size_t nf = v.size();
+        for (std::size_t i = 0; i < nf; ++i) for (int w : {1, 2}) { Pt b = v[i]; b.bwd = w; b.seed += 5000; v.push_back(b); }
+        const std::size_t nu = v.size();
+        for (std::size_t i = 0; i < nu; ++i) { Pt b = v[i]; b.bound = 1; v.push_back(b); }
+        return v;
+    }
     const bool tr = g == "train";
     const std::vector<int> ns = tr ? std::vector<int>{64, 128, 256, 512, 1024, 2048, 4096, 6144} : std::vector<int>{96, 192, 384, 768, 1536, 3072, 5000};
     const std::vector<double> ds = tr ? std::vector<double>{0.002, 0.005, 0.02, 0.05, 0.15, 0.3} : std::vector<double>{0.003, 0.01, 0.03, 0.1, 0.2};
