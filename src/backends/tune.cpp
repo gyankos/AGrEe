@@ -109,10 +109,19 @@ bool algorithm_dependent(const std::string& n) {
     static const std::set<std::string> a = {"live", "liveN", "P4", "H2", "touch", "ws_cells", "rowsZ", "rowsNZ", "red", "tcells", "nsh", "k", "pat_tflops", "pat_tcells", "ndv_est", "ndv_dense"};
     return a.count(n) > 0;
 }
+namespace {
+// spread of the timed repeats of a row (sorted `t`, may be empty when the route was too slow to repeat): measured OUTCOMES (feature class 1, never an input of a fit). Quartiles by linear interpolation, min / max, MAD around the median, number of repeats.
+void set_spread(Row& row, const std::vector<double>& t) {
+    if (t.empty()) { for (const char* k : {"ms_q25", "ms_q75", "ms_min", "ms_max"}) row.feat[k] = row.ms; row.feat["ms_mad"] = 0.0; row.feat["reps_done"] = 0.0; return; }
+    const auto qt = [&](double p) { const double h = p * static_cast<double>(t.size() - 1); const std::size_t lo = static_cast<std::size_t>(h); const std::size_t hi = std::min(lo + 1, t.size() - 1); return t[lo] + (h - static_cast<double>(lo)) * (t[hi] - t[lo]); };
+    const double med = t[t.size() / 2]; std::vector<double> dev; dev.reserve(t.size()); for (const double v : t) dev.push_back(std::fabs(v - med)); std::sort(dev.begin(), dev.end());
+    row.feat["ms_q25"] = qt(0.25); row.feat["ms_q75"] = qt(0.75); row.feat["ms_min"] = t.front(); row.feat["ms_max"] = t.back(); row.feat["ms_mad"] = dev[dev.size() / 2]; row.feat["reps_done"] = static_cast<double>(t.size());
+}
+}  // namespace
 int feature_class(const std::string& n) {
     static const std::set<std::string> free_at_load = {"N", "nnz", "nA", "nB", "cA", "cB", "cells", "out_cells", "out_far", "anumel", "dflops", "k", "nsh", "tcells", "nnzN", "ws_cells", "pat_nnz", "pat_work", "pat_tflops", "pat_tcells",
         "nsp", "nde", "opat", "pin", "strm", "bwd", "thr", "inv_thr", "par", "work"};
-    if (n == "bind_ms" || n == "conv_ms" || n == "out_conv_ms") return 1;   // measured costs of the input / output transformation
+    if (n == "bind_ms" || n == "conv_ms" || n == "out_conv_ms" || n.rfind("ms_", 0) == 0 || n == "reps_done") return 1;   // measured costs of the input / output transformation
     if (n == "out_conv_est_ms") return 6;
     if (n == "touch" || n == "ndv_est" || n == "ndv_dense" || n == "case.touch" || n == "case.ndv_est" || n == "case.ndv_dense") return 6;   // predicted times of cost models
     if (n.rfind("q.", 0) == 0 || n.rfind("r.", 0) == 0) return 3;   // equation / route properties   // properties of the equation text
@@ -371,6 +380,7 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                 for (int i = 0; i < reps; ++i) { routes::Output o2_; routes::Output& o2 = opt.kept ? o : o2_; const auto a = clk::now(); r->run(*E, tc.args, o2); t.push_back(ms_since(a)); }
                 if (t.empty()) { routes::Output o2_; routes::Output& o2 = opt.kept ? o : o2_; const auto a = clk::now(); r->run(*E, tc.args, o2); row.ms = std::min(cold, ms_since(a)); }   // a slow route runs twice, the faster counts (the first call may include one-time library start-up)
                 else { std::sort(t.begin(), t.end()); row.ms = t[t.size() / 2]; }
+                set_spread(row, t);
                 std::size_t numel = 1; for (auto d : o.dims) numel *= static_cast<std::size_t>(d); cells = static_cast<double>(numel);
                 {   // counts of the actual output (untimed): non-zero cells, non-empty rows (slices of the last axis), stored entries
                     Actual ac; const std::size_t last = o.dims.empty() ? 1 : static_cast<std::size_t>(std::max<std::int64_t>(1, o.dims.back()));
@@ -444,6 +454,7 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                     std::sort(convs.begin(), convs.end());
                     Row dr = native_row; dr.want = routes::format_name(w); dr.est_ms = est_for(w); dr.feat["out_conv_ms"] = convs[convs.size() / 2]; dr.avail["out_conv_ms"] = 1; dr.err = is_stream ? -1.0 : err_vs_ref(std::move(keep), cells);
                     if (t.empty()) dr.ms = cold; else { std::sort(t.begin(), t.end()); dr.ms = t[t.size() / 2]; }
+                    set_spread(dr, t);
                     out.add(std::move(dr));
                 } catch (const memory::OutOfBudget&) { failed(native_row, routes::format_name(w), "skipped_mem"); continue; }
                 catch (const std::bad_alloc&) { failed(native_row, routes::format_name(w), "oom"); continue; }
