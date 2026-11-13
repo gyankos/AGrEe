@@ -31,11 +31,11 @@ def main(argv=None):
     if 'L0' in want: X = np.where(np.isfinite(fill), fill, 1e12); log(row(rs, 'L0 argmin est', rs.picks(Ld.as_res(X, np.ones_like(X)), pol=nog)))
     if 'F' in want:
         t0 = time.time(); X, p, _ = Ld.forest_fp(tr, te.Xg, te.est_filled()); log(row(rs, 'forests', rs.picks(Ld.as_res(X, p), pol=replace(nog, p_min=0.0)))); print('  F s', round(time.time() - t0), flush=True)
-    for name, kw in (('N0', dict(Ld.RUNGS['N0'], use_est=False)), ('N0e', dict(Ld.RUNGS['N0'], use_est=True)), ('N3', dict(Ld.RUNGS['N3'], use_est=True)), ('N5', dict(Ld.RUNGS['N5'], use_est=True))):
+    for name, kw in (('N0', dict(Ld.RUNGS['N0'], use_est=False)), ('N0e', dict(Ld.RUNGS['N0'], use_est=True)), ('N3', dict(Ld.RUNGS['N3'], use_est=True)), ('N5', dict(Ld.RUNGS['N5'], use_est=True)), ('N3n', dict(Ld.RUNGS['N3'], use_est=False)), ('N5n', dict(Ld.RUNGS['N5'], use_est=False))):
         if name not in want: continue
         t0 = time.time(); m = M.MetaTeacher(replace(cfg, **kw)).fit(tr); r = m.predict_all(te.Xg, te.est); print(f'  {name} s', round(time.time() - t0), flush=True)
         log(row(rs, name, rs.picks(r, pol=nog)))
-        if name == 'N5': log(row(rs, 'N5 + default gates', rs.picks(r, pol=pol))); log(row(rs, 'N5 + cliff gate .10', rs.picks(r, pol=replace(nog, cliff_max=0.10))))
+        if name in ('N5', 'N5n'): log(row(rs, name + ' + default gates', rs.picks(r, pol=pol))); log(row(rs, name + ' + cliff gate .10', rs.picks(r, pol=replace(nog, cliff_max=0.10))))
     if a.out: pd.DataFrame(out).to_csv(a.out, index=False)
 
 
