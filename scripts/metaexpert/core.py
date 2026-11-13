@@ -22,10 +22,10 @@ import numpy as np
 SCALE_MAD = 1.4826
 SQRT2 = math.sqrt(2.0)
 LN2 = math.log(2.0)
-CLEAR_WINNER, COMPARABLE_NEGLIGIBLE, COMPARABLE_NOISE, INCONCLUSIVE = 0, 1, 2, 3
+CLEAR_WINNER, COMPARABLE_NEGLIGIBLE, COMPARABLE_NOISE, INCONCLUSIVE, SINGLE_VALID, FALLBACK_ALL_NOISY = 0, 1, 2, 3, 4, 5      # same order as the C++ enum experts::DhStatus
 COMPARABLE = COMPARABLE_NOISE
-STATUS_NAMES = ('clear_winner', 'comparable_negligible', 'comparable_noise', 'inconclusive_high_variance')
-__all__ = ['SCALE_MAD', 'CLEAR_WINNER', 'COMPARABLE', 'COMPARABLE_NEGLIGIBLE', 'COMPARABLE_NOISE', 'INCONCLUSIVE', 'STATUS_NAMES', 'laplace_nll_np', 'stats_from_head', 'decide', 'decide_stats', 'truth_verdict',
+STATUS_NAMES = ('clear_winner', 'comparable_negligible', 'comparable_noise', 'inconclusive_high_variance', 'single_valid', 'fallback_all_noisy')
+__all__ = ['SCALE_MAD', 'CLEAR_WINNER', 'COMPARABLE', 'COMPARABLE_NEGLIGIBLE', 'COMPARABLE_NOISE', 'SINGLE_VALID', 'FALLBACK_ALL_NOISY', 'INCONCLUSIVE', 'STATUS_NAMES', 'laplace_nll_np', 'stats_from_head', 'decide', 'decide_stats', 'truth_verdict',
            'build_pairs', 'TorchDualHead', 'TwoStageModel', 'FunctionModel', 'evaluate']
 
 
@@ -67,15 +67,16 @@ def decide_stats(X, sigma, at=0.002, rt=0.05, es=2.0, k=0.0, policy='speed', eta
         if len(valid) == 0:
             a1 = int(np.argmin(rel)); rest = np.array([i for i in range(K) if i != a1], int); valid = np.append(rest, a1)
         a1 = int(valid[np.argmin(X[valid])]) if len(valid) else 0
-        if rel[a1] > eta_max: a1 = int(np.argmin(rel)); rest = np.array([i for i in range(K) if i != a1], int)    # fallback case: a1 is the least jittery, a2 the fastest of the others
+        fallback = bool(rel[a1] > eta_max)
+        if fallback: a1 = int(np.argmin(rel)); rest = np.array([i for i in range(K) if i != a1], int)    # fallback: a1 is the least jittery, a2 the fastest of the others
         else: rest = valid[valid != a1]
         t_hat = float(X[a1] + k * sigma[a1])
-        if len(rest) == 0: return a1, CLEAR_WINNER, t_hat, (a1, a1)
+        if fallback or len(rest) == 0: return a1, (FALLBACK_ALL_NOISY if fallback else SINGLE_VALID), t_hat, (a1, int(rest[np.argmin(X[rest])]) if len(rest) else a1)
         a2 = int(rest[np.argmin(X[rest])]); cons, big = verdict(a1, a2)
         st = CLEAR_WINNER if cons and big else COMPARABLE_NEGLIGIBLE if cons else INCONCLUSIVE if big else COMPARABLE_NOISE
         return a1, st, t_hat, (a1, a2)
     U = X + SQRT2 * sigma; order = np.argsort(U, kind='stable'); a1 = int(order[0])
-    if K == 1: return a1, CLEAR_WINNER, float(X[a1] + k * sigma[a1]), (a1, a1)
+    if K == 1: return a1, SINGLE_VALID, float(X[a1] + k * sigma[a1]), (a1, a1)
     a2 = int(order[1]); cons, big = verdict(a1, a2)
     if cons and big: pick, st = a1, CLEAR_WINNER
     elif not big:
@@ -127,16 +128,26 @@ def _xform(X): return np.sign(X) * np.log1p(np.abs(X))
 
 class TorchDualHead:
     """MLP with an action embedding and two heads (m, b); loss = Laplace NLL + beta * ranking hinge. Any torch nn.Module with forward(x, a) -> (m_raw, b_raw) can replace the default trunk via `net_factory(d, n_actions)`."""
-    def __init__(self, hidden=(128, 128), emb=8, beta=1.0, rank='median', epochs=60, batch=512, pair_batch=256, lr=2e-3, wd=1e-5, at=0.002, rt=0.05, es=2.0, seed=0, x_log=True, net_factory=None, verbose=False):
+    def __init__(self, hidden=(128, 128), emb=8, beta=1.0, rank='median', arch='embed', act='silu', epochs=60, batch=512, pair_batch=256, lr=2e-3, wd=1e-5, at=0.002, rt=0.05, es=2.0, seed=0, x_log=True, net_factory=None, verbose=False):
         self.__dict__.update(locals()); del self.__dict__['self']; self.net = None; self.history = []
 
     def _build(self, d, K):
         import torch.nn as nn
         if self.net_factory is not None: return self.net_factory(d, K)
+        Act = {'silu': nn.SiLU, 'relu': nn.ReLU, 'tanh': nn.Tanh}[self.act]
+        if self.arch == 'multihead':      # x -> shared trunk -> 2K outputs (K medians, K scales): ONE pass evaluates every action (the layout of the C++ speed-first sample)
+            class Multi(nn.Module):
+                def __init__(s, hidden):
+                    super().__init__(); layers = []; w = d
+                    for h in hidden: layers += [nn.Linear(w, h), Act()]; w = h
+                    s.trunk = nn.Sequential(*layers); s.hm = nn.Linear(w, K); s.hb = nn.Linear(w, K)
+                def forward(s, x, a):
+                    z = s.trunk(x); i = a.unsqueeze(1); return s.hm(z).gather(1, i)[:, 0], s.hb(z).gather(1, i)[:, 0]
+            return Multi(self.hidden)
         class Net(nn.Module):
             def __init__(s, hidden, emb):
                 super().__init__(); s.emb = nn.Embedding(K + 1, emb); layers = []; w = d + emb
-                for h in hidden: layers += [nn.Linear(w, h), nn.SiLU()]; w = h
+                for h in hidden: layers += [nn.Linear(w, h), Act()]; w = h
                 s.trunk = nn.Sequential(*layers); s.hm = nn.Linear(w, 1); s.hb = nn.Linear(w, 1)
             def forward(s, x, a):
                 import torch
@@ -256,7 +267,7 @@ def evaluate(model, ds, at=0.002, rt=0.05, es=2.0, k=0.0, policy='speed', eta_ma
         rr = df[f'{pol}_ratio']
         S[pol] = {'regret_mean_pct': 100 * float(rr.mean() - 1), 'regret_median_pct': 100 * float(rr.median() - 1), 'regret_p90_pct': 100 * float(rr.quantile(.9) - 1), 'best_pick_pct': 100 * float(df[f'{pol}_best'].mean()),
                   'within5_pct': 100 * float((rr <= 1.05).mean()), 'tie_aware_ok_pct': 100 * float(df[f'{pol}_tie_ok'].mean())}
-    S['status_pct'] = {STATUS_NAMES[i]: 100 * float((df.status == i).mean()) for i in range(4)}
+    S['status_pct'] = {STATUS_NAMES[i]: 100 * float((df.status == i).mean()) for i in range(len(STATUS_NAMES))}
     cl = df[df.status == CLEAR_WINNER]; S['clear_precision_pct'] = 100 * float((cl.true_ab == 'A').mean()) if len(cl) else float('nan')
     # calibration over every measured row: central 50 % and 90 % Laplace intervals in log space
     yr = np.log(np.maximum(ds.t, 1e-9)); cm, cb = model.predict(ds.Xg[ds.g], ds.a)

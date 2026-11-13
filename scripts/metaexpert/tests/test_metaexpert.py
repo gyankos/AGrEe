@@ -50,7 +50,7 @@ def test_three_states():
     assert decide_stats(np.array([1.0, 1.02]), np.array([.2, .001]), policy='conservative')[0] == 1                                                              # the stable one, even if not the lowest median
     pick, st, _, (a1, a2) = decide_stats(np.array([1.0, 3.0]), np.array([2.0, 2.0]), policy='conservative'); assert st == INCONCLUSIVE and pick == a2          # big gap but noise: fallback a2
     assert decide_stats(np.array([1.0, 3.0]), np.array([2.0, 2.0]), inconclusive='a1', policy='conservative')[0] == a1 and decide_stats(np.array([1.0, 3.0]), np.array([2.0, 2.0]), inconclusive='median', policy='conservative')[0] == 0
-    assert decide(np.log([1.0]), [.05], policy='conservative')[1] == CLEAR_WINNER                                                                                  # a single candidate
+    assert decide(np.log([1.0]), [.05], policy='conservative')[1] == 4          # SINGLE_VALID                                                                                  # a single candidate
 
 
 def test_status_agrees_with_project_verdict_on_the_pair():
@@ -117,7 +117,7 @@ def test_oracle_has_zero_regret_and_the_dual_policy_beats_random(world):
     rng = np.random.default_rng(0); c = te.cells(); rr = []
     for g, idx in te.cells_by_group().items(): rr.append(c['med'][rng.choice(idx)] / c['med'][idx].min())
     assert S['dual']['regret_mean_pct'] < 100 * (np.mean(rr) - 1) / 3 and S['dual']['within5_pct'] > 55; assert abs(sum(S['status_pct'].values()) - 100) < 1e-6
-    assert S['clear_precision_pct'] > 85 and set(S['status_pct']) == {'clear_winner', 'comparable_negligible', 'comparable_noise', 'inconclusive_high_variance'}
+    assert S['clear_precision_pct'] > 85 and {'clear_winner', 'comparable_negligible', 'comparable_noise', 'inconclusive_high_variance'} <= set(S['status_pct'])
 
 
 def test_near_tie_world_picks_the_stable_action():
@@ -173,3 +173,34 @@ def test_speed_first_regret_is_not_worse_than_conservative_on_median_ground_trut
     ds, truth, tr, te = world; m = TorchDualHead(epochs=40, beta=1.0, seed=0).fit(tr)
     Ss, _ = evaluate(m, te); Sc, _ = evaluate(m, te, policy='conservative')
     assert Ss['dual']['regret_mean_pct'] <= Sc['dual']['regret_mean_pct'] + 0.5 and abs(Ss['dual']['regret_mean_pct'] - Ss['median']['regret_mean_pct']) < 1.0   # differs from argmin-median only where the guardrail (eta_max) trips
+
+
+# ----------------------------------------------------------------------------------------------------------------------------------------- export (C++ parity is tested by test_cpp_parity)
+def numpy_forward(path, X, a):
+    """Independent reader of the exported file (the same arithmetic as the C++ side, in float64): proves the file reproduces the torch predictions."""
+    toks = open(path).read().split('\n'); it = iter(toks); get = lambda: next(it)
+    assert get() == 'dualhead 1'; feats = get().split()[1:]; xf = get().split()[1]; mu = np.array(get().split()[1:], float); sd = np.array(get().split()[1:], float)
+    h = get().split(); ym, ys, bmin, sc = float(h[2]), float(h[4]), float(h[6]), float(h[8]); A = int(get().split()[1]); [get() for _ in range(A)]; kind = get().split()[1]; L = int(get().split()[1]); layers = []
+    for _ in range(L):
+        _, i, o, act = get().split(); W = np.array([get().split() for _ in range(int(o))], float); b = np.array(get().split(), float); layers.append((W, b, act))
+    fb = None
+    if kind == 'embed': _, A2, o1 = get().split(); fb = np.array([get().split() for _ in range(int(A2))], float)
+    Z = (np.sign(X) * np.log1p(np.abs(X)) if xf == 'log1p' else X); Z = (Z - mu) / sd; out_m, out_b = [], []
+    act = lambda v, n: np.maximum(v, 0) if n == 'relu' else v / (1 + np.exp(-v)) if n == 'silu' else np.tanh(v) if n == 'tanh' else v
+    for z, ai in zip(Z, a):
+        v = z
+        for k, (W, b, n) in enumerate(layers):
+            v = W @ v + (fb[ai] if (kind == 'embed' and k == 0) else b); v = act(v, n)
+        if kind == 'multihead': mr, br = v[ai], v[A + ai]
+        else: mr, br = v[0], v[1]
+        out_m.append(ym + ys * mr); out_b.append(np.log1p(np.exp(br)) + bmin)
+    return np.array(out_m), np.array(out_b)
+
+
+@pytest.mark.parametrize('arch,act', [('embed', 'silu'), ('multihead', 'relu'), ('multihead', 'silu')])
+def test_exported_file_reproduces_the_torch_predictions(tmp_path, arch, act):
+    from metaexpert import export_dualhead
+    ds, _ = make_mock(G=120, K=4, d=5, reps=2, seed=8); ds.feature_names = [f'f{i}' for i in range(5)]
+    m = TorchDualHead(epochs=6, beta=1.0, seed=1, hidden=(16, 16), arch=arch, act=act).fit(ds); p = str(tmp_path / 'dh.txt'); export_dualhead(m, ds, p)
+    X = ds.Xg[ds.g][:300]; a = ds.a[:300]; pm, pb = m.predict(X, a); em, eb = numpy_forward(p, X, a)
+    assert np.max(np.abs(pm - em)) < 2e-4 and np.max(np.abs(pb - eb)) < 2e-4
