@@ -1,6 +1,6 @@
 # Handoff: replacing the CART experts in ForeSum (read this before training or tuning)
 
-**Goal.** Replace the CART forest experts inside ForeSum with a model that uses the training noise better (repeats, spread, censoring), and so improve the experiment 3 (1d) end-to-end result (last known: 3.93x vs fair Python, 1.62x vs best pre-built Python, 55/72 wins).
+**Goal.** Replace the CART forest experts inside ForeSum with a model that uses the training noise better (repeats, spread, censoring), and so improve the experiment 3 (1d) end-to-end result of run **3n** (`data/results_exp3_foresum_v5/gate_refit_v10/`: 2.65x vs best Python, 70/72 wins, 6.42x vs fair Python; models = `gate_refit_v7/models_v8`, gate = `gate_refit_v10/gate_meta.txt`). (3.93x / 1.62x / 55 wins is the older v7 run; v12 retrained everything and scored 2.56x, worse than 3n.)
 Nothing else changes: the size gateway still routes small queries, and the student MLP still shortlists the top-K routes. The new model only takes the forests' place as the verifier of that shortlist.
 Read `CLAUDE.md` (repo root) first: numeric route ids, no strings or locks on the decision path, measured evidence over assumptions, time on core 0, build on core 1.
 
