@@ -11,7 +11,11 @@ The experiments here are NOT multithreaded: every kernel runs on one thread. Wha
         * all chosen cores sit on one NUMA node (the one with the fastest cores that has enough of them).
   shield N [--governor]              select N, then `sudo cset shield -c <primary + siblings> -k on`: the kernel moves every movable task off those cpus; the siblings stay IDLE (nothing is pinned to them),
                                      so the primary thread has the physical core to itself. --governor sets the `performance` governor on them first (best effort, needs root).
-  release                            `sudo cset shield -r`
+  release                            undo the shield
+  selftest N                         select N, shield, check from inside that a job sees exactly its core and that nothing else runs on the shielded cpus, release
+  Backends (SHIELD_BACKEND=systemd|cset, default: systemd on cgroup v2 with systemctl, else cset): systemd = `systemctl set-property --runtime AllowedCPUs=<all the other cpus>` on init.scope, system.slice
+  and user.slice (everything the system runs is confined to the remaining cpus) + every job in its own scope `systemd-run --scope --slice=agree-timing -p AllowedCPUs=<cpu>` (a top-level slice, outside that limit);
+  cset = the old cpuset tool (cgroup v1).
   run CPU -- CMD ...                 run CMD pinned to CPU (`taskset -c CPU`; inside the shield when one exists: `sudo cset shield --exec`)
   siblings CPU[,CPU...]              the logical cpus (SMT siblings included) of the physical cores of these cpus
 
@@ -77,26 +81,69 @@ def rank(n, measure=True, avoid0=True, log=sys.stderr):
 def need(tool):
     if shutil.which(tool) is None: sys.exit(f'{tool} not found: install it (cpuset: `apt install cpuset`) or run without --shield')
 
+def backend():
+    b = os.environ.get('SHIELD_BACKEND')
+    if b: return b
+    return 'systemd' if shutil.which('systemctl') and os.path.exists('/sys/fs/cgroup/cgroup.controllers') else 'cset'
+
+SYSTEMD_UNITS = ('init.scope', 'system.slice', 'user.slice')
+
+def online_cpus():
+    return sorted(sc.parse_cpu_list(open('/sys/devices/system/cpu/online').read()))
+
+def _cpulist(cpus):
+    return ','.join(map(str, cpus))
+
 def shield(sibs, governor=False):
-    need('cset')
     if governor:
         for c in sibs:
             p = f'/sys/devices/system/cpu/cpu{c}/cpufreq/scaling_governor'
             if os.path.exists(p) and subprocess.run(['sudo', 'tee', p], input='performance', text=True, capture_output=True).returncode != 0: print(f'warning: cannot set the governor of cpu{c}', file=sys.stderr)
-    cmd = ['sudo', 'cset', 'shield', '-c', ','.join(map(str, sibs)), '-k', 'on']; r = subprocess.run(cmd)
+    if backend() == 'systemd':
+        rest = [c for c in online_cpus() if c not in set(sibs)]
+        if not rest: sys.exit('shield: no cpu left for the rest of the system')
+        for u in SYSTEMD_UNITS:
+            cmd = ['sudo', 'systemctl', 'set-property', '--runtime', u, f'AllowedCPUs={_cpulist(rest)}']; r = subprocess.run(cmd)
+            if r.returncode != 0:
+                release(); sys.exit(f"{' '.join(cmd)} failed (exit {r.returncode}): needs systemd >= 244 on cgroup v2 with the cpuset controller. Rerun with SHIELD=0 (jobs stay pinned, the SMT siblings stay idle).")
+        return
+    need('cset')
+    cmd = ['sudo', 'cset', 'shield', '-c', _cpulist(sibs), '-k', 'on']; r = subprocess.run(cmd)
     if r.returncode != 0:
         v2 = os.path.exists('/sys/fs/cgroup/cgroup.controllers')
-        sys.exit(f"{' '.join(cmd)} failed (exit {r.returncode}).{' This machine uses cgroup v2, which the old cpuset/cset tool does not support.' if v2 else ''}\n"
-                 f"Run it by hand to see why (needs sudo; -k on moves kernel threads, which some kernels refuse). Without the shield, rerun with SHIELD=0: the jobs are still pinned and the SMT siblings stay idle.")
+        sys.exit(f"{' '.join(cmd)} failed (exit {r.returncode}).{' This machine uses cgroup v2, which the old cpuset/cset tool does not support: SHIELD_BACKEND=systemd.' if v2 else ''}\n"
+                 f"Without the shield, rerun with SHIELD=0: the jobs are still pinned and the SMT siblings stay idle.")
 
 def release():
-    subprocess.run(['sudo', 'cset', 'shield', '-r'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if backend() == 'systemd':
+        for u in SYSTEMD_UNITS: subprocess.run(['sudo', 'systemctl', 'set-property', '--runtime', u, 'AllowedCPUs='], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else: subprocess.run(['sudo', 'cset', 'shield', '-r'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+def exec_prefix(cpu, shielded):
+    """the command prefix that runs a job pinned to `cpu` (inside the shield when `shielded`)"""
+    pin = ['taskset', '-c', str(cpu)]
+    if not shielded: return pin
+    if backend() == 'systemd':   # the job runs as the invoking user, in its own scope under a top-level slice (outside the confinement of system / user slices)
+        user = os.environ.get('SUDO_USER') or os.environ.get('USER') or 'root'
+        return ['sudo', 'systemd-run', '--quiet', '--scope', '--slice=agree-timing', '-p', f'AllowedCPUs={cpu}', '--', 'sudo', '-n', '-u', user, '-E'] + pin
+    return ['sudo', 'cset', 'shield', '--exec', '--'] + pin
+
+def selftest(n):
+    p, sibs = rank(n, measure=False); print(f'cores {p}, with siblings {sibs}; backend {backend()}')
+    shield(sibs)
+    try:
+        r = subprocess.run(exec_prefix(p[0], True) + ['grep', 'Cpus_allowed_list', '/proc/self/status'], capture_output=True, text=True)
+        print('job inside the shield:', r.stdout.strip() or r.stderr.strip(), f'(expected {p[0]})')
+        busy = subprocess.run(['ps', '-eLo', 'psr,pid,comm,args', '--no-headers'], capture_output=True, text=True).stdout.splitlines()
+        sset = set(sibs); mine = [l for l in busy if l.split()[0].isdigit() and int(l.split()[0]) in sset and not l.split()[2].startswith(('ps', 'migration', 'ksoftirqd', 'kworker', 'cpuhp', 'idle_inject', 'irq/'))]
+        print('other tasks currently on the shielded cpus:', len(mine)); [print('  ', l[:110]) for l in mine[:10]]
+    finally: release()
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); sub = ap.add_subparsers(dest='cmd', required=True)
     s = sub.add_parser('select'); s.add_argument('n', type=int); s.add_argument('--no-measure', action='store_true'); s.add_argument('--json', action='store_true'); s.add_argument('--allow-cpu0', action='store_true')
     h = sub.add_parser('shield'); h.add_argument('n', type=int); h.add_argument('--governor', action='store_true'); h.add_argument('--no-measure', action='store_true')
-    sub.add_parser('release')
+    sub.add_parser('release'); t = sub.add_parser('selftest'); t.add_argument('n', type=int)
     r = sub.add_parser('run'); r.add_argument('cpu', type=int); r.add_argument('--shielded', action='store_true'); r.add_argument('cmd_', nargs=argparse.REMAINDER)
     g = sub.add_parser('siblings'); g.add_argument('cpus')
     a = ap.parse_args()
@@ -106,8 +153,9 @@ def main():
     elif a.cmd == 'shield':
         p, sibs = rank(a.n, not a.no_measure); shield(sibs, a.governor); print(f"{','.join(map(str, p))} {','.join(map(str, sibs))}")
     elif a.cmd == 'release': release()
+    elif a.cmd == 'selftest': selftest(a.n)
     elif a.cmd == 'run':
-        cmd = [c for c in a.cmd_ if c != '--']; pre = (['sudo', 'cset', 'shield', '--exec', '--'] if a.shielded else []) + ['taskset', '-c', str(a.cpu)]
+        cmd = [c for c in a.cmd_ if c != '--']; pre = exec_prefix(a.cpu, a.shielded)
         os.execvp(pre[0], pre + cmd)
     elif a.cmd == 'siblings': print(','.join(map(str, siblings_of([int(x) for x in a.cpus.split(',')]))))
 

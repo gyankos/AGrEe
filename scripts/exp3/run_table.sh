@@ -11,7 +11,7 @@
 #
 # Everything after "build and generate the workload", in one go, for the route table with ONE ROW PER REPETITION (README section 4):
 #   1. picks the fastest PHYSICAL cores (bench_cores.py: measured speed, one logical cpu per core, cpu 0 avoided),
-#   2. isolates them (sudo cset shield on the cores + their SMT siblings, which stay idle) when SHIELD=1, and pins every job to one of the cores,
+#   2. isolates them (the cores + their SMT siblings, which stay idle, are taken away from the rest of the system: systemd AllowedCPUs on cgroup v2, else cset; SHIELD_BACKEND=systemd|cset) when SHIELD=1, and pins every job to one of the cores,
 #   3. checks cross-talk: the same three cases alone on one core vs on all chosen cores at the same time; above CROSSTALK_MAX (1.10) it falls back to ONE core,
 #   4. measures the table, SESSIONS full passes (session s -> core s mod N, cases in a seeded random order), resumable,
 #   5. merges the parts into table_reps.csv.gz / table_cells.csv.gz.
