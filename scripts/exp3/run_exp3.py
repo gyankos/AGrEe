@@ -49,7 +49,11 @@ def run_item(cmd, a, cpu, log, lock, tag, timeout):
     import bench_cores as bc; pre = bc.exec_prefix(cpu, a.shield)
     load, freq = sysinfo(cpu); t0 = time.time()
     if a.dry_run: print(' '.join(pre + cmd)); return 0
-    try: rc = subprocess.run(pre + cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout, env=dict(os.environ)).returncode
+    errf = os.path.join(a.out, 'logs', tag + '.err'); os.makedirs(os.path.dirname(errf), exist_ok=True)
+    try:
+        with open(errf, 'w') as ef: rc = subprocess.run(pre + cmd, stdout=subprocess.DEVNULL, stderr=ef, timeout=timeout, env=dict(os.environ)).returncode
+        if rc == 0: os.remove(errf)
+        else: print(f'  {tag}: rc={rc}; stderr ({errf}): ' + open(errf).read().strip()[-300:].replace('\n', ' | '), flush=True)
     except subprocess.TimeoutExpired: rc = 124
     with lock: log.writerow([tag, cpu, time.strftime('%F %T', time.localtime(t0)), f'{time.time() - t0:.2f}', rc, load, freq])
     return rc

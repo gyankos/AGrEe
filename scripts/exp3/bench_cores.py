@@ -126,7 +126,9 @@ def exec_prefix(cpu, shielded):
     if not shielded: return pin
     if backend() == 'systemd':   # the job runs as the invoking user, in its own scope under a top-level slice (outside the confinement of system / user slices)
         user = os.environ.get('SUDO_USER') or os.environ.get('USER') or 'root'
-        return ['sudo', 'systemd-run', '--quiet', '--scope', '--slice=agree-timing', '-p', f'AllowedCPUs={cpu}', '--', 'sudo', '-n', '-u', user, '-E'] + pin
+        keep = [k for k in os.environ if k in ('PATH', 'HOME', 'LANG', 'TMPDIR', 'LD_LIBRARY_PATH', 'PYTHONPATH', 'VIRTUAL_ENV', 'CONDA_PREFIX') or k.startswith(('LOGDS_', 'MKL_', 'OMP_', 'KMP_', 'HWY_'))]
+        # `sudo systemd-run` resets the environment and `sudo -E` would only carry root's: pass the invoking user's variables explicitly
+        return ['sudo', 'systemd-run', '--quiet', '--scope', '--slice=agree-timing', '-p', f'AllowedCPUs={cpu}', '--', 'sudo', '-n', '-u', user, 'env', '-C', os.getcwd()] + [f'{k}={os.environ[k]}' for k in keep] + pin
     return ['sudo', 'cset', 'shield', '--exec', '--'] + pin
 
 def selftest(n):
