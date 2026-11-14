@@ -30,9 +30,12 @@ def speed(M, ph, s, v, pv):
     ra = [M[(c, p, 'PyTorch', pv)] / M[(c, p, s, v)] for (c, p, s2, v2) in M if p == ph and s2 == s and v2 == v and (c, p, 'PyTorch', pv) in M]
     return ra
 common = {k[:2] for k in N} & {k[:2] for k in R}
+bi = os.path.join(os.path.dirname(os.path.abspath(a.new)), 'build_info.txt')
+build = [l.strip() for l in open(bi)] if os.path.exists(bi) else []
 out = [f'# Experiment 1 (1a, suite {a.suite}): this run vs the reference run\n', f'this run: {a.new}; reference: {a.ref}; points: {len({k[0] for k in N})} cases x phases {phases}; {len(common)} (case, phase) points in common with the reference' + ('' if len(common) >= 0.9 * len({k[:2] for k in N}) else '  **(the case sets differ - a --quick run? - so the comparison with the reference is not meaningful)**') + '\n']
 fmt = lambda ra: f'{gm(ra):.2f}x ({100 * sum(x > 1 for x in ra) / len(ra):.0f}%)' if ra else '-'
 dev = []   # (what, ratio of speed-ups)
+out.append('\nBuild of this run (compiler / flags / architecture change the absolute C++ times, so a mismatch in section 1 can come from the build, not from the code): ' + (' | '.join(l for l in build if l.startswith(('CMAKE_CXX_COMPILER:', 'CMAKE_CXX_FLAGS', 'LOGDS_MARCH', 'host', 'Intel', 'icx', 'g++', 'clang')))[:600] or 'no build_info.txt') + '\n')
 out.append('\n## 1. C++ backends vs Python variants: geomean speed-up (% of points where logds is faster); this run | reference\n')
 for ph in phases:
     out.append(f'\n### {ph}\n'); rows = []
