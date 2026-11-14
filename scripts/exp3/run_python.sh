@@ -20,6 +20,11 @@ import sys, platform, numpy, scipy, torch
 print(sys.version.split()[0], platform.platform(), 'numpy', numpy.__version__, 'scipy', scipy.__version__, 'torch', torch.__version__, 'threads', torch.get_num_threads())
 PYEOF
 cat "$OUT/python_env.txt"
+# sudo is needed for SHIELD / GOVERNOR: ask for the password ONCE now and keep the timestamp alive (no prompt in the middle of a run; no need to run this script as root)
+SUDO_KEEP=
+if [ "${SHIELD:-0}" = 1 ] || [ "${GOVERNOR:-0}" = 1 ]; then
+  if [ "$(id -u)" != 0 ]; then sudo -v && { P=$$; while kill -0 "$P" 2>/dev/null; do sudo -n true 2>/dev/null; sleep 45; done & SUDO_KEEP=$!; }; fi
+fi
 GOVSAVE=(); restore_governor() { for e in "${GOVSAVE[@]}"; do echo "${e#*:}" | sudo tee "/sys/devices/system/cpu/cpu${e%%:*}/cpufreq/scaling_governor" >/dev/null 2>&1 || true; done; }
 if [ -n "${CPUS:-}" ]; then PRIMARY=$CPUS; SIBLINGS=$("$PY" "$HERE/bench_cores.py" siblings "$CPUS"); else read -r PRIMARY SIBLINGS < <("$PY" "$HERE/bench_cores.py" select "$CORES" 2> >(tee "$OUT/cores.log" >&2)); fi
 echo "primary: $PRIMARY   with SMT siblings: $SIBLINGS"
