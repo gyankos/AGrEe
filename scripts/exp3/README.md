@@ -66,3 +66,6 @@ PYTHON_BIN=/path/to/python-with-torch SHIELD=1 GOVERNOR=1 scripts/exp3/run_pytho
 WORKLOAD=exp3 BUILD=BUILD PYTHON_BIN=/path/to/python-with-torch scripts/exp3/run_python.sh table_exp3/experiments py_exp3 3 3
 ```
 Send back `py_thin/py3_s*.csv` (+ `python_env.txt`) and `py_exp3/` (parts, meta.json, runlog.csv). Do not run it at the same time as the C++ table: both want the quiet cores.
+
+## 6. Experiment 1 (1a) on your machine
+`run_exp1.sh <build_dir> <out_dir>` measures the JIT gated-MLP pipeline (batch / width / depth sweeps, fwd and fwd+bwd): C++ backends std and numcpp (baseline engine only: the pipeline has no einsum node, so the ForeSum engines and gates are not involved) against PyTorch eager / script, on one fast physical core (`CPU=n` to force one; `SHIELD=1 GOVERNOR=1` as above), then runs `analyze_1a.py` (the comparison table) and `compare_exp1.py` (the same tables next to the reference run `data/results_3exp/all.csv`, the machine factor, the scalability sweeps with a plot and the compliance checks). The build must contain `bench_yaml`; set `MKL_ROOT` if it was built with MKL. A few minutes per backend. Send back `<out>/analysis/`, `all.csv`, `cores.log`, `python_env.txt`.
