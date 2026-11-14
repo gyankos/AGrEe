@@ -55,6 +55,8 @@ SHIELD=1 GOVERNOR=1 WORKLOAD=thin scripts/exp3/run_table.sh wl_thin BUILD table 
 * The new q.* columns (the layout of the first three operands: sparse/dense, stored entries, contracted-axis runs, inner block, output order) are written by this build; they are what tells the two gradients of an outer product apart.
 * Send back: `table/run/table_reps.csv.gz` (one slim row per repetition: case, route, want, thr, status, ms, rep_idx, session, core), `table/run/table_cells.csv.gz` (one row per cell with every feature column and the median), `meta.json`, `runlog.csv`. A table measured on another machine is NOT comparable with one measured here: the whole pipeline (experts, student, GBM) is retrained on the new table, so train and test splits must both come from it.
 
+Python dependencies: `pip install -r requirements.txt` (repo root; `requirements-extra.txt` adds LightGBM, Optuna, pytest). `run_table.sh` checks the modules it needs before it starts measuring.
+
 ## 5. The Python counterpart (for the optional gate and the comparison)
 `run_table.sh` measures only the C++ routes. The Python times come from `run_python.sh`, with the same core handling (`SHIELD=1 GOVERNOR=1 CPUS=...`), one thread, one session per core:
 ```
