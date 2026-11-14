@@ -46,7 +46,7 @@ def write_meta(a, cpus, sib, extra):
     json.dump(m, open(os.path.join(a.out, 'meta.json'), 'w'), indent=1)
 
 def run_item(cmd, a, cpu, log, lock, tag, timeout):
-    pre = (['sudo', 'cset', 'shield', '--exec', '--'] if a.shield else []) + ['taskset', '-c', str(cpu)]
+    import bench_cores as bc; pre = bc.exec_prefix(cpu, a.shield)
     load, freq = sysinfo(cpu); t0 = time.time()
     if a.dry_run: print(' '.join(pre + cmd)); return 0
     try: rc = subprocess.run(pre + cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout, env=dict(os.environ)).returncode
@@ -193,7 +193,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); ap.add_argument('mode', choices=['routes', 'e2e', 'check', 'table', 'table-check']); ap.add_argument('--queries', default='exp3/queries.tsv'); ap.add_argument('--build-dir', required=True); ap.add_argument('--out', required=True)
     ap.add_argument('--cases-dir', help='routes: measure the exact experiment-3 tensors (directory from make_exp3_cases.py) instead of tensors generated from the shape / density'); ap.add_argument('--cores', type=int, default=1); ap.add_argument('--cpus', help='explicit physical-core list instead of select_cores (comma list)'); ap.add_argument('--sessions', type=int, default=3); ap.add_argument('--reps', type=int, default=7)
     ap.add_argument('--bind', default='native', help="operand bindings per query; exp3 binds the sparse input natively. 'native,all:pinned,all:fresh' is the training-table set: it costs ~10-15x more per query (chain3 n512 d0.1 took 480 s per session)"); ap.add_argument('--isolate', type=int, default=1); ap.add_argument('--mem-gb', type=float, default=6.0); ap.add_argument('--case-timeout', type=int, default=600); ap.add_argument('--item-timeout', type=int, default=3600)
-    ap.add_argument('--shield', action='store_true', help='cset shield the selected physical cores (primary + SMT siblings); needs sudo'); ap.add_argument('--dry-run', action='store_true'); ap.add_argument('--force', action='store_true', help='redo items already done')
+    ap.add_argument('--shield', action='store_true', help='isolate the selected physical cores (primary + SMT siblings): systemd AllowedCPUs on cgroup v2, else cset (SHIELD_BACKEND=systemd|cset); needs sudo'); ap.add_argument('--dry-run', action='store_true'); ap.add_argument('--force', action='store_true', help='redo items already done')
     ap.add_argument('--config', help='e2e: experiments/einsum.yaml (from scripts/gen_experiments.py --suite einsum)'); ap.add_argument('--models', help='e2e: directory with experts.txt student_fwd.txt student_bwd.txt gateway.txt gateway_bwd.txt'); ap.add_argument('--arms', help='e2e: comma list of legacy,cold,fs_gate,fs_open,python')
     ap.add_argument('--python', help='e2e: python interpreter for the hand-written variants (needs torch)'); ap.add_argument('--repo', default=os.path.abspath(os.path.join(HERE, '..', '..')))
     ap.add_argument('--cover-scales', default='1,2,4,8', help='table: scales of the cover cases (empty = none)'); ap.add_argument('--cover-densities', default='0.5,1,2', help='table: densities of the cover cases')

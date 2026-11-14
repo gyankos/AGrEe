@@ -11,7 +11,7 @@
 #
 # Everything after "build and generate the workload", in one go, for the route table with ONE ROW PER REPETITION (README section 4):
 #   1. picks the fastest PHYSICAL cores (bench_cores.py: measured speed, one logical cpu per core, cpu 0 avoided),
-#   2. isolates them (sudo cset shield on the cores + their SMT siblings, which stay idle) when SHIELD=1, and pins every job to one of the cores,
+#   2. isolates them (the cores + their SMT siblings, which stay idle, are taken away from the rest of the system: systemd AllowedCPUs on cgroup v2, else cset; SHIELD_BACKEND=systemd|cset) when SHIELD=1, and pins every job to one of the cores,
 #   3. checks cross-talk: the same three cases alone on one core vs on all chosen cores at the same time; above CROSSTALK_MAX (1.10) it falls back to ONE core,
 #   4. measures the table, SESSIONS full passes (session s -> core s mod N, cases in a seeded random order), resumable,
 #   5. merges the parts into table_reps.csv.gz / table_cells.csv.gz.
@@ -56,7 +56,9 @@ if [ "${GOVERNOR:-0}" = 1 ]; then
 fi
 echo "== 2/3. cross-talk check on $CORES core(s)"
 if [ "$CORES" -gt 1 ]; then
-  "$PY" "$HERE/run_exp3.py" table-check --cases-dir "$WL" --build-dir "$BUILD" --out "$OUT/check" --cpus "$PRIMARY" --reps "$REPS" "${SH[@]}" 2>&1 | tee "$OUT/check/check.log" | tail -4
+  "$PY" "$HERE/run_exp3.py" table-check --cases-dir "$WL" --build-dir "$BUILD" --out "$OUT/check" --cpus "$PRIMARY" --reps "$REPS" "${SH[@]}" > "$OUT/check/check.log" 2>&1 \
+    || { echo "the cross-talk check failed; its output ($OUT/check/check.log):" >&2; tail -25 "$OUT/check/check.log" >&2; exit 1; }
+  tail -4 "$OUT/check/check.log"
   GM=$(sed -n 's/.*geometric mean \([0-9.]*\).*/\1/p' "$OUT/check/check.log" | tail -1)
   if [ -n "$GM" ] && awk -v g="$GM" -v m="$CROSSTALK_MAX" 'BEGIN { exit !(g > m) }'; then
     echo "cross-talk $GM > $CROSSTALK_MAX: running on ONE core"; CORES=1; read -r PRIMARY SIBLINGS < <(select_cpus 1 2>/dev/null)
