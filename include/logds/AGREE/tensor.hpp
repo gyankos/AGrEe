@@ -4,6 +4,7 @@
 #include <utility>
 #include "backend.hpp"
 #include "operand_cache.hpp"
+#include "backends/sparse_coo.hpp"   // complete coo::Coo: CompactGrad::stamp/realign use its members (operand_cache.hpp only forward-declares it)
 
 namespace logds::AGREE {
 
