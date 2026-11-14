@@ -23,6 +23,13 @@
 set -euo pipefail
 WL=${1:?workload_dir}; BUILD=${2:?build_dir}; OUT=${3:?out_dir}; CORES=${4:-3}; SESSIONS=${5:-3}; REPS=${6:-5}
 HERE=$(cd "$(dirname "$0")" && pwd); PY=${PYTHON:-python3}; CROSSTALK_MAX=${CROSSTALK_MAX:-1.10}; mkdir -p "$OUT/check" "$OUT/run"
+# preflight: every Python module the whole run needs, checked BEFORE hours of measuring (merge_exp3.py needs pandas at the very end)
+NEED="numpy pandas"; case "${WORKLOAD:-thin}" in thin|all) NEED="$NEED scipy tqdm" ;; exp3) NEED="$NEED yaml torch" ;; esac
+"$PY" - $NEED <<'PYEOF' || { echo "install the missing modules (PYTHON=$PY):  $PY -m pip install -r $(cd "$HERE/../.." && pwd)/requirements.txt" >&2; exit 2; }
+import importlib.util, sys
+miss = [m for m in sys.argv[1:] if importlib.util.find_spec(m) is None]
+if miss: print('missing Python modules:', ', '.join({'yaml': 'PyYAML (yaml)'}.get(m, m) for m in miss), file=sys.stderr); sys.exit(1)
+PYEOF
 [ -x "$BUILD/tune_routes" ] || { echo "no $BUILD/tune_routes: build the repo first" >&2; exit 2; }
 REPO=$(cd "$HERE/../.." && pwd); WORKLOAD=${WORKLOAD:-thin}
 if [ ! -f "$WL/manifest2.csv" ]; then
