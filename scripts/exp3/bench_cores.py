@@ -134,9 +134,19 @@ def selftest(n):
     try:
         r = subprocess.run(exec_prefix(p[0], True) + ['grep', 'Cpus_allowed_list', '/proc/self/status'], capture_output=True, text=True)
         print('job inside the shield:', r.stdout.strip() or r.stderr.strip(), f'(expected {p[0]})')
-        busy = subprocess.run(['ps', '-eLo', 'psr,pid,comm,args', '--no-headers'], capture_output=True, text=True).stdout.splitlines()
-        sset = set(sibs); mine = [l for l in busy if l.split()[0].isdigit() and int(l.split()[0]) in sset and not l.split()[2].startswith(('ps', 'migration', 'ksoftirqd', 'kworker', 'cpuhp', 'idle_inject', 'irq/'))]
-        print('other tasks currently on the shielded cpus:', len(mine)); [print('  ', l[:110]) for l in mine[:10]]
+        sset = set(sibs); user, kern = {}, {}
+        for pid in filter(str.isdigit, os.listdir('/proc')):
+            try:
+                for tid in os.listdir(f'/proc/{pid}/task'):
+                    st = open(f'/proc/{pid}/task/{tid}/status').read(); f = dict(l.split(':\t', 1) for l in st.splitlines() if ':\t' in l)
+                    al = sc.parse_cpu_list(f['Cpus_allowed_list'].strip())
+                    if not (al & sset): continue
+                    k = pid == '2' or f.get('PPid', '').strip() == '2' or f.get('Kthread', '0').strip() == '1'
+                    (kern if k else user).setdefault(f['Name'].strip(), []).append((len(al & sset) == len(al)))
+            except (OSError, KeyError, ValueError): pass
+        print('USER threads still ALLOWED to run on the shielded cpus:', sum(map(len, user.values())), '(expected 0)')
+        for n, v in sorted(user.items(), key=lambda kv: -len(kv[1]))[:12]: print(f'   {n}: {len(v)}')
+        print('kernel threads allowed there (per-cpu threads, cannot be moved):', sum(map(len, kern.values())))
     finally: release()
 
 def main():
