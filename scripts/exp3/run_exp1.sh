@@ -8,13 +8,17 @@
 #   scripts/compare_exp1.py      the same tables next to the reference run (data/results_3exp/all.csv, our VM), the machine factor, the scalability sweeps (+ plot) and the compliance checks
 # One timing core (the fastest physical core; CPU=n forces one), every (case, engine, repetition) in its own process pinned to it (scripts/run_experiments.sh), nothing built here (<build_dir> has bench_yaml).
 # Environment:  PYTHON_BIN=python3 (needs torch, numpy, pyyaml, matplotlib for the plot)  REPS=3  IMPLS=std,numcpp  ENGINES=legacy  MKL_ROOT=<prefix with lib/ if the build uses MKL>
-#               REF=data/results_3exp/all.csv   SHIELD=1 / GOVERNOR=1 as in run_table.sh   QUICK=1 (smoke test)
+#               REF=data/results_3exp/all.csv   SHIELD=1 / GOVERNOR=1 as in run_table.sh   QUICK=1 (smoke test)  PY_VARIANTS=eager,script (script_fused needs the NNC / LLVM CPU fuser, which many torch builds lack: it is skipped with 'variant script_fused unavailable' and the reference run has no such rows either)
 # Re-run: the C++/Python measurements are repeated in full (about 4x less than with all engines, i.e. a few minutes per backend on one core). Send back <out_dir>/analysis/ (exp1_report.md, exp1_scalability.png, 1a_summary.md), all.csv, cores.log.
 set -euo pipefail
 BUILD=${1:?build_dir (with bench_yaml)}; OUT=${2:?out_dir}; HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/../.." && pwd)
 PY=${PYTHON:-python3}; PYB=${PYTHON_BIN:-python3}; REPS=${REPS:-3}; IMPLS=${IMPLS:-std,numcpp}; ENGINES=${ENGINES:-legacy}; REF=${REF:-$REPO/data/results_3exp/all.csv}
 [ -x "$BUILD/bench_yaml" ] || { echo "no $BUILD/bench_yaml: build it (cmake --build $BUILD --target bench_yaml)" >&2; exit 2; }
 mkdir -p "$OUT"
+# the build that is measured: compiler, flags, architecture options, BLAS (a different compiler / -march changes the absolute times, so it is part of the result)
+{ echo "date: $(date -Is)"; echo "host: $(hostname) $(lscpu | grep -m1 'Model name' | sed 's/.*: *//')"; echo "bench_yaml sha256: $(sha256sum "$BUILD/bench_yaml" | cut -c1-16)"
+  grep -E "^(CMAKE_BUILD_TYPE|CMAKE_CXX_COMPILER|CMAKE_CXX_FLAGS|CMAKE_CXX_FLAGS_RELEASE|LOGDS_[A-Z_]*|MKL[A-Z_]*|CMAKE_CXX_COMPILER_VERSION):" "$BUILD/CMakeCache.txt" 2>/dev/null
+  "$(grep -m1 '^CMAKE_CXX_COMPILER:' "$BUILD/CMakeCache.txt" 2>/dev/null | cut -d= -f2)" --version 2>/dev/null | head -2; } > "$OUT/build_info.txt" 2>&1 || true
 "$PYB" -c "import numpy, torch, yaml" 2>/dev/null || { echo "$PYB needs numpy, torch and PyYAML:  $PYB -m pip install -r $REPO/requirements.txt" >&2; exit 2; }
 "$PYB" -c "import numpy, scipy, torch, platform, sys; print(sys.version.split()[0], platform.platform(), 'numpy', numpy.__version__, 'torch', torch.__version__, 'threads', torch.get_num_threads())" > "$OUT/python_env.txt"
 SUDO_KEEP=
@@ -33,8 +37,8 @@ echo "== 1. the experiment-1 inputs (scripts/gen_experiments.py --suite jit)"
 "$PYB" "$REPO/scripts/gen_experiments.py" --out "$OUT/experiments" --suite jit $QK 2>&1 | tail -1
 echo "== 2. measuring (C++ backends $IMPLS x engines $ENGINES, PyTorch variants; $REPS repetitions, one process each, on cpu $PRIMARY)"
 "$PY" "$HERE/bench_cores.py" run $SHIELDED "$PRIMARY" -- bash "$REPO/scripts/run_experiments.sh" --no-build --no-gen --build-dir "$BUILD" --exp-dir "$OUT/experiments" --out "$OUT" \
-    --suites jit --impls "$IMPLS" --engines "$ENGINES" --reps "$REPS" --python "$PYB" --mkl-root "${MKL_ROOT:-/nonexistent}" --run-core "$PRIMARY" $QK
+    --suites jit --impls "$IMPLS" --engines "$ENGINES" --reps "$REPS" --py-variants "${PY_VARIANTS:-eager,script}" --python "$PYB" --mkl-root "${MKL_ROOT:-/nonexistent}" --run-core "$PRIMARY" $QK
 echo "== 3. analysis"
 "$PYB" "$REPO/scripts/analyze_1a.py" "$OUT/all.csv" --out "$OUT/analysis" > /dev/null
 "$PYB" "$REPO/scripts/compare_exp1.py" "$OUT/all.csv" --ref "$REF" --out "$OUT/analysis"
-echo "done: $OUT/analysis (send it back with $OUT/all.csv, cores.log, python_env.txt)"
+echo "done: $OUT/analysis (send it back with $OUT/all.csv, cores.log, python_env.txt, build_info.txt)"
