@@ -1,0 +1,45 @@
+"""gbm_verifier.py - the boosted censored-quantile experts (gbm_censored.fit_quantiles) as a drop-in for the CART forest experts of expert_stack.py.
+ONE LightGBM model over every candidate row of ablation.py's frames: inputs = expert_stack's FEATS (F2 + thr, pin, legacy, dense_out, native_row, rep) + the ROUTE as a
+categorical feature (integer code, declared categorical_feature); target y = ln(ms) of the delivered row; quantiles fitted with the smooth right-censored pinball objective
+(a row is censored only on status 'timeout': the ablation tables hold none).  pok = LightGBM binary classifier on ok (constant when the training split has a single class).
+Output frame: sample, cand, q<tau>..., pok, score = exp(q_score_tau) where pok >= 0.5 (NaN otherwise) - the columns cascade_real's verifier reads."""
+from __future__ import annotations
+import time
+import numpy as np, pandas as pd
+from metaexpert import gbm_censored as G
+
+EXTRA_FEATS = ['thr', 'pin', 'legacy', 'dense_out', 'native_row', 'rep']
+DEFAULTS = dict(rounds=300, lr=0.05, num_leaves=15, min_data_in_leaf=20, delta=0.1, feature_fraction=0.8, bagging_fraction=0.8, lambda_l2=0.0)
+
+
+def fit_predict(train: pd.DataFrame, test: pd.DataFrame, F2, taus=G.TAUS, score_tau=0.5, seed=0, **hp):
+    import lightgbm as lgb
+    p = {**DEFAULTS, **hp}; feats = list(F2) + EXTRA_FEATS
+    routes = sorted(set(train.route) | set(test.route)); rc = {r: i for i, r in enumerate(routes)}
+    X_of = lambda d: np.column_stack([d[feats].astype(float).fillna(0.0).values, d.route.map(rc).values.astype(float)]); cat = [len(feats)]
+    Xtr, Xte = X_of(train), X_of(test); ok = (train.ok == 1).values
+    cens = (train.status == 'timeout').values if 'status' in train else np.zeros(len(train), bool); use = ok | cens
+    y = np.log(np.maximum(train.ms.values.astype(float), 1e-6))   # a timeout row's ms is the limit: a lower bound
+    t0 = time.time()
+    mdl = G.fit_quantiles(Xtr[use], y[use], cens=cens[use] if cens.any() else None, taus=taus, delta=p['delta'], rounds=int(p['rounds']), lr=p['lr'], num_leaves=int(p['num_leaves']),
+                          min_data_in_leaf=int(p['min_data_in_leaf']), feature_fraction=p['feature_fraction'], bagging_fraction=p['bagging_fraction'], cat=cat, seed=seed,
+                          extra=dict(lambda_l2=p['lambda_l2']))
+    Q = G.predict_quantiles(mdl, Xte); out = test[['sample', 'cand']].copy()
+    for j, t in enumerate(taus): out[f'q{int(round(100 * t))}'] = Q[:, j]
+    if len(set(ok)) == 2:
+        c = lgb.train(dict(objective='binary', learning_rate=p['lr'], num_leaves=int(p['num_leaves']), min_data_in_leaf=int(p['min_data_in_leaf']), is_unbalance=True, verbose=-1, seed=seed, num_threads=1),
+                      lgb.Dataset(Xtr, label=ok.astype(float), categorical_feature=cat), num_boost_round=int(p['rounds']))
+        out['pok'] = c.predict(Xte)
+    else: out['pok'] = 1.0 if ok.all() else 0.0
+    out['score'] = np.exp(out[f'q{int(round(100 * score_tau))}']).where(out.pok >= 0.5)
+    if {'q25', 'q50', 'q75'} <= set(out.columns): out['lo'], out['mid'], out['hi'] = out.q25, out.q50, out.q75   # the veto's columns (ln ms)
+    info = dict(train_rows=int(use.sum()), censored=int(cens.sum()), failed_rows=int((~ok).sum()), routes=len(routes), unseen_test_routes=len(set(test.route) - set(train.route)), fit_s=round(time.time() - t0, 1))
+    return out, info
+
+
+def picks_all(frame):
+    """argmin of the score over every candidate of each sample (pok-gated); the least-bad candidate when the gate empties a sample, so no sample is dropped"""
+    out = {}
+    for s, g in frame.groupby('sample'):
+        out[s] = g.loc[g.score.idxmin()].cand if g.score.notna().any() else g.loc[g.pok.idxmax()].cand
+    return out
