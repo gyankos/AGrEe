@@ -56,7 +56,9 @@ if [ "${GOVERNOR:-0}" = 1 ]; then
 fi
 echo "== 2/3. cross-talk check on $CORES core(s)"
 if [ "$CORES" -gt 1 ]; then
-  "$PY" "$HERE/run_exp3.py" table-check --cases-dir "$WL" --build-dir "$BUILD" --out "$OUT/check" --cpus "$PRIMARY" --reps "$REPS" "${SH[@]}" 2>&1 | tee "$OUT/check/check.log" | tail -4
+  "$PY" "$HERE/run_exp3.py" table-check --cases-dir "$WL" --build-dir "$BUILD" --out "$OUT/check" --cpus "$PRIMARY" --reps "$REPS" "${SH[@]}" > "$OUT/check/check.log" 2>&1 \
+    || { echo "the cross-talk check failed; its output ($OUT/check/check.log):" >&2; tail -25 "$OUT/check/check.log" >&2; exit 1; }
+  tail -4 "$OUT/check/check.log"
   GM=$(sed -n 's/.*geometric mean \([0-9.]*\).*/\1/p' "$OUT/check/check.log" | tail -1)
   if [ -n "$GM" ] && awk -v g="$GM" -v m="$CROSSTALK_MAX" 'BEGIN { exit !(g > m) }'; then
     echo "cross-talk $GM > $CROSSTALK_MAX: running on ONE core"; CORES=1; read -r PRIMARY SIBLINGS < <(select_cpus 1 2>/dev/null)

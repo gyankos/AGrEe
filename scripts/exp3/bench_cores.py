@@ -83,7 +83,11 @@ def shield(sibs, governor=False):
         for c in sibs:
             p = f'/sys/devices/system/cpu/cpu{c}/cpufreq/scaling_governor'
             if os.path.exists(p) and subprocess.run(['sudo', 'tee', p], input='performance', text=True, capture_output=True).returncode != 0: print(f'warning: cannot set the governor of cpu{c}', file=sys.stderr)
-    subprocess.run(['sudo', 'cset', 'shield', '-c', ','.join(map(str, sibs)), '-k', 'on'], check=True)
+    cmd = ['sudo', 'cset', 'shield', '-c', ','.join(map(str, sibs)), '-k', 'on']; r = subprocess.run(cmd)
+    if r.returncode != 0:
+        v2 = os.path.exists('/sys/fs/cgroup/cgroup.controllers')
+        sys.exit(f"{' '.join(cmd)} failed (exit {r.returncode}).{' This machine uses cgroup v2, which the old cpuset/cset tool does not support.' if v2 else ''}\n"
+                 f"Run it by hand to see why (needs sudo; -k on moves kernel threads, which some kernels refuse). Without the shield, rerun with SHIELD=0: the jobs are still pinned and the SMT siblings stay idle.")
 
 def release():
     subprocess.run(['sudo', 'cset', 'shield', '-r'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
