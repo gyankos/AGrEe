@@ -2476,6 +2476,28 @@ TEST_CASE("dense 3-operand dP timing (legacy NdVec::einsum vs pairwise)", "[.][d
     std::printf("pairwise (bh,ba->ha ; ha,kh->ka): %.3f ms\n", t([&] { auto T = NdVec::einsum("bh,ba->ha", {g, a}); auto r = NdVec::einsum("ha,kh->ka", {T, P}); (void)r; }));
 }
 
+TEST_CASE("tune::measure with rep_rows: one row per repetition (ms, rep_idx in run order), the session on every row; without it one median row", "[coo][tune][reps]") {
+    using namespace logds::AGREE::coo;
+    const std::vector<std::int64_t> ad{40, 40};
+    const Triplets T = make_triplets(ad, 0.1, 0.0, 0.0, 5);
+    const Coo A = Coo::from_triplets(ad, T.coords.data(), T.vals.data(), T.vals.size());
+    std::vector<float> B(40 * 8, 0.5f);
+    tune::TuneCase tc; tc.name = "t"; tc.group = "g"; tc.equation = "ab,bc->ac";
+    Arg a0; a0.sparse = &A; tc.args.push_back(a0);
+    Arg a1; a1.dense = B.data(); a1.dense_dims = {40, 8}; tc.args.push_back(a1);
+    tune::MeasureOptions one; one.reps = 4; one.session = 3;
+    tune::Table t1; tune::measure({tc}, one, t1);
+    tune::MeasureOptions many = one; many.rep_rows = true;
+    tune::Table t4; tune::measure({tc}, many, t4);
+    REQUIRE(!t1.rows.empty());
+    std::map<std::string, int> n1, n4; std::map<std::string, std::set<int>> idx;
+    for (const auto& r : t1.rows) { if (r.status == "ok") ++n1[r.route + "|" + r.want]; CHECK(r.feat.at("session") == 3.0); CHECK(r.feat.at("rep_idx") == 0.0); CHECK(r.feat.count("ms_q25") == 0); }
+    for (const auto& r : t4.rows) { if (r.status != "ok") continue; ++n4[r.route + "|" + r.want]; idx[r.route + "|" + r.want].insert(static_cast<int>(r.feat.at("rep_idx"))); CHECK(r.feat.at("session") == 3.0); CHECK(r.ms > 0); }
+    for (const auto& [k, c] : n1) CHECK(c == 1);
+    int repeated = 0; for (const auto& [k, c] : n4) { CHECK(c >= 1); if (c == 4) { ++repeated; CHECK(idx[k] == std::set<int>({0, 1, 2, 3})); } }
+    CHECK(repeated > 0);
+}
+
 TEST_CASE("tune::measure re-binds operands (all S/D assignments, fresh/pinned) and records the structural features", "[coo][tune][bind]") {
     using namespace logds::AGREE::coo;
     const std::vector<std::int64_t> ad{40, 40};

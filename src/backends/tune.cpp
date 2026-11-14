@@ -109,19 +109,10 @@ bool algorithm_dependent(const std::string& n) {
     static const std::set<std::string> a = {"live", "liveN", "P4", "H2", "touch", "ws_cells", "rowsZ", "rowsNZ", "red", "tcells", "nsh", "k", "pat_tflops", "pat_tcells", "ndv_est", "ndv_dense"};
     return a.count(n) > 0;
 }
-namespace {
-// spread of the timed repeats of a row (sorted `t`, may be empty when the route was too slow to repeat): measured OUTCOMES (feature class 1, never an input of a fit). Quartiles by linear interpolation, min / max, MAD around the median, number of repeats.
-void set_spread(Row& row, const std::vector<double>& t) {
-    if (t.empty()) { for (const char* k : {"ms_q25", "ms_q75", "ms_min", "ms_max"}) row.feat[k] = row.ms; row.feat["ms_mad"] = 0.0; row.feat["reps_done"] = 0.0; return; }
-    const auto qt = [&](double p) { const double h = p * static_cast<double>(t.size() - 1); const std::size_t lo = static_cast<std::size_t>(h); const std::size_t hi = std::min(lo + 1, t.size() - 1); return t[lo] + (h - static_cast<double>(lo)) * (t[hi] - t[lo]); };
-    const double med = t[t.size() / 2]; std::vector<double> dev; dev.reserve(t.size()); for (const double v : t) dev.push_back(std::fabs(v - med)); std::sort(dev.begin(), dev.end());
-    row.feat["ms_q25"] = qt(0.25); row.feat["ms_q75"] = qt(0.75); row.feat["ms_min"] = t.front(); row.feat["ms_max"] = t.back(); row.feat["ms_mad"] = dev[dev.size() / 2]; row.feat["reps_done"] = static_cast<double>(t.size());
-}
-}  // namespace
 int feature_class(const std::string& n) {
     static const std::set<std::string> free_at_load = {"N", "nnz", "nA", "nB", "cA", "cB", "cells", "out_cells", "out_far", "anumel", "dflops", "k", "nsh", "tcells", "nnzN", "ws_cells", "pat_nnz", "pat_work", "pat_tflops", "pat_tcells",
         "nsp", "nde", "opat", "pin", "strm", "bwd", "thr", "inv_thr", "par", "work"};
-    if (n == "bind_ms" || n == "conv_ms" || n == "out_conv_ms" || n.rfind("ms_", 0) == 0 || n == "reps_done") return 1;   // measured costs of the input / output transformation
+    if (n == "bind_ms" || n == "conv_ms" || n == "out_conv_ms" || n == "rep_idx" || n == "session") return 1;   // measured costs of the input / output transformation; where the repetition was taken (never an input of a fit)
     if (n == "out_conv_est_ms") return 6;
     if (n == "touch" || n == "ndv_est" || n == "ndv_dense" || n == "case.touch" || n == "case.ndv_est" || n == "case.ndv_dense") return 6;   // predicted times of cost models
     if (n.rfind("q.", 0) == 0 || n.rfind("r.", 0) == 0) return 3;   // equation / route properties   // properties of the equation text
@@ -129,6 +120,14 @@ int feature_class(const std::string& n) {
     if (n.size() > 5 && n.compare(n.size() - 5, 5, ".real") == 0) return feature_class(n.substr(0, n.size() - 5));   // X.real: the exact value of X, whatever a route estimated
     return free_at_load.count(n) ? 3 : 2;   // live / liveN / P4 / H2 / touch / flops / rows_ne / out_nnz / out_rows / out_stored / rowsZ / rowsNZ / red: an extra counting pass over the operands (or a symbolic phase)
 }
+namespace {
+// One measured (query, route, delivery) cell: by default ONE row holding the median of the repetitions (the historical table). With MeasureOptions::rep_rows every repetition is its own row (ms = that run, `rep_idx` = its position in
+// the order the runs were taken): the spread, the outliers and the jitter are then derived by the consumer from the repeated rows, not pre-summarised here. A route too slow to repeat has no repetitions and stays one row.
+void add_repetitions(Table& out, Row row, const std::vector<double>& chrono, const MeasureOptions& opt) {
+    if (!opt.rep_rows || chrono.empty()) { out.add(std::move(row)); return; }
+    for (std::size_t i = 0; i < chrono.size(); ++i) { Row r = row; r.ms = chrono[i]; r.feat["rep_idx"] = static_cast<double>(i); r.avail["rep_idx"] = 1; out.add(std::move(r)); }
+}
+}  // namespace
 namespace {
 // the feature columns a route's fit can use: the factors of every term of its library (and of its per-delivery models), with the derived features expanded to what they are computed from
 std::set<std::string> required_set(const std::string& route, const std::string& want) {
@@ -370,6 +369,7 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
             { static const int ioc = routes::feature_id("out_cells"); const double oc = feat.v[ioc];
               if (r->native == routes::Format::Dense && oc > 0 && !memory::fits(memory::dense_bytes(static_cast<unsigned long long>(oc)))) { failed(row, "any", "skipped_mem"); continue; } }   // the dense output alone does not fit the budget
             if (opt.marker) opt.marker(tc.name + "|" + n + "|any");
+            std::vector<double> reps_native;
             try {
                 routes::Output o;
                 auto t0 = clk::now();
@@ -379,8 +379,7 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                 const int reps = cold > 500 ? 0 : opt.reps;
                 for (int i = 0; i < reps; ++i) { routes::Output o2_; routes::Output& o2 = opt.kept ? o : o2_; const auto a = clk::now(); r->run(*E, tc.args, o2); t.push_back(ms_since(a)); }
                 if (t.empty()) { routes::Output o2_; routes::Output& o2 = opt.kept ? o : o2_; const auto a = clk::now(); r->run(*E, tc.args, o2); row.ms = std::min(cold, ms_since(a)); }   // a slow route runs twice, the faster counts (the first call may include one-time library start-up)
-                else { std::sort(t.begin(), t.end()); row.ms = t[t.size() / 2]; }
-                set_spread(row, t);
+                else { reps_native = t; std::sort(t.begin(), t.end()); row.ms = t[t.size() / 2]; }   // reps_native keeps the repetitions in the order they ran
                 std::size_t numel = 1; for (auto d : o.dims) numel *= static_cast<std::size_t>(d); cells = static_cast<double>(numel);
                 {   // counts of the actual output (untimed): non-zero cells, non-empty rows (slices of the last axis), stored entries
                     Actual ac; const std::size_t last = o.dims.empty() ? 1 : static_cast<std::size_t>(std::max<std::int64_t>(1, o.dims.back()));
@@ -404,7 +403,7 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
             catch (const std::bad_alloc&) { failed(row, "any", "oom"); continue; }
             catch (const std::exception&) { failed(row, "any", "error"); continue; }
             const Row native_row = row;
-            out.add(std::move(row));
+            add_repetitions(out, std::move(row), reps_native, opt);
             if (r->parallel) for (int T : opt.threads) {   // the same route at T threads: native output only (the conversions are serial)
                 if (T <= 1) continue;
                 try {
@@ -417,8 +416,9 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                     std::vector<double> t;
                     for (int i = 0, reps = cold > 500 ? 0 : opt.reps; i < reps; ++i) { routes::Output o4; const auto a = clk::now(); routes::run_at_threads(*r, *E, tc.args, o4, T); t.push_back(ms_since(a)); }
                     Row tr = native_row; tr.feat["thr"] = T; tr.err = terr;
+                    std::vector<double> chrono_t = t;
                     if (t.empty()) tr.ms = cold; else { std::sort(t.begin(), t.end()); tr.ms = t[t.size() / 2]; }
-                    out.add(std::move(tr));
+                    add_repetitions(out, std::move(tr), chrono_t, opt);
                     // delivery at T threads: the parallel kernel, then the (serial) conversion
                     for (routes::Format w : opt.wants) {
                         if (w == routes::Format::Any || w == r->native || routes::conversion_ms(r->native, w, 1, 1) >= 1e29) continue;
@@ -429,8 +429,9 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                         const double c5 = once(); if (c5 < 0) continue;
                         std::vector<double> t5; for (int i = 0, reps = c5 > 500 ? 0 : opt.reps; i < reps; ++i) t5.push_back(once());
                         Row dr = native_row; dr.want = routes::format_name(w); dr.est_ms = est_for(w); dr.err = is_stream ? -1.0 : err_vs_ref(std::move(keep5), cells); dr.feat["thr"] = T;
+                        const std::vector<double> chrono5 = t5;
                         if (t5.empty()) dr.ms = c5; else { std::sort(t5.begin(), t5.end()); dr.ms = t5[t5.size() / 2]; }
-                        out.add(std::move(dr));
+                        add_repetitions(out, std::move(dr), chrono5, opt);
                     }
                 } catch (const memory::OutOfBudget&) { Row fr = native_row; fr.feat["thr"] = T; failed(fr, "any", "skipped_mem"); continue; }
                 catch (const std::bad_alloc&) { Row fr = native_row; fr.feat["thr"] = T; failed(fr, "any", "oom"); continue; }
@@ -453,9 +454,9 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                     for (int i = 0, reps = cold > 500 ? 0 : opt.reps; i < reps; ++i) t.push_back(once());
                     std::sort(convs.begin(), convs.end());
                     Row dr = native_row; dr.want = routes::format_name(w); dr.est_ms = est_for(w); dr.feat["out_conv_ms"] = convs[convs.size() / 2]; dr.avail["out_conv_ms"] = 1; dr.err = is_stream ? -1.0 : err_vs_ref(std::move(keep), cells);
+                    const std::vector<double> chrono_d = t;
                     if (t.empty()) dr.ms = cold; else { std::sort(t.begin(), t.end()); dr.ms = t[t.size() / 2]; }
-                    set_spread(dr, t);
-                    out.add(std::move(dr));
+                    add_repetitions(out, std::move(dr), chrono_d, opt);
                 } catch (const memory::OutOfBudget&) { failed(native_row, routes::format_name(w), "skipped_mem"); continue; }
                 catch (const std::bad_alloc&) { failed(native_row, routes::format_name(w), "oom"); continue; }
                 catch (const std::exception&) { failed(native_row, routes::format_name(w), "error"); continue; }
@@ -516,6 +517,8 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                 row.feat[std::string(k) + ".real"] = a >= 0 ? a : 0.0; row.avail[std::string(k) + ".real"] = a >= 0 ? 1 : 5;
             }
             for (const char* k : {"bwd", "nsp", "nde", "opat", "pin", "strm"}) if (!row.feat.count(k)) { row.feat[k] = 0.0; row.avail[k] = 3; }
+            if (!row.feat.count("rep_idx")) { row.feat["rep_idx"] = 0.0; row.avail["rep_idx"] = 1; }
+            row.feat["session"] = static_cast<double>(opt.session); row.avail["session"] = 1;   // the measurement session (a between-session offset is jitter the model must see)
             for (const char* k : {"bind_ms", "conv_ms"}) if (!row.feat.count(k)) { row.feat[k] = 0.0; row.avail[k] = 1; }
             std::map<std::string, double> fm = row.feat; routes::derive(fm);
             if (!row.feat.count("out_far") && fm.count("out_far")) { row.feat["out_far"] = fm["out_far"]; row.avail["out_far"] = 3; }

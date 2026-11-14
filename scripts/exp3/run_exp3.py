@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Experiment 3 (1d) measurement runner. Standard library only. Modes:
-  routes   per-route times of the 36 exp3 queries (tune_routes add-eq, one process per query, spread columns ms_q25/q75/min/max/mad/reps_done) = the LABELS of the learned models
+  routes   per-route times of the 36 exp3 queries (tune_routes add-eq / measure, one process per query, ONE ROW PER REPETITION: ms + rep_idx + session) = the LABELS of the learned models
   e2e      end-to-end arms (bench_yaml: legacy, cold compiled-in, ForeSum gate / open with a model directory, hand-written Python), interleaved per case and repetition
   check    cross-talk check: the same queries alone on one core vs on all selected cores AT ONCE (decides whether running cores in parallel is safe for timing)
+  table    the route TABLE the models are trained on (a workload directory from scripts/gen_current_dataset.py, forward + gradients, every route, + the `cover` cases), once per session, one row per repetition
+  table-check   the same cross-talk check on three cases of the workload directory
 Layout: <out>/parts/*.csv (one file per work item, written atomically -> a killed run never leaves half a query), <out>/done/* (resume markers), <out>/runlog.csv (core, start, seconds, load, frequency), <out>/meta.json.
 A SESSION is one full pass over the queries on ONE core (queries in a seeded random order). Sessions are distributed over the selected cores; the session id and core are recorded so between-session offsets can be modelled.
 Examples (repo root):
@@ -87,9 +89,9 @@ def mode_routes(a, cpus):
         for qi in order:
             r = Q[qi]; eq, specs, name = r[6], r[7:], r[5]; tag = f's{s}_q{int(r[0]):03d}'; part = os.path.join(a.out, 'parts', tag + '.csv')
             if a.cases_dir:      # the EXACT tensors of experiment 3 (make_exp3_cases.py): tune_routes measure on that case directory, one case per process
-                cmd = [tune, 'measure', a.cases_dir, '{PART}', '--only', r[1], '--reps', str(a.reps), '--wants', 'dense,coo', '--bind', a.bind, '--backward', '1', '--stream', '1']
+                cmd = [tune, 'measure', a.cases_dir, '{PART}', '--only', r[1], '--reps', str(a.reps), '--wants', 'dense,coo', '--bind', a.bind, '--backward', '1', '--stream', '1', '--rep-rows', '1', '--session', str(s)]
             else:      # same shapes / densities, tensors drawn by tune_routes from the spec (uniform pattern, fixed seed per query: identical in every session)
-                cmd = [tune, 'add-eq', '{PART}', eq] + specs + ['--group', 'exp3', '--name', name, '--reps', str(a.reps), '--wants', 'dense,coo', '--bind', a.bind, '--backward', '1', '--stream', '1', '--seed', str(int(r[0]) + 1)]
+                cmd = [tune, 'add-eq', '{PART}', eq] + specs + ['--group', 'exp3', '--name', name, '--reps', str(a.reps), '--wants', 'dense,coo', '--bind', a.bind, '--backward', '1', '--stream', '1', '--rep-rows', '1', '--session', str(s), '--seed', str(int(r[0]) + 1)]
             if a.isolate: cmd += ['--isolate', '1', '--mem-limit-gb', str(a.mem_gb), '--case-timeout', str(a.case_timeout)]
             plan[amap[s]].append((tag, cmd, part, a.item_timeout))
     print(f'{len(Q)} queries x {a.sessions} sessions on cores {cpus} (session -> core: {amap})')
@@ -141,13 +143,59 @@ def mode_check(a, cpus):
     print(f'cross-talk: {len(ratios)} (route, query) pairs slower than 0.05 ms; together/alone geometric mean {g:.3f}, median {q[len(q)//2]:.3f}, p90 {q[int(.9*len(q))]:.3f}, max {q[-1]:.3f}')
     print('  ~1.00-1.03: parallel cores are safe; > 1.10: use --cores 1 (or fewer cores)')
 
+def table_cases(a):
+    """the base cases of a workload directory (manifest2.csv, first column), in file order"""
+    return [r[0] for i, r in enumerate(csv.reader(open(os.path.join(a.cases_dir, 'manifest2.csv')))) if i and r]
+
+def mode_table(a, cpus):
+    """the route TABLE of the learned models: every case of --cases-dir (forward + gradients, every applicable route, native binding, dense / coo / stream deliveries) once per session, ONE ROW PER REPETITION
+    (ms, rep_idx) with the session id on every row; plus the `cover` cases (every registered algorithm on its witness query at several sizes and densities). One item = one case (one process, resumable)."""
+    tune = os.path.join(a.build_dir, 'tune_routes'); cases = table_cases(a); plan = {c: [] for c in cpus}; amap = distribute(a.sessions, cpus)
+    cover = [(sc, d) for sc in a.cover_scales.split(',') for d in a.cover_densities.split(',')] if a.cover_scales else []
+    common = ['--reps', str(a.reps), '--rep-rows', '1', '--bind', a.bind]
+    for s in range(a.sessions):
+        items = [('case', c) for c in cases] + [('cover', x) for x in cover]; random.Random(3000 + s).shuffle(items)
+        for kind, x in items:
+            if kind == 'case':
+                tag = f's{s}_{x}'; cmd = [tune, 'measure', a.cases_dir, '{PART}', '--only', x, '--exact', '1', '--session', str(s), '--wants', 'dense,coo', '--backward', '1', '--stream', '1'] + common
+            else:
+                tag = f's{s}_cover.s{x[0]}.d{x[1]}'; cmd = [tune, 'cover', '{PART}', '--scales', x[0], '--densities', x[1], '--session', str(s), '--wants', 'dense,coo', '--stream', '1'] + common
+            if a.isolate: cmd += ['--isolate', '1', '--mem-limit-gb', str(a.mem_gb), '--case-timeout', str(a.case_timeout)]
+            plan[amap[s]].append((tag, cmd, os.path.join(a.out, 'parts', tag + '.csv'), a.item_timeout))
+    print(f'{len(cases)} cases + {len(cover)} cover items x {a.sessions} sessions on cores {cpus} (session -> core: {amap})')
+    return run_pool(plan, a, cpus, {'mode': 'table', 'tune_routes_sha': sha(tune) if os.path.exists(tune) else None, 'session_core': amap, 'bind': a.bind, 'reps': a.reps, 'cases': len(cases)})
+
+def mode_table_check(a, cpus):
+    """cross-talk check on the table cases: three cases alone on one core, then on all selected cores at the same time"""
+    import statistics, math
+    cs = table_cases(a); pick = [cs[len(cs) // 7], cs[len(cs) // 2], cs[(6 * len(cs)) // 7]]; tune = os.path.join(a.build_dir, 'tune_routes')
+    for label, group in (('alone', cpus[:1]), ('together', cpus)):
+        plan = {c: [] for c in group}
+        for c in group:
+            for x in pick:
+                tag = f'{label}_cpu{c}_{x}'; plan[c].append((tag, [tune, 'measure', a.cases_dir, '{PART}', '--only', x, '--exact', '1', '--reps', str(a.reps), '--wants', 'dense', '--bind', 'native', '--backward', '0', '--stream', '0'], os.path.join(a.out, 'parts', tag + '.csv'), a.item_timeout))
+        a.force = True; run_pool(plan, a, group, {'mode': 'check', label: group})
+    def med(path):
+        d = {}
+        for row in csv.DictReader(open(path)):
+            if row['status'] == 'ok' and row['want'] in ('any', 'dense'): d[(row['case'], row['route'], row['want'])] = float(row['ms'])
+        return d
+    alone = {x: med(os.path.join(a.out, 'parts', f'alone_cpu{cpus[0]}_{x}.csv')) for x in pick}; ratios = []
+    for c in cpus:
+        for x in pick:
+            t = med(os.path.join(a.out, 'parts', f'together_cpu{c}_{x}.csv')); ratios += [t[k] / alone[x][k] for k in t if k in alone[x] and alone[x][k] > 0.05]
+    g = math.exp(statistics.mean(math.log(v) for v in ratios)); q = sorted(ratios)
+    print(f'cross-talk: {len(ratios)} (route, case) pairs slower than 0.05 ms; together/alone geometric mean {g:.3f}, median {q[len(q)//2]:.3f}, p90 {q[int(.9*len(q))]:.3f}, max {q[-1]:.3f}')
+    print('  ~1.00-1.03: parallel cores are safe; > 1.10: use --cores 1 (or fewer cores)')
+
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); ap.add_argument('mode', choices=['routes', 'e2e', 'check']); ap.add_argument('--queries', default='exp3/queries.tsv'); ap.add_argument('--build-dir', required=True); ap.add_argument('--out', required=True)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); ap.add_argument('mode', choices=['routes', 'e2e', 'check', 'table', 'table-check']); ap.add_argument('--queries', default='exp3/queries.tsv'); ap.add_argument('--build-dir', required=True); ap.add_argument('--out', required=True)
     ap.add_argument('--cases-dir', help='routes: measure the exact experiment-3 tensors (directory from make_exp3_cases.py) instead of tensors generated from the shape / density'); ap.add_argument('--cores', type=int, default=1); ap.add_argument('--cpus', help='explicit physical-core list instead of select_cores (comma list)'); ap.add_argument('--sessions', type=int, default=3); ap.add_argument('--reps', type=int, default=7)
     ap.add_argument('--bind', default='native', help="operand bindings per query; exp3 binds the sparse input natively. 'native,all:pinned,all:fresh' is the training-table set: it costs ~10-15x more per query (chain3 n512 d0.1 took 480 s per session)"); ap.add_argument('--isolate', type=int, default=1); ap.add_argument('--mem-gb', type=float, default=6.0); ap.add_argument('--case-timeout', type=int, default=600); ap.add_argument('--item-timeout', type=int, default=3600)
     ap.add_argument('--shield', action='store_true', help='cset shield the selected physical cores (primary + SMT siblings); needs sudo'); ap.add_argument('--dry-run', action='store_true'); ap.add_argument('--force', action='store_true', help='redo items already done')
     ap.add_argument('--config', help='e2e: experiments/einsum.yaml (from scripts/gen_experiments.py --suite einsum)'); ap.add_argument('--models', help='e2e: directory with experts.txt student_fwd.txt student_bwd.txt gateway.txt gateway_bwd.txt'); ap.add_argument('--arms', help='e2e: comma list of legacy,cold,fs_gate,fs_open,python')
     ap.add_argument('--python', help='e2e: python interpreter for the hand-written variants (needs torch)'); ap.add_argument('--repo', default=os.path.abspath(os.path.join(HERE, '..', '..')))
+    ap.add_argument('--cover-scales', default='1,2,4,8', help='table: scales of the cover cases (empty = none)'); ap.add_argument('--cover-densities', default='0.5,1,2', help='table: densities of the cover cases')
     a = ap.parse_args()
     if a.cpus: cpus = [int(x) for x in a.cpus.split(',')]; a.siblings = cpus
     else: cpus, a.siblings = select_cores(a.cores)
@@ -155,7 +203,7 @@ def main():
     if a.shield and not a.dry_run:
         subprocess.run(['sudo', 'cset', 'shield', '-c', ','.join(map(str, a.siblings)), '-k', 'on'], check=True)
     try:
-        {'routes': mode_routes, 'e2e': mode_e2e, 'check': mode_check}[a.mode](a, cpus)
+        {'routes': mode_routes, 'e2e': mode_e2e, 'check': mode_check, 'table': mode_table, 'table-check': mode_table_check}[a.mode](a, cpus)
     finally:
         if a.shield and not a.dry_run: subprocess.run(['sudo', 'cset', 'shield', '-r'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
