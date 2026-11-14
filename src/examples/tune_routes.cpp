@@ -635,6 +635,34 @@ int main(int argc, char** argv) {
         std::printf("%zu cases, %zu declined rows added\n", ncase, add.size());
         return 0;
     }
+    if (cmd == "case-features" && argc >= 4) {   // tune_routes case-features <cases_dir> <out.csv> [--only s] [--backward 1]: the equation-level columns (q.*) of every case, and with --backward 1 of every gradient
+        // einsum (<case>:bwd<i>, built exactly as `measure --backward 1` builds it). No route runs and no data pass: for adding newly defined q.* columns to a table measured before they existed (join on `case`).
+        const bool bw = opt(argc, argv, "--backward", "1") == "1"; std::ofstream f(argv[3]); if (!f) { std::cerr << "cannot write " << argv[3] << "\n"; return 1; }
+        std::vector<std::string> cols; long n = 0;
+        auto emit = [&](const coo::tune::TuneCase& tc) {
+            const coo::Equation* E = coo::compile_equation(tc.equation); if (!E) return;
+            const coo::routes::CaseFeatures cf = coo::routes::case_features(*E, tc.args, false);
+            if (cols.empty()) { for (const auto& [k, v] : cf) if (k.rfind("q.", 0) == 0) cols.push_back(k); f << "case,equation"; for (const auto& c : cols) f << ',' << c; f << '\n'; }
+            f << tc.name << ',' << '"' << tc.equation << '"'; f.precision(17);
+            for (const auto& c : cols) { const auto it = cf.find(c); if (c == "q.id") f << ',' << static_cast<long long>(it == cf.end() ? 0 : it->second.v); else f << ',' << (it == cf.end() ? 0.0 : it->second.v); }
+            f << '\n'; ++n; };
+        for_each_case(argv[2], opt(argc, argv, "--only"), opt(argc, argv, "--family"), [&](Loaded& L) {
+            emit(L.tc); if (!bw) return;
+            using logds::AGREE::EinsumSpec; EinsumSpec sp; try { sp = EinsumSpec::parse(L.tc.equation, L.tc.args.size()); } catch (...) { return; }
+            std::map<char, std::int64_t> ext;
+            for (std::size_t k = 0; k < L.tc.args.size(); ++k) { const auto& d = L.tc.args[k].sparse ? L.tc.args[k].sparse->dims : L.tc.args[k].dense_dims; for (std::size_t j = 0; j < sp.inputs[k].size() && j < d.size(); ++j) ext[sp.inputs[k][j]] = d[j]; }
+            coo::Dims gd; for (char c : sp.output) gd.push_back(ext[c]);
+            for (std::size_t i = 0; i < L.tc.args.size(); ++i) {
+                EinsumSpec::GradPlan plan; try { plan = sp.grad_plan(i); } catch (...) { continue; }
+                coo::tune::TuneCase B; B.equation = plan.equation; B.name = L.tc.name + ":bwd" + std::to_string(i); B.phase = 1;
+                coo::Arg g; g.dense_dims = gd; B.args.push_back(g);                                            // the upstream gradient: its shape only (no data pass is made)
+                for (std::size_t j = 0; j < L.tc.args.size(); ++j) if (j != i) B.args.push_back(L.tc.args[j]);
+                for (char lab : plan.ones_labels) { coo::Arg o; o.dense_dims = {ext[lab]}; B.args.push_back(o); }
+                emit(B);
+            }
+        });
+        std::printf("case-features: %ld cases written to %s (%zu columns)\n", n, argv[3], cols.size()); return 0;
+    }
     if (cmd == "features-check" && argc >= 4) {   // tune_routes features-check <cases_dir> <table.csv>: the array form of case_features (decision path) against the map form (reference), every case
         coo::tune::Table t; std::string why; if (!t.read_csv(argv[3], &why)) { std::cerr << why << "\n"; return 1; }
         t.dedupe(); for (const auto& r : t.rows) g_case_filter.insert(r.case_name.substr(0, r.case_name.find_first_of("@:")));

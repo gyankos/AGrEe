@@ -2584,6 +2584,35 @@ TEST_CASE("case features: exact, route-independent, the numbers the table and th
     // every name the tree reads is produced (or is deliberately absent for this query)
     for (const std::string& n : routes::tree_feature_names()) if (n != "pat_work.real") CHECK(f.count(n) == 1);
 }
+TEST_CASE("case features: the operand layout tells the two gradients of an outer product apart (array form == map form)", "[coo][routes][casefeat]") {
+    using namespace logds::AGREE::coo;
+    routes::ensure_builtin_routes();
+    // forward ab,cd->abcd with a (2,3) and a (4,5) operand: the gradient of operand 0 is abcd,cd->ab, of operand 1 abcd,ab->cd. Every aggregated count is the same when the shapes are equal; here the layout differs.
+    std::vector<float> G(2 * 3 * 4 * 5, 1.f), X(4 * 5, 1.f), Y(2 * 3, 1.f);
+    const std::vector<float> Sd = {1, 0, 0, 0, 2,  0, 0, 0, 0, 0,  0, 3, 0, 0, 0,  0, 0, 0, 0, 0};
+    Coo S = Coo::from_dense(Sd.data(), Dims{4, 5});
+    auto feats = [&](const char* eq, std::vector<Arg> a) {
+        const Equation* E = compile_equation(eq); REQUIRE(E != nullptr);
+        const routes::CaseFeatures m = routes::case_features(*E, a, false); routes::CaseFeatArr arr; REQUIRE(routes::case_features_fast(*E, a, false, arr));
+        for (int i = routes::kQS0; i <= routes::kQBig; ++i) { REQUIRE(arr.has(i)); REQUIRE(m.count(routes::case_feature_name(i)) == 1); CHECK(m.at(routes::case_feature_name(i)).v == arr.v[i]); CHECK(m.at(routes::case_feature_name(i)).avail == 3); }
+        return m; };
+    std::vector<Arg> a0(2); a0[0].dense = G.data(); a0[0].dense_dims = {2, 3, 4, 5}; a0[1].sparse = &S;
+    const auto f0 = feats("abcd,cd->ab", a0);
+    CHECK(f0.at("q.s0").v == 0); CHECK(f0.at("q.s1").v == 1); CHECK(f0.at("q.z0").v == 120); CHECK(f0.at("q.z1").v == 3);
+    CHECK(f0.at("q.nc0").v == 2); CHECK(f0.at("q.cl0").v == 0); CHECK(f0.at("q.ct0").v == 2); CHECK(f0.at("q.in0").v == 20); CHECK(f0.at("q.ord0").v == 1);
+    CHECK(f0.at("q.nc1").v == 2); CHECK(f0.at("q.cl1").v == 2); CHECK(f0.at("q.ct1").v == 2); CHECK(f0.at("q.in1").v == 20);
+    CHECK(f0.at("q.s2").v == 0); CHECK(f0.at("q.z2").v == 0); CHECK(f0.at("q.in2").v == 0); CHECK(f0.at("q.c2").v == 0); CHECK(f0.at("q.big").v == 0);
+    std::vector<Arg> a1(2); a1[0].dense = G.data(); a1[0].dense_dims = {2, 3, 4, 5}; a1[1].dense = Y.data(); a1[1].dense_dims = {2, 3};
+    const auto f1 = feats("abcd,ab->cd", a1);
+    CHECK(f1.at("q.cl0").v == 2); CHECK(f1.at("q.ct0").v == 0); CHECK(f1.at("q.in0").v == 1); CHECK(f1.at("q.s1").v == 0); CHECK(f1.at("q.z1").v == 6);
+    // kept labels out of the output's order, a third operand, the largest operand not first
+    std::vector<float> A(3 * 2, 1.f), B(2 * 4, 1.f), C(4 * 5 * 6, 1.f);
+    std::vector<Arg> a2(3); a2[0].dense = A.data(); a2[0].dense_dims = {3, 2}; a2[1].dense = B.data(); a2[1].dense_dims = {2, 4}; a2[2].dense = C.data(); a2[2].dense_dims = {4, 5, 6};
+    const auto f2 = feats("ji,ik,klm->jml", a2);
+    CHECK(f2.at("q.ord0").v == 1); CHECK(f2.at("q.ord2").v == 0); CHECK(f2.at("q.c2").v == 120); CHECK(f2.at("q.big").v == 2);
+    CHECK(f2.at("q.nc2").v == 1); CHECK(f2.at("q.cl2").v == 1); CHECK(f2.at("q.ct2").v == 0); CHECK(f2.at("q.ct0").v == 1); CHECK(f2.at("q.in0").v == 2);
+    (void)X;
+}
 TEST_CASE("route tree in choose: the leaf's class costs rank the candidates; off by param; unknown candidates rank behind", "[coo][routes][tree]") {
     using namespace logds::AGREE::coo;
     memory::set_budget_for_test(0);

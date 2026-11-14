@@ -14,7 +14,8 @@ namespace {
 struct LiveCache { std::mutex mu; std::unordered_map<std::string, double> m; };
 struct LiveCacheN { std::mutex mu; std::unordered_map<std::uint64_t, double> m; };   // the same, keyed by a number (the decision path builds no string)
 LiveCacheN& live_cache_n() { static LiveCacheN c; return c; }
-constexpr const char* kCFNames[kCFCount] = {"nnz", "nA", "nB", "cA", "cB", "N", "nnzN", "out_cells", "out_far", "dflops", "anumel", "bwd", "nsp", "nde", "opat", "pat_nnz", "pat_work.real", "q.nops", "q.nlabels", "q.ncontr", "q.out_rank", "q.nbatch", "q.nrep", "q.id", "k.real", "nsh.real", "tcells.real", "red.real", "ws_cells.real", "live.real", "liveN.real", "rowsNZ.real", "P4.real", "H2.real", "pat_ratio", "pat_rows"};
+constexpr const char* kCFNames[kCFCount] = {"nnz", "nA", "nB", "cA", "cB", "N", "nnzN", "out_cells", "out_far", "dflops", "anumel", "bwd", "nsp", "nde", "opat", "pat_nnz", "pat_work.real", "q.nops", "q.nlabels", "q.ncontr", "q.out_rank", "q.nbatch", "q.nrep", "q.id", "k.real", "nsh.real", "tcells.real", "red.real", "ws_cells.real", "live.real", "liveN.real", "rowsNZ.real", "P4.real", "H2.real", "pat_ratio", "pat_rows",
+    "q.s0", "q.z0", "q.nc0", "q.cl0", "q.ct0", "q.in0", "q.ord0", "q.s1", "q.z1", "q.nc1", "q.cl1", "q.ct1", "q.in1", "q.ord1", "q.s2", "q.z2", "q.nc2", "q.cl2", "q.ct2", "q.in2", "q.ord2", "q.c2", "q.big"};
 inline void fnv(std::uint64_t& h, std::uint64_t x) { h ^= x; h *= 1099511628211ull; }
 LiveCache& live_cache() { static LiveCache c; return c; }
 }  // namespace
@@ -75,6 +76,28 @@ CaseFeatures case_features(const Equation& E, const std::vector<Arg>& args, bool
         std::uint64_t h = 1469598103934665603ull; for (char c : canon_eq) { h ^= static_cast<unsigned char>(c); h *= 1099511628211ull; }
         put("q.nops", static_cast<double>(labs.size()), 3); put("q.nlabels", static_cast<double>(distinct.size()), 3); put("q.ncontr", ncontr, 3);
         put("q.out_rank", static_cast<double>(outl.size()), 3); put("q.nbatch", nbatch, 3); put("q.nrep", nrep, 3); put("q.id", static_cast<double>(h & ((1ull << 52) - 1)), 3);
+    }
+    // ---- the layout of the first three operands (see case_features.hpp): what the aggregated counts above cannot tell apart, e.g. the two gradients of ab,cd->abcd (abcd,cd->ab contracts the trailing axes
+    // of the upstream gradient, abcd,ab->cd its leading ones: same counts, different routes win)
+    {   double cbig = -1, c2 = 0; int big = 0;
+        for (std::size_t k = 0; k < 3; ++k) {
+            double s = 0, z = 0, nc = 0, cl = 0, ct = 0, inr = 0, ord = 0;
+            if (k < args.size() && k < labs.size()) {
+                const Dims& d = dimsof(k); const std::string& l = labs[k]; const std::size_t r = std::min(l.size(), d.size());
+                double ce = 1; for (auto e : d) ce *= static_cast<double>(e);
+                s = args[k].sparse ? 1.0 : 0.0; z = args[k].sparse ? static_cast<double>(args[k].sparse->nnz()) : ce; inr = 1; ord = 1;
+                for (std::size_t a = 0; a < r; ++a) if (!in_str(outl, l[a])) nc += 1;
+                for (std::size_t a = 0; a < r && !in_str(outl, l[a]); ++a) cl += 1;
+                for (std::size_t a = r; a > 0 && !in_str(outl, l[a - 1]); --a) { ct += 1; inr *= static_cast<double>(d[a - 1]); }
+                std::size_t last = 0; bool first = true;
+                for (std::size_t a = 0; a < r; ++a) { const auto pos = outl.find(l[a]); if (pos == std::string::npos) continue; if (!first && pos <= last) ord = 0; last = pos; first = false; }
+                if (ce > cbig) { cbig = ce; big = static_cast<int>(k); }
+                if (k == 2) c2 = ce;
+            }
+            const std::string x = std::to_string(k);
+            put("q.s" + x, s, 3); put("q.z" + x, z, 3); put("q.nc" + x, nc, 3); put("q.cl" + x, cl, 3); put("q.ct" + x, ct, 3); put("q.in" + x, inr, 3); put("q.ord" + x, ord, 3);
+        }
+        put("q.c2", c2, 3); put("q.big", big, 3);
     }
     // ---- star-shaped statistics from the equation and the operands
     {   double nsh = 1, tcells = 0, red = 0; std::set<char> sh_l;
@@ -183,6 +206,27 @@ bool case_features_fast(const Equation& E, const std::vector<Arg>& args, bool st
         for (std::size_t q = 0; q < nin; ++q) { for (int a = 0; a < E.rank[q]; ++a) fnv(h, static_cast<unsigned char>(rn(E.lab[q][a]))); fnv(h, static_cast<unsigned char>(',')); }
         fnv(h, static_cast<unsigned char>('-')); fnv(h, static_cast<unsigned char>('>')); for (int i = 0; i < E.nout; ++i) fnv(h, static_cast<unsigned char>(rn(E.out[i])));
         put(kQNops, static_cast<double>(nin), 3); put(kQNlabels, nd, 3); put(kQNcontr, ncontr, 3); put(kQOutRank, E.nout, 3); put(kQNbatch, nbatch, 3); put(kQNrep, nrep, 3); put(kQId, static_cast<double>(h & ((1ull << 52) - 1)), 3);
+    }
+    {   double cbig = -1, c2 = 0; int big = 0;
+        auto out_pos = [&](int l) { for (int i = 0; i < E.nout; ++i) if (E.out[i] == l) return i; return -1; };
+        for (std::size_t k = 0; k < 3; ++k) {
+            double s = 0, z = 0, nc = 0, cl = 0, ct = 0, inr = 0, ord = 0;
+            if (k < args.size() && k < nin) {
+                const Dims& d = dimsof(k); const std::size_t r = std::min(static_cast<std::size_t>(E.rank[k]), d.size());
+                double ce = 1; for (auto e : d) ce *= static_cast<double>(e);
+                s = args[k].sparse ? 1.0 : 0.0; z = args[k].sparse ? static_cast<double>(args[k].sparse->nnz()) : ce; inr = 1; ord = 1;
+                for (std::size_t a = 0; a < r; ++a) if (!E.kept(E.lab[k][a])) nc += 1;
+                for (std::size_t a = 0; a < r && !E.kept(E.lab[k][a]); ++a) cl += 1;
+                for (std::size_t a = r; a > 0 && !E.kept(E.lab[k][a - 1]); --a) { ct += 1; inr *= static_cast<double>(d[a - 1]); }
+                int last = 0; bool first = true;
+                for (std::size_t a = 0; a < r; ++a) { const int pos = out_pos(E.lab[k][a]); if (pos < 0) continue; if (!first && pos <= last) ord = 0; last = pos; first = false; }
+                if (ce > cbig) { cbig = ce; big = static_cast<int>(k); }
+                if (k == 2) c2 = ce;
+            }
+            const int b = kQS0 + static_cast<int>(k) * (kQS1 - kQS0);
+            put(b, s, 3); put(b + 1, z, 3); put(b + 2, nc, 3); put(b + 3, cl, 3); put(b + 4, ct, 3); put(b + 5, inr, 3); put(b + 6, ord, 3);
+        }
+        put(kQC2, c2, 3); put(kQBig, big, 3);
     }
     {   double nsh = 1, tcells = 0, red = 0;
         for (int l = 0; l < kEqMaxLabels; ++l) { int n = 0; for (std::size_t q = 0; q < nin; ++q) if (E.in(static_cast<int>(q), l)) ++n; if (n > 1) nsh *= ext[l]; }
