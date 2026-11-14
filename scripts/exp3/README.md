@@ -41,11 +41,13 @@ The new teacher / student is not exported to C++ yet, so today `fs_*` runs the c
 ## 4. The route table the models are trained on (re-measured with repeated rows)
 The table of configuration A has ONE row (the median of 5 runs, one session) per (case, route, delivery): no repeated rows, so no spread or jitter can be learned. `run_exp3.py table` measures it again, every repetition as its own row, in several sessions (a between-session offset is jitter the model must see; the first repetition of a cell is also systematically slower, which the rows keep).
 ```
+# 0. WHICH TENSORS: WORKLOAD=thin (default; experiments 2 = 1b/1c, 507 cases, the original configuration of the branch start) | all (1385-case grid) | exp3 (experiment 3 = 1d, the 36 exact
+#    tensors; needs torch + pyyaml) | dir (an existing directory). run_table.sh generates the workload by itself when <workload> has no manifest2.csv; the manual commands below are the same.
 # 1. the workload (generated, deterministic; 507 cases, ~5000 small files) and its check
 python3 scripts/gen_current_dataset.py wl_thin --workers 4          # needs numpy
 (cd wl_thin && sha256sum -c --quiet ../data/route_tree/1c_config_A/wl_thin.sha256)   # prints nothing when every file is identical
 # 2. everything else in one go: pick + isolate + pin the fastest physical cores, cross-talk check (falls back to one core above 1.10), the sessions, the merge. Resumable.
-SHIELD=1 GOVERNOR=1 scripts/exp3/run_table.sh wl_thin BUILD table 3 3 5        # <workload> <build> <out> [cores=3] [sessions=3] [reps=5]
+SHIELD=1 GOVERNOR=1 WORKLOAD=thin scripts/exp3/run_table.sh wl_thin BUILD table 3 3 5        # <workload> <build> <out> [cores=3] [sessions=3] [reps=5]   (WORKLOAD=exp3 scripts/exp3/run_table.sh wl_exp3 BUILD table_exp3 3 3 5 for the experiment-3 tensors)
 ```
 * Same settings as the table of configuration A (reps 5, native binding, forward + gradients, deliveries dense / coo / stream, one process per case, 6 GB and 600 s per case), plus the 96 `cover` cases (every registered algorithm on its witness query). `--cover-scales ""` skips them.
 * `scripts/exp3/bench_cores.py` does the core handling (also usable alone): `select N` ranks the PHYSICAL cores by the speed they have right now (a short spin loop pinned to each core, one at a time; cpufreq as a fallback), keeps one logical cpu per core, avoids cpu 0, prefers already-isolated cores and stays on one NUMA node; `shield N [--governor]` isolates them with `sudo cset shield` together with their SMT siblings, which stay idle; `run CPU -- cmd` pins a command; `release` removes the shield. The kernels are single-threaded: N cores = N sessions at the same time, each pinned to its own core. `SHIELD=1` needs `sudo` and `cpuset` (`apt install cpuset`); without it the jobs are only pinned with `taskset`.

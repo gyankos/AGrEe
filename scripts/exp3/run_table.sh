@@ -1,5 +1,13 @@
 #!/usr/bin/env bash
-# run_table.sh <workload_dir> <build_dir> <out_dir> [cores=3] [sessions=3] [reps=5]
+# [WORKLOAD=thin|all|exp3|dir] run_table.sh <workload_dir> <build_dir> <out_dir> [cores=3] [sessions=3] [reps=5]
+#
+# WHICH TENSORS (the workload is generated into <workload_dir> when it has no manifest2.csv yet; deterministic, so the same on every machine):
+#   thin (default)  experiments 2 (1b / 1c): scripts/gen_current_dataset.py = scripts/gen_workloads.py --max-nnz 2600 --seed 20261103 --R 16, the 507 cases of data/workloads/current_cases.txt (the ORIGINAL
+#                   configuration of the branch start, verified byte-identical: sha256 against data/route_tree/1c_config_A/wl_thin.sha256). Needs numpy.
+#   all             the same generator without the thinning: the full 1385-case grid.
+#   exp3            experiment 3 (1d): the exact tensors of the 36 experiment-3 cases (gen_experiments.py --suite einsum, then make_exp3_cases.py). Needs numpy, torch, pyyaml (as gen_experiments.py).
+#   dir             use <workload_dir> as it is (any directory with a manifest2.csv + operand files).
+#   EXP_DIR=experiments is where the exp3 generator writes / reads (WORKLOAD=exp3 only).
 #
 # Everything after "build and generate the workload", in one go, for the route table with ONE ROW PER REPETITION (README section 4):
 #   1. picks the fastest PHYSICAL cores (bench_cores.py: measured speed, one logical cpu per core, cpu 0 avoided),
@@ -16,7 +24,20 @@ set -euo pipefail
 WL=${1:?workload_dir}; BUILD=${2:?build_dir}; OUT=${3:?out_dir}; CORES=${4:-3}; SESSIONS=${5:-3}; REPS=${6:-5}
 HERE=$(cd "$(dirname "$0")" && pwd); PY=${PYTHON:-python3}; CROSSTALK_MAX=${CROSSTALK_MAX:-1.10}; mkdir -p "$OUT/check" "$OUT/run"
 [ -x "$BUILD/tune_routes" ] || { echo "no $BUILD/tune_routes: build the repo first" >&2; exit 2; }
-[ -f "$WL/manifest2.csv" ] || { echo "no $WL/manifest2.csv: generate the workload (scripts/gen_current_dataset.py $WL)" >&2; exit 2; }
+REPO=$(cd "$HERE/../.." && pwd); WORKLOAD=${WORKLOAD:-thin}
+if [ ! -f "$WL/manifest2.csv" ]; then
+  case "$WORKLOAD" in
+    thin) echo "== 0. generating the thin workload (experiments 2) into $WL"; "$PY" "$REPO/scripts/gen_current_dataset.py" "$WL" --workers "${GEN_WORKERS:-4}"
+          (cd "$WL" && sha256sum -c --quiet "$REPO/data/route_tree/1c_config_A/wl_thin.sha256") || { echo "the generated workload differs from the reference (wl_thin.sha256)" >&2; exit 2; } ;;
+    all)  echo "== 0. generating the full grid into $WL"; "$PY" "$REPO/scripts/gen_current_dataset.py" "$WL" --workers "${GEN_WORKERS:-4}" --all ;;
+    exp3) EXPD=${EXP_DIR:-$OUT/experiments}; echo "== 0. generating the experiment-3 tensors into $EXPD, cases into $WL"
+          [ -f "$EXPD/einsum.yaml" ] || "$PY" "$REPO/scripts/gen_experiments.py" --out "$EXPD" --suite einsum
+          "$PY" "$HERE/make_exp3_cases.py" --exp "$EXPD" --out "$WL" ;;
+    dir)  echo "no $WL/manifest2.csv" >&2; exit 2 ;;
+    *)    echo "WORKLOAD must be thin, all, exp3 or dir" >&2; exit 2 ;;
+  esac
+fi
+echo "workload: $WORKLOAD ($WL, $(($(wc -l < "$WL/manifest2.csv") - 1)) cases)"
 SH=(); [ "${SHIELD:-0}" = 1 ] && SH=(--shield)
 EXTRA=(--mem-gb "${MEM_GB:-6}" --case-timeout "${CASE_TIMEOUT:-600}"); [ "${COVER:-1}" = 0 ] && EXTRA+=(--cover-scales "")
 
@@ -24,7 +45,15 @@ select_cpus() {   # $1 = number of cores -> "primary_list siblings_list" on stdo
   if [ -n "${CPUS:-}" ]; then echo "$CPUS $("$PY" "$HERE/bench_cores.py" siblings "$CPUS")"; else "$PY" "$HERE/bench_cores.py" select "$1"; fi
 }
 echo "== 1. cores"; read -r PRIMARY SIBLINGS < <(select_cpus "$CORES" 2> >(tee "$OUT/check/cores.log" >&2)); echo "primary: $PRIMARY   with SMT siblings: $SIBLINGS"
-if [ "${GOVERNOR:-0}" = 1 ]; then IFS=, read -ra A <<< "$SIBLINGS"; for c in "${A[@]}"; do echo performance | sudo tee "/sys/devices/system/cpu/cpu$c/cpufreq/scaling_governor" >/dev/null || echo "cannot set the governor of cpu$c" >&2; done; fi
+GOVSAVE=()
+restore_governor() { for e in "${GOVSAVE[@]}"; do echo "${e#*:}" | sudo tee "/sys/devices/system/cpu/cpu${e%%:*}/cpufreq/scaling_governor" >/dev/null 2>&1 || true; done; }
+if [ "${GOVERNOR:-0}" = 1 ]; then
+  trap restore_governor EXIT   # the previous governors come back when the script ends (also on error / Ctrl-C)
+  IFS=, read -ra A <<< "$SIBLINGS"
+  for c in "${A[@]}"; do g=/sys/devices/system/cpu/cpu$c/cpufreq/scaling_governor; [ -f "$g" ] || { echo "cpu$c: no cpufreq (nothing to set)" >&2; continue; }
+    GOVSAVE+=("$c:$(cat "$g")"); echo performance | sudo tee "$g" >/dev/null || echo "cannot set the governor of cpu$c" >&2; done
+  echo "governor: performance on $SIBLINGS (was: ${GOVSAVE[*]:-n/a})"
+fi
 echo "== 2/3. cross-talk check on $CORES core(s)"
 if [ "$CORES" -gt 1 ]; then
   "$PY" "$HERE/run_exp3.py" table-check --cases-dir "$WL" --build-dir "$BUILD" --out "$OUT/check" --cpus "$PRIMARY" --reps "$REPS" "${SH[@]}" 2>&1 | tee "$OUT/check/check.log" | tail -4
