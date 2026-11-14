@@ -17,9 +17,10 @@ import argparse, csv, json, os, platform, random, shutil, subprocess, sys, threa
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 def select_cores(n, avoid0=True):
-    sys.path.insert(0, HERE); import select_cores as sc
-    try: return sc.get_physical_benchmark_cores(num_cores=n, avoid_cpu0=avoid0)
-    except Exception as e: sys.exit(f"select_cores failed ({e}); pass --cpus explicitly")
+    """the N fastest PHYSICAL cores (bench_cores.py: measured speed, one logical cpu per core, cpu 0 avoided) and all logical cpus of those cores (the siblings stay idle under --shield)"""
+    sys.path.insert(0, HERE); import bench_cores as bc
+    try: return bc.rank(n, True, avoid0)
+    except Exception as e: sys.exit(f"core selection failed ({e}); pass --cpus explicitly")
 
 def sha(path):
     h = hashlib.sha256()
@@ -197,14 +198,15 @@ def main():
     ap.add_argument('--python', help='e2e: python interpreter for the hand-written variants (needs torch)'); ap.add_argument('--repo', default=os.path.abspath(os.path.join(HERE, '..', '..')))
     ap.add_argument('--cover-scales', default='1,2,4,8', help='table: scales of the cover cases (empty = none)'); ap.add_argument('--cover-densities', default='0.5,1,2', help='table: densities of the cover cases')
     a = ap.parse_args()
-    if a.cpus: cpus = [int(x) for x in a.cpus.split(',')]; a.siblings = cpus
+    if a.cpus: cpus = [int(x) for x in a.cpus.split(',')]; sys.path.insert(0, HERE); import bench_cores as bc; a.siblings = bc.siblings_of(cpus)
     else: cpus, a.siblings = select_cores(a.cores)
     os.makedirs(a.out, exist_ok=True); print(f'primary cores {cpus}; shielded {a.siblings if a.shield else "no"}')
     if a.shield and not a.dry_run:
-        subprocess.run(['sudo', 'cset', 'shield', '-c', ','.join(map(str, a.siblings)), '-k', 'on'], check=True)
+        import bench_cores as bc; bc.shield(a.siblings)
     try:
         {'routes': mode_routes, 'e2e': mode_e2e, 'check': mode_check, 'table': mode_table, 'table-check': mode_table_check}[a.mode](a, cpus)
     finally:
-        if a.shield and not a.dry_run: subprocess.run(['sudo', 'cset', 'shield', '-r'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if a.shield and not a.dry_run:
+            import bench_cores as bc; bc.release()
 
 if __name__ == '__main__': main()

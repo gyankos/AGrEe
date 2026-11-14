@@ -44,13 +44,11 @@ The table of configuration A has ONE row (the median of 5 runs, one session) per
 # 1. the workload (generated, deterministic; 507 cases, ~5000 small files) and its check
 python3 scripts/gen_current_dataset.py wl_thin --workers 4          # needs numpy
 (cd wl_thin && sha256sum -c --quiet ../data/route_tree/1c_config_A/wl_thin.sha256)   # prints nothing when every file is identical
-# 2. cross-talk between cores (as in section 1; ~2 minutes)
-python3 scripts/exp3/run_exp3.py table-check --cases-dir wl_thin --build-dir BUILD --out table/check --cores 2 [--shield]
-# 3. the table: 3 sessions (>= 3), spread over the selected cores; resumable (re-run the same command)
-python3 scripts/exp3/run_exp3.py table --cases-dir wl_thin --build-dir BUILD --out table/run --cores 2 --sessions 3 --reps 5 [--shield]
-python3 scripts/exp3/merge_exp3.py table/run
+# 2. everything else in one go: pick + isolate + pin the fastest physical cores, cross-talk check (falls back to one core above 1.10), the sessions, the merge. Resumable.
+SHIELD=1 GOVERNOR=1 scripts/exp3/run_table.sh wl_thin BUILD table 3 3 5        # <workload> <build> <out> [cores=3] [sessions=3] [reps=5]
 ```
 * Same settings as the table of configuration A (reps 5, native binding, forward + gradients, deliveries dense / coo / stream, one process per case, 6 GB and 600 s per case), plus the 96 `cover` cases (every registered algorithm on its witness query). `--cover-scales ""` skips them.
-* One item = one case in one process; one SESSION = one pass over all cases in a seeded random order on one core. Time: ~1.7 hours of one core of the 2.1 GHz sandbox per session; `--cores N` runs N sessions at the same time, so use `table-check` first (above 1.10 slowdown: `--cores 1`).
+* `scripts/exp3/bench_cores.py` does the core handling (also usable alone): `select N` ranks the PHYSICAL cores by the speed they have right now (a short spin loop pinned to each core, one at a time; cpufreq as a fallback), keeps one logical cpu per core, avoids cpu 0, prefers already-isolated cores and stays on one NUMA node; `shield N [--governor]` isolates them with `sudo cset shield` together with their SMT siblings, which stay idle; `run CPU -- cmd` pins a command; `release` removes the shield. The kernels are single-threaded: N cores = N sessions at the same time, each pinned to its own core. `SHIELD=1` needs `sudo` and `cpuset` (`apt install cpuset`); without it the jobs are only pinned with `taskset`.
+* One item = one case in one process; one SESSION = one pass over all cases in a seeded random order on one core. Time: ~1.7 hours of one core of the 2.1 GHz sandbox per session; `run_table.sh` checks the cross-talk first and falls back to one core by itself.
 * The new q.* columns (the layout of the first three operands: sparse/dense, stored entries, contracted-axis runs, inner block, output order) are written by this build; they are what tells the two gradients of an outer product apart.
 * Send back: `table/run/table_reps.csv.gz` (one slim row per repetition: case, route, want, thr, status, ms, rep_idx, session, core), `table/run/table_cells.csv.gz` (one row per cell with every feature column and the median), `meta.json`, `runlog.csv`. A table measured on another machine is NOT comparable with one measured here: the whole pipeline (experts, student, GBM) is retrained on the new table, so train and test splits must both come from it.
