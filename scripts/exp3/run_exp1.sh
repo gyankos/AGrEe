@@ -14,10 +14,13 @@ set -euo pipefail
 BUILD=${1:?build_dir (with bench_yaml)}; OUT=${2:?out_dir}; HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/../.." && pwd)
 PY=${PYTHON:-python3}; PYB=${PYTHON_BIN:-python3}; REPS=${REPS:-3}; IMPLS=${IMPLS:-std,numcpp}; ENGINES=${ENGINES:-legacy}; REF=${REF:-$REPO/data/results_3exp/all.csv}
 [ -x "$BUILD/bench_yaml" ] || { echo "no $BUILD/bench_yaml: build it (cmake --build $BUILD --target bench_yaml)" >&2; exit 2; }
+# the timed kernels are single-threaded: MKL / OpenMP must not start their own thread pools (spinning threads pinned to one core slow every MKL call down)
+export OMP_NUM_THREADS=${OMP_NUM_THREADS:-1} MKL_NUM_THREADS=${MKL_NUM_THREADS:-1} MKL_DYNAMIC=${MKL_DYNAMIC:-FALSE}
 mkdir -p "$OUT"
 # the build that is measured: compiler, flags, architecture options, BLAS (a different compiler / -march changes the absolute times, so it is part of the result)
 { echo "date: $(date -Is)"; echo "host: $(hostname) $(lscpu | grep -m1 'Model name' | sed 's/.*: *//')"; echo "bench_yaml sha256: $(sha256sum "$BUILD/bench_yaml" | cut -c1-16)"
   grep -E "^(CMAKE_BUILD_TYPE|CMAKE_CXX_COMPILER|CMAKE_CXX_FLAGS|CMAKE_CXX_FLAGS_RELEASE|LOGDS_[A-Z_]*|MKL[A-Z_]*|CMAKE_CXX_COMPILER_VERSION):" "$BUILD/CMakeCache.txt" 2>/dev/null
+  echo "--- libraries linked by bench_yaml:"; ldd "$BUILD/bench_yaml" 2>/dev/null | grep -iE "mkl|blas|omp|tbb|numa" || echo "(no MKL / BLAS / OpenMP library: the built-in GEMM kernel is in use)"
   "$(grep -m1 '^CMAKE_CXX_COMPILER:' "$BUILD/CMakeCache.txt" 2>/dev/null | cut -d= -f2)" --version 2>/dev/null | head -2; } > "$OUT/build_info.txt" 2>&1 || true
 "$PYB" -c "import numpy, torch, yaml" 2>/dev/null || { echo "$PYB needs numpy, torch and PyYAML:  $PYB -m pip install -r $REPO/requirements.txt" >&2; exit 2; }
 "$PYB" -c "import numpy, scipy, torch, platform, sys; print(sys.version.split()[0], platform.platform(), 'numpy', numpy.__version__, 'torch', torch.__version__, 'threads', torch.get_num_threads())" > "$OUT/python_env.txt"

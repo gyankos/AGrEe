@@ -23,6 +23,8 @@
 set -euo pipefail
 WL=${1:?workload_dir}; BUILD=${2:?build_dir}; OUT=${3:?out_dir}; CORES=${4:-3}; SESSIONS=${5:-3}; REPS=${6:-5}
 HERE=$(cd "$(dirname "$0")" && pwd); PY=${PYTHON:-python3}; CROSSTALK_MAX=${CROSSTALK_MAX:-1.10}; mkdir -p "$OUT/check" "$OUT/run"
+# the timed kernels are single-threaded: MKL / OpenMP must not start their own thread pools (spinning threads pinned to one core slow every MKL call down)
+export OMP_NUM_THREADS=${OMP_NUM_THREADS:-1} MKL_NUM_THREADS=${MKL_NUM_THREADS:-1} MKL_DYNAMIC=${MKL_DYNAMIC:-FALSE}
 # preflight: every Python module the whole run needs, checked BEFORE hours of measuring (merge_exp3.py needs pandas at the very end)
 NEED="numpy pandas"; case "${WORKLOAD:-thin}" in thin|all) NEED="$NEED scipy tqdm" ;; exp3) NEED="$NEED yaml torch" ;; esac
 "$PY" - $NEED <<'PYEOF' || { echo "install the missing modules (PYTHON=$PY):  $PY -m pip install -r $(cd "$HERE/../.." && pwd)/requirements.txt" >&2; exit 2; }
