@@ -38,6 +38,11 @@ if [ ! -f "$WL/manifest2.csv" ]; then
   esac
 fi
 echo "workload: $WORKLOAD ($WL, $(($(wc -l < "$WL/manifest2.csv") - 1)) cases)"
+# sudo is needed for SHIELD / GOVERNOR: ask for the password ONCE now and keep the timestamp alive (no prompt in the middle of a run; no need to run this script as root)
+SUDO_KEEP=
+if [ "${SHIELD:-0}" = 1 ] || [ "${GOVERNOR:-0}" = 1 ]; then
+  if [ "$(id -u)" != 0 ]; then sudo -v && { P=$$; while kill -0 "$P" 2>/dev/null; do sudo -n true 2>/dev/null; sleep 45; done & SUDO_KEEP=$!; }; fi
+fi
 SH=(); [ "${SHIELD:-0}" = 1 ] && SH=(--shield)
 EXTRA=(--mem-gb "${MEM_GB:-6}" --case-timeout "${CASE_TIMEOUT:-600}"); [ "${COVER:-1}" = 0 ] && EXTRA+=(--cover-scales "")
 

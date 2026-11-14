@@ -54,3 +54,13 @@ SHIELD=1 GOVERNOR=1 WORKLOAD=thin scripts/exp3/run_table.sh wl_thin BUILD table 
 * One item = one case in one process; one SESSION = one pass over all cases in a seeded random order on one core. Time: ~1.7 hours of one core of the 2.1 GHz sandbox per session; `run_table.sh` checks the cross-talk first and falls back to one core by itself.
 * The new q.* columns (the layout of the first three operands: sparse/dense, stored entries, contracted-axis runs, inner block, output order) are written by this build; they are what tells the two gradients of an outer product apart.
 * Send back: `table/run/table_reps.csv.gz` (one slim row per repetition: case, route, want, thr, status, ms, rep_idx, session, core), `table/run/table_cells.csv.gz` (one row per cell with every feature column and the median), `meta.json`, `runlog.csv`. A table measured on another machine is NOT comparable with one measured here: the whole pipeline (experts, student, GBM) is retrained on the new table, so train and test splits must both come from it.
+
+## 5. The Python counterpart (for the optional gate and the comparison)
+`run_table.sh` measures only the C++ routes. The Python times come from `run_python.sh`, with the same core handling (`SHIELD=1 GOVERNOR=1 CPUS=...`), one thread, one session per core:
+```
+# experiments 2 (1b/1c): scripts/scale_python3.py on the thin workload, every Python route timed from the same COO input, conversions charged (FORWARD only); one CSV per session
+PYTHON_BIN=/path/to/python-with-torch SHIELD=1 GOVERNOR=1 scripts/exp3/run_python.sh wl_thin py_thin 3 3
+# experiment 3 (1d): the hand-written PyTorch variants of the 36 cases, forward + backward (run_exp3.py e2e --arms python)
+WORKLOAD=exp3 BUILD=BUILD PYTHON_BIN=/path/to/python-with-torch scripts/exp3/run_python.sh table_exp3/experiments py_exp3 3 3
+```
+Send back `py_thin/py3_s*.csv` (+ `python_env.txt`) and `py_exp3/` (parts, meta.json, runlog.csv). Do not run it at the same time as the C++ table: both want the quiet cores.

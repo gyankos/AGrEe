@@ -12,6 +12,7 @@ The experiments here are NOT multithreaded: every kernel runs on one thread. Wha
   shield N [--governor]              select N, then `sudo cset shield -c <primary + siblings> -k on`: the kernel moves every movable task off those cpus; the siblings stay IDLE (nothing is pinned to them),
                                      so the primary thread has the physical core to itself. --governor sets the `performance` governor on them first (best effort, needs root).
   release                            undo the shield
+  shield-only CPU,CPU,...            shield exactly these logical cpus (primary + siblings)
   selftest N                         select N, shield, check from inside that a job sees exactly its core and that nothing else runs on the shielded cpus, release
   Backends (SHIELD_BACKEND=systemd|cset, default: systemd on cgroup v2 with systemctl, else cset): systemd = `systemctl set-property --runtime AllowedCPUs=<all the other cpus>` on init.scope, system.slice
   and user.slice (everything the system runs is confined to the remaining cpus) + every job in its own scope `systemd-run --scope --slice=agree-timing -p AllowedCPUs=<cpu>` (a top-level slice, outside that limit);
@@ -125,7 +126,9 @@ def exec_prefix(cpu, shielded):
     if not shielded: return pin
     if backend() == 'systemd':   # the job runs as the invoking user, in its own scope under a top-level slice (outside the confinement of system / user slices)
         user = os.environ.get('SUDO_USER') or os.environ.get('USER') or 'root'
-        return ['sudo', 'systemd-run', '--quiet', '--scope', '--slice=agree-timing', '-p', f'AllowedCPUs={cpu}', '--', 'sudo', '-n', '-u', user, '-E'] + pin
+        keep = [k for k in os.environ if k in ('PATH', 'HOME', 'LANG', 'TMPDIR', 'LD_LIBRARY_PATH', 'PYTHONPATH', 'VIRTUAL_ENV', 'CONDA_PREFIX') or k.startswith(('LOGDS_', 'MKL_', 'OMP_', 'KMP_', 'HWY_'))]
+        # `sudo systemd-run` resets the environment and `sudo -E` would only carry root's: pass the invoking user's variables explicitly
+        return ['sudo', 'systemd-run', '--quiet', '--scope', '--slice=agree-timing', '-p', f'AllowedCPUs={cpu}', '--', 'sudo', '-n', '-u', user, 'env', '-C', os.getcwd()] + [f'{k}={os.environ[k]}' for k in keep] + pin
     return ['sudo', 'cset', 'shield', '--exec', '--'] + pin
 
 def selftest(n):
@@ -153,7 +156,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); sub = ap.add_subparsers(dest='cmd', required=True)
     s = sub.add_parser('select'); s.add_argument('n', type=int); s.add_argument('--no-measure', action='store_true'); s.add_argument('--json', action='store_true'); s.add_argument('--allow-cpu0', action='store_true')
     h = sub.add_parser('shield'); h.add_argument('n', type=int); h.add_argument('--governor', action='store_true'); h.add_argument('--no-measure', action='store_true')
-    sub.add_parser('release'); t = sub.add_parser('selftest'); t.add_argument('n', type=int)
+    sub.add_parser('release'); so = sub.add_parser('shield-only'); so.add_argument('cpus'); t = sub.add_parser('selftest'); t.add_argument('n', type=int)
     r = sub.add_parser('run'); r.add_argument('cpu', type=int); r.add_argument('--shielded', action='store_true'); r.add_argument('cmd_', nargs=argparse.REMAINDER)
     g = sub.add_parser('siblings'); g.add_argument('cpus')
     a = ap.parse_args()
@@ -163,6 +166,7 @@ def main():
     elif a.cmd == 'shield':
         p, sibs = rank(a.n, not a.no_measure); shield(sibs, a.governor); print(f"{','.join(map(str, p))} {','.join(map(str, sibs))}")
     elif a.cmd == 'release': release()
+    elif a.cmd == 'shield-only': shield([int(x) for x in a.cpus.split(',')])
     elif a.cmd == 'selftest': selftest(a.n)
     elif a.cmd == 'run':
         cmd = [c for c in a.cmd_ if c != '--']; pre = exec_prefix(a.cpu, a.shielded)
