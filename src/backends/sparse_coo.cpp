@@ -383,6 +383,7 @@ std::uint64_t Coo::pattern_hash() const {
 
 std::uint64_t Coo::dense_bytes() const { return memory::dense_bytes(numel(), sizeof(float)); }
 
+void Coo::scatter_into_zeroed(float* out) const { for (std::size_t i = 0; i < key.size(); ++i) out[original_key(i)] = val[i]; }
 void Coo::to_dense(float* out) const {
     std::fill(out, out + numel(), 0.f);
     for (std::size_t i = 0; i < key.size(); ++i) out[original_key(i)] = val[i];

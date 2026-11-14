@@ -68,6 +68,7 @@ template <Algorithm A> Route make_route() {
     Route r;
     r.name = std::string(A::name); r.family = std::string(A::family); r.native = A::native; r.phase = std::string(phase_label(A::phase));
     r.automatic = A::automatic; r.parallel = A::parallel; r.exploits_pattern = A::exploits_pattern;
+    if constexpr (requires { A::dense_args; }) r.dense_args = A::dense_args;
     r.probe = &A::probe; r.run = &A::run;
     for (const Term& t : A::library) r.library.emplace_back(t.feature);
     if constexpr (A::cold.size() > 0) {

@@ -23,6 +23,7 @@
 #include "logds/AGREE/backends/profile.hpp"
 #include "logds/AGREE/backends/canon.hpp"
 #include "logds/AGREE/backends/sddmm.hpp"
+#include "logds/AGREE/backends/chainsp.hpp"
 #include <fstream>
 #include <sstream>
 #include "logds/AGREE/memory_budget.hpp"
@@ -1002,6 +1003,7 @@ TEST_CASE("sparse outer product (direct Kronecker emit) equals the dense referen
         {"ab,cd->abcd", {6, 7}, {5, 4}, 0.3, 0.4, true},
         {"ab,cd->cdab", {6, 7}, {5, 4}, 0.3, 0.4, true},       // B's labels first
         {"a,b->ab", {20}, {30}, 0.0, 0.5, true},               // empty A
+        {"ab,cd->abcd", {5, 6}, {4, 8}, 0.3, 0.4, true},       // numel(B) = 32: whole vectors, no tail
         {"ab,cd->acbd", {6, 7}, {5, 4}, 0.3, 0.4, false},      // interleaved: the general planner's
         {"ab,bd->abd", {6, 7}, {7, 4}, 0.3, 0.4, false},       // shared label (kept): not an outer product
         {"ab,cd->ab", {6, 7}, {5, 4}, 0.3, 0.4, false},        // private sum
@@ -1027,6 +1029,12 @@ TEST_CASE("sparse outer product (direct Kronecker emit) equals the dense referen
             CHECK(d[swap ? j * na + i : i * nb + j] == ref);
         }
         CHECK(out.nnz() == A.nnz() * B.nnz());
+        {   // the dense delivery (write-once Highway kernel) gives the same cells
+            FloatBuf fb; Dims od2;
+            REQUIRE(einsum_outer_dense(*E, a, fb, od2));
+            REQUIRE(fb.size() == d.size());
+            for (std::size_t i = 0; i < d.size(); ++i) CHECK(fb.data()[i] == d[i]);
+        }
         // reuse: the same block is rewritten in place (same storage), and the pull-style stream delivers the same entries in sorted order, in bounded blocks
         const std::uint64_t* kp = out.key.data();
         REQUIRE(einsum_outer(*E, a, out));
@@ -2036,19 +2044,19 @@ TEST_CASE("route registry: models are data, ranking uses predicted + conversion,
     std::vector<Arg> a(2);
     auto ranked = routes::choose(*E, a, routes::Request{});
     REQUIRE(!ranked.empty());
-    CHECK(ranked.front().route == "test.ones");
+    CHECK(ranked.front().route == routes::parse_route("test.ones"));
     routes::Request force; force.force = "test.ones"; force.want = routes::Format::Coo;
     routes::Output o; routes::RouteInfo ri;
     REQUIRE(routes::run_routed(*E, a, force, o, &ri));
     CHECK(o.format == routes::Format::Coo);
     CHECK(o.coo.nnz() == 6);
-    CHECK(ri.route == "test.ones");
+    CHECK(ri.route == routes::parse_route("test.ones"));
     // a slower model changes the decision of a competing route (the decision rule is data)
     routes::Route r2 = r; r2.name = "test.other"; r2.model = routes::make_model({{"unit", 5e-9}});
     routes::register_route(r2);
-    CHECK(routes::choose(*E, a, routes::Request{}).front().route == "test.ones");
+    CHECK(routes::choose(*E, a, routes::Request{}).front().route == routes::parse_route("test.ones"));
     routes::set_model("test.other", routes::make_model({{"unit", 1e-12}}));
-    CHECK(routes::choose(*E, a, routes::Request{}).front().route == "test.other");
+    CHECK(routes::choose(*E, a, routes::Request{}).front().route == routes::parse_route("test.other"));
     // persistence
     const std::string path = "/tmp/logds_models_test.txt";
     routes::set_param("conv.coo_to_dense_cell", 0.77);
@@ -2108,23 +2116,24 @@ TEST_CASE("registry: delivery models, training ranges, plan signatures and memor
     const Equation* E = compile_equation("mq,qn->mn"); REQUIRE(E != nullptr);
     std::vector<Arg> a(2);
     // 1. no range known: trusted, the cheapest wins
-    CHECK(routes::choose(*E, a, routes::Request{}).front().route == "t.fast");
+    CHECK(routes::choose(*E, a, routes::Request{}).front().route == routes::parse_route("t.fast"));
     // 2. t.fast was trained on unit in [1, 10]; this query has unit = 100 (x10, slack 4): its prediction is an extrapolation and ranks behind the trusted routes
     routes::set_range("t.fast", "unit", 1, 10);
     auto ranked = routes::choose(*E, a, routes::Request{});
     REQUIRE(ranked.size() >= 3);
-    CHECK(ranked.front().route == "legacy.t.dense");
+    CHECK(ranked.front().route == routes::parse_route("legacy.t.dense"));
     CHECK_FALSE(routes::find_route("t.fast")->range.empty());
-    bool saw = false; for (auto& c : ranked) if (c.route == "t.fast") { saw = true; CHECK_FALSE(c.reliable); CHECK(c.basis == "extrapolated"); }
+    bool saw = false; for (auto& c : ranked) if (c.route == routes::parse_route("t.fast")) { saw = true; CHECK_FALSE(c.reliable); CHECK(c.basis == routes::Basis::Extrapolated); }
     CHECK(saw);
     // 3. the extrapolated route is explored on the 2nd and 3rd call (explore_unreliable = 1), the planner is told to run on the 1st
     const double mw = routes::param("routes.min_work"); routes::set_param("routes.min_work", 0);   // the operands here are empty: no header work to gate on
+    const double md = routes::param("routes.min_dflops"); routes::set_param("routes.min_dflops", 0);     // ... nor dense flops: the size tier would send this tiny query to the default path
     routes::Request rq; rq.explore_after = 8;
     routes::Output o; routes::RouteInfo ri;
     CHECK_FALSE(routes::run_routed(*E, a, rq, o, &ri));   // call 1: the planner ranks first (the caller runs it)
-    CHECK(ri.route == "legacy.t.dense");
+    CHECK(ri.route == routes::parse_route("legacy.t.dense"));
     CHECK(routes::run_routed(*E, a, rq, o, &ri));          // call 2: t.fast is tried
-    CHECK(ri.route == "t.fast"); CHECK(ri.explored);
+    CHECK(ri.route == routes::parse_route("t.fast")); CHECK(ri.explored);
     // 4. plan memory: the same plan with renamed indices has the same signature; a different structure is farther
     const Equation* E2 = compile_equation("xy,yz->xz");
     CHECK(routes::plan_signature(*E, a) == routes::plan_signature(*E2, a));
@@ -2134,26 +2143,26 @@ TEST_CASE("registry: delivery models, training ranges, plan signatures and memor
     // 5. a similar plan was measured: t.fast is out of range but its neighbour's time is used (basis "neighbour", trusted again)
     routes::clear_feedback();
     routes::clear_memory();
-    routes::MemEntry me = routes::make_mem_entry("n1", *E, a, 6, {{"t.fast", 5e-5}, {"t.slow", 4e-4}, {"legacy.t.dense", 1e-4}});
+    routes::MemEntry me = routes::make_mem_entry("n1", *E, a, 6, {{routes::parse_route("t.fast"), 5e-5}, {routes::parse_route("t.slow"), 4e-4}, {routes::parse_route("legacy.t.dense"), 1e-4}});
     me.lw = std::log10(1.0 + routes::header_work(a));
     routes::add_memory(me);
     ranked = routes::choose(*E, a, routes::Request{});
-    for (auto& c : ranked) if (c.route == "t.fast") { CHECK(c.basis == "neighbour"); CHECK(c.reliable); CHECK(std::fabs(c.predicted_ms - 5e-5) < 1e-12); }
-    CHECK(ranked.front().route == "t.fast");
+    for (auto& c : ranked) if (c.route == routes::parse_route("t.fast")) { CHECK(c.basis == routes::Basis::Neighbour); CHECK(c.reliable); CHECK(std::fabs(c.predicted_ms - 5e-5) < 1e-12); }
+    CHECK(ranked.front().route == routes::parse_route("t.fast"));
     // 6. only a far plan: the envelope of ratios to the planner; t.fast never lost (ratio 0.5 <= 1) so it is trusted at the mean ratio x the planner's predicted time
     routes::clear_memory();
     me.sig = "ab,bc,cd->ad|DDD"; me.lw = 30; me.lc = 30; me.ld = -9;   // a very different plan
     routes::add_memory(me);
     ranked = routes::choose(*E, a, routes::Request{});
-    for (auto& c : ranked) if (c.route == "t.fast") { CHECK(c.basis == "envelope"); CHECK(c.reliable); CHECK(std::fabs(c.ratio_mean - 0.5) < 1e-9); CHECK(std::fabs(c.ratio_max - 0.5) < 1e-9); }
+    for (auto& c : ranked) if (c.route == routes::parse_route("t.fast")) { CHECK(c.basis == routes::Basis::Envelope); CHECK(c.reliable); CHECK(std::fabs(c.ratio_mean - 0.5) < 1e-9); CHECK(std::fabs(c.ratio_max - 0.5) < 1e-9); }
     // a route that sometimes lost stays unreliable
-    me.ms["t.fast"] = 3e-4; routes::add_memory(me);
-    for (auto& c : routes::choose(*E, a, routes::Request{})) if (c.route == "t.fast") { CHECK(c.basis == "envelope"); CHECK_FALSE(c.reliable); CHECK(c.ratio_max > 1.0); }
+    me.ms[routes::parse_route("t.fast")] = 3e-4; routes::add_memory(me);
+    for (auto& c : routes::choose(*E, a, routes::Request{})) if (c.route == routes::parse_route("t.fast")) { CHECK(c.basis == routes::Basis::Envelope); CHECK_FALSE(c.reliable); CHECK(c.ratio_max > 1.0); }
     // 7. delivery model of a (route, want) pair replaces native + conversion; both persist, with the range and the memory
     routes::clear_memory();
     routes::set_into_model("t.slow", routes::Format::Coo, routes::make_model({{"unit", 1e-9}}));
     ranked = routes::choose(*E, a, routes::Request{routes::Format::Coo, "", 8, true});
-    for (auto& c : ranked) if (c.route == "t.slow") { CHECK(c.conversion_ms == 0.0); CHECK(std::fabs(c.predicted_ms - 1e-7) < 1e-12); }
+    for (auto& c : ranked) if (c.route == routes::parse_route("t.slow")) { CHECK(c.conversion_ms == 0.0); CHECK(std::fabs(c.predicted_ms - 1e-7) < 1e-12); }
     routes::add_memory(me);
     const std::string path = "/tmp/logds_models_test2.txt"; std::string why;
     REQUIRE(routes::save_models(path, &why));
@@ -2163,7 +2172,7 @@ TEST_CASE("registry: delivery models, training ranges, plan signatures and memor
     CHECK(routes::find_route("t.fast")->range.size() == 1);
     CHECK(routes::memory_size() == 1);
     routes::clear_memory(); routes::find_route("t.fast")->range.clear(); routes::find_route("t.slow")->into.clear();
-    routes::clear_feedback(); routes::set_param("routes.min_work", mw);
+    routes::clear_feedback(); routes::set_param("routes.min_work", mw); routes::set_param("routes.min_dflops", md);
 }
 TEST_CASE("tune: delivery rows (want) round-trip through CSV and decision_report uses them", "[coo][dispatch][tune]") {
     using namespace logds::AGREE::coo;
@@ -2273,7 +2282,7 @@ TEST_CASE("transposed sparse products route through a permuted view and equal th
             routes::Request rq; rq.want = routes::Format::Dense; rq.force = c.route; routes::Output o; INFO(c.eq << " via " << c.route << " pass " << pass); routes::RouteInfo ri;
             const bool ran = routes::run_routed(*E, a, rq, o, &ri);
             REQUIRE(ran);
-            CHECK(ri.route.find("@perm") != std::string::npos);
+            CHECK(routes::key_perm(ri.route));
             REQUIRE(o.dense.size() == ref.size());
             for (std::size_t i = 0; i < ref.size(); ++i) CHECK(std::fabs(o.dense.data()[i] - ref.values().data()[i]) <= 2e-4f * (1.f + std::fabs(ref.values().data()[i])));
         }
@@ -2305,7 +2314,7 @@ TEST_CASE("tspmm routes (L1 workspace, CSC loop inversion) equal the dense refer
             const NdVec ref = einsum_auto_dense(c.eq, a, nullptr, off);
             routes::Request rq; rq.want = routes::Format::Dense; rq.force = route; routes::Output o; INFO(c.eq << " via " << route << " pass " << pass); routes::RouteInfo ri;
             REQUIRE(routes::run_routed(*E, a, rq, o, &ri));
-            CHECK(ri.route == route);
+            CHECK(ri.route == routes::parse_route(route));
             REQUIRE(o.dense.size() == ref.size());
             for (std::size_t i = 0; i < ref.size(); ++i) CHECK(std::fabs(o.dense.data()[i] - ref.values().data()[i]) <= 2e-4f * (1.f + std::fabs(ref.values().data()[i])));
         }
@@ -2326,6 +2335,12 @@ TEST_CASE("einsum_at_pattern (SDDMM) equals the dense einsum restricted to the s
         {"bk,hk,ih->bi", {{9, 6}, {5, 6}, {23, 5}}, {9, 23}, 0.2},      // gradient of a chain b i,i h,h k -> b k w.r.t. X: decomposed into T[b,h] = g W2^T, then dot with W1
         {"bk,hk,ih,i->bi", {{4, 3}, {5, 3}, {8, 5}, {8}}, {4, 8}, 0.5}, // four operands
         {"bh,bk,k->kh", {{12, 20}, {12, 33}, {33}}, {33, 20}, 0.1},     // a broadcast factor on the output label
+        {"bn,kn->bk", {{700, 8}, {900, 8}}, {700, 900}, 0.02},         // several row panels of the tiled route, short contraction for cellvec
+        {"bn,kn->bk", {{40, 19}, {300, 19}}, {40, 300}, 0.3},          // contraction not a multiple of the SIMD width
+        {"bn,kn->bk", {{12, 1100}, {9, 1100}}, {12, 9}, 0.4},          // contraction longer than the strip of 512
+        {"bn,kn->bk", {{5, 3}, {4, 3}}, {5, 4}, 0.05},                 // fewer cells than lanes
+        {"bh,ih->bi", {{1024, 64}, {512, 64}}, {1024, 512}, 0.01},     // dX of a sparse parameter X[B,I] in bi,ih->bh (experiment 3, sparse-parameter suite)
+        {"bk,hk,ih,i->bi", {{4, 3}, {5, 3}, {8, 5}, {8}}, {4, 8}, 0.51},   // density 0.51: the 1-D operand is all ones (ones-vector elimination in the new kernels)
     };
     int ci = 0;
     for (const auto& c : cases) {
@@ -2333,6 +2348,7 @@ TEST_CASE("einsum_at_pattern (SDDMM) equals the dense einsum restricted to the s
         for (std::size_t i = 0; i < c.d.size(); ++i) {
             std::size_t n = 1; for (auto x : c.d[i]) n *= static_cast<std::size_t>(x);
             std::vector<float> v(n); for (std::size_t j = 0; j < n; ++j) v[j] = 0.05f * static_cast<float>((j * 7 + i * 3 + static_cast<std::size_t>(ci)) % 17) - 0.4f;
+            if (c.dens == 0.51 && c.d[i].size() == 1) std::fill(v.begin(), v.end(), 1.f);
             ops.emplace_back(IntShape(c.d[i].begin(), c.d[i].end()), v);
         }
         const Triplets T = make_triplets(c.pat, c.dens, 0.0, 0.0, 4000 + static_cast<unsigned>(ci));
@@ -2344,6 +2360,15 @@ TEST_CASE("einsum_at_pattern (SDDMM) equals the dense einsum restricted to the s
         const NdVec got = einsum_at_pattern(c.eq, ops, P);
         REQUIRE(got.size() == cells); REQUIRE(ref.size() == cells);
         for (std::size_t i = 0; i < cells; ++i) CHECK(std::fabs(got.values().data()[i] - ref.values().data()[i] * mask[i]) <= 1e-4f * (1.f + std::fabs(ref.values().data()[i])));
+        for (PatKernel k : {PatKernel::Blocked, PatKernel::Tiled, PatKernel::CellVec, PatKernel::ColSorted, PatKernel::Fused, PatKernel::Strip, PatKernel::TileMask}) {   // the new kernels (separate routes) equal the dense reference restricted to the pattern
+            const NdVec g2 = einsum_at_pattern_kernel(k, c.eq, ops, P);
+            INFO("kernel " << static_cast<int>(k));
+            REQUIRE(g2.size() == cells);
+            for (std::size_t i = 0; i < cells; ++i) CHECK(std::fabs(g2.values().data()[i] - ref.values().data()[i] * mask[i]) <= 1e-4f * (1.f + std::fabs(ref.values().data()[i])));
+            const Coo cc = einsum_at_pattern_compact(k, c.eq, ops, P);   // the compact (Coo) result holds the same cells
+            std::vector<float> dd(cells, 0.f); { Coo cp = cc; cp.to_dense(dd.data()); }
+            for (std::size_t i = 0; i < cells; ++i) CHECK(std::fabs(dd[i] - ref.values().data()[i] * mask[i]) <= 1e-4f * (1.f + std::fabs(ref.values().data()[i])));
+        }
         ++ci;
     }
 }
@@ -2408,16 +2433,16 @@ TEST_CASE("pattern requests: the SDDMM route and the masked full routes deliver 
             routes::Request rq; rq.want = routes::Format::Dense; rq.force = route; rq.out_pattern = &P; rq.phase = 1;
             routes::Output o; routes::RouteInfo ri; INFO(c.eq << " via " << route);
             if (!routes::run_routed(*E, a, rq, o, &ri)) continue;   // a route that does not take this equation is skipped
-            CHECK(ri.route == route);
+            CHECK(ri.route == routes::parse_route(route));
             REQUIRE(o.dense.size() == cells);
             for (std::size_t i = 0; i < cells; ++i) CHECK(std::fabs(o.dense.data()[i] - full.values().data()[i] * mask[i]) <= 1e-4f * (1.f + std::fabs(full.values().data()[i])));
         }
         routes::Request rq; rq.want = routes::Format::Dense; rq.out_pattern = &P;
         const auto ranked = routes::choose(*E, a, rq);
-        bool has = false; for (const auto& k : ranked) has |= k.route == "sddmm.pattern.dense";
+        bool has = false; for (const auto& k : ranked) has |= k.route == routes::parse_route("sddmm.pattern.dense");
         CHECK(has);                                         // offered whenever the request carries a pattern
         routes::Request nop; nop.want = routes::Format::Dense;
-        for (const auto& k : routes::choose(*E, a, nop)) CHECK(k.route != "sddmm.pattern.dense");   // and never otherwise
+        for (const auto& k : routes::choose(*E, a, nop)) CHECK(k.route != routes::parse_route("sddmm.pattern.dense"));   // and never otherwise
         ++ci;
     }
 }
@@ -2449,6 +2474,28 @@ TEST_CASE("dense 3-operand dP timing (legacy NdVec::einsum vs pairwise)", "[.][d
     auto t = [&](auto&& f) { f(); double best = 1e9; for (int i = 0; i < 5; ++i) { auto t0 = std::chrono::steady_clock::now(); f(); best = std::min(best, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()); } return best; };
     std::printf("3-op einsum bh,ba,kh->ka: %.3f ms\n", t([&] { auto r = NdVec::einsum("bh,ba,kh->ka", {g, a, P}); (void)r; }));
     std::printf("pairwise (bh,ba->ha ; ha,kh->ka): %.3f ms\n", t([&] { auto T = NdVec::einsum("bh,ba->ha", {g, a}); auto r = NdVec::einsum("ha,kh->ka", {T, P}); (void)r; }));
+}
+
+TEST_CASE("tune::measure with rep_rows: one row per repetition (ms, rep_idx in run order), the session on every row; without it one median row", "[coo][tune][reps]") {
+    using namespace logds::AGREE::coo;
+    const std::vector<std::int64_t> ad{40, 40};
+    const Triplets T = make_triplets(ad, 0.1, 0.0, 0.0, 5);
+    const Coo A = Coo::from_triplets(ad, T.coords.data(), T.vals.data(), T.vals.size());
+    std::vector<float> B(40 * 8, 0.5f);
+    tune::TuneCase tc; tc.name = "t"; tc.group = "g"; tc.equation = "ab,bc->ac";
+    Arg a0; a0.sparse = &A; tc.args.push_back(a0);
+    Arg a1; a1.dense = B.data(); a1.dense_dims = {40, 8}; tc.args.push_back(a1);
+    tune::MeasureOptions one; one.reps = 4; one.session = 3;
+    tune::Table t1; tune::measure({tc}, one, t1);
+    tune::MeasureOptions many = one; many.rep_rows = true;
+    tune::Table t4; tune::measure({tc}, many, t4);
+    REQUIRE(!t1.rows.empty());
+    std::map<std::string, int> n1, n4; std::map<std::string, std::set<int>> idx;
+    for (const auto& r : t1.rows) { if (r.status == "ok") ++n1[r.route + "|" + r.want]; CHECK(r.feat.at("session") == 3.0); CHECK(r.feat.at("rep_idx") == 0.0); CHECK(r.feat.count("ms_q25") == 0); }
+    for (const auto& r : t4.rows) { if (r.status != "ok") continue; ++n4[r.route + "|" + r.want]; idx[r.route + "|" + r.want].insert(static_cast<int>(r.feat.at("rep_idx"))); CHECK(r.feat.at("session") == 3.0); CHECK(r.ms > 0); }
+    for (const auto& [k, c] : n1) CHECK(c == 1);
+    int repeated = 0; for (const auto& [k, c] : n4) { CHECK(c >= 1); if (c == 4) { ++repeated; CHECK(idx[k] == std::set<int>({0, 1, 2, 3})); } }
+    CHECK(repeated > 0);
 }
 
 TEST_CASE("tune::measure re-binds operands (all S/D assignments, fresh/pinned) and records the structural features", "[coo][tune][bind]") {
@@ -2518,6 +2565,7 @@ TEST_CASE("every self-registered algorithm is a route and correct on its witness
 
 // the machine constants come from one configuration file: parse, round trip through calibrate_machine, and a models file can neither carry them nor override them
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <catch2/catch_approx.hpp>
 #include "logds/AGREE/backends/machine.hpp"
 TEST_CASE("machine constants: configuration file", "[coo][machine]") {
     namespace M = logds::AGREE::coo::machine;
@@ -2530,4 +2578,360 @@ TEST_CASE("machine constants: configuration file", "[coo][machine]") {
     M::Machine back; REQUIRE(M::load(path, back)); CHECK_THAT(back.hp4_us, Catch::Matchers::WithinRel(c.hp4_us, 1e-4)); CHECK_THAT(back.hp2_us, Catch::Matchers::WithinRel(c.hp2_us, 1e-4));
     CHECK(M::is_machine_param("hp4_us")); CHECK(!M::is_machine_param("conv.dense_to_coo_cell"));
     std::remove(path.c_str());
+}
+
+#include "logds/AGREE/backends/case_features.hpp"
+TEST_CASE("case features: exact, route-independent, the numbers the table and the route tree share", "[coo][routes][casefeat]") {
+    using namespace logds::AGREE::coo;
+    routes::ensure_builtin_routes();
+    const Equation* E = compile_equation("bij,bjk->bik");
+    REQUIRE(E != nullptr);
+    const std::vector<float> Sd = {1, 0, 0, 2,  0, 0, 3, 0,  0, 0, 0, 0,   0, 4, 0, 0,  0, 0, 0, 0,  5, 0, 6, 0};   // 6 non-zeros; live (b,i) rows: (0,0) (0,1) (1,0) (1,2)
+    Coo S = Coo::from_dense(Sd.data(), Dims{2, 3, 4});
+    std::vector<float> D(2 * 4 * 5, 1.f);
+    std::vector<Arg> a(2); a[0].sparse = &S; a[1].dense = D.data(); a[1].dense_dims = {2, 4, 5};
+    const routes::CaseFeatures f = routes::case_features(*E, a, true);
+    CHECK(f.at("nnz").v == 6);  CHECK(f.at("nnz").avail == 3);
+    CHECK(f.at("nA").v == 6);   CHECK(f.at("nA").avail == 3);
+    CHECK(f.at("nB").v == 40);  CHECK(f.at("nB").avail == 2);      // a dense operand is scanned: not free at load
+    CHECK(f.at("cA").v == 24);  CHECK(f.at("cB").v == 40);
+    CHECK(f.at("out_cells").v == 2 * 3 * 5);
+    CHECK(f.at("N").v == 5);    CHECK(f.at("nnzN").v == 30);
+    CHECK(f.at("live.real").v == 4);  CHECK(f.at("live.real").avail == 2);
+    CHECK(f.at("q.nops").v == 2); CHECK(f.at("q.ncontr").v == 1); CHECK(f.at("q.nbatch").v == 1);
+    CHECK(f.at("pat_nnz").v == 0); CHECK(f.at("opat").v == 0);
+    // without the data passes only what is free at load remains
+    const routes::CaseFeatures g = routes::case_features(*E, a, false);
+    CHECK(g.count("live.real") == 0); CHECK(g.count("nB") == 0); CHECK(g.at("nA").v == 6);
+    // every name the tree reads is produced (or is deliberately absent for this query)
+    for (const std::string& n : routes::tree_feature_names()) if (n != "pat_work.real") CHECK(f.count(n) == 1);
+}
+TEST_CASE("case features: the operand layout tells the two gradients of an outer product apart (array form == map form)", "[coo][routes][casefeat]") {
+    using namespace logds::AGREE::coo;
+    routes::ensure_builtin_routes();
+    // forward ab,cd->abcd with a (2,3) and a (4,5) operand: the gradient of operand 0 is abcd,cd->ab, of operand 1 abcd,ab->cd. Every aggregated count is the same when the shapes are equal; here the layout differs.
+    std::vector<float> G(2 * 3 * 4 * 5, 1.f), X(4 * 5, 1.f), Y(2 * 3, 1.f);
+    const std::vector<float> Sd = {1, 0, 0, 0, 2,  0, 0, 0, 0, 0,  0, 3, 0, 0, 0,  0, 0, 0, 0, 0};
+    Coo S = Coo::from_dense(Sd.data(), Dims{4, 5});
+    auto feats = [&](const char* eq, std::vector<Arg> a) {
+        const Equation* E = compile_equation(eq); REQUIRE(E != nullptr);
+        const routes::CaseFeatures m = routes::case_features(*E, a, false); routes::CaseFeatArr arr; REQUIRE(routes::case_features_fast(*E, a, false, arr));
+        for (int i = routes::kQS0; i <= routes::kQBig; ++i) { REQUIRE(arr.has(i)); REQUIRE(m.count(routes::case_feature_name(i)) == 1); CHECK(m.at(routes::case_feature_name(i)).v == arr.v[i]); CHECK(m.at(routes::case_feature_name(i)).avail == 3); }
+        return m; };
+    std::vector<Arg> a0(2); a0[0].dense = G.data(); a0[0].dense_dims = {2, 3, 4, 5}; a0[1].sparse = &S;
+    const auto f0 = feats("abcd,cd->ab", a0);
+    CHECK(f0.at("q.s0").v == 0); CHECK(f0.at("q.s1").v == 1); CHECK(f0.at("q.z0").v == 120); CHECK(f0.at("q.z1").v == 3);
+    CHECK(f0.at("q.nc0").v == 2); CHECK(f0.at("q.cl0").v == 0); CHECK(f0.at("q.ct0").v == 2); CHECK(f0.at("q.in0").v == 20); CHECK(f0.at("q.ord0").v == 1);
+    CHECK(f0.at("q.nc1").v == 2); CHECK(f0.at("q.cl1").v == 2); CHECK(f0.at("q.ct1").v == 2); CHECK(f0.at("q.in1").v == 20);
+    CHECK(f0.at("q.s2").v == 0); CHECK(f0.at("q.z2").v == 0); CHECK(f0.at("q.in2").v == 0); CHECK(f0.at("q.c2").v == 0); CHECK(f0.at("q.big").v == 0);
+    std::vector<Arg> a1(2); a1[0].dense = G.data(); a1[0].dense_dims = {2, 3, 4, 5}; a1[1].dense = Y.data(); a1[1].dense_dims = {2, 3};
+    const auto f1 = feats("abcd,ab->cd", a1);
+    CHECK(f1.at("q.cl0").v == 2); CHECK(f1.at("q.ct0").v == 0); CHECK(f1.at("q.in0").v == 1); CHECK(f1.at("q.s1").v == 0); CHECK(f1.at("q.z1").v == 6);
+    // kept labels out of the output's order, a third operand, the largest operand not first
+    std::vector<float> A(3 * 2, 1.f), B(2 * 4, 1.f), C(4 * 5 * 6, 1.f);
+    std::vector<Arg> a2(3); a2[0].dense = A.data(); a2[0].dense_dims = {3, 2}; a2[1].dense = B.data(); a2[1].dense_dims = {2, 4}; a2[2].dense = C.data(); a2[2].dense_dims = {4, 5, 6};
+    const auto f2 = feats("ji,ik,klm->jml", a2);
+    CHECK(f2.at("q.ord0").v == 1); CHECK(f2.at("q.ord2").v == 0); CHECK(f2.at("q.c2").v == 120); CHECK(f2.at("q.big").v == 2);
+    CHECK(f2.at("q.nc2").v == 1); CHECK(f2.at("q.cl2").v == 1); CHECK(f2.at("q.ct2").v == 0); CHECK(f2.at("q.ct0").v == 1); CHECK(f2.at("q.in0").v == 2);
+    (void)X;
+}
+TEST_CASE("route tree in choose: the leaf's class costs rank the candidates; off by param; unknown candidates rank behind", "[coo][routes][tree]") {
+    using namespace logds::AGREE::coo;
+    memory::set_budget_for_test(0);
+    routes::ensure_builtin_routes();
+    routes::Route r; r.name = "tt.fast"; r.family = "test"; r.native = routes::Format::Dense;
+    r.probe = [](const Equation& E, const std::vector<Arg>&, routes::Feat& f) { if (std::string(E.text.data(), E.text_len) != "zr,rw->zw") return false; f.v[routes::feature_id("out_cells")] = 6; f.v[routes::feature_id("unit")] = 1e6; return true; };
+    r.run = [](const Equation&, const std::vector<Arg>&, routes::Output& o) { o.format = routes::Format::Dense; o.dims = {2, 3}; o.dense = FloatBuf::filled(6, 1.f); return true; };
+    r.model = routes::make_model({{"unit", 1e-9}}); r.library = {"1", "unit"};
+    routes::register_route(r);
+    routes::Route r2 = r; r2.name = "tt.slow"; r2.model = routes::make_model({{"unit", 1e-12}});   // the cost model prefers tt.slow
+    routes::register_route(r2);
+    routes::Route r3 = r; r3.name = "tt.unknown"; r3.model = routes::make_model({{"unit", 1e-15}});   // the cost model prefers it most, the tree has never seen it
+    routes::register_route(r3);
+    const Equation* E = compile_equation("zr,rw->zw");
+    REQUIRE(E != nullptr);
+    std::vector<Arg> a(2);
+    const auto without = routes::choose(*E, a, routes::Request{});
+    REQUIRE(!without.empty());
+    CHECK(without.front().route == routes::parse_route("tt.unknown"));
+    // a one-leaf tree that knows tt.fast (cost 1) and tt.slow (cost 3)
+    auto tree = std::make_shared<meta::RouteTree>();
+    tree->features = {"nnz", "want"}; tree->classes = {"tt.fast", "tt.slow"};
+    tree->deserialize("features nnz want\nclasses tt.fast tt.slow\nL 10 1 3\n");
+    routes::set_route_tree(tree);
+    auto with = routes::choose(*E, a, routes::Request{});
+    REQUIRE(with.size() >= 3);
+    std::size_t pf = 99, ps = 99, pu = 99; for (std::size_t i = 0; i < with.size(); ++i) { if (with[i].route == routes::parse_route("tt.fast")) pf = i; if (with[i].route == routes::parse_route("tt.slow")) ps = i; if (with[i].route == routes::parse_route("tt.unknown")) pu = i; }
+    CHECK(pf < ps);                  // the tree's ranking, against the cost model's
+    CHECK(pf < pu);                  // a route the tree has never seen ranks behind the ones it knows
+    CHECK(with[pf].basis == routes::Basis::Tree);
+    routes::set_param("routes.tree", 0.0);
+    CHECK(routes::choose(*E, a, routes::Request{}).front().route == routes::parse_route("tt.unknown"));   // switched off: the cost models decide again
+    routes::set_param("routes.tree", 1.0);
+    routes::set_route_tree(nullptr);
+    CHECK(routes::choose(*E, a, routes::Request{}).front().route == routes::parse_route("tt.unknown"));
+}
+
+TEST_CASE("applicability gate: the probes are compiled into a mask once per structural signature; a masked-out route is not probed", "[coo][routes][gate]") {
+    using namespace logds::AGREE::coo;
+    memory::set_budget_for_test(0);
+    routes::ensure_builtin_routes();
+    static std::atomic<int> calls_yes{0}, calls_no{0};
+    calls_yes = 0; calls_no = 0;
+    routes::Route y; y.name = "gt.yes"; y.family = "test"; y.native = routes::Format::Dense;
+    y.probe = [](const Equation& E, const std::vector<Arg>&, routes::Feat& f) { ++calls_yes; if (std::string(E.text.data(), E.text_len) != "gq,qh->gh") return false; f.v[routes::feature_id("out_cells")] = 6; f.v[routes::feature_id("unit")] = 1e6; return true; };
+    y.run = [](const Equation&, const std::vector<Arg>&, routes::Output& o) { o.format = routes::Format::Dense; o.dims = {2, 3}; o.dense = FloatBuf::filled(6, 1.f); return true; };
+    y.model = routes::make_model({{"unit", 1e-9}}); y.library = {"1", "unit"};
+    routes::register_route(y);
+    routes::Route n = y; n.name = "gt.no"; n.probe = [](const Equation&, const std::vector<Arg>&, routes::Feat&) { ++calls_no; return false; };
+    routes::register_route(n);
+    const Equation* E = compile_equation("gq,qh->gh");
+    const Equation* E2 = compile_equation("xa,ay->xy");   // the same structure with other labels: the same signature
+    REQUIRE(E != nullptr); REQUIRE(E2 != nullptr);
+    std::vector<Arg> a(2);
+    const auto app = routes::applicable_routes(*E, a, routes::Request{});
+    CHECK(std::find(app.begin(), app.end(), "gt.yes") != app.end());
+    CHECK(std::find(app.begin(), app.end(), "gt.no") == app.end());
+    const int no_after_build = calls_no;
+    for (int i = 0; i < 5; ++i) (void)routes::choose(*E, a, routes::Request{});
+    CHECK(calls_no == no_after_build);          // the mask says "no": the probe of gt.no is never called again
+    routes::set_param("routes.gate", 0.0);
+    (void)routes::choose(*E, a, routes::Request{});
+    CHECK(calls_no > no_after_build);           // gate off: every route is probed again
+    routes::set_param("routes.gate", 1.0);
+    // the same structure with other labels shares the mask (the key is the canonical equation) ...
+    const auto app2 = routes::applicable_routes(*E2, a, routes::Request{});
+    CHECK(std::find(app2.begin(), app2.end(), "gt.yes") != app2.end());
+    // ... and an operand the probes see differently (a dense buffer present) is another signature
+    std::vector<float> buf(4, 1.f); std::vector<Arg> b(2); b[0].dense = buf.data(); b[0].dense_dims = {2, 2}; b[1].dense = buf.data(); b[1].dense_dims = {2, 2};
+    const int before = calls_no; (void)routes::applicable_routes(*E, b, routes::Request{});
+    CHECK(calls_no > before);
+}
+
+TEST_CASE("size tier: below routes.min_dflops the registry is not consulted (the default path runs); 0 switches it off", "[coo][routes][tier]") {
+    using namespace logds::AGREE::coo;
+    memory::set_budget_for_test(0);
+    routes::ensure_builtin_routes();
+    routes::Route r; r.name = "st.yes"; r.family = "test"; r.native = routes::Format::Dense;
+    r.probe = [](const Equation& E, const std::vector<Arg>&, routes::Feat& f) { if (std::string(E.text.data(), E.text_len) != "tq,qs->ts") return false; f.v[routes::feature_id("out_cells")] = 6; f.v[routes::feature_id("unit")] = 1e6; return true; };
+    r.run = [](const Equation&, const std::vector<Arg>&, routes::Output& o) { o.format = routes::Format::Dense; o.dims = {2, 3}; o.dense = FloatBuf::filled(6, 1.f); return true; };
+    r.model = routes::make_model({{"unit", 1e-9}}); r.library = {"1", "unit"};
+    routes::register_route(r);
+    const Equation* E = compile_equation("tq,qs->ts"); REQUIRE(E != nullptr);
+    std::vector<float> A(4 * 4, 1.f); std::vector<Arg> a(2); for (auto& x : a) { x.dense = A.data(); x.dense_dims = {4, 4}; }   // 4*4*4 = 64 dense flops
+    routes::set_param("routes.min_work", 0.0);
+    routes::Request rq; rq.want = routes::Format::Dense; rq.allow_specialised = true; routes::Output o;
+    const double saved_tier = routes::param("routes.min_dflops"), saved_bc = routes::param("routes.by_class");
+    routes::set_param("routes.by_class", 0.0);   // "tq,qs->ts" is a class without a fitted threshold anyway: the scalar tier
+    routes::set_param("routes.min_dflops", 0.0);
+    CHECK(routes::run_routed(*E, a, rq, o));                       // tier off: the registry runs
+    routes::set_param("routes.min_dflops", 1e7);
+    CHECK_FALSE(routes::run_routed(*E, a, rq, o));                 // 64 flops < 1e7: the default path
+    rq.force = "st.yes";
+    CHECK(routes::run_routed(*E, a, rq, o));                       // a forced route is never skipped
+    routes::set_param("routes.min_dflops", saved_tier); routes::set_param("routes.by_class", saved_bc); routes::set_param("routes.min_work", 3e5);
+}
+
+TEST_CASE("machine file: routes.min_dflops is read, stored in place and never taken from a models file", "[coo][machine][tier]") {
+    using namespace logds::AGREE::coo;
+    machine::Machine m; CHECK(machine::parse_text("param llc_cells 1e6\nparam routes.min_dflops 2.5e6\n", m)); CHECK(m.min_dflops == 2.5e6); CHECK(m.llc_cells == 1e6);
+    const std::string path = (std::filesystem::temp_directory_path() / "logds_machine_tier_test.conf").string();
+    { std::ofstream f(path); f << "# comment\nparam llc_cells 1e6\nparam hp4_us 2\n"; }
+    REQUIRE(machine::store(path, "routes.min_dflops", 4e6));            // added
+    REQUIRE(machine::store(path, "routes.min_dflops", 8e6));            // replaced, the other lines kept
+    machine::Machine r; REQUIRE(machine::load(path, r)); CHECK(r.min_dflops == 8e6); CHECK(r.llc_cells == 1e6); CHECK(r.hp4_us == 2.0);
+    std::ifstream in(path); std::string all((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()); CHECK(all.find("# comment") != std::string::npos);
+    std::size_t n = 0; for (std::size_t p = all.find("routes.min_dflops"); p != std::string::npos; p = all.find("routes.min_dflops", p + 1)) ++n; CHECK(n == 1);
+    CHECK(machine::is_machine_param("routes.min_dflops"));
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("expert stack: file format, forest rule (float cast, <=), key mapping, constants", "[coo][experts]") {
+    using namespace logds::AGREE::coo::routes::experts;
+    const std::string path = (std::filesystem::temp_directory_path() / "logds_experts_test.txt").string();
+    {   // expert a|0: two trees on feature 0 (split at 0.5 / 1.5), ok forest constant; expert b|1: constant time, constant ok = 0
+        std::ofstream f(path);
+        f << "experts 1\nfeatures x y\nexpert a|0 10\ntime 2\ntree 3\n0 0.5 1 2 0\n-1 0 -1 -1 1\n-1 0 -1 -1 3\ntree 3\n0 1.5 1 2 0\n-1 0 -1 -1 2\n-1 0 -1 -1 6\nokconst 1\n"
+          << "expert b|1 4\nconsttime 2.5\nokconst 0\n";
+    }
+    Model m; REQUIRE(m.load(path) == LoadError::Ok); CHECK(m.features.size() == 2);
+    const Expert* a = m.find("a|0"); REQUIRE(a != nullptr); CHECK(a->rows == 10);
+    double mean, sd; float x[2] = {0.4f, 0};
+    a->time.predict(x, mean, sd); CHECK(mean == Catch::Approx(1.5)); CHECK(sd == Catch::Approx(0.5));      // leaves 1 and 2
+    x[0] = 1.0f; a->time.predict(x, mean, sd); CHECK(mean == Catch::Approx(2.5));                           // leaves 3 and 2
+    x[0] = 2.0f; a->time.predict(x, mean, sd); CHECK(mean == Catch::Approx(4.5)); CHECK(sd == Catch::Approx(1.5));
+    x[0] = 0.5f; a->time.predict(x, mean, sd); CHECK(mean == Catch::Approx(1.5));                           // x <= thr goes left
+    const Expert* b = m.find("b|1"); REQUIRE(b != nullptr); CHECK(b->has_const_time); CHECK(b->const_time == 2.5); CHECK(b->okconst == 0);
+    CHECK(m.find("c|0") == nullptr);
+    CHECK(expert_key("legacy.ndvec.dense", 0) == "ndvec|0"); CHECK(expert_key("plan.batched.join.coo", 1) == "batched.join|1");
+    { std::ofstream f(path); f << "not an experts file\n"; }
+    Model bad; CHECK(bad.load(path) == LoadError::NotExperts); CHECK(Model{}.load(path + ".missing") == LoadError::CannotOpen);
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("student: file format, normalisation, SiLU layers and route lookup", "[coo][experts][student]") {
+    using namespace logds::AGREE::coo::routes::experts;
+    const std::string path = (std::filesystem::temp_directory_path() / "logds_student_test.txt").string();
+    {   // 1 feature -> hidden 1 -> 2 routes; mu 0, sd 1; layer 1: w=1 b=0; layer 2: weights {2},{-1}, bias {0, 0.5}; the last layer has no activation
+        std::ofstream f(path);
+        f << "student 1\nfeatures x\nmu 0\nsd 1\ntau 0.3\nroutes 2\nr.a@1\nr.b@1\nlayer 1 1\n1\n0\nlayer 1 2\n2\n-1\n0 0.5\n";
+    }
+    { std::ofstream f(path, std::ios::app); }
+    Student s;
+    // two-layer file is a loadable student only when the last layer width equals the route count (1 hidden layer here: in 1 -> 1 (SiLU) -> 2)
+    // the file above has the layers "1 1" and "1 2": a hidden SiLU layer then the output layer
+    REQUIRE(s.load(path) == LoadError::Ok); CHECK(s.routes.size() == 2); CHECK(s.find("r.b@1") == 1); CHECK(s.find("zzz") == -1);
+    const double x = std::exp(1.0) - 1.0;                       // sign*log1p|x| = 1 -> hidden = silu(1)
+    std::vector<float> sc; s.scores(&x, sc); REQUIRE(sc.size() == 2);
+    const double h = 1.0 / (1.0 + std::exp(-1.0));
+    CHECK(sc[0] == Catch::Approx(2 * h).margin(1e-5)); CHECK(sc[1] == Catch::Approx(-h + 0.5).margin(1e-5));
+    { std::ofstream f(path); f << "student 1\nfeatures x\nmu 0\nsd 1\ntau 0.3\nroutes 3\na@1\nb@1\nc@1\nlayer 1 2\n1\n1\n0 0\n"; }
+    Student bad; CHECK(bad.load(path) == LoadError::OutputWidth);       // the output width 2 is not the route count 3
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("expert / student keys are numbers: ids, bit packing, sorted tables", "[coo][experts][keys]") {
+    using namespace logds::AGREE::coo::routes;
+    static_assert(experts::id52("batched.mkl.rowsparse") == alg_id("batched.mkl.rowsparse"));
+    const auto k0 = experts::expert_id(experts::id52("ndvec"), 0), k1 = experts::expert_id(experts::id52("ndvec"), 1);
+    CHECK(k0 != k1); CHECK((k1 >> 1) == experts::id52("ndvec")); CHECK((k1 & 1) == 1);
+    CHECK(experts::expert_family_id("legacy.ndvec.dense") == experts::id52("ndvec")); CHECK(experts::expert_family_id("plan.batched.join.coo") == experts::id52("batched.join"));
+    CHECK(experts::student_id(alg_id("x"), 1) != experts::student_id(alg_id("x"), 8)); CHECK((experts::student_id(alg_id("x"), 8) & ((1ULL << 52) - 1)) == alg_id("x"));
+    ensure_builtin_routes();
+    for (const auto& n : route_names()) { const Route* r = find_route(n); REQUIRE(r != nullptr); CHECK(r->xfam == experts::expert_family_id(n)); CHECK(r->legacy == (n.rfind("legacy.", 0) == 0)); }
+}
+
+TEST_CASE("decision model singleton: one owner, init once, a failed load keeps the held model, clear removes", "[coo][experts][singleton]") {
+    using namespace logds::AGREE::coo::routes::experts;
+    DecisionModel& dm = DecisionModel::instance();
+    CHECK(&dm == &DecisionModel::instance());
+    const Model* e0 = dm.experts(); const Student* s0 = dm.student();      // whatever the process had loaded (env): restored at the end is not possible, so remember and only compare
+    const auto dir = std::filesystem::temp_directory_path();
+    const std::string ep = (dir / "logds_dm_experts.txt").string(), sp = (dir / "logds_dm_student.txt").string();
+    { std::ofstream f(ep); f << "experts 1\nfeatures x\nexpert a|0 4\nconsttime 1\nokconst 1\n"; }
+    { std::ofstream f(sp); f << "student 1\nfeatures x\nmu 0\nsd 1\ntau 0.3\nroutes 1\nr@1\nlayer 1 1\n1\n0\n"; }
+    REQUIRE(dm.init(ep, sp) == LoadError::Ok);
+    REQUIRE(dm.experts() != nullptr); REQUIRE(dm.student() != nullptr);
+    CHECK(dm.experts()->find("a|0") != nullptr); CHECK(dm.student()->routes.size() == 1);
+    const Model* held = dm.experts();
+    CHECK(dm.init(ep + ".missing", sp) == LoadError::CannotOpen);           // nothing installed on an error
+    CHECK(dm.experts() == held);
+    CHECK(dm.load_student(ep) == LoadError::NotStudent); CHECK(dm.student() != nullptr);
+    dm.clear_student(); CHECK(dm.student() == nullptr); CHECK(dm.experts() == held);
+    dm.clear_experts(); CHECK(dm.experts() == nullptr);
+    std::filesystem::remove(ep); std::filesystem::remove(sp);
+    (void)e0; (void)s0;
+}
+
+TEST_CASE("route keys: parse_route / route_name round trip, threads, permuted variant, legacy flag", "[coo][routes][key]") {
+    using namespace logds::AGREE::coo::routes;
+    ensure_builtin_routes();
+    const RouteKey a = parse_route("legacy.ndvec.dense"), b = parse_route("legacy.ndvec.dense@4"), c = parse_route("legacy.ndvec.dense@4@perm");
+    CHECK(a != 0); CHECK(key_id(a) == alg_id("legacy.ndvec.dense")); CHECK(key_id(a) == key_id(b)); CHECK(key_id(b) == key_id(c));
+    CHECK(key_threads(a) == 1); CHECK(key_threads(b) == 4); CHECK_FALSE(key_perm(b)); CHECK(key_perm(c));
+    CHECK(key_base(c) == a);
+    CHECK(route_name(a) == "legacy.ndvec.dense"); CHECK(route_name(b) == "legacy.ndvec.dense@4"); CHECK(route_name(c) == "legacy.ndvec.dense@4@perm"); CHECK(route_name(a, true) == "legacy.ndvec.dense@1");
+    CHECK(parse_route("") == 0); CHECK(route_name(0).empty());
+    CHECK(route_is_legacy(a)); CHECK_FALSE(route_is_legacy(parse_route("plan.ndvec.gemm.dense")));
+    CHECK(route_name(make_route_key(alg_id("no.such.route"))).rfind("?", 0) == 0);          // an id no route has
+    CHECK(make_route_key(key_id(a), 1) == experts::student_id(key_id(a), 1));                // the student's keys are route keys
+    CHECK(std::string(to_string(Basis::Expert)) == "expert");
+}
+
+TEST_CASE("bench: outer.dense on a reused result buffer (hidden, timing only)", "[.bench_outer]") {
+    using namespace logds::AGREE::coo;
+    const Dims da{10, 10, 10, 10};
+    const Triplets Ta = make_triplets(da, 0.2, 0.0, 0.0, 11), Tb = make_triplets(da, 0.2, 0.0, 0.0, 12);
+    Coo A = Coo::from_triplets(da, Ta.coords.data(), Ta.vals.data(), Ta.vals.size()), B = Coo::from_triplets(da, Tb.coords.data(), Tb.vals.data(), Tb.vals.size());
+    std::vector<Arg> a(2); a[0].sparse = &A; a[1].sparse = &B;
+    const Equation* E = compile_equation("abcd,efgh->abcdefgh");
+    REQUIRE(E != nullptr);
+    auto now = [] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+    Dims od; double fresh = 0, reuse = 1e30;
+    { FloatBuf f; const double t0 = now(); REQUIRE(einsum_outer_dense(*E, a, f, od)); fresh = now() - t0; }
+    FloatBuf f; REQUIRE(einsum_outer_dense(*E, a, f, od));
+    for (int r = 0; r < 10; ++r) { const double t0 = now(); REQUIRE(einsum_outer_dense(*E, a, f, od)); reuse = std::min(reuse, now() - t0); }
+    std::printf("outer.dense 400 MB: fresh buffer %.1f ms | reused buffer (best of 10) %.1f ms\n", fresh, reuse);
+    for (const char* route : {"outer.dense", "legacy.outer.dense", "plan.outer.gemm.dense", "plan.outer.chain_fused.dense"}) {   // through the router: fresh Output per call vs one Output kept between calls (seeded)
+        routes::Request rq; rq.want = routes::Format::Dense; rq.force = route;
+        double tf = 1e30, tr = 1e30;
+        for (int r = 0; r < 4; ++r) { routes::Output o; const double t0 = now(); if (!routes::run_routed(*E, a, rq, o)) { tf = -1; break; } tf = std::min(tf, now() - t0); }
+        routes::Output keep; if (tf >= 0 && routes::run_routed(*E, a, rq, keep)) for (int r = 0; r < 6; ++r) { const double t0 = now(); routes::run_routed(*E, a, rq, keep); tr = std::min(tr, now() - t0); }
+        std::printf("  via router %-30s fresh Output %8.1f ms | kept Output %8.1f ms\n", route, tf, tr);
+    }
+}
+
+TEST_CASE("destination reuse: a seeded dense buffer is rewritten in place when unshared, never when held (tape), and gives the same values", "[coo][routes][reuse]") {
+    using namespace logds::AGREE::coo;
+    const Dims da{14, 14}, db{12, 12};
+    const Triplets Ta = make_triplets(da, 0.3, 0.0, 0.0, 21), Tb = make_triplets(db, 0.4, 0.0, 0.0, 22);
+    Coo A = Coo::from_triplets(da, Ta.coords.data(), Ta.vals.data(), Ta.vals.size()), B = Coo::from_triplets(db, Tb.coords.data(), Tb.vals.data(), Tb.vals.size());
+    std::vector<Arg> a(2); a[0].sparse = &A; a[1].sparse = &B;
+    const Equation* E = compile_equation("ab,cd->abcd");
+    REQUIRE(E != nullptr);
+    for (const char* route : {"outer.dense", "legacy.outer.dense"}) {
+        INFO(route);
+        routes::Request rq; rq.want = routes::Format::Dense; rq.force = route;
+        routes::Output o; REQUIRE(routes::run_routed(*E, a, rq, o));
+        const std::vector<float> ref(o.dense.data(), o.dense.data() + o.dense.size());
+        const float* p = o.dense.data();
+        REQUIRE(routes::run_routed(*E, a, rq, o));                         // seeded, unshared: in place
+        if (std::string(route) == "outer.dense") CHECK(o.dense.data() == p);   // the write-once kernel reuses; the planner routes allocate their own (the _into copy path measured slower)
+        for (std::size_t i = 0; i < ref.size(); ++i) REQUIRE(o.dense.data()[i] == ref[i]);
+        FloatBuf held = o.dense;                                          // a handle the tape would keep: must stay untouched
+        REQUIRE(routes::run_routed(*E, a, rq, o));
+        CHECK(o.dense.data() != held.data());
+        for (std::size_t i = 0; i < ref.size(); ++i) { REQUIRE(held.data()[i] == ref[i]); REQUIRE(o.dense.data()[i] == ref[i]); }
+        routes::Request bw = rq; bw.phase = 1;                            // backward: the seed is dropped, the result is still right
+        routes::Output ob; REQUIRE(routes::run_routed(*E, a, rq, ob));
+        REQUIRE(routes::run_routed(*E, a, bw, ob));
+        for (std::size_t i = 0; i < ref.size(); ++i) REQUIRE(ob.dense.data()[i] == ref[i]);
+    }
+    FloatBuf scratch; AutoOptions opt;
+    NdVec r1 = einsum_auto_dense_reuse(*E, a, scratch, nullptr, opt);
+    const std::vector<float> v1(r1.values().begin(), r1.values().end());
+    NdVec r2 = einsum_auto_dense_reuse(*E, a, scratch, nullptr, opt);        // r1 still alive: shares scratch, so r2 gets another buffer and r1 is intact
+    for (std::size_t i = 0; i < v1.size(); ++i) { REQUIRE(r1.values()[i] == v1[i]); REQUIRE(r2.values()[i] == v1[i]); }
+}
+
+TEST_CASE("chainsp: one sparse operand x dense operands equals the dense reference for every plan (dense-first and each sparse-first), also after the pattern was re-stored", "[coo][chainsp]") {
+    using namespace logds::AGREE::coo;
+    struct C { const char* eq; int si; std::vector<std::vector<std::int64_t>> d; double dens; };
+    const std::vector<C> cases = {
+        {"bk,bi,hk->ih", 1, {{40, 7}, {40, 30}, {9, 7}}, 0.1},              // dW1 of the chain X W1 W2
+        {"bk,bi,ih->hk", 1, {{40, 7}, {40, 30}, {30, 9}}, 0.1},             // dW2
+        {"bi,ih,hk->bk", 0, {{40, 30}, {30, 9}, {9, 7}}, 0.1},              // the forward chain
+        {"bi,ih,hk->bk", 0, {{40, 30}, {30, 9}, {9, 7}}, 0.9},              // dense-ish sparse operand
+        {"ab,bc,cd->ad", 1, {{6, 11}, {11, 13}, {13, 5}}, 0.2},             // the sparse operand in the middle
+        {"sbx,sby,sbz->s", 0, {{4, 6, 8}, {4, 6, 5}, {4, 6, 3}}, 0.2},    // star: a label of the sparse operand that is summed only there
+        {"bik,bkj,jl->bil", 0, {{3, 10, 12}, {3, 12, 5}, {5, 4}}, 0.15},   // batched label shared and kept
+        {"bi,ih,hk,kl->bl", 0, {{20, 15}, {15, 6}, {6, 7}, {7, 3}}, 0.1},  // four operands
+    };
+    int ci = 0;
+    for (const auto& c : cases) {
+        std::vector<NdVec> ops; std::vector<std::vector<float>> store(c.d.size());
+        for (std::size_t i = 0; i < c.d.size(); ++i) {
+            std::size_t n = 1; for (auto x : c.d[i]) n *= static_cast<std::size_t>(x);
+            store[i].resize(n);
+            for (std::size_t j = 0; j < n; ++j) { const bool z = static_cast<int>(i) == c.si && ((j * 2654435761u + static_cast<unsigned>(ci) * 97u) % 1000) >= static_cast<unsigned>(c.dens * 1000); store[i][j] = z ? 0.f : 0.05f * static_cast<float>((j * 7 + i * 3 + static_cast<std::size_t>(ci)) % 17) - 0.4f; }
+            ops.emplace_back(IntShape(c.d[i].begin(), c.d[i].end()), store[i]);
+        }
+        const NdVec ref = NdVec::einsum_reference(c.eq, ops);
+        auto S = std::make_shared<Coo>(Coo::from_dense(store[static_cast<std::size_t>(c.si)].data(), Dims(c.d[static_cast<std::size_t>(c.si)].begin(), c.d[static_cast<std::size_t>(c.si)].end())));
+        for (int reordered = 0; reordered < 2; ++reordered) {
+            if (reordered) { std::vector<int> o(S->dims.size()); for (std::size_t a = 0; a < o.size(); ++a) o[a] = static_cast<int>(o.size() - 1 - a); S->reorder(o); }
+            std::vector<Arg> args(c.d.size());
+            for (std::size_t i = 0; i < c.d.size(); ++i) { if (static_cast<int>(i) == c.si) args[i].sparse = S.get(); else { args[i].dense = store[i].data(); args[i].dense_dims = Dims(c.d[i].begin(), c.d[i].end()); } }
+            chainsp::Plan pl; REQUIRE(chainsp::plan(c.eq, args, pl));
+            for (int first = -1; first < static_cast<int>(c.d.size()); ++first) {
+                if (first == c.si) continue;
+                chainsp::Plan q = pl; q.first = first; FloatBuf out;
+                INFO(c.eq << " first=" << first << " reordered=" << reordered);
+                REQUIRE(chainsp::run(c.eq, args, q, out));
+                REQUIRE(out.size() == ref.size());
+                for (std::size_t i = 0; i < ref.size(); ++i) CHECK(std::fabs(out.data()[i] - ref.values().data()[i]) <= 1e-4f * (1.f + std::fabs(ref.values().data()[i])));
+            }
+        }
+        ++ci;
+    }
 }

@@ -431,12 +431,14 @@ TEST_CASE("einsum engine: auto == reference on every equation and density (value
 TEST_CASE("einsum engine: the gate declines tiny and clearly-dense queries before converting, and the step cache serves forward and backward", "[einsum][engine]") {
     EinsumEngineScope scope(EinsumEngine::Auto);
     reset_einsum_engine_stats();
-    // tiny query: declined (legacy engine, same value)
+    // tiny query: declined by the hand-set gate (the learned gate decides tiny queries itself, so it is off here)
+    const EinsumEngineParams saved_tiny = einsum_engine_params(); einsum_engine_params().meta_gate = false;
     const auto small = make_ops("ij,jk->ik", 0.05, 11);
     const NdVec a = einsum_engine_run("ij,jk->ik", small, ~0u);
     double sc = 1;
     CHECK(max_err(a, NdVec::einsum_reference("ij,jk->ik", small), sc) <= 1e-3 * sc);
     CHECK(einsum_engine_stats().gated_tiny >= 1);
+    einsum_engine_params() = saved_tiny;
     // the step cache: a second einsum on the same tensor in the same step reuses the count and the COO view
     const EinsumEngineParams saved = einsum_engine_params();
     einsum_engine_params().min_dense_work_ns = 0; einsum_engine_params().gate_ratio = 0; einsum_engine_params().meta_gate = false;
@@ -499,6 +501,8 @@ TEST_CASE("einsum engine: tapes give the same values and parameter gradients und
 }
 
 TEST_CASE("sparse inputs: a COO tensor bound as the primary representation gives the same values and gradients, and the engine neither counts nor converts it", "[einsum][engine][jit][sparse-input]") {
+    const EinsumEngineParams saved_nm = einsum_engine_params(); einsum_engine_params().node_memo = 0;   // this test counts the engine's own passes (a replayed node decision skips them: see the node-memo test)
+    struct Rst { const EinsumEngineParams& s; ~Rst() { einsum_engine_params() = s; } } rst{saved_nm};
     for (double density : {0.2, 0.02}) for (bool jit : {false, true}) {
         std::mt19937 g(5);
         std::uniform_real_distribution<float> u(0.f, 1.f), w(-0.5f, 0.5f);
@@ -606,6 +610,138 @@ TEST_CASE("grad_pattern: the gradient of a sparse parameter is computed only at 
         CHECK(nz > 0);
         for (std::size_t i = 0; i < gW.size(); ++i) CHECK(std::abs(pW[i] - gW[i]) <= 1e-4f * std::max(1.f, std::abs(gW[i])));
     }
+}
+
+TEST_CASE("grad_pattern: the gradient of a sparse parameter is LARGE shape (1024x512, 1%): the forward SpMM may re-store the pinned pattern; the gradient must still equal the dense one times the mask", "[einsum][sparse-input][sddmm]") {
+    for (double density : {0.01}) for (bool jit : {false, true}) {
+        std::mt19937 g(9);
+        std::uniform_real_distribution<float> u(0.f, 1.f), w(-0.5f, 0.5f);
+        std::vector<float> X(1024 * 512);
+        for (auto& v : X) v = u(g) < density ? w(g) * 4 : 0.f;
+        const A x = b->from_vector(X, {1024, 512});
+        auto make = [&](const char* pattern) {
+            Builder bd(b);
+            bd.set_grad_clip(GradClip::off());
+            bd.register_parameter("X", x, {.requires_grad = true});
+            bd.register_parameter("W", param(1, {512, 64}, 0.4), {.requires_grad = true});
+            bd.add_operation("EinsteinSum", "e", {"X", "W"}, {.params = {{"equation", "bi,ih->bh"}, {"engine", "auto"}, {"grad_pattern", pattern}}});
+            return bd.build(jit);
+        };
+        const A up = b->from_vector(std::vector<float>(1024 * 64, 1.f), {1024, 64});
+        auto full = make("off"); full->set_verbose(false);
+        full->forward({}); full->backward_with_external_grad("e", up);
+        const std::vector<float> gX = b->to_vector(*full->tensor("X").grad), gW = b->to_vector(*full->tensor("W").grad);
+        auto pat = make("on"); pat->set_verbose(false);
+        std::map<std::string, std::shared_ptr<coo::Coo>> sp;
+        sp.emplace("X", std::make_shared<coo::Coo>(coo::Coo::from_dense(X.data(), {1024, 512})));
+        pat->forward({}, sp); pat->backward_with_external_grad("e", up);
+        const std::vector<float> pX = b->to_vector(*pat->tensor("X").grad), pW = b->to_vector(*pat->tensor("W").grad);
+        INFO("density " << density << (jit ? " jit" : " plain"));
+        REQUIRE(pX.size() == gX.size());
+        std::size_t nz = 0;
+        for (std::size_t i = 0; i < gX.size(); ++i) {
+            const float mask = X[i] != 0.f ? 1.f : 0.f; nz += mask > 0;
+            CHECK(std::abs(pX[i] - gX[i] * mask) <= 1e-4f * std::max(1.f, std::abs(gX[i])));
+        }
+        CHECK(nz > 0);
+        for (std::size_t i = 0; i < gW.size(); ++i) CHECK(std::abs(pW[i] - gW[i]) <= 1e-4f * std::max(1.f, std::abs(gW[i])));
+    }
+}
+
+TEST_CASE("per-node decision cache: replays equal the full decision, are counted, and are renewed every node_memo calls", "[einsum][engine][node-memo]") {
+    EinsumEngineScope scope(EinsumEngine::Auto);
+    const EinsumEngineParams saved = einsum_engine_params();
+    einsum_engine_params().meta_gate = false; einsum_engine_params().gate_ratio = -1; einsum_engine_params().spmm_over_gemm = 0; einsum_engine_params().min_dense_work_ns = 0;   // open gate: the registry decides
+    for (const char* eq : {"ij,jk->ik", "ij,jk,kl->il"}) {
+        const auto ops = make_ops(eq, 0.02, 21);
+        const NdVec ref = NdVec::einsum_reference(eq, ops);
+        double sc = 1;
+        einsum_engine_params().node_memo = 0;
+        const NdVec full = einsum_engine_run(eq, ops, ~0u);
+        CHECK(max_err(full, ref, sc) <= 1e-3 * sc);
+        einsum_engine_params().node_memo = 4;
+        coo::routes::DecisionSlot slot; reset_einsum_engine_stats();
+        for (int i = 0; i < 11; ++i) {
+            const coo::routes::DecisionScope ds(&slot);
+            const NdVec y = einsum_engine_run(eq, ops, ~0u);
+            CHECK(max_err(y, ref, sc) <= 1e-3 * sc);
+        }
+        CHECK(slot.decisions == 3);   // calls 1, 6, 11: decided; the 4 calls after each decision are replays
+        CHECK(slot.replays == 8);
+        CHECK(einsum_engine_stats().node_hits == 8);
+        CHECK(slot.verdict != coo::routes::Verdict::None);
+    }
+    einsum_engine_params() = saved;
+}
+
+TEST_CASE("per-node decision cache: a graph node keeps its decisions and the .dot export prints them (route names built at the dump)", "[einsum][engine][node-memo][jit]") {
+    for (bool jit : {false, true}) {
+        std::mt19937 g(7); std::uniform_real_distribution<float> u(0.f, 1.f), w(-0.5f, 0.5f);
+        std::vector<float> X(256 * 64); for (auto& v : X) v = u(g) < 0.02 ? w(g) * 4 : 0.f;
+        const EinsumEngineParams saved = einsum_engine_params();
+        auto& P = einsum_engine_params(); P.meta_gate = false; P.gate_ratio = -1; P.spmm_over_gemm = 0; P.min_dense_work_ns = 0; P.node_memo = 4;
+        Builder bd(b); bd.set_grad_clip(GradClip::off());
+        bd.register_input("X", Shape{"B", 64});
+        bd.register_parameter("W", param(1, {64, 8}, 0.4), {.requires_grad = true});
+        bd.add_operation("EinsteinSum", "e", {"X", "W"}, {.params = {{"equation", "bi,ih->bh"}, {"engine", "auto"}}});
+        auto tape = bd.build(jit); tape->set_verbose(false);
+        std::map<std::string, std::shared_ptr<coo::Coo>> sp; sp.emplace("X", std::make_shared<coo::Coo>(coo::Coo::from_dense(X.data(), {256, 64})));
+        for (int step = 0; step < 7; ++step) { tape->forward({}, sp); tape->backward_with_external_grad("e", b->from_vector(std::vector<float>(256 * 8, 1.f), {256, 8})); }
+        const std::string dot = tape->to_dot();
+        INFO(dot);
+        CHECK(dot.find("route.fwd=") != std::string::npos);
+        CHECK(dot.find("route.bwd1=") != std::string::npos);   // the gradient of W (input 1); X is not trainable
+        CHECK(dot.find("replays /") != std::string::npos);
+        einsum_engine_params() = saved;
+    }
+}
+
+TEST_CASE("compact gradient: a sparse parameter's gradient stays nnz floats through backward (two uses, several steps) and equals the dense gradient on request", "[einsum][sparse-input][sddmm][compact]") {
+    std::mt19937 g(5);
+    std::uniform_real_distribution<float> u(0.f, 1.f), w(-0.5f, 0.5f);
+    std::vector<float> X(16 * 16);
+    for (auto& v : X) v = u(g) < 0.2 ? w(g) * 4 : 0.f;
+    const A x = b->from_vector(X, {16, 16});
+    auto make = [&](const char* pattern) {
+        Builder bd(b);
+        bd.set_grad_clip(GradClip::off());
+        bd.register_parameter("X", x, {.requires_grad = true});
+        bd.register_parameter("W", param(1, {16, 16}, 0.4), {.requires_grad = true});
+        bd.add_operation("EinsteinSum", "e", {"X", "W", "X"}, {.params = {{"equation", "bi,ih,jh->bj"}, {"grad_pattern", pattern}}});   // X is used twice: two contributions to one gradient
+        return bd.build(true);
+    };
+    const A up = b->from_vector(std::vector<float>(16 * 16, 1.f), {16, 16});
+    auto full = make("off"); full->set_verbose(false);
+    auto pat = make("on"); pat->set_verbose(false); pat->set_keep_compact_grads(true);
+    std::map<std::string, std::shared_ptr<coo::Coo>> sp; sp.emplace("X", std::make_shared<coo::Coo>(coo::Coo::from_dense(X.data(), {16, 16})));
+    for (int step = 0; step < 3; ++step) {
+        INFO("step " << step);
+        full->forward({}); full->backward_with_external_grad("e", up);
+        pat->forward({}, sp); pat->backward_with_external_grad("e", up);
+        const std::vector<float> gX = b->to_vector(*full->tensor("X").grad);
+        auto& tx = pat->tensor("X");
+        if (step > 0) CHECK(tx.cg.valid);   // step 0 allocates the dense buffer; from step 1 on the gradient is compact
+        tx.materialize_compact(*b);
+        CHECK_FALSE(tx.cg.valid);
+        const std::vector<float> pX = b->to_vector(*tx.grad);
+        REQUIRE(pX.size() == gX.size());
+        for (std::size_t i = 0; i < gX.size(); ++i) { const float mask = X[i] != 0.f ? 1.f : 0.f; CHECK(std::abs(pX[i] - gX[i] * mask) <= 1e-4f * std::max(1.f, std::abs(gX[i]))); }
+    }
+}
+
+TEST_CASE("compact gradient: values computed before a planner re-stores the shared pattern in another loop order are realigned (scatter equals the dense gradient)", "[einsum][sparse-input][compact]") {
+    std::mt19937 g(21); std::uniform_real_distribution<float> u(0.f, 1.f), w(-1.f, 1.f);
+    const std::int64_t R = 37, C = 53; std::vector<float> X(R * C), G(R * C, 0.f);
+    for (std::size_t i = 0; i < X.size(); ++i) if (u(g) < 0.08) { X[i] = w(g) + 2.f; G[i] = w(g); }
+    auto P = std::make_shared<coo::Coo>(coo::Coo::from_dense(X.data(), {R, C}));
+    Tensor<A>::CompactGrad cg; cg.pattern = P; cg.valid = true; cg.stamp();
+    cg.v.resize(P->nnz()); for (std::size_t e = 0; e < P->nnz(); ++e) cg.v[e] = G[P->original_key(e)];   // values in the storage order of the moment
+    P->reorder({1, 0});                                                                                  // the forward / transposed SpMM re-stores the pinned pattern column-major
+    REQUIRE(P->reorders() > 0);
+    cg.realign();
+    for (std::size_t e = 0; e < P->nnz(); ++e) CHECK(cg.v[e] == G[P->original_key(e)]);
+    cg.realign();   // idempotent
+    for (std::size_t e = 0; e < P->nnz(); ++e) CHECK(cg.v[e] == G[P->original_key(e)]);
 }
 
 TEST_CASE("grad_pattern restricts parameters only: the gradient of an activation (and everything upstream of it) stays complete", "[einsum][sparse-input][sddmm]") {

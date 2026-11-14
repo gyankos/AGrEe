@@ -39,7 +39,10 @@ public:
 
     const OptimizerParams& effective_params() const { return hp_; }  // user values merged with defaults
 
+    // a sparse parameter's gradient may still be compact (Tensor::cg, set_keep_compact_grads): build the dense one before anybody reads `grad`
+    void dense_grads() const { for (auto& p : params_) p->materialize_compact(*b_); }
     double get_total_grad_norm() const {
+        dense_grads();
         bool any = false;
         float total = 0.f;  // float accumulation, as in the float32 NumPy original
         for (auto& p : params_)
@@ -51,6 +54,7 @@ public:
     }
     // KEPT (stabiliser): global L2 clipping. Returns the norm *before* clipping.
     double clip_grad_norm(double max_norm = 1.0) {
+        dense_grads();
         const double total_norm = get_total_grad_norm();
         if (total_norm > max_norm) {
             const double clip_coef = max_norm / (total_norm + 1e-6);

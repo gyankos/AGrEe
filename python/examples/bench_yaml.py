@@ -51,6 +51,15 @@ def hand_variants(m):
     elif eq == "bik,bkj->bij":
         X, D = ins; Xp = X.to_sparse()
         out.update(dense_bmm=lambda: torch.bmm(X, D), sparse_bmm_conv=lambda: torch.bmm(X.to_sparse(), D), sparse_bmm_pre=lambda: torch.bmm(Xp, D))
+    if "X" in m.params and out:   # X is a trainable parameter with a fixed mask: the best hand-written PyTorch holds it as a sparse LEAF (values require grad; the gradient is a sparse tensor on the stored cells)
+        def leaf(T):
+            s = T.detach().to_sparse().coalesce(); return torch.sparse_coo_tensor(s.indices(), s.values().clone().requires_grad_(), s.shape)
+        for k in [k for k in out if k.endswith("_pre")]: del out[k]   # a pre-built to_sparse() of a parameter holds one autograd graph that cannot be replayed; the sparse leaf below is the pre-built form
+        Xl = leaf(v["X"]); X = v["X"]
+        if eq == "bi,ih->bh": out["sparse_mm_leaf"] = lambda: torch.sparse.mm(Xl, ins[1])
+        elif eq == "bi,ih,hk->bk": out["sparse_mm_leaf"] = lambda: torch.sparse.mm(Xl, ins[1]) @ ins[2]
+        elif eq == "bik,bkj->bij": out["sparse_bmm_leaf"] = lambda: torch.bmm(Xl, ins[1])
+        elif eq == "sbx,sby,sbz->s": out["sparse_sum_leaf"] = lambda: (torch.sparse.sum(Xl, dim=2).to_dense() * ins[1].sum(2) * ins[2].sum(2)).sum(1)
     return out
 
 

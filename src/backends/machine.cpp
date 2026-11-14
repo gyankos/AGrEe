@@ -34,7 +34,7 @@ std::string config_path() {
 }
 void set_config_path(const std::string& path) { std::lock_guard<std::mutex> lk(g_mu); g_path_override = path; }
 
-bool is_machine_param(const std::string& n) { return n == "llc_cells" || n == "hp4_us" || n == "hp2_us"; }
+bool is_machine_param(const std::string& n) { return n == "llc_cells" || n == "hp4_us" || n == "hp2_us" || n == "routes.min_dflops"; }
 
 bool parse_text(const std::string& text, Machine& m) {
     std::istringstream in(text); std::string line; bool any = false;
@@ -42,7 +42,7 @@ bool parse_text(const std::string& text, Machine& m) {
         if (const auto c = line.find('#'); c != std::string::npos) line.resize(c);
         std::istringstream s(line); std::string kw, k; double v;
         if (!(s >> kw >> k >> v) || kw != "param") continue;
-        if (k == "llc_cells") m.llc_cells = v; else if (k == "hp4_us") m.hp4_us = v; else if (k == "hp2_us") m.hp2_us = v; else continue;
+        if (k == "llc_cells") m.llc_cells = v; else if (k == "hp4_us") m.hp4_us = v; else if (k == "hp2_us") m.hp2_us = v; else if (k == "routes.min_dflops") m.min_dflops = v; else continue;
         any = true;
     }
     return any;
@@ -51,6 +51,17 @@ bool load(const std::string& path, Machine& m) {
     std::ifstream f(path); if (!f) return false;
     std::stringstream ss; ss << f.rdbuf();
     return parse_text(ss.str(), m);
+}
+bool store(const std::string& path, const std::string& name, double value) {
+    std::vector<std::string> lines; { std::ifstream f(path); std::string l; while (std::getline(f, l)) lines.push_back(l); }
+    std::ostringstream nv; nv.precision(10); nv << "param " << name << " " << value;
+    bool done = false;
+    for (std::string& l : lines) { std::istringstream s(l.substr(0, l.find('#'))); std::string kw, k; if ((s >> kw >> k) && kw == "param" && k == name) { l = nv.str(); done = true; } }
+    if (!done) lines.push_back(nv.str());
+    std::error_code ec; std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
+    const std::string tmp = path + ".tmp";
+    { std::ofstream f(tmp); if (!f) return false; for (const auto& l : lines) f << l << "\n"; if (!f) return false; }
+    std::filesystem::rename(tmp, path, ec); return !ec;
 }
 Machine::Machine() { from_file = load(config_path(), *this); }
 
@@ -117,7 +128,8 @@ Machine calibrate_machine(const std::string& path, std::string* note) {
     { std::ofstream f(tmp); const std::time_t t = std::time(nullptr);
       f << "# logds machine constants - written by tune_routes (calibrate_machine); read by machine::Machine() everywhere\n# " << std::ctime(&t)
         << "# " << acc.str() << "\n"
-        << "param llc_cells " << m.llc_cells << "\nparam hp4_us " << m.hp4_us << "\nparam hp2_us " << m.hp2_us << "\n"; }
+        << "param llc_cells " << m.llc_cells << "\nparam hp4_us " << m.hp4_us << "\nparam hp2_us " << m.hp2_us << "\n"
+        << "param routes.min_dflops " << m.min_dflops << "\n"; }
     std::filesystem::rename(tmp, path, ec);
     m.from_file = true; if (note) *note = acc.str();
     return m;

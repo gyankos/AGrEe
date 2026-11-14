@@ -72,7 +72,7 @@ void set_strategy_meta(Route& r, const std::string& strat, const std::string& in
 void legacy(const std::string& family, Probe probe, Model dense_m, Model coo_m, std::vector<std::string> lib) {
     for (const char* x : {"dflops", "anumel"}) if (std::find(lib.begin(), lib.end(), x) == lib.end()) lib.push_back(x);   // header features: the dense strategies cost what the whole contraction / the densified operands cost
     Route d; d.name = "legacy." + family + ".dense"; d.family = family; d.native = Format::Dense; d.probe = probe; d.model = std::move(dense_m); d.library = lib;
-    d.run = [](const Equation& E, const std::vector<Arg>& a, Output& o) { AutoOptions op; op.routes = false; NdVec y = einsum_auto_dense(E, a, nullptr, op); o.format = Format::Dense; o.dims = y.shape(); o.dense = y.values(); return true; };
+    d.run = [](const Equation& E, const std::vector<Arg>& a, Output& o) { AutoOptions op; op.routes = false; PlanInfo pi; NdVec y = einsum_auto_dense(E, a, &pi, op); if (std::getenv("LOGDS_DEBUG_PLAN")) { std::fprintf(stderr, "legacy planner: %s ran %s (sparse args:", text_of(E).c_str(), strategy_name(pi.strategy)); for (const Arg& x : a) std::fprintf(stderr, " %d", x.sparse ? 1 : 0); std::fprintf(stderr, ")\n"); } o.format = Format::Dense; o.dims = y.shape(); o.dense = y.values(); return true; };
     set_strategy_meta(d, "", "any equation of the " + family + " family; operands sparse or dense"); register_route(std::move(d));
     Route c; c.name = "legacy." + family + ".coo"; c.family = family; c.native = Format::Coo; c.probe = probe; c.model = std::move(coo_m); c.library = lib;
     c.run = [](const Equation& E, const std::vector<Arg>& a, Output& o) { AutoOptions op; op.routes = false; o.coo = einsum_auto(text_of(E), a, nullptr, op); o.format = Format::Coo; o.dims = o.coo.dims; return true; };
@@ -138,6 +138,13 @@ void ensure_builtin_routes() {
         { std::string why; if (!load_models_text(kDefaultModels, &why) && std::getenv("LOGDS_DEBUG_ROUTES")) std::fprintf(stderr, "routes: compiled-in models: %s\n", why.c_str()); }   // compiled-in fitted defaults replace the hand-set guesses above; a models file (below) replaces them in turn
         std::string mpath; if (const char* e = std::getenv("LOGDS_MODELS")) mpath = e; else if (const char* pr = std::getenv("LOGDS_PROFILE")) { std::ifstream t(std::string(pr) + ".models"); if (t) mpath = std::string(pr) + ".models"; }
         if (!mpath.empty()) { std::string why; load_models_registered(mpath, &why); }
+        if (const char* xe = std::getenv("LOGDS_EXPERTS")) { if (const auto e = load_experts(xe); e != experts::LoadError::Ok) std::fprintf(stderr, "LOGDS_EXPERTS: %s\n", experts::to_string(e)); }   // the expert stack (experts.hpp)
+        if (const char* se = std::getenv("LOGDS_STUDENT")) { if (const auto e = load_student(se); e != experts::LoadError::Ok) std::fprintf(stderr, "LOGDS_STUDENT: %s\n", experts::to_string(e)); }   // the ranking student (experts.hpp)
+        if (const char* rf = std::getenv("LOGDS_RECORD")) set_record_file(rf);   // query recorder (routes.cpp)
+        if (const char* se = std::getenv("LOGDS_STUDENT_BWD")) { if (const auto e = load_student(se, 1); e != experts::LoadError::Ok) std::fprintf(stderr, "LOGDS_STUDENT_BWD: %s\n", experts::to_string(e)); }   // the backward student: its own small model
+        if (const char* ge = std::getenv("LOGDS_GATEWAY_BWD")) { if (const auto e = load_gateway(ge, 1); e != experts::LoadError::Ok) std::fprintf(stderr, "LOGDS_GATEWAY_BWD: %s\n", experts::to_string(e)); }
+        if (const char* ge = std::getenv("LOGDS_GATEWAY")) { if (const auto e = load_gateway(ge); e != experts::LoadError::Ok) std::fprintf(stderr, "LOGDS_GATEWAY: %s\n", experts::to_string(e)); }   // the small-query gateway (gateway.hpp)
+        if (const char* te = std::getenv("LOGDS_ROUTE_TREE")) { std::string why; if (!load_route_tree(te, &why)) std::fprintf(stderr, "LOGDS_ROUTE_TREE: %s\n", why.c_str()); }   // the table-driven route tree (tune_routes tree)
         if (const char* pe = std::getenv("LOGDS_PRIOR")) { std::string why; if (prior::load_file(pe, &why)) set_param("routes.prior", 1.0); else std::fprintf(stderr, "LOGDS_PRIOR: %s\n", why.c_str()); }   // a prior file switches the prior on
     });
 }

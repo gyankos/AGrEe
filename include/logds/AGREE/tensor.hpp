@@ -1,5 +1,7 @@
 // tensor.hpp - Tensor<A>: Python "Tensor" equivalent (data, grad, name, requires_grad, shape prototype).
 #pragma once
+#include <algorithm>
+#include <utility>
 #include "backend.hpp"
 #include "operand_cache.hpp"
 
@@ -11,6 +13,29 @@ template <class A>
 struct Tensor {
     std::optional<A> data;
     std::optional<A> grad;
+    // COMPACT gradient of a sparse parameter with a fixed mask (JIT / in-place mode): only the nnz values at the stored cells (storage order of `pattern`), no dense buffer. The dense `grad` is
+    // built from it only when somebody reads it (materialize_compact: optimisers, clipping, users). While `cg.valid` the dense `grad` is logically zero plus this.
+    // `v` is in the storage order the pattern had WHEN IT WAS COMPUTED (reorders / order): a planner may re-store the shared pinned Coo in another loop order afterwards (the forward / transposed SpMM of
+    // the same parameter), so the values are re-aligned to the pattern's current order before they are added to or scattered (realign()).
+    struct CompactGrad {
+        std::shared_ptr<const coo::Coo> pattern; std::vector<float> v; bool valid = false; std::size_t reorders = 0; std::vector<int> order;
+        void stamp() { reorders = pattern ? pattern->reorders() : 0; order = pattern ? pattern->order() : std::vector<int>{}; }
+        void realign() {
+            if (!valid || !pattern || pattern->reorders() == reorders) return;
+            const coo::Coo& p = *pattern; const std::size_t n = p.nnz(), r = p.dims.size();
+            std::vector<int> ord = order; if (ord.empty()) { ord.resize(r); for (std::size_t a = 0; a < r; ++a) ord[a] = static_cast<int>(a); }
+            std::vector<std::pair<std::uint64_t, std::uint32_t>> pk(n);   // (key packed in the OLD level order, entry in the new storage order)
+            for (std::size_t j = 0; j < n; ++j) {
+                std::uint64_t k = p.original_key(j); std::int64_t co[16] = {};
+                for (std::size_t a = r; a-- > 0;) { co[a] = static_cast<std::int64_t>(k % static_cast<std::uint64_t>(p.dims[a])); k /= static_cast<std::uint64_t>(p.dims[a]); }
+                std::uint64_t q = 0; for (std::size_t l = 0; l < r; ++l) q = q * static_cast<std::uint64_t>(p.dims[static_cast<std::size_t>(ord[l])]) + static_cast<std::uint64_t>(co[static_cast<std::size_t>(ord[l])]);
+                pk[j] = {q, static_cast<std::uint32_t>(j)};
+            }
+            std::sort(pk.begin(), pk.end());   // position in the old storage order = rank of the old packed key
+            std::vector<float> nv(n); for (std::size_t rank = 0; rank < n; ++rank) nv[pk[rank].second] = v[rank];
+            v = std::move(nv); stamp();
+        }
+    } cg;
     std::string name;
     bool requires_grad = false;
     Shape shape_prototype;
@@ -39,6 +64,7 @@ struct Tensor {
     // step. Whoever reads a gradient outside the accumulation paths calls ensure_zero_grad() first; GradientTape sweeps the tensors that received no
     // contribution at the end of backward (materialize_grads), so after a backward pass every gradient holds real values.
     void zero_grad(const Backend<A>& b) {
+        cg.valid = false; cg.pattern.reset();
         // Inputs and frozen parameters never receive a gradient (accumulate_grad returns early for them): allocating and zero-filling a
         // buffer the size of the tensor every step was pure overhead (8 MB per step for a sparse [8,1024,128] input).
         if (kind != TensorKind::Intermediate && !requires_grad) { grad.reset(); grad_stale = false; return; }
@@ -62,6 +88,14 @@ struct Tensor {
     void ensure_zero_grad(const Backend<A>& b) {
         if (grad && grad_stale) b.fill_zero_(*grad);
         grad_stale = false;
+    }
+    // Builds the dense gradient from the compact one (zero buffer + scatter) and drops the compact form; a no-op when there is none.
+    void materialize_compact(const Backend<A>& b) {
+        if (!cg.valid) return;
+        cg.realign();
+        if (!grad) { grad = b.zeros_like(value_of_data()); grad_stale = false; } else ensure_zero_grad(b);
+        b.scatter_pattern_add_(*grad, *cg.pattern, cg.v);
+        cg.valid = false; cg.pattern.reset();
     }
     bool grad_stale = false;
     std::optional<IntShape> scratch_shape;  // set when `data` is intentionally empty because the value was computed into a shared scratch

@@ -649,3 +649,203 @@ Status (std, geometric mean vs Python variants that must convert dense data; "pr
 - batched: fwd 1.28x, fwd_bwd 0.89x vs fair (5 of 9 points >10% slower). NOT solved; vs pre-built 0.6x.
 - jit (exp 1): C++ 2.8x / 5.1x / 3.7x faster than Python (batch/depth/width sweeps), numcpp even faster (2.8-5.2x).
 - jit_memory (exp 2): C++ is SLOWER than Python at depth/small batch (0.43x depth sweep, 0.71x batch sweep), faster only at B>=512. Warm auto = Legacy: the dense memory einsums (bh,kh->bk / bk,kh->bh with K up to 16384) are ~4x slower than torch's dense path and the gate does not route them to the sparse routes. OPEN.
+
+### Correction of the ablation above (same day): the "total ms" columns were dominated by my failure penalty
+A pick that FAILS (the route timed out or ran out of memory in the table) has no measured time; the script charged it 10x the slowest route that ran + 1 ms. Those penalties, not measurements, were 92-99% of the regret of L2 and L3 reported above
+(e.g. the "6979 ms" pick `legacy.outer.dense` on `outer2_r7_n4_d0.1` is a timed-out route: 10 x 698 + 1; the `plan.ndvec.join.coo` pick on `batched_r4_n56_d0.0001:bwd1` is a timed-out route as well). The table now reports failing picks and the picks that ran
+separately (`data/route_tree/ablation_summary.md`, last column). On the 5696 queries where no level picked a failing route (3 splits; picked ms / oracle 238 ms):
+| level | regret ms | regret % |
+|---|---|---|
+| constant route | 573 | +241% |
+| L0 fitted cost models | 2246 | +945% |
+| L1 CART dense/sparse + cost models (old / all columns) | 763 / 747 | +321% / +314% |
+| L2 CART over routes (old / +q.* / all columns) | 212 / 314 / 306 | +89% / +132% / +129% |
+| L3 expert stack | 90 | +38% |
+| L3b power-law baseline + forest residual | 77 | +32% |
+| L3 risk-aware (+1 sd) | 39 | +16% |
+So, on real measurements, the order is L3 < L2 < L1 < L0 < constant, and "L1 has the best total ms" was an artifact. What remains for L3: 3 failing picks out of 5826 queries (two of the same case), all timed-out routes
+(`plan.ndvec.join.coo` on a batched bwd query, `legacy.outer.dense` at 2.7e8 cells); L0 and L1 have none, L2 has 3-7. A failing pick costs at least the case timeout (8-30 s here), which is more than the whole regret of any level, so the ok head
+(and a hard rule for the largest outputs) is where the remaining work is, not the time models. The decision-time table given in the conversation used the penalized totals and is superseded by this one.
+
+### Size tier: decide only above a threshold (`routes.min_dflops`, in config/machine.conf) (2026-11-09)
+Below a size the best route runs in microseconds (5-36 us in the dense-flops bins below 1e7) and the decision itself costs 0.06-0.1 ms, so deciding is a loss; above it the learned decision pays. Implemented: `routes.min_dflops` (dense flops of
+the query, a header feature, free): below it `run_routed` returns false and the default path runs, no decision; a forced route is never skipped. It is a machine property, so it lives in `config/machine.conf` next to llc_cells / hp4_us / hp2_us
+(read by `machine::Machine`, never taken from a models file, `machine::store` rewrites one line in place) and is fitted by `tune_routes tier <cases> <table> [--tree f --models m --overhead-ms x --write 1]`: per case the default path (best planner row, dense
+delivery) against the picked route + the decision cost, threshold = the size from which deciding gains most. Shipped value 1e7.
+- Held-out evidence (3 base-case splits; Python prototypes of the levels, no decision cost): below 1e7 flops the regret of any level is <= 0.17 ms/query (default path: 0.005-0.05); above it L3 risk-aware 0.02-0.025, L2 0.03-0.49, default 0.35-1.03 ms/query.
+  Choosing thresholds on two splits and testing on the third picked T1 = 1e7 three times out of three.
+- `tune_routes tier` with the C++ tree trained on the other cases and the measured `choose` cost (0.062 ms): 2.5e5 on all three splits; with the end-to-end per-query overhead (0.078 ms median) 2.5e5, with 0.15 ms 5e6. The threshold is flat between 2.5e5 and 1e7 within noise.
+- End-to-end, cold `einsum_auto_dense`, core 0, 355 cases without the huge-output family: registry always 30.0 ms (median 0.081 ms/query), tier 2.5e5 17.1 ms (0.015), tier 1e7 12.8 ms (0.014); best route 3.3 ms. Within 5% (+0.02 ms) of the best route: 118 -> 301 of 416.
+  The 61 huge-output cases (2.8 s in total, fresh 1e8-cell allocation) differ by +-4% between runs, with no systematic direction. 1e7 shipped because it was the best of the three measured end to end and agrees with the held-out split choice; `tier --write 1` re-fits it for another machine.
+- NOT in C++: the L3 expert stack (and its risk-aware variant) is a Python prototype; its decision time in the policy tables was assumed (0.05-1 ms). The shipped decision above the tier is the C++ route tree (L2, measured 0.06-0.10 ms).
+
+### Against Python, measured fresh on the same files (2026-11-09; core 0, 1 thread, same session)
+Python: `scripts/scale_python2.py` (PyTorch 2.15 CPU, SciPy, warm medians, results checked against the reference; variants with err > 5e-3 relative are dropped: torch_csr is wrong in 24 cases); C++: `tune_routes autotime` = cold `einsum_auto_dense` with the
+route tree trained WITHOUT the case (3 base-case splits, seeds 7/8/9) and the size tier 1e7 from config/machine.conf, i.e. the SHIPPED decision (the C++ route tree), not the L3 stack. Raw: data/route_tree/python_thin.csv, auto_final_{7,8,9}.csv.
+"fair" = the best Python variant charged with the conversion of its inputs; "pre-built" = sparse tensors built outside the timing. Dense result on both sides.
+| set | n | C++ ms | Python fair ms | C++ faster in | geomean speedup (fair) | vs pre-built (sum / geomean) |
+|---|---|---|---|---|---|---|
+| all but outer2 | 287 | 24.75 | 23.54 | 76% | x1.84 | x0.72 / x0.94 |
+| batched | 81 | 16.57 | 9.35 | 90% | x3.67 | x0.34 / x0.91 |
+| chain3 | 65 | 3.66 | 3.75 | 82% | x1.48 | x0.46 / x0.42 |
+| star | 79 | 2.33 | 2.77 | 51% | x0.94 | x1.19 / x0.94 |
+| triangle | 62 | 2.19 | 7.66 | 85% | x2.23 | x3.50 / x2.23 |
+| outer2 (dense output both sides, torch_dense) | 37 | 1108.6 | 961.9 | 30% | x0.73 | - |
+- The all-but-outer2 sum is a tie because of ONE mis-pick: `batched_r2_n3162_d0.0001`, the tree picks plan.ndvec.chain_fused.dense (8.2 ms, best route 0.008 ms); without it 16.5 ms vs Python 23.4 ms (x1.41 faster; vs pre-built x1.07). The best routes alone would
+  total 2.87 ms: the gap between the shipped decision and the oracle (24.75 vs 2.87) is bigger than the gap to Python.
+- Against pre-built sparse tensors Python is faster on chain3 and batched sums; against Python that must convert dense data (fair) C++ is faster in most cases.
+- outer2 with a dense 1e7-1e8-cell result: C++ is slower (x0.73 geomean): the fresh zero-filled output costs more than torch_dense's.
+- The L3 risk-aware stack is not in C++: nothing here measures it. Its predicted benefit is on the tree's mis-picks (ablation: regret +16% vs +89-132% for the CART on queries where nobody failed) and its decision time is unmeasured.
+
+## Expert stack (L3) in C++ — parity with Python
+
+`scripts/expert_stack.py` trains the portable experts (one time forest + one ok forest per algorithm and fwd/bwd, score `expm1(mean + λ·sd)`, p(ok) < 0.5 excluded) and exports them; `src/backends/experts.cpp` evaluates them without any library (`LOGDS_EXPERTS=<file>` or `routes::load_experts`). Checked with `tune_routes experts-dump` against the Python dump on split seed 7 (182 held-out cases): 15,808 shared (sample, candidate) pairs, max |Δ log-mean| 5e-5 (float rounding), |Δ sd| 5e-6, |Δ p(ok)| 5e-7; the argmin pick is identical on all 542 samples. Held-out quality (seed 7): mean ratio ×1.109, 2 failing picks. `data/route_tree/experts.txt` is trained on all cases (its own evaluation means nothing). Opt-in for now. The two MKL batched tests decline in a build without MKL; the full suite (144) passes in the MKL build.
+
+## Expert stack: pooled periodic-embedding residual MLP vs forests (held-out base cases, seeds 7/8/9)
+
+`scripts/mlp_stack.py`: one pooled network (periodic sin/cos embedding, expert embedding, 2 residual blocks, time head + ok head), 5-seed ensemble gives the sd, same score and same evaluation as the forest experts.
+
+| split | forests: mean ratio / within5 / failing / ran ms | MLP: mean ratio / within5 / failing / ran ms |
+|---|---|---|
+| 7 | x1.109 / 92.4% / 2 / 734 of 632 | x1.085 / 95.6% / 2 / 664 of 632 |
+| 8 | x1.129 / 90.9% / 1 / 436 of 358 | x1.078 / 95.9% / 2 / 213 of 203 |
+| 9 | x1.114 / 92.3% / 0 / 172 of 108 | x1.061 / 96.0% / 0 / 164 of 108 |
+
+Accuracy is better; the cost is the decision time, which has NOT been measured in C++ (about 1.9e5 multiply-adds per candidate and member, against ~75 us total for the forests). Failing picks are not reduced.
+
+## Tiny student (x -> scores over all 114 routes, ListNet on measured times), held-out base cases
+
+`scripts/student_stack.py`: 2 hidden layers of 32 (~5.7k multiply-adds, one pass for all candidates), softmax-over-routes target built from the measured log-times (tau 0.3), no ok head; the forest experts can verify the top-K.
+
+| split | forests (all cands) ratio / within5 | student top-1 | student top-3 + forest check | top-5 + forest check |
+|---|---|---|---|---|
+| 7 | x1.109 / 92.4% | x1.091 / 95.8% | x1.092 / 95.2% | x1.108 / 93.7% |
+| 8 | x1.129 / 90.9% | x1.062 / 96.1% | x1.083 / 95.0% | x1.096 / 93.6% |
+| 9 | x1.114 / 92.3% | x1.062 / 96.8% | x1.082 / 94.4% | x1.091 / 93.8% |
+
+Failing picks are unchanged (2/1/0). Verification by the forest lowers quality here because the verifier is the weaker ranker; its value would be the ok check only. Not ported to C++, decision time not measured.
+
+### Student in C++ (routes.student, experts.topk; LOGDS_STUDENT=<file>)
+
+`experts.hpp::Student` ranks every route in one pass (~5.7k multiply-adds); the forest ok-models verify the top `experts.topk` (3) and the first that passes wins; none passing, or any measured candidate present, falls back to the full forest search. Parity on split 7: 526 of 542 samples pick the same route as scripts/student_stack.py; the 16 others are picks of routes that the benchmark table never measured (Python only sees measured candidates). Decision time (autotime, split 7, core 0, mean `choose`): tree 79 us, forest experts 147 us, student cascade 85 us; total auto time 796 / 755 / 750 ms. The student itself costs ~1 us; the remaining ~70 us is shared infrastructure (probes, candidate construction, cost models, ~12 us case features), not the model. `data/route_tree/student.txt` is trained on all cases.
+
+### Where the ~80 us of a decision goes (LOGDS_STAGE_TIMES=1, split 7, core 0, student path)
+
+header+gate ~7 us; candidate construction ~50-55 us (route probes ~18, cost-model delivery ~6, feedback/range ~3, ~25 us of allocation/string/map churn: Candidate copies, route keys, probe_key maps); student + forest ok-checks ~35 us (the student's matrix products ~5.7k multiply-adds are a small part; the rest is mapping the case-feature map onto the input vectors and the 3 ok-forests); rest ~7 us. No LibTorch/ATen is involved in the decision; replacing the student's loops by Eigen would not change this picture. Cheap fixes made: getenv per decision (~10% of instructions) cached; feature ids and cached llc/hp4/hp2 params in the candidate loop; student layers with 8 independent partial sums. Mean `choose` 85 -> ~81 us, total auto 750 -> 686 ms (noisy, ~+-10% run to run).
+
+### Numeric route keys (experts, student)
+
+Experts are keyed by `(expert-family id << 1) | bwd` (53 bits), the student's routes by `route id | threads << 52` (62 bits); both live in flat vectors sorted once at load and read by binary search, the family id is computed once at route registration (`Route::xfam`), the case-feature to input mapping is a merge join over name-sorted features instead of one map lookup per feature, `Candidate` carries its `Route*`. Picks are identical to the string version on all 542 held-out samples of split 7; all 146 tests pass. Mean `choose` 81 -> 74 us, student+experts stage 34 -> 30 us. Still string-based in the candidate loop: `Candidate::route` (built per candidate), the feedback lookup, `base_route()` round trips in the prior/memory/risk code, the `probed` map keyed by probe_key.
+
+### Fast decision path, numeric feedback keys, load-error enum, decision-model singleton
+
+* `routes.fast` (default 1): with the student and experts loaded, no feedback for the query, no pattern and no forced route, `choose` ranks straight from the gate mask with the student, probes and builds candidates only for the top `experts.topk` routes, and the ok-forests verify them. Anything else (no student, feedback, pattern, nobody passes the ok check) runs the complete path, which is unchanged (`--param routes.fast=0` forces it). Split 7, 542 held-out samples: the picks are identical to the complete path (and to the string-keyed version); mean `choose` 72 -> 38 us; total auto time 704 vs 728 ms in two timed runs (within the +-3% run-to-run noise: the kernels dominate it), mean ratio to the best 6.6 -> 5.9.
+* A repeated query gets feedback (measured times) after its first run and then takes the complete path: the fast path helps the first decision of every query signature, not the repeats. A per-query decision cache would cover those; not done.
+* Feedback is keyed by `(algorithm id, threads)` as one number (a variant suffix such as `@perm` keeps a hash of the whole name); `has_feedback(query)` is a set lookup.
+* Loaders return `experts::LoadError` (enum) instead of a message; `to_string` is for logs.
+* `experts::DecisionModel` is the single owner (unique_ptr) of the experts and the student, set up once at initialisation (`init`, or the LOGDS_EXPERTS / LOGDS_STUDENT environment at registry start) and read through plain pointers; replacing a model is allowed only while no auto node runs, and destroys the old one.
+* (superseded below) `Candidate::route` was a string.
+
+### Route identity is a number everywhere in the decision path (RouteKey)
+
+`Candidate::route`, `RouteInfo::route`, `PlanInfo::route`, the feedback store, `MemEntry::ms`, the prior and the tree-class lookup are `RouteKey`s (algorithm id | threads << 52 | permuted-view bit 62); `Candidate::basis` is the enum `Basis`. Names are parsed once at the edges (`parse_route`: `Request::force`, tables, model files) and printed only for dumps (`route_name`). Standing rule recorded in `CLAUDE.md`. Same picks as before on all 542 held-out samples (complete and fast path); mean `choose`: complete path 72 -> 58 us, fast path 38 -> 37 us (split 7, core 0); 148 tests pass.
+
+### C++ vs Python with every Python conversion charged (thin dataset, 507 cases, forward; corrects the previous version of this section)
+
+**Corrections.** (1) The old "best route" included `stream.auto`, a streamed delivery that `auto` can never select; it is excluded now. (2) The chain3 "wrong picks, `rows.chain` where the best is 5-10x faster" was wrong: the pick was the best route; the loss was the size tier / decision cost (below). (3) The old Python figures were one-shot, "pre-built" (dense / CSR operands free) and, for triangle, star and outer2, without any conversion.
+
+**Method (`scripts/scale_python3.py`, `scripts/cmp_python_cpp.py`).** Every Python route starts from the same sparse COO keys/values the C++ call receives; conversion (COO -> dense by zeros+scatter, scipy CSR, torch CSR/COO) is inside the time; conversions and kernels are medians of 3-300 repetitions; 1 thread, core 0. `torch.einsum(eq, dense operands)` is timed too. Two comparisons: BEST = best measured C++ route (delivered format, no `stream.*`) vs the best Python implementation incl. conversion; AUTO = the whole `einsum_auto_dense` call (decision + kernel + delivery, held-out picks of splits 7/8/9) vs `torch.einsum` on the densified operands, i.e. what a Python user writes. "Slower" = more than 2 us AND 5 %. Data: `data/route_tree/cpp_vs_python_end_to_end.csv`.
+
+| family | BEST: C++ slower than best Python, conversion charged (pre-built, old view) | AUTO slower than torch.einsum + densification | AUTO slower than einsum kernel alone (free dense) | sum AUTO vs sum torch.einsum+dens |
+|---|---|---|---|---|
+| triangle | 0/87 (2) | 2/62 | 2/62 | 1.7 ms vs 86.4 ms |
+| chain3 | 3/81 (17) | 0/65 | 2/65 | 2.6 ms vs 7.7 ms |
+| batched | 0/103 (0) | 0/81 | 0/81 | 7.1 ms vs 35.8 ms |
+| star | 0/95 (1) | 11/79 | 19/79 | 1.9 ms vs 8.9 ms |
+| outer2 (dense) | 11/61 | 8/35 | 10/35 | 965 ms vs 893 ms |
+| outer2 (sparse delivery: native vs kron/COO) | 4/72 | | | 21.7 ms vs 23.4 ms |
+
+Densification is 63 % of the best Python time for chain3 (median 5.8 us); charging it removes 14 of the 17 chain3 cases that looked slower.
+
+**What remains.** (a) Star, tiny queries: the best route takes 2-14 us, the decision 25-48 us (median `choose` 28 us), `torch.einsum` 30-40 us: the decision costs more than the whole kernel. Chain3 (median auto - best route 7.6 us vs choose 36 us) and triangle show the same shape. The decision should be skipped when its cost exceeds the gain it can buy; the dense-flops tier is only a proxy for this (chain3: 17 of the earlier slower cases ran the default path through the tier, which is slower than `rows.chain`). (b) Outer2 dense delivery: 100-190 ms output buffers; `auto` pays fresh-allocation first touch that the table (reused buffer) does not; future work.
+
+
+### 1b/1c: best C++ vs best Python, and the ForeSum ablation vs torch.einsum (ForeSum = the predictive-based Einstein-sum query optimizer, formerly "auto"; API symbols keep their names)
+
+Scripts: `scripts/analyze_1bc.py` (tables, instance rows, dimension ranking), `scripts/run_ablation_cpp.sh` (C++ side: baseline / cost model / L3 / student alone, each with and without the size tier, one core, held-out cases of splits 7/8/9 with models trained on the train split only), `scripts/scale_python3.py` (Python, conversions charged), `scripts/analyze_1a.py` (pipeline without the einsum node), `scripts/bench_common.py`. Outputs in `data/route_tree/1bc/` (`1b_instances.csv`, `1c_instances.csv`, `dims.csv`, `1bc_summary.md`). Times in ms, one row per instance.
+
+Held-out, 302 common cases (decision + kernel + delivery vs torch.einsum on densified operands), geomean speed-up vs torch.einsum / faster in %: baseline (default planner, no decision) 3.59x / 90 %; cost model 3.39x / 89 %; **ForeSum (L3) 3.31x / 89 %**; student alone 3.58x / 91 % (on 302 cases; 20 held-out cases were not timed in this first version: the table could not score the student's single top-1 route and `autotime` skipped the case - NOT a failed run, see the corrected section below); best of baseline/cost/L3 3.99x / 91 %. **With the size tier on, ForeSum does NOT beat our own baseline** (batched: 7.1 ms vs 3.5 ms summed; chain3 2.4 vs 2.9 ms; star 2.2 vs 2.3 ms). Regret vs the best C++ route (geomean time/best): baseline 4.17, cost 4.41, ForeSum 4.52, best-of-three 3.76, torch.einsum 14.98. With the tier off (decision quality alone) ForeSum is far better than the cost model (geomean time/best 8.3 vs 16.4; chain3 17 vs 119) but both lose to the baseline, because the decision costs 20-40 us on queries that take 2-10 us. The gap between ForeSum and the oracle is therefore decision overhead + a few mis-picks (batched), not the ranking model. Run-to-run variation of the 100-200 ms outer2 cases is a few percent (ForeSum 696.8 ms in an earlier run of split 7, 763 ms here).
+
+
+### 1c v2: decision-cost work, the equivalence gate, and the choice of ForeSum (2026-11-10; supersedes the numbers above)
+
+**What changed.** (1) `case_features_fast` (case_features.hpp/.cpp): the 35 route-independent features as a fixed array of numeric slots filled from `Equation::lab/in_mask/out_mask` (no string, no map, no allocation, numeric live-row cache key); the map form `case_features()` stays the complete reference (`routes.features=0`), `tune_routes features-check` compares both on every case: 438 cases, 14 892 values, 0 differences. Feature time 10.3 -> 1.6 us (star), whole decision 29.9 -> 16.5-19.4 us. (2) The fast path keeps its buffers (thread-local, fixed whitelist, top-K insertion with registration-order ties); picks of fast path, complete path and map-feature path are identical on all 178 held-out cases of split 7. (3) `autotime` writes the MAD of its repetitions (`auto_mad_ms`, 15 repetitions), times every case (a case whose first-ranked route has no measured row in the table is timed too and flagged: this was the cause of the "20 cases without result" of the first version; they were NOT exceptions), `--force <route>` forces a route for the whole call; `scale_python3.py` writes the MAD of every conversion and kernel.
+**Equivalence gate** (`bench_common.verdict`): consistency = |median_A - median_B| / pooled(1.4826 MAD) >= 2 AND practical significance = |median_A - median_B| > AT + RT x min(median) (AT 2 us, RT 5 %): winner / comparable (noise or negligible) / inconclusive (large gap, too noisy). "faster %" in the tables counts only winners.
+**Why skipping the decision was not the lever.** A threshold rule on nnz, numel or output cells never beat "never decide" on geomean (cross-split); even a per-case oracle skip only moves the geomean from 15.4 to 14.7 us (best route: 4.0 us). What matters is the cost of the decision itself.
+**Result (322 held-out cases, times include decision + kernel + delivery; speed-up = geomean torch.einsum+densification / variant; faster % = gate winners):** baseline 4.70x / 93 %; cost model 4.35x / 91 %; L3 (experts + student, top-3 ok check) 4.51x / 93 %; student alone 4.68x / 93 %; **student + ok check on its top-1 (experts.topk=1) 4.70x / 94 %**; best of baseline/cost/L3 5.01x / 94 %. Regret vs the best C++ route (geomean time/best): 3.45 / 3.73 / 3.60 / 3.47 / 3.45 (torch.einsum 16.2). Pairwise verdicts (faster / comparable / inconclusive / slower): student+ok vs L3 17 / 277 / 22 / 6; vs student alone 2 / 300 / 13 / 7; vs baseline 11 / 274 / 14 / 23 (the 23 slower: batched 11, chain3 6, triangle 3, outer2 3; faster: chain3 7, batched 3). With the size tier off (decision quality alone) the student + ok check is the best: geomean time/best 4.98 (89 % faster than torch.einsum) against student alone 5.27, L3 6.35, cost model 15.7.
+**Decision.** ForeSum = the student with the ok forest verifying its top-1 (`experts.topk` default 3 -> 1; none passing -> the full forest search): statistically comparable to student alone, but a pick that cannot run is caught. With the tier on it is at parity with our own baseline (default planner) overall; it wins in chain3 and star and loses in batched, where mis-picks (batched.mkl.rowsparse) remain. The remaining gap to the best route is the decision (about 17 us; header+gate 6-7, student 5, candidates 3) on queries that take 2-10 us.
+
+## Profiling the last non-winning cases of 1c (configuration B; A = tag foresum-1c-v2, data in data/route_tree/1c_config_A)
+Diagnosis on A (binary unchanged): star = the size tier sends small star queries to the default planner (114-166 us vs 19 us for the chosen route; torch 51); outer2 = the header gate (`routes.min_work`, input work 64) returned before the registry, so the legacy dense planner zero-filled and computed the whole output (100 MB, 55 ms); triangle_r5_n6_d0.2 = `pair_dense` permuted every operand and ran a scalar 6x6 loop (~1.3 ns per multiply-add).
+Changes (B, `data/route_tree/1c_config_B/profiling_fixes.patch` + the files in this commit): (1) the gate lets a large DENSE result through (`routes.min_out_cells` 1e5); (2) COO -> dense delivery uses lazily zeroed pages and scatters (like the RowSparse path); (3) `pair_dense`: a common trailing run of labels is walked without transposition (SIMD multiply-add / dot), and `dense_eval` lays out intermediates as [private | shared in the sibling's order] so that run exists; (4) `header_features` / `gate_work` are numeric (they built strings and a std::map per decision). 148 tests pass. Table re-measured (`table_thin_v3.csv`), splits retrained with `scripts/train_splits.sh` (recipe verified on A: identical splits, est_ms, experts, student).
+Result, held-out, on the 272 cases scorable in both A and B (the test sets differ because the new table has more cases): ForeSum (student + ok check, tier on) faster-or-comparable vs torch.einsum 96% -> 97%, outer2 faster 79% -> 93%, star 86% -> 89%; chain3 100% -> 98% (two inconclusive); triangle 98%. Remaining non-winners: small star queries (tier; tier off gives star 97% but costs batched/chain3), `outer2_r2_n22_d0.001`, 3 chain3 inconclusive. Not yet done: shape-aware tier.
+
+## 1b/1c redone on the new kernels (configuration C, 2026-11-11; data in `data/route_tree/1c_config_C`)
+
+What changed since configuration B: the new `outer.dense` kernel (write-once, Highway broadcast), destination reuse for forward dense results, lock-free route lookup and cached decision parameters.
+* **Table `table_thin_v4`** = `table_thin_v3` + 183 `outer.dense` rows (`outer_dense_rows.csv`, `scripts/merge_table_rows.py`). The other routes were not re-measured: a drift sample (14 cases over batched, chain3 (4 of 5), star, triangle (4 of 5)) ran before the measurement job was cut short; the incomplete cases (`chain3_r6_n9_d0.0001`, `triangle_r5_n14_d0.001`) were dropped, and a full re-measurement of all 188 outer2 routes was abandoned after 8 cases in two hours (the slow `plan.ndvec.*` routes time out). Rows of the 81 `skipped_mem` states of `outer.dense` are absent.
+* `outer.dense` is the fastest measured route on 146 of 183 outer2 cases (37 of the 41 cases above 5 ms; those cases are 98.7% of the family's best-route time).
+* Cost models, experts and student were retrained on the new table for splits 7/8/9 (`train_splits.sh`), then the five variants (± size tier) were timed on the held-out cases (`run_ablation_cpp.sh`, core 0, 15 reps).
+* Held-out (396 cases) vs `torch.einsum`, faster-or-comparable: baseline 77%, cost model 81%, **ForeSum L3 99%**, student alone 99%, student + ok check 98%. Sum of times over the held-out outer2 cases: baseline 1734 ms, L3 504 ms, student 585 ms, student + ok 805 ms. Geomean time / best C++ route: baseline 4.85, L3 2.09.
+* 1b (best C++ vs best Python, input conversion charged): geomean speed-up triangle 7.8x, chain3 4.5x, batched 7.1x, star 32x, outer2 16.8x; C++ faster on 99 / 96 / 100 / 100 / 95% of the instances.
+* **Not yet redone** on this table: the per-class decide-vs-default thresholds (`fit_class_thresholds.py`; previous result 99% vs 96% held-out faster-or-comparable on configuration B), so the 99% above is *without* them.
+* **Correction of an earlier figure:** a pick-tail of 21% reported earlier used a best-route denominator that included `stream.*` routes (`auto` cannot select them); with them excluded the tail is about 6.6-7.2%. The `best_ms` column of the ablation CSVs still includes `stream.*`.
+* Memory effects for huge dense outputs (fresh 4 KiB pages vs fresh huge pages vs warm pages; a lazily zeroed mmap re-zeroes pages per call; `hn::Stream` and software write-combining were slower than write-intent prefetch) are the reason for the 68 ms (fresh) / 40 ms (reused buffer) difference on the 400 MB case.
+
+## Piecewise-linear gateway for small queries (2026-11-11; `data/route_tree/1c_config_C/gateway`)
+
+* New: `experts::Gateway` (member of `DecisionModel`, `LOGDS_GATEWAY`, parameter `routes.gateway`): below the size tier the route is chosen by one SIMD scoring pass instead of the default planner. Trained on the small cases (dflops <= 1e7) of the TRAIN split only. The default planner stays the fallback (no model for the class, no applicable route, the pick is the planner, a failing pick).
+* Verification: C++ scores equal the Python fit to 2e-6 on 1633 (case, route) pairs of split 7 (same pick on 75 of 75 cases); route and COO tests pass with a gateway installed. Decision time (measured, core 0): 140-185 ns per call.
+* Held-out ablation (`run_ablation_cpp.sh`, variants baseline / studentok / gateway, same cases, deduplicated over the three splits), geomean speed-up over `torch.einsum` / over the best Python implementation and share of cases faster than `torch.einsum`:
+
+| cases | n | default planner | ForeSum (studentok) | ForeSum + gateway |
+|---|---|---|---|---|
+| dflops <= 1e5 | 199 | 2.37x / 1.50x, 75% | 6.16x / 3.89x, 100% | 7.79x / 4.92x, 100% |
+| dflops <= 1e6 | 258 | 2.42x / 1.43x, 74% | 6.08x / 3.59x, 100% | 7.55x / 4.45x, 100% |
+| all | 396 | 3.53x / 1.31x, 77% | 10.51x / 3.89x, 99% | 12.16x / 4.51x, 99% |
+
+* Caveat: the median small-case time is the same for ForeSum and the gateway (5-7 us): `autotime` repeats each case and the registry memoises measured times of a query (feedback), which hides ForeSum's decision on repeated calls; the gateway is stateless (the ~150 ns are paid on every call). The gains are in the mean and the geomean (bad picks), not the median.
+* Decision-path cleanup done together with it: 128-bit numeric gate key (was a string built per decision), lock-free registration-order route snapshot (was a mutex + vector copy), route flags `legacy` / `tspmm` (were `rfind` on the name), numeric probe ids (were string-keyed maps), numeric equation hash, per-thread lock-free feedback (the feedback of one thread is no longer visible to another). Still string/mutex based: plan-memory signatures and `param("mem.*")` (only used for out-of-range models).
+
+### Hand-over between the gateway and ForeSum (threshold refit, 2026-11-11; `data/route_tree/1c_config_C/gateway_threshold`)
+
+The held-out cases of the three splits were timed with the gateway everywhere (`routes.min_dflops=1e30`) and with ForeSum everywhere (`min_dflops=0`), 624 (split, case) pairs, `scripts/model_selection/fit_gateway_threshold.py`.
+* The gateway is faster than ForeSum on 95% (batched), 98% (triangle), 80% (star), 79% (outer2) and 75% (chain3) of the cases, but the large cases dominate the summed time and there ForeSum wins (outer2 757 vs 614 ms, chain3 40 vs 17 ms): the gateway was trained up to 1e7 dflops and extrapolates beyond.
+* Per-class thresholds fitted leave-one-split-out on the SUMMED time overfit those few large cases (they fitted 1e8-2.7e8 or "never ForeSum"): 756 ms against 660 ms for ForeSum everywhere. Not used.
+* A single scalar cap (gateway below it, ForeSum above), whole set: total ms / geomean time per case: ForeSum everywhere 660.2 / 22.2 us; cap 1e6 656.3 / 9.6 us; **1e7 651.4 / 8.75 us (the machine default `routes.min_dflops`, kept)**; 3e7 650.3 / 8.4 us; 1e8 650.6 / 8.3 us; gateway everywhere 821.0 / 8.6 us. Caps between 1e7 and 1e8 differ by less than the noise and lie outside the gateway's training range, so the default stays at 1e7 and `routes.by_class` stays off. The gain of the whole step is in the typical case (geomean -60%), not in the total.
+
+## Experiment 3 redone with the deployed decision (2026-11-11; `data/results_exp3_foresum`)
+Single einsum node (72 rows = 36 cases x {fwd, fwd_bwd}; spmm, chain3, star, batched; n/density sweeps) vs the hand-written Python variants. Core 0, one process per case and repetition, 3 repetitions interleaved (legacy, cold, ForeSum+gateway, Python), medians. C++: `legacy` = default planner; `cold` = fresh process with the compiled-in models; `ForeSum+gateway` = cold + `LOGDS_EXPERTS/STUDENT/GATEWAY` trained on the WHOLE table v4 (structural workloads: none of these 72 cases was in the training data). "fair" = best Python variant that converts its dense input; "pre-built" = also sparse tensors built outside the timing (not available to the C++ tape, which receives dense data).
+| engine | summed ms | geomean speed-up vs fair | faster than fair | vs incl. pre-built (geomean / faster) |
+|---|---|---|---|---|
+| Python fair / incl. pre-built | 277.5 / 143.9 | - | - | - |
+| legacy | 519.3 | 0.82x | 33/72 | 0.35x / 21/72 |
+| cold (compiled-in models) | 188.7 | 1.64x | 57/72 | 0.70x / 31/72 |
+| ForeSum + gateway | 194.8 | **1.70x** | **61/72** | 0.73x / 35/72 |
+Per workload (ForeSum+gateway, geomean vs fair, faster in n/9): star fwd 2.54x 9/9, fwd_bwd 2.36x 9/9; spmm 1.96x 9/9, 2.77x 9/9; chain3 1.86x 9/9, 1.09x 6/9; batched 1.05x 6/9, 1.02x 4/9. Weak spots: batched (a tie with fair Python) and chain3 backward; against pre-built sparse tensors Python is faster on spmm/chain3/batched (0.37-0.70x), C++ is faster on star only.
+The default planner alone is slower than the best fair Python (0.82x, 33/72): the gain over Python comes from the decision, not from the planner's kernels. ForeSum+gateway vs the compiled-in models: +4 wins (61 vs 57), the summed time is 3% higher (194.8 vs 188.7 ms): not separable with 3 repetitions.
+
+## Experiment 2 (jit_memory) and two dense-path regressions found by it (2026-11-11; `data/results_exp2_foresum`)
+Gated MLP + prototype-memory einsum block (`bh,kh->bk`, `bk,kh->bh`, P = K x H at 2% density), 34 points (17 cases x {fwd, fwd_bwd}), core 0, one process per case and repetition, 3 repetitions. The first run lost clearly to Python (ForeSum+gateway 0.41x against the best Python variant, legacy 0.35x; sum 2628 ms against 1760 ms). Two faults in `einsum_exec.cpp` (the dense pairwise path used by the legacy engine and by every dense route), both measured, neither a decision problem:
+1. **Summed-run dot kernel (commit 4c76e16, "no-permute dense pair kernel").** A contraction whose operands end in the same *contracted* run (`bh,kh->bk`) ran a per-cell dot product instead of a GEMM: 1.4-2.2x slower fwd_bwd at H >= 32 than the previous commit. Found by a same-session A/B of binaries built from the Nov-7 tree, 35e58c9, 4c76e16, 95a83b9 and 84e73b4 (interleaved, 3 repetitions). Now restricted to elementwise runs, pure batched dots and work <= 4096.
+2. **Physical transposition of the large operand.** `bh,kh->bk` permuted the whole K x H matrix P (2M cells, ~10 ns/cell) to [H, K] on every call; gdb stack sampling put 7 of 8 samples in `permute_fast`. An operand already laid out as [batch, K, M] / [batch, N, K] is now passed to the GEMM with its transpose flag (direct and cached-plan paths). L4_H128_B8 forward 26 ms -> 1.7 ms (Python 1.7), L4_H512_B128 forward 181 -> 34 ms (Python 55).
+Result after both fixes (legacy / cold / ForeSum+gateway; `scripts/analyze_exp2.py`): sums 938 / 813 / 842 ms against Python fair 1885 and best incl. pre-built 1731. Geomean speed-up vs fair Python 2.20x / 2.28x / **2.29x** (faster on 27 / 28 / 28 of 34); vs the best variant including the pre-built sparse operands (which are not charged the conversion, so unfair to us) 1.93x / 2.00x / **2.01x** (faster on 25 / 26 / 26). Remaining losses to the best variant (8 of 34, all against `eager_sparse_pre` unless stated): L4_H512_B128 fwd_bwd 0.51x, L4_H128_B32 fwd_bwd 0.59x, L4_H256_B128 fwd_bwd 0.62x, L4_H128_B8 fwd_bwd 0.65x (the backward of the memory block), L2_H64_B64 fwd_bwd 0.88x, L4_H128_B32 fwd 0.93x, L4_H256_B128 fwd 0.97x (script), L1_H64_B64 fwd_bwd 0.99x.
+Honest consequences: (a) the earlier "C++ loses at small batch and large K" finding was these two faults, not a decision weakness; (b) the regression existed since 4c76e16, so every legacy / cold number measured with later binaries on dense-contraction-heavy workloads (experiment 3's batched / chain3 rows, the legacy column) is to be re-measured; (c) the gateway/ForeSum decision made no difference here (cold 2.00x vs ForeSum+gateway 2.01x): the gain is the kernel. Tests: 146 cases pass.
+
+### Experiment 3 re-measured after the two dense-path fixes (2026-11-11)
+Same suite, protocol and models as above, binary with the `pair_dense` fixes (see experiment 2). Summed ms: legacy 519 -> **229**, cold 189 -> 182, ForeSum+gateway 195 -> **167** (Python fair 286, best incl. pre-built 148). Geomean vs fair Python: legacy 0.82x -> **1.19x** (52/72 faster), cold 1.64x -> 1.70x (65/72), ForeSum+gateway 1.70x -> **1.77x** (63/72). Against the best variant including pre-built sparse operands (unfair to us): legacy 0.49x, cold 0.69x, ForeSum+gateway 0.72x (37/72). So the statement above that "the default planner alone is slower than the best fair Python" no longer holds: the legacy engine now beats fair Python on 52 of 72 points; the gain of the decision over the planner is real but smaller than first measured (167 vs 229 ms). Data: `data/results_exp3_foresum/*.csv`, previous (regressed) table in `before_fixes/`.
+
+## Forward and backward decision models are separate; limitations of the backward data (2026-11-11)
+**Done.** `experts::DecisionModel` holds one student and one gateway per direction (`LOGDS_STUDENT[_BWD]`, `LOGDS_GATEWAY[_BWD]`; a direction without its own model has none, it never borrows the other's). The experts were already keyed `(family << 1) | bwd`. Training takes `--phase fwd|bwd` (`ablation.py`, `expert_stack.py`, `student_stack.py`, `fit_gateway.py --phase bwd --classes`); the class of a gradient is the one the decision sees (`tune_routes classes`), not the family prefix of the case name. Held-out (3 splits, small cases): backward gateway 1.24-1.30x the best route against 2.1-2.3x for the default planner (picks > 2x off: 11-16% against 48-58%); backward-only student 1.148 against 1.158 for the shared student on the backward samples of split 7 (a tie; one seed).
+**Limitation: the backward rows are derived from the forward cases, not recorded from training.** `tune_routes measure --backward 1` builds, for every operand of a forward case, the gradient einsum of the gradient plan (`EinsumSpec::grad_plan`): the upstream gradient is a *dense random* tensor U(-1,1) of the output's shape, the other operands are the forward ones, labels summed out of the operand become extra ones-vectors (hence the 3- and 4-operand backward queries, 479 of 1273 backward cases fall in the class `other` that has no gateway table), and the result is restricted to the stored pattern of a sparse operand. Consequences: (1) a real JIT step does not produce this set: the upstream gradient arrives from the downstream op (activation derivative, merged ops), it can be sparse or structured, only the parameters that need a gradient get one, and fused nodes change the equation; (2) the backward population is therefore paired with the forward one only structurally (same base case, same operand shapes and sparsity), not in distribution, which is why the models are separate and why every split is by BASE case (a held-out forward case takes all of its gradients with it); (3) the backward cases have no outer2 / star / triangle class (gradients of those are chain3 / batched / `other`), so the forward-trained intuition does not transfer; (4) 38 forward `outer2` cases had no gradient because the dense upstream gradient exceeded the twin limit (3e7 cells); measured afterwards with `--twin-max 2e8` (`data/.../bwdfill`, see below when present); (5) pattern-restricted gradients (`opat = 1`) are 434 of 82k rows, far too few: the route flips with size (dense-then-mask below, SDDMM above, e.g. memory block H512 / K16384: 279 ms picked against 141 ms for SDDMM, the best Python 136 ms) and the pattern grid (`exp/pgrid`) adds rows around the crossover.
+**Future work.** Record the backward queries of real training steps (the tape's einsum calls with their true upstream statistics, in the fused JIT plan) and train / evaluate the backward models on them; an unmasked (dynamic fill-in) gradient route for parameters whose topology may grow, with its own decision class; a gateway class for the `other` backward queries (2-operand contractions, ones-vector reductions); a pattern-specific cost feature (`pat_work` against `out_cells`) for the dense-then-mask / SDDMM crossover.

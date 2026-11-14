@@ -48,8 +48,13 @@ public:
     }
     // Writes the zeros that the lazy reset (reset_graph_grads in in-place mode) postponed. Called at the end of every backward pass for the tensors
     // that received no contribution, and by readers that look at gradients between forward and backward (Python bindings).
+    // true: the gradient of a sparse parameter with a fixed mask stays nnz floats after backward (Tensor::cg); the optimisers of this library materialise it on first read. false (default): densified at the end of backward.
+    void set_keep_compact_grads(bool on) { keep_compact_ = on; }
     void materialize_grads() {
-        for_each_graph_tensor([&](Tensor<A>& t) { t.ensure_zero_grad(*b_); });
+        for_each_graph_tensor([&](Tensor<A>& t) {
+            if (t.cg.valid) { if (!keep_compact_) t.materialize_compact(*b_); return; }   // keep_compact_: the nnz-sized gradient stays compact until somebody reads the dense one
+            t.ensure_zero_grad(*b_);
+        });
     }
 
     // Prints the "[Inizializzazione]/[Successo]" banners of the Python dry-run when verbose (default on).
@@ -250,6 +255,7 @@ public:
             auto& op = g_->op_of[n];
             std::string extra;
             for (auto& [k, v] : op->effective_params().items()) extra += std::format("\\n{}={}", k, dot_escape(v.to_string()));
+            { std::vector<std::pair<std::string, std::string>> notes; op->decision_notes(notes); for (auto& [k, v] : notes) extra += std::format("\\n{}={}", k, dot_escape(v)); }
             os << "  " << q(g_->name_of[n]) << " [shape=ellipse, style=filled, fillcolor=palegreen, label=\"" << g_->name_of[n] << "\\n"
                << op->type_name() << extra << "\\n-> " << bracket(op->output_shape()) << "\"];\n";
         }
@@ -391,6 +397,7 @@ private:
     std::shared_ptr<const OptimizerRegistry<A>> opt_registry_;
     std::map<std::string, std::pair<LossFn<A>, std::optional<A>>> registered_losses_;
     bool verbose_ = true;
+    bool keep_compact_ = false;
     bool layer_parallel_ = false;
     bool profile_ = false;
     std::map<std::string, std::array<double, 3>> prof_;

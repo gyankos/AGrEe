@@ -9,8 +9,29 @@ namespace logds::AGREE::coo::routes::kernels {
 std::string text_of(const Equation& E);
 bool probe_batched(const Equation& E, const std::vector<Arg>& a, Feat& f);
 bool probe_tspmm(const Equation& E, const std::vector<Arg>& a, Feat& f);
+bool probe_dfstar(const Equation& E, const std::vector<Arg>& a, Feat& f);          // dense star contraction (forward or gradient of a star input): the fused kernels of dense_fused.hpp
+bool run_dfstar(const Equation& E, const std::vector<Arg>& a, Output& o);
+bool probe_tape(const Equation& E, const std::vector<Arg>& a, Feat& f);           // the universal tape (tape.hpp): any dense-representable einsum without a repeated output label
+bool run_tape(const Equation& E, const std::vector<Arg>& a, Output& o);
+bool probe_chainsp(const Equation& E, const std::vector<Arg>& a, Feat& f);        // one sparse operand x >= 2 dense ones (chain / its gradients), never densified
+bool run_chainsp(const Equation& E, const std::vector<Arg>& a, Output& o);
 bool probe_sddmm(const Equation& E, const std::vector<Arg>& a, Feat& f);
 bool run_sddmm(const Equation& E, const std::vector<Arg>& a, Output& o);
+bool run_sddmm_coo(const Equation& E, const std::vector<Arg>& a, Output& o);          // compact (Coo) results of the pattern product, one per kernel
+bool run_sddmm_blocked_coo(const Equation& E, const std::vector<Arg>& a, Output& o);
+bool run_sddmm_cellvec_coo(const Equation& E, const std::vector<Arg>& a, Output& o);
+bool run_sddmm_colsorted_coo(const Equation& E, const std::vector<Arg>& a, Output& o);
+bool run_sddmm_colsorted(const Equation& E, const std::vector<Arg>& a, Output& o);
+bool probe_sddmm_fused(const Equation& E, const std::vector<Arg>& a, Feat& f);       // >= 3 operands only
+bool run_sddmm_fused(const Equation& E, const std::vector<Arg>& a, Output& o);        // no dense intermediate: every stored cell walks all contracted labels
+bool run_sddmm_fused_coo(const Equation& E, const std::vector<Arg>& a, Output& o);
+bool run_sddmm_strip(const Equation& E, const std::vector<Arg>& a, Output& o);
+bool run_sddmm_strip_coo(const Equation& E, const std::vector<Arg>& a, Output& o);
+bool run_sddmm_tilemask(const Equation& E, const std::vector<Arg>& a, Output& o);
+bool run_sddmm_tilemask_coo(const Equation& E, const std::vector<Arg>& a, Output& o);
+bool run_sddmm_tiled(const Equation& E, const std::vector<Arg>& a, Output& o);     // row-panel GEMM + gather (separate route)
+bool run_sddmm_cellvec(const Equation& E, const std::vector<Arg>& a, Output& o);   // cell-vectorised gather-FMA (separate route)
+bool run_sddmm_blocked(const Equation& E, const std::vector<Arg>& a, Output& o);   // the same with the blocked dot kernel (separate route)
 std::function<bool(const Equation&, const std::vector<Arg>&, Output&)> run_tspmm(tspmm::Kernel k);
 bool probe_star(const Equation& E, const std::vector<Arg>& a, Feat& f);
 bool probe_outer(const Equation& E, const std::vector<Arg>& a, Feat& f);

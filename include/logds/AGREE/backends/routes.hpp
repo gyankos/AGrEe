@@ -6,9 +6,12 @@
 // routes (routes_builtin.cpp) are registered like user routes: a new kernel is one `register_route` call, a new decision rule is a new Model - nothing else in the dispatcher changes.
 // Retuning needs no Python: tune.hpp measures routes on cases, fits the models (term selection + non-negative least squares + leave-one-group-out validation) and saves them.
 #pragma once
+#include <cmath>
+#include "experts.hpp"
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -16,11 +19,13 @@
 #include "float_buf.hpp"
 #include "row_sparse.hpp"
 #include "sparse_coo.hpp"
+#include "../meta/route_tree.hpp"
 namespace logds::AGREE::coo::routes {
 
 // ---- features ---------------------------------------------------------------------------------------------------------------------------------
 constexpr int kMaxFeat = 64;
 struct Feat { double v[kMaxFeat] = {}; };
+double llc_cells_cached();   // param("llc_cells") without the mutex+string lookup: re-read only when a parameter changed
 int feature_id(std::string_view name);                    // interned, thread-safe; ids are stable within a process
 int feature_id_if(std::string_view name);              // the id of a feature that some model or probe has already registered, -1 otherwise (never creates one: table-only columns such as the X.real stay outside the Feat vector)
 const std::string& feature_name(int id);
@@ -74,6 +79,7 @@ struct Request {
     int phase = -1;                                       // 0 forward, 1 backward (the gradient einsum of an op); -1: the enclosing PhaseScope (default forward). A feature ("bwd") and part of the feedback key.
 };
 // The enclosing phase of requests that do not name one: EinsteinSumOp::backward opens a PhaseScope(1) around its gradient einsums.
+int current_default_phase();   // the enclosing PhaseScope (0 forward, 1 backward): a feature of the pre-conversion gate
 struct PhaseScope { explicit PhaseScope(int phase); ~PhaseScope(); PhaseScope(const PhaseScope&) = delete; PhaseScope& operator=(const PhaseScope&) = delete; int prev; };
 // What the request being processed on this thread carries (valid inside choose / probe / run / run_routed / tune::measure): the output pattern (or nullptr) and the phase.
 const Coo* request_pattern();
@@ -96,9 +102,44 @@ struct RouteMeta {
 // the id of an algorithm: FNV-1a (64 bit) of its name, cut to 52 bits so it survives a double (the feature maps and the CSV); computed at compile time from the name, so it is a constant of the algorithm type.
 // Uniqueness: checked at compile time over the registered algorithms (generated algorithms/wiring.hpp) and again, with the name compared, whenever a route is registered or looked up by id.
 constexpr std::uint64_t alg_id(std::string_view name) noexcept { std::uint64_t h = 14695981039346656037ULL; for (unsigned char c : name) { h ^= c; h *= 1099511628211ULL; } return h & ((1ULL << 52) - 1); }
+// A route in a decision is a NUMBER: bits 0-51 its algorithm id (alg_id of the base name), bits 52-61 the thread count, bit 62 "run through a permuted view" (the canonical form of a transposed product). 0 = none.
+// Names exist only at the edges: parse_route() turns a configured / tabulated name ("name", "name@T", "name@T@perm") into a key once, route_name() turns a key back into text for a dump, a CSV or a log.
+using RouteKey = std::uint64_t;
+constexpr RouteKey make_route_key(std::uint64_t id, int threads = 1, bool perm = false) noexcept { return (id & ((1ULL << 52) - 1)) | (static_cast<RouteKey>(threads < 1 ? 1 : threads > 1023 ? 1023 : threads) << 52) | (perm ? 1ULL << 62 : 0ULL); }
+constexpr std::uint64_t key_id(RouteKey k) noexcept { return k & ((1ULL << 52) - 1); }
+constexpr int key_threads(RouteKey k) noexcept { const int t = static_cast<int>((k >> 52) & 1023); return t < 1 ? 1 : t; }
+constexpr bool key_perm(RouteKey k) noexcept { return (k >> 62) & 1; }
+constexpr RouteKey key_base(RouteKey k) noexcept { return make_route_key(key_id(k), 1, false); }
+RouteKey parse_route(std::string_view text);                         // 0 for ""
+std::string route_name(RouteKey k, bool always_threads = false);      // "name", "name@T" (T > 1, or always), + "@perm"; "?<id>" for an id no route has
+bool route_is_legacy(RouteKey k);                                     // the id of a registered route whose name starts with "legacy."
+// ---- per-node decision cache ----------------------------------------------------------------------------------------------------------------
+// An op node of the graph (EinsteinSumOp) owns one slot per einsum it runs (the forward one, the gradient of every input) and opens a DecisionScope around the call. The engine reuses the verdict of the last full decision
+// for `node_memo` calls while the structure of the query (equation, shapes, mask) is the same - the parameters of a node keep their distribution from step to step - and then decides afresh (so a drifting density, a
+// changed route model or new feedback is picked up). Everything here is a NUMBER (route keys, enums): the text of a route appears only when the graph is dumped (to_dot).
+enum class Verdict : std::uint8_t { None = 0, Dense, Legacy, Planner, Routed };   // Dense: the dense library path; Legacy: the library engine with the candidate mask; Planner: the default planner; Routed: `route` of the registry
+const char* verdict_name(Verdict v);
+struct DecisionSlot {
+    std::uint64_t key = 0;        // engine memo key of the decided query (equation, shapes, mask)
+    Verdict verdict = Verdict::None;
+    std::uint32_t cand_mask = 0;  // the operands that were sparse candidates
+    RouteKey route = 0;           // Routed: the route that ran (bit 62: on the canonical form of the query)
+    std::uint32_t age = 0;        // replays since the last full decision
+    std::uint32_t decisions = 0, replays = 0;   // counters (the graph dump)
+    bool replay = false;          // engine -> run_routed: run `route` without deciding
+    Verdict out = Verdict::None;  // run_routed -> engine: what the call just decided / ran
+    RouteKey out_route = 0;
+};
+DecisionSlot* current_decision_slot();
+struct DecisionScope { explicit DecisionScope(DecisionSlot* s); ~DecisionScope(); DecisionScope(const DecisionScope&) = delete; DecisionScope& operator=(const DecisionScope&) = delete; DecisionSlot* prev; };
 struct Route {
     RouteMeta meta;
     std::uint64_t id = 0;                                 // alg_id(name), set at registration (the table column alg.id; what a trained gate returns)
+    bool legacy = false;                                  // the name starts with "legacy." (set at registration)
+    std::uint32_t index = 0;                              // position in registration order (= the bit of the applicability mask), set at registration
+    std::uint64_t probe_id = 0;                           // id52(probe_key): routes with the same non-zero id share ONE probe call per decision (0 = none), set at registration
+    bool tspmm = false;                                   // the name starts with "tspmm." (set at registration)
+    std::uint64_t xfam = 0;                               // id of the route's expert family (experts::expert_family_id(name)), set at registration
     std::string name;                                     // unique, e.g. "batched.mkl.rowsparse"
     std::string family;                                   // the shape class the route belongs to (groups of the cross-validation, reports)
     Format native = Format::Dense;
@@ -111,6 +152,7 @@ struct Route {
     std::map<Format, Model> into;                         // measured DELIVERY models: total ms (run + conversion + whatever the pair costs) when `want` is the key; used instead of model + conversion_ms when present
     std::vector<std::string> library;                     // candidate terms for tune::fit
     bool exploits_pattern = false;                        // computes only the cells of Request::out_pattern (otherwise the registry masks its full result)
+    bool dense_args = false;                              // reads every operand through its dense buffer (a sparse one through its twin): needs no COO view, so a replayed node decision does not convert the operands (trait `dense_args`, set at registration)
     std::string phase = "any";                            // annotation: "fwd", "bwd" or "any" - the case the kernel was written for (documentation, reports, the learner's tags); not a restriction
     bool automatic = true;                                // eligible when the request does not name a route
     bool parallel = false;                                // the kernel honours current_threads(): `choose` offers it at 1 and at max_threads() threads (candidate "name@T")
@@ -119,10 +161,12 @@ struct Route {
 int max_threads();
 int current_threads();
 bool run_at_threads(const Route& r, const Equation& E, const std::vector<Arg>& args, Output& out, int threads);   // r.run with current_threads() == threads (tuning, tests)
-std::string route_key(const std::string& name, int threads);        // "name" for 1 thread, "name@T" otherwise
-std::string base_route(const std::string& key, int* threads = nullptr);
+// the routes that apply to the query (the compiled bitmask, built once per structural signature: equation, operand roles, backward, output pattern); gate_mismatches() counts the disagreements found with routes.gate_verify = 1
+std::vector<std::string> applicable_routes(const Equation& E, const std::vector<Arg>& args, const Request& req);
+std::uint64_t gate_mismatches();
 void register_route(Route r);                             // replaces a route of the same name
 Route* find_route(std::string_view name);
+const std::vector<Route*>& route_order();                // every registered route in registration order: an immutable snapshot (lock-free read, valid for the life of the process)
 Route* find_route_by_id(std::uint64_t id);               // the route whose alg_id is `id` (nullptr when none); ids are unique, registration refuses a clash between two different names
 std::vector<std::string> route_names();
 void set_model(std::string_view route, Model m);
@@ -146,7 +190,7 @@ double gate_work(const Equation& E, const std::vector<Arg>& args);
 // Every run is timed per (query, route); once a route has two warm measurements for a query (equation, shapes, operand patterns, requested format) the measured time REPLACES the model's prediction
 // for that query (the model is only the cold-start prior). After `explore_after` warm calls of the best route the runner-up is tried twice, and the faster measured route wins from then on.
 std::uint64_t query_key(const Equation& E, const std::vector<Arg>& args, Format want);
-void record(std::uint64_t qkey, const std::string& route, double ms);   // for runs the registry did not execute itself (the planner run by the caller)
+void record(std::uint64_t qkey, RouteKey route, double ms);   // for runs the registry did not execute itself (the planner run by the caller)
 void clear_feedback();
 void set_force_route(const std::string& name);   // every routed query runs exactly this route (empty = decide); a query it cannot run falls back to the legacy engine
 void set_cold(bool on);   // cold start: no feedback is read or recorded and no route is explored; only the compiled-in models decide
@@ -156,8 +200,8 @@ std::size_t feedback_size();
 // plan_signature: the equation with indices renamed by first appearance + the sparse/dense role of every operand ("ab,bc->ac|SD"), so two strings with the same plan have the same signature.
 // A MemEntry is one measured training case: its signature, three size coordinates (log10 header work, log10 output cells, log10 density of the sparse operands) and the native time of every route.
 std::string plan_signature(const Equation& E, const std::vector<Arg>& args);
-struct MemEntry { std::string name, sig; double lw = 0, lc = 0, ld = 0; std::map<std::string, double> ms; };
-MemEntry make_mem_entry(const std::string& name, const Equation& E, const std::vector<Arg>& args, double out_cells, std::map<std::string, double> ms);
+struct MemEntry { std::string name, sig; double lw = 0, lc = 0, ld = 0; std::map<RouteKey, double> ms; };   // ms: measured ms per BASE route key (key_base)
+MemEntry make_mem_entry(const std::string& name, const Equation& E, const std::vector<Arg>& args, double out_cells, std::map<RouteKey, double> ms);
 void add_memory(MemEntry e);                              // replaces the entry of the same name
 void clear_memory();
 std::vector<MemEntry> memory_snapshot();
@@ -165,14 +209,46 @@ std::size_t memory_size();
 void remove_memory_like(const std::string& sig, const std::string& name);   // leave-one-out: drops the entry `name` and every entry with signature `sig`
 // distance between two plans: 0 for the same signature, else grows with the structural difference (operand count, sparse operands, batch / contracted / free / output index counts)
 double signature_distance(const std::string& a, const std::string& b);
-struct Candidate { std::string route; Format native; double predicted_ms = 0, conversion_ms = 0; int threads = 1; bool measured = false, reliable = true; std::string basis = "model"; double ratio_min = 0, ratio_mean = 0, ratio_max = 0, neighbour_dist = -1; Feat feat; };   // reliable = false: the features lie outside the route's training range (a measured time is always reliable); such candidates rank behind the planner and are explored early
+// how a candidate's predicted time came about
+enum class Basis : std::uint8_t { Model, Measured, Neighbour, Envelope, Extrapolated, Prior, Tree, Expert, Student };
+const char* to_string(Basis b);
+struct Candidate { const Route* rp = nullptr; RouteKey route = 0; Format native; double predicted_ms = 0, conversion_ms = 0; int threads = 1; bool measured = false, reliable = true; Basis basis = Basis::Model; double ratio_min = 0, ratio_mean = 0, ratio_max = 0, neighbour_dist = -1; Feat feat; double expert_mean = NAN, expert_sd = NAN, expert_pok = NAN; };   // reliable = false: the features lie outside the route's training range (a measured time is always reliable); such candidates rank behind the planner and are explored early
 // basis: "model" (in training range) | "measured" (feedback) | "neighbour" (the model was out of range; the time of the nearest similar measured plans, scaled by work) | "envelope" (no near plan: the family's
 // min / mean / max time ratio to the planner decides: a route that never lost is trusted at the mean ratio, one that sometimes lost stays unreliable and is explored early) | "extrapolated" (nothing to lean on)
 // every automatic route whose probe accepts, ranked by predicted + conversion (ascending). `legacy_ms` > 0 adds the legacy planner as a candidate named "legacy".
 std::vector<Candidate> choose(const Equation& E, const std::vector<Arg>& args, const Request& req);
-struct RouteInfo { std::string route; double predicted_ms = 0, ran_ms = 0; bool specialised = false; bool explored = false, measured = false; std::uint64_t qkey = 0; std::vector<Candidate> ranked; };   // on a false return: route = the top-ranked route (a legacy.* one when the caller should run the planner and `record` its time under qkey)
+// ---- the route tree (meta/route_tree.hpp): a regret CART over every pre-run column of the table (case_features.hpp), the routes as classes. Trained by `tune_routes tree`, loaded with LOGDS_ROUTE_TREE=<file>
+// or load_route_tree(). While loaded and param("routes.tree") != 0, `choose` ranks the candidates the tree knows by the mean cost of their class in the leaf the query falls in (basis "tree"), the others
+// behind them by their cost model; a measured time (feedback) still comes first.
+void set_route_tree(std::shared_ptr<const meta::RouteTree> t);   // nullptr removes it
+std::shared_ptr<const meta::RouteTree> route_tree();
+bool load_route_tree(const std::string& path, std::string* why = nullptr);
+// the row the tree reads for this query: one value per tree feature, in the tree's order (NaN for a feature the query does not define); the extra feature "want" is the requested delivery format
+std::vector<double> tree_row(const meta::RouteTree& t, const Equation& E, const std::vector<Arg>& args, Format want);
+// ---- the expert stack (experts.hpp): one expert per (algorithm, forward/backward); while loaded and param("routes.experts") != 0, `choose` ranks the candidates whose expert exists by the predicted time of the delivered result
+// at experts.lambda standard deviations of the trees above the mean (basis "expert"), a candidate whose probability of a correct run is below experts.min_ok behind them; it replaces the route tree's scoring.
+const experts::Model* expert_model();                 // the singleton's experts (experts::DecisionModel), nullptr when none; owned by the singleton
+const experts::Student* student_model(int bwd = 0);               // the tiny ranking student in front of the experts, nullptr when none
+experts::LoadError load_experts(const std::string& path);     // installs into the singleton: call once at initialisation, never inside a query
+experts::LoadError load_student(const std::string& path, int bwd = 0);   // per direction: 0 forward, 1 backward (LOGDS_STUDENT / LOGDS_STUDENT_BWD)
+experts::LoadError load_gateway(const std::string& path, int bwd = 0);   // the piecewise-linear gateway for small queries (gateway.hpp); LOGDS_GATEWAY at registry start
+void clear_gateway(int bwd = -1);
+experts::LoadError init_decision_model(const std::string& experts_path, const std::string& student_path = "");   // both at once (the student optional)
+void clear_experts();
+void clear_student(int bwd = -1);
+struct GatewayPick { RouteKey route; float score; };   // score = predicted log(ms) of the piecewise-linear gateway
+// the applicable automatic routes of the query's gateway class, best first (tests, dumps, the verification against the Python fit); `modelled` = false when no gateway or no model for the class
+std::vector<GatewayPick> gateway_scores(const Equation& E, const std::vector<Arg>& args, bool* modelled = nullptr);
+void set_record_file(const char* path);   // LOGDS_RECORD: write every distinct query (direction, class, equation, pattern, operands) to the file; nullptr / empty: off
+const char* query_class_name(const Equation& E);   // the structure class the decision sees (outer2 batched chain3 star triangle other): the class a gateway table is keyed by
+RouteKey gateway_decide(const Equation& E, const std::vector<Arg>& args);   // the gateway's pick for the query (no run); 0 = none
+struct RouteInfo { RouteKey route = 0; double predicted_ms = 0, ran_ms = 0; bool specialised = false; bool explored = false, measured = false; std::uint64_t qkey = 0; std::vector<Candidate> ranked; };   // on a false return: route = the top-ranked route (a legacy.* one when the caller should run the planner and `record` its time under qkey)
 // Runs the best candidate and delivers `req.want`. Returns false when the legacy planner should run instead (no specialised route applies / it ranked first / allow_specialised = false).
 bool run_routed(const Equation& E, const std::vector<Arg>& args, const Request& req, Output& out, RouteInfo* info = nullptr);
+// Output extents of an equation from the operand shapes (false: a label without extent).
+bool output_dims(const Equation& E, const std::vector<Arg>& args, Dims& od);
+// Destination reuse: an Output that the caller keeps between calls offers its previous `dense` buffer back. A route that overwrites every cell uses it in place when nobody else holds it (FloatBuf::shared() false), so
+// its pages are already faulted in (400 MB: 73 -> 38 ms). Backward requests (phase 1) and output patterns drop the seed: the gradient buffers are never reused.
 
 // ---- persistence (text, atomic, version-stamped, forward compatible; failures leave the defaults) ---------------------------------------------------
 bool save_models(const std::string& path, std::string* why = nullptr);   // models of every route + named parameters

@@ -12,3 +12,5 @@ __pycache__/
  __pycache__/
 *.pyc
 config/machine.conf
+__pycache__/
+*.pyc

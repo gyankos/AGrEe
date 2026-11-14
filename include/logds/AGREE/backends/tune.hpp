@@ -64,6 +64,9 @@ struct MeasureOptions {
     std::function<void(const std::string&)> marker;   // called with "<case>|<route>|<want>" before every run: the isolating child records what it is about to run
     double max_dense_cells = 3e7;              // never densify an operand beyond this (never OOM)
     int reps = 5;                              // warm repetitions (median); a route slower than 500 ms runs once
+    bool rep_rows = false;                     // every timed repetition becomes its own row (ms = that run, feature rep_idx = its order); false = one row with the median
+    int session = 0;                           // written to every row as the feature `session`: which measurement pass the row belongs to
+    bool kept = false;                         // time the NATIVE rows on one Output kept between repetitions (a caller that reuses its result buffer: pages already faulted in) instead of a fresh Output per call; use a separate table for it
     std::vector<std::string> routes;           // empty = every registered route
     std::vector<int> threads;                  // thread counts to time parallel routes at, besides 1 (e.g. {2}); each becomes extra rows with feature "thr" set; empty = serial only
     std::vector<routes::Format> wants;         // formats to deliver besides the native one (Dense / Coo); each becomes extra rows with Row::want set; empty = native only
@@ -88,6 +91,24 @@ DecisionReport decision_report(const Table& measured, const std::vector<TuneCase
 std::vector<std::string> prune(const Table& t, double slack = 0.05, double abs_ms = 0.005, bool apply = true);
 // stores the native times measured for `tc` (rows with want "any" in `t`) as a plan-memory entry
 void memorise(const TuneCase& tc, const Table& t);
+
+// ---- the route tree (meta/route_tree.hpp): trained on a measured table, evaluated per (case, want) sample --------------------------------------------------------------------------------------------------
+// A sample is one (case, delivered format); its classes are the routes (a parallel route at T threads is its own class "name@T") that ran correctly on it. The inputs are the pre-run columns of the table
+// (routes::tree_feature_names(), plus `want`); the cost of a class is its time relative to the best class of the sample, (ms + floor) / (best + floor) capped at `cap`, so a small case weighs as much as a big one
+// (objective "ratio"), or the time itself (objective "ms": total milliseconds lost, big cases dominate).
+struct TreeOptions { double floor_ms = 0.02, cap = 1000.0, max_err = 5e-3; bool ratio = true; bool automatic_only = true; bool log_cost = false; };   // log_cost: the leaf averages log(ratio) (with the cap): a route that is 500x slower weighs 6.2, not a capped 10
+struct TreeData {
+    std::vector<std::string> features, classes;                 // the tree's inputs (last: "want") and its classes
+    std::vector<std::string> name, group;                       // per sample: "case|want"; the case it belongs to without binding / backward suffix (the unit of cross-validation folds)
+    std::vector<std::vector<double>> x, ms, est;                // per sample: features; measured ms per class (inf = not run / failed / wrong); the installed cost model's estimate per class (inf = none)
+    std::vector<std::string> notes;                             // data diagnostics (features that differ between the rows of one case, rows dropped)
+};
+TreeData tree_data(const Table& t, const TreeOptions& o = {});
+struct TreeReport { std::size_t n = 0; double tree_ms = 0, oracle_ms = 0, const_ms = 0, mean_ratio = 0, exact = 0, within5 = 0; std::string constant; };   // exact / within5: share of samples where the pick is the best / within 5% (+ floor) of it
+meta::RouteTree tree_train(const TreeData& d, const std::vector<std::size_t>& idx, const meta::TreeParams& p, const TreeOptions& o = {});
+// the tree's pick (best leaf score among the classes that ran on the sample) against the measured times; `baseline` = the installed cost models' argmin instead (est), or the best single class
+TreeReport tree_eval(const meta::RouteTree* tree, const TreeData& d, const std::vector<std::size_t>& idx, const TreeOptions& o = {});
+TreeReport tree_cv(const TreeData& d, const meta::TreeParams& p, int folds, const TreeOptions& o = {});   // folds by case group (a case and its bindings / backward cases never straddle)
 
 // ours-best vs another table's best (e.g. Python): per case the fastest row of each; counts and totals
 struct Comparison { int cases = 0, wins = 0, losses = 0; double ours_total = 0, other_total = 0; std::vector<std::pair<std::string, double>> worst; };

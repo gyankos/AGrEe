@@ -76,6 +76,7 @@ struct Coo {
     static Coo from_dense(const float* data, const Dims& dims);   // non-zeros only (Highway count + compaction, dense_simd.hpp)
     static Coo from_dense_counted(const float* data, const Dims& dims, std::size_t nnz);   // the caller already counted the non-zeros (dense_simd::count_nonzero_capped): one pass fewer
     void to_dense(float* out) const;                              // original axis layout; `out` is zero-filled first
+    void scatter_into_zeroed(float* out) const;                   // original axis layout; `out` is ALREADY zero (a lazily zeroed buffer): only the stored entries are written
     // Persistent dense MIRROR (original axis layout, float32): built once (zero-fill + scatter) and then shared with the dense engine as a copy-on-write FloatBuf, so a
     // dense route over this operand pays NO conversion (no zero-fill, no scatter, no copy). It costs numel*4 bytes of extra memory (checked against the budget:
     // OutOfBudget) and is NOT kept in step with val[] automatically: call refresh_dense_mirror() after editing values in place (a parameter update), drop_dense_mirror()
