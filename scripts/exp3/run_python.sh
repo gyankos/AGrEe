@@ -11,7 +11,7 @@
 #        run_exp3.py e2e --arms python = the hand-written PyTorch variants of the 36 cases (python/examples/bench_yaml.py --hand, forward + backward as in experiment 3), one row per
 #        (case, rep, session). Needs the built bench_yaml (for the case list) and torch + pyyaml in PYTHON_BIN.
 # Environment:  SHIELD=1 GOVERNOR=1 CPUS=3,5,7 (as run_table.sh)   PYTHON_BIN=python3 (the interpreter WITH torch)   REPS=3 (exp3 only)   BUILD=<build dir> (exp3 only, default ./build)
-# Re-run to resume (a finished session / part is skipped).  Send back <out>/py3_s*.csv (thin) or <out>/parts, meta.json, runlog.csv (exp3) and <out>/python_env.txt.
+# Re-run to resume (a finished session / part is skipped).  The end of the run merges everything (merge_python.py, also runnable by hand): send back python_thin.csv.gz + python_thin_cells.csv.gz (thin) or python_exp3.csv.gz + python_exp3_cells.csv.gz (exp3), plus python_env.txt, cores.log, runlog.csv.
 set -euo pipefail
 WL=${1:?workload_dir or experiments_dir}; OUT=${2:?out_dir}; CORES=${3:-3}; SESSIONS=${4:-3}
 HERE=$(cd "$(dirname "$0")" && pwd); PY=${PYTHON:-python3}; PYB=${PYTHON_BIN:-python3}; WORKLOAD=${WORKLOAD:-thin}; mkdir -p "$OUT"
@@ -34,7 +34,8 @@ SHIELDED=0; [ "${SHIELD:-0}" = 1 ] && SHIELDED=1
 if [ "$WORKLOAD" = exp3 ]; then
   BUILD=${BUILD:-build}; [ -x "$BUILD/bench_yaml" ] || { echo "no $BUILD/bench_yaml (BUILD=...)" >&2; exit 2; }
   SH=(); [ $SHIELDED = 1 ] && SH=(--shield)
-  exec "$PY" "$HERE/run_exp3.py" e2e --build-dir "$BUILD" --config "$WL/einsum.yaml" --out "$OUT" --cpus "$PRIMARY" --sessions "$SESSIONS" --reps "${REPS:-3}" --arms python --python "$PYB" "${SH[@]}"
+  "$PY" "$HERE/run_exp3.py" e2e --build-dir "$BUILD" --config "$WL/einsum.yaml" --out "$OUT" --cpus "$PRIMARY" --sessions "$SESSIONS" --reps "${REPS:-3}" --arms python --python "$PYB" "${SH[@]}"
+  "$PY" "$HERE/merge_python.py" "$OUT"; exit 0
 fi
 [ -f "$WL/manifest2.csv" ] || { echo "no $WL/manifest2.csv (run_table.sh generates it)" >&2; exit 2; }
 if [ $SHIELDED = 1 ]; then "$PY" "$HERE/bench_cores.py" shield-only "$SIBLINGS" || exit 1; trap '"$PY" "$HERE/bench_cores.py" release; restore_governor' EXIT; fi
@@ -49,3 +50,4 @@ for ((s = 0; s < SESSIONS; s++)); do
 done
 [ ${#PIDS[@]} -gt 0 ] && wait "${PIDS[@]}"
 echo "done: $(ls "$OUT"/py3_s*.csv 2>/dev/null | wc -l) session file(s) in $OUT"
+"$PY" "$HERE/merge_python.py" "$OUT"
