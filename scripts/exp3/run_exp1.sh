@@ -15,7 +15,7 @@ BUILD=${1:?build_dir (with bench_yaml)}; OUT=${2:?out_dir}; HERE=$(cd "$(dirname
 PY=${PYTHON:-python3}; PYB=${PYTHON_BIN:-python3}; REPS=${REPS:-3}; IMPLS=${IMPLS:-std,numcpp}; ENGINES=${ENGINES:-legacy}; REF=${REF:-$REPO/data/results_3exp/all.csv}
 [ -x "$BUILD/bench_yaml" ] || { echo "no $BUILD/bench_yaml: build it (cmake --build $BUILD --target bench_yaml)" >&2; exit 2; }
 # the timed kernels are single-threaded: MKL / OpenMP must not start their own thread pools (spinning threads pinned to one core slow every MKL call down)
-export OMP_NUM_THREADS=${OMP_NUM_THREADS:-1} MKL_NUM_THREADS=${MKL_NUM_THREADS:-1} MKL_DYNAMIC=${MKL_DYNAMIC:-FALSE}
+export OMP_NUM_THREADS=${OMP_NUM_THREADS:-1} MKL_NUM_THREADS=${MKL_NUM_THREADS:-1} MKL_DYNAMIC=${MKL_DYNAMIC:-FALSE} MKL_THREADING_LAYER=${MKL_THREADING_LAYER:-SEQUENTIAL}
 mkdir -p "$OUT"
 # the build that is measured: compiler, flags, architecture options, BLAS (a different compiler / -march changes the absolute times, so it is part of the result)
 { echo "date: $(date -Is)"; echo "host: $(hostname) $(lscpu | grep -m1 'Model name' | sed 's/.*: *//')"; echo "bench_yaml sha256: $(sha256sum "$BUILD/bench_yaml" | cut -c1-16)"
