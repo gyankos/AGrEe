@@ -18,4 +18,4 @@ Loss: BCE(valid) + L1(components) + pinball (OK) + censored pinball tau*max(0, r
 Policy `decide_meta`: validity gate -> aleatoric spike filter -> speed-first top two -> OOD flag -> 4-state matrix; 8 statuses (the 6 of `core.py` + `extrapolation_warning`, `high_failure_risk`).
 Mined from data, not hardcoded: `mine_policy` (eta_max, p_min on out-of-fold predictions), `mine_ood_thresholds` / `audit_epistemic` / `audit_scores` / `choose_architecture` (Spearman + AUROC with bootstrap CIs on a regime hold-out),
 `spread_reliability` (IQR vs MAD, split-half), `repeat_curve` / `suggest_repeats` (label-flip rate vs repeats). Evaluated on MOCK data only so far (known structure); nothing here has been run on the real table.
-Not yet built: student distillation (stage 2), the C++ export of this model (stage 3), MAD/component/status columns in the table writer (stage 4).
+Not yet built: student distillation (stage 2), the C++ export of this model (stage 3), the repeated-row table (`run_exp3.py table`: one row per repetition + session id; done: writer, runner, merge; to do: the loader that turns `table_reps` into `Obs` rows with sessions).

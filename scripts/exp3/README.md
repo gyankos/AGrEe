@@ -4,7 +4,7 @@ What the scripts measure, and what to send back. Nothing here is a mock: every n
 
 ## 0. Prerequisites
 * Build the repo (same flags as before, AVX2 config) so that `tune_routes` and `bench_yaml` exist in `<build>`; keep the build directory.
-* `tune_routes` of THIS commit writes the spread of the repeats (`ms_q25 ms_q75 ms_min ms_max ms_mad reps_done`): a binary built before this commit stores only the median, so do not reuse an old build.
+* `tune_routes` of THIS commit writes ONE ROW PER REPETITION (`ms` of that run, `rep_idx` = its order, `session` on every row) with `--rep-rows 1`, which the runner passes; a binary built before this commit stores only the median, so do not reuse an old build. The spread, the outliers and the between-session offsets are derived from the repeated rows by the model code, never pre-summarised.
 * `python3` with the standard library only for the runner. `merge_exp3.py` needs pandas (can be run on the results here).
 * For `e2e`: `experiments/einsum.yaml` + tensors from `python scripts/gen_experiments.py --out experiments --suite einsum` (needs torch / numpy / pyyaml), and a model directory (see 3).
 
@@ -25,7 +25,7 @@ python3 scripts/exp3/run_exp3.py routes --queries exp3/queries.tsv --build-dir B
 python3 scripts/exp3/merge_exp3.py exp3/routes
 ```
 * 36 queries = the 36 cases of experiment 3 with exactly their shapes and densities (spmm, chain3, star, batched; forward + the gradient einsums), every applicable route, binding `native` (the sparse input bound as in experiment 3), deliveries dense / coo / stream. Add `--bind native,all:pinned,all:fresh` for the training-table bindings: ~10-15x more time per query (a single chain3 n=512 query took 480 s per session with them).
-* One SESSION = one pass over the 36 queries in a seeded random order on one core; sessions are spread over the cores. Between-session offsets and heavy outliers are real and I model them, so use >= 3 sessions (4 recommended); `--reps 7` repeats inside every (query, route) and stores median / quartiles / min / max / MAD.
+* One SESSION = one pass over the 36 queries in a seeded random order on one core; sessions are spread over the cores. Between-session offsets and heavy outliers are real and I model them, so use >= 3 sessions (4 recommended); `--reps 7` repeats inside every (query, route) and stores every repetition as its own row.
 * One process per query (`taskset`), failures recorded as rows (`--isolate 1`: killed / timeout / oom), resumable: re-run the same command and finished items are skipped (`exp3/routes/done/`). Parts are written atomically.
 * Do not build or run anything else on the selected cores while it runs. `runlog.csv` records the load and the clock frequency before every item.
 * Send back: `exp3/routes/table_exp3_routes.csv`, `meta.json`, `runlog.csv`.
@@ -37,3 +37,20 @@ python3 scripts/exp3/run_exp3.py e2e --build-dir BUILD --config experiments/eins
 ```
 Arms: `legacy`, `cold` (compiled-in decision), `fs_gate` / `fs_open` (ForeSum with experts / student / gateway from MODELDIR, meta gate on / open) and `python` (hand-written variants). Interleaved per (case, rep). Run it only against the final model directory: the route labels of section 2 do not depend on any model.
 The new teacher / student is not exported to C++ yet, so today `fs_*` runs the current CART experts (the baseline arm); the new model will be one more arm.
+
+## 4. The route table the models are trained on (re-measured with repeated rows)
+The table of configuration A has ONE row (the median of 5 runs, one session) per (case, route, delivery): no repeated rows, so no spread or jitter can be learned. `run_exp3.py table` measures it again, every repetition as its own row, in several sessions (a between-session offset is jitter the model must see; the first repetition of a cell is also systematically slower, which the rows keep).
+```
+# 1. the workload (generated, deterministic; 507 cases, ~5000 small files) and its check
+python3 scripts/gen_current_dataset.py wl_thin --workers 4          # needs numpy
+(cd wl_thin && sha256sum -c --quiet ../data/route_tree/1c_config_A/wl_thin.sha256)   # prints nothing when every file is identical
+# 2. cross-talk between cores (as in section 1; ~2 minutes)
+python3 scripts/exp3/run_exp3.py table-check --cases-dir wl_thin --build-dir BUILD --out table/check --cores 2 [--shield]
+# 3. the table: 3 sessions (>= 3), spread over the selected cores; resumable (re-run the same command)
+python3 scripts/exp3/run_exp3.py table --cases-dir wl_thin --build-dir BUILD --out table/run --cores 2 --sessions 3 --reps 5 [--shield]
+python3 scripts/exp3/merge_exp3.py table/run
+```
+* Same settings as the table of configuration A (reps 5, native binding, forward + gradients, deliveries dense / coo / stream, one process per case, 6 GB and 600 s per case), plus the 96 `cover` cases (every registered algorithm on its witness query). `--cover-scales ""` skips them.
+* One item = one case in one process; one SESSION = one pass over all cases in a seeded random order on one core. Time: ~1.7 hours of one core of the 2.1 GHz sandbox per session; `--cores N` runs N sessions at the same time, so use `table-check` first (above 1.10 slowdown: `--cores 1`).
+* The new q.* columns (the layout of the first three operands: sparse/dense, stored entries, contracted-axis runs, inner block, output order) are written by this build; they are what tells the two gradients of an outer product apart.
+* Send back: `table/run/table_reps.csv.gz` (one slim row per repetition: case, route, want, thr, status, ms, rep_idx, session, core), `table/run/table_cells.csv.gz` (one row per cell with every feature column and the median), `meta.json`, `runlog.csv`. A table measured on another machine is NOT comparable with one measured here: the whole pipeline (experts, student, GBM) is retrained on the new table, so train and test splits must both come from it.
