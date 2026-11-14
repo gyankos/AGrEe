@@ -1,0 +1,6 @@
+fold,val_base_cases,val_base_share,val_rows,family_share_min,family_share_max,route_share_min,route_share_max,routes_only_in_val,routes_absent_from_val
+0,69,0.208,7967,0.111,0.25,0.173,0.297,0,0
+1,65,0.196,7815,0.125,0.25,0.149,0.25,0,0
+2,67,0.202,7816,0.125,0.25,0.125,0.22,0,0
+3,64,0.193,7802,0.111,0.222,0.125,0.21,0,0
+4,66,0.199,7833,0.111,0.25,0.171,0.25,0,0
