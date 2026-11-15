@@ -29,7 +29,16 @@ dense = t[(t.want == 'dense') | ((t.want == 'any') & (t['r.native'] == 1))]; nat
 best = dense.loc[dense.groupby('case').ms.idxmin()].set_index('case')
 x = pd.read_csv(a.manifest); x['family'] = x.family; x = x.set_index('case')
 x['dflops'] = DFL; x['cpp_best_ms'] = best.ms; x['cpp_best_route'] = best.route; x['cpp_native_best_ms'] = native.groupby('case').ms.min()
-p = pd.read_csv(a.py3).set_index('case')
+def load_py3(path):
+    """the Python counterpart of the thin cases, one row per case with the original column names: accepts the old py3 file, python_thin_cells.csv(.gz) (columns *_med) and the per-session python_thin.csv(.gz) (median over its sessions)"""
+    d = pd.read_csv(path); d = d.rename(columns={c: c[:-4] for c in d.columns if c.endswith('_med')}).drop(columns=[c for c in d.columns if c in ('session', 'sess')])
+    if d.case.duplicated().any():
+        num = [c for c in d.columns if c != 'case' and pd.api.types.is_numeric_dtype(d[c])]; txt = [c for c in d.columns if c != 'case' and c not in num]
+        d = d.groupby('case', sort=False).agg({**{c: 'median' for c in num}, **{c: 'first' for c in txt}}).reset_index()
+    return d.set_index('case')
+
+
+p = load_py3(a.py3)
 ok = lambda s: s.where(s >= 0)
 x['py_dens_ms'] = ok(p.dens_ms); x['py_conv_scipy_ms'] = ok(p.conv_scipy_ms); x['py_conv_torch_ms'] = ok(p.conv_torch_ms)
 x['torch_einsum_ms'] = ok(p.einsum_tot).where(p.einsum_status == 'ok')            # densification + torch.einsum
