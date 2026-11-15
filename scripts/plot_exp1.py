@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """plot_exp1.py - the final figure of experiment 1 (jit_gated_mlp): C++ (logds) against the PyTorch variants, from all.csv + manifest_sizes.csv (make_manifest.py).
-    plot_exp1.py <all.csv> [more.csv ...] --manifest exp1_out/experiments/manifest_sizes.csv --out DIR [--phase fwd|fwd_bwd] [--x flops|batch|width|depth|<manifest column>] [--xscale auto|linear|log] [--yscale ...]
+    plot_exp1.py <all.csv> [more.csv ...] --manifest exp1_out/experiments/manifest_sizes.csv --out DIR [--phase fwd|fwd_bwd] [--x auto|cells|batch|width|depth|flops] [--xscale auto|linear|log] [--yscale ...]
 Panels (one figure per phase):
   row 1   time against the swept variable, one panel per sweep (batch / width / depth; the other two are fixed there), one line per system
-  row 2   time against the model FLOPs (every case, all sweeps on one curve), speed-up of PyTorch eager over every other system against the same x, cold time to the first result (cold_* rows, if any)
-The FLOPs are 2 * batch * (cells of the weight matrices W*) for the forward pass, three times that for forward + backward: the GEMM work only, so what is left of the time is the cost of the other operations.
+  row 2   time against the predominant data dimension (every case, all sweeps), speed-up of PyTorch eager over every other system against the same x, cold time to the first result (cold_* rows, if any)
+x = a DATA dimension, never a time or a rate: `auto` ranks batch, width, depth and `cells` (total elements of all operands) by rank correlation with the time and takes the best; `--x flops` (a COUNT of operations, 2*batch*weight cells, derived from the sizes) stays available as a secondary view.
 Scales: every axis is decided by `auto_scale` (see its docstring) and the choice is printed and written under each panel, so a log-log, log-linear, linear-log or linear-linear plot is never an accident of the defaults.
-Also written: <out>/exp1_overview.{png,pdf} (ONE bird's-eye figure: the predominant x - the manifest column most rank-correlated with the time - against the median time over the cases sharing an x value; --x batch|width|depth forces the axis), <out>/exp1_fig_<phase>.{png,pdf}, <out>/exp1_fit_<phase>.csv (log-log exponent of the time against the FLOPs, small and large half, per system)."""
+Also written: <out>/exp1_overview.{png,pdf} (ONE bird's-eye figure: the predominant data dimension - the size variable most rank-correlated with the time - against the median time over the cases sharing an x value; --x batch|width|depth forces the axis), <out>/exp1_fig_<phase>.{png,pdf}, <out>/exp1_fit_<phase>.csv (log-log exponent of the time against the FLOPs, small and large half, per system)."""
 import argparse, os, sys, collections
 import numpy as np, pandas as pd
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bench_common import system_of
 
+LABEL = {'cells': 'data size: elements of all operands (inputs + parameters)', 'flops': 'GEMM work: floating-point operations (count, not a rate)'}
 COLD = ('cold_build', 'cold_first_fwd', 'cold_first_fwd_bwd')
 
 
@@ -42,10 +43,11 @@ def load(csvs, manifest, phase):
     m['wcells'] = [sum(int(c) for nm, c in zip(n, cs) if nm.startswith('W')) for n, cs in wc]
     if 'batch' not in m: raise SystemExit('manifest has no `batch` column: build it with make_manifest.py from the experiments folder')
     m['flops_fwd'] = 2.0 * m.batch * m.wcells
-    d = d.merge(m[['case', 'batch', 'width', 'depth', 'flops_fwd'] + (['sweep'] if 'sweep' in m else [])], on='case', how='inner')
+    m['cells'] = [sum(int(c) for c in cs) for cs in m.op_numel.str.split(';')]      # data size: elements of all operands (inputs + parameters)
+    d = d.merge(m[['case', 'batch', 'width', 'depth', 'flops_fwd', 'cells'] + (['sweep'] if 'sweep' in m else [])], on='case', how='inner')
     cold = d[d.phase.isin(COLD)]; d = d[d.phase == phase]
     d = d[d.median_ms > 0].groupby(['sys', 'case'], as_index=False).agg(ms=('median_ms', 'median'), batch=('batch', 'first'), width=('width', 'first'), depth=('depth', 'first'),
-                                                                        flops_fwd=('flops_fwd', 'first'), **({'sweep': ('sweep', 'first')} if 'sweep' in d else {}))
+                                                                        flops_fwd=('flops_fwd', 'first'), cells=('cells', 'first'), **({'sweep': ('sweep', 'first')} if 'sweep' in d else {}))
     d['flops'] = d.flops_fwd * (3.0 if phase == 'fwd_bwd' else 1.0)
     return d, cold
 
@@ -86,12 +88,12 @@ def figure(d, cold, phase, a):
             if len(g): ax[0][j].plot(g[sw], g.ms, '-', marker=mk[sy], ms=4, color=col[sy], label=sy, alpha=.9)
         style(ax[0][j], xs, ys, sw, f'{phase} time (ms)', f'x: {xs} ({wx}); y: {ys} ({wy})', xticks=sorted(x.unique())); ax[0][j].set_title(f'sweep {sw}')
     ax[0][0].legend(fontsize=7)
-    xcol = {'flops': 'flops'}.get(a.x, a.x); xl = 'model FLOPs of the GEMMs' if a.x == 'flops' else a.x               # row 2
+    xcol = predominant_x(d)[0] if a.x == 'auto' else a.x; xl = LABEL.get(xcol, xcol)               # row 2
     xs, wx = decide('x (all cases)', d[xcol], a.xscale); ys, wy = decide('time (all cases)', d.ms, a.yscale)
     for sy in systems:
         g = d[d.sys == sy].sort_values(xcol)
         ax[1][0].plot(g[xcol], g.ms, ls='', marker=mk[sy], ms=5, color=col[sy], label=sy, alpha=.8)
-    style(ax[1][0], xs, ys, xl, f'{phase} time (ms)', f'x: {xs} ({wx}); y: {ys} ({wy})'); ax[1][0].set_title('all cases (one marker per case; the sweeps share the FLOPs axis)')
+    style(ax[1][0], xs, ys, xl, f'{phase} time (ms)', f'x: {xs} ({wx}); y: {ys} ({wy})'); ax[1][0].set_title('all cases (one marker per case; the sweeps share the data-size axis)')
     base = d[d.sys == 'PyTorch eager'].set_index('case').ms; sp = {}
     for sy in systems:
         if sy == 'PyTorch eager': continue
@@ -117,15 +119,15 @@ def figure(d, cold, phase, a):
 def fits(d, phase):
     out = []
     for sy, g in d.groupby('sys'):
-        g = g.sort_values('flops'); n = len(g)
+        g = g.sort_values('cells'); n = len(g)
         if n < 6: continue
         lo, hi = g.iloc[:n // 2], g.iloc[n - n // 2:]
-        sl = lambda t: float(np.polyfit(np.log(t.flops), np.log(t.ms), 1)[0])
+        sl = lambda t: float(np.polyfit(np.log(t.cells), np.log(t.ms), 1)[0])
         out.append(dict(system=sy, phase=phase, exponent_small_half=sl(lo), exponent_large_half=sl(hi), cases=n))
     return pd.DataFrame(out)
 
 
-def predominant_x(d, candidates=('flops', 'batch', 'width', 'depth')):
+def predominant_x(d, candidates=('cells', 'batch', 'width', 'depth')):
     """the x column with the largest |Spearman| correlation with log(time) over every (case, system) point of the phase -> (column, ranking dict)"""
     r = {c: abs(float(d[c].rank().corr(np.log(d.ms).rank()))) for c in candidates if c in d and d[c].nunique() > 2}
     return max(r, key=r.get), r
@@ -154,13 +156,13 @@ def overview(phases_data, a):
     import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
     fig, axs = plt.subplots(1, len(phases_data), figsize=(7.2 * len(phases_data), 5.6), squeeze=False); info = []
     for ax, (ph, d) in zip(axs[0], phases_data):
-        xcol, rank = predominant_x(d) if a.x == 'flops' else (a.x, {})
+        xcol, rank = predominant_x(d) if a.x == 'auto' else (a.x, {})
         agg = aggregate(d, xcol); systems = sorted(agg, key=lambda s: (s.startswith('logds'), s)); mk = {s: m for s, m in zip(systems, 'osD^vP*X')}
         allx = np.concatenate([g.x for g in agg.values()]); ally = np.concatenate([np.r_[g.lo, g.hi] for g in agg.values()])
         xs, wx = auto_scale(allx, a.xscale); ys, wy = auto_scale(ally, a.yscale)
         for i, sy in enumerate(systems):
             g = agg[sy]; ax.fill_between(g.x, g.lo, g.hi, color=f'C{i}', alpha=.12, lw=0); ax.plot(g.x, g.y, '-', marker=mk[sy], ms=4, color=f'C{i}', label=sy)
-        n = agg[systems[0]]; style(ax, xs, ys, {'flops': 'model FLOPs of the GEMMs'}.get(xcol, xcol), f'{ph} time (ms), median over the cases', f'x: {xs} ({wx}); y: {ys} ({wy})')
+        n = agg[systems[0]]; style(ax, xs, ys, LABEL.get(xcol, xcol), f'{ph} time (ms), median over the cases', f'x: {xs} ({wx}); y: {ys} ({wy})')
         for x_, n_ in zip(n.x, n.n): ax.annotate(f'n={n_}', (x_, 0), xycoords=('data', 'axes fraction'), xytext=(0, 3), textcoords='offset points', ha='center', fontsize=6, color='0.4')
         ax.set_title(f'{ph}: predominant x = {xcol}' + (f' (|rho| {rank[xcol]:.2f}; ' + ', '.join(f'{k} {v:.2f}' for k, v in rank.items() if k != xcol) + ')' if rank else ''), fontsize=9); info.append((ph, xcol, rank, xs, ys))
     axs[0][0].legend(fontsize=7); fig.suptitle('Experiment 1 (jit_gated_mlp): runtime against the predominant size variable (median over the cases that share an x value; band = interquartile range)', fontsize=10)
@@ -169,7 +171,7 @@ def overview(phases_data, a):
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument('csv', nargs='+'); ap.add_argument('--manifest', required=True); ap.add_argument('--out', default='.'); ap.add_argument('--phase', action='append')
-    ap.add_argument('--x', default='flops'); ap.add_argument('--xscale', default='auto', choices=['auto', 'linear', 'log']); ap.add_argument('--yscale', default='auto', choices=['auto', 'linear', 'log']); a = ap.parse_args()
+    ap.add_argument('--x', default='auto'); ap.add_argument('--xscale', default='auto', choices=['auto', 'linear', 'log']); ap.add_argument('--yscale', default='auto', choices=['auto', 'linear', 'log']); a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     phs = a.phase or ['fwd', 'fwd_bwd']; pd_ = []
     for ph in phs:
@@ -180,7 +182,7 @@ def main():
         for ext in ('png', 'pdf'): fig.savefig(os.path.join(a.out, f'exp1_fig_{ph}.{ext}'), dpi=140, bbox_inches='tight')
         f = fits(d, ph); f.to_csv(os.path.join(a.out, f'exp1_fit_{ph}.csv'), index=False)
         print(f'\n== {ph}: scale decisions'); [print(f'  {n:18s} {s:6s} {w}') for n, s, w in dec]
-        if len(f): print('  log-log exponent of time vs FLOPs (1 = proportional; < 1: a fixed cost dominates, e.g. per-operation overhead)\n' + f.round(2).to_string(index=False))
+        if len(f): print('  log-log exponent of time vs data size (1 = proportional; < 1: a fixed cost dominates, e.g. per-operation overhead)\n' + f.round(2).to_string(index=False))
         print('  ->', os.path.join(a.out, f'exp1_fig_{ph}.png'))
     if pd_:
         fig, info = overview(pd_, a)
