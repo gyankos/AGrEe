@@ -25,11 +25,11 @@ def load(path):
     return {k: st.median(v) for k, v in T.items()}, attrs
 N, attrs = load(a.new); R, rattrs = load(a.ref); attrs = {**rattrs, **attrs}
 if not N: sys.exit(f'no {a.suite} rows in {a.new}')
-phases = sorted({k[1] for k in N}); PY = sorted({k[3] for k in N if k[2] == 'PyTorch'}); LG = sorted({(k[2], k[3]) for k in N if k[2] != 'PyTorch'})
+COLD = ('cold_build', 'cold_first_fwd', 'cold_first_fwd_bwd'); phases = sorted({k[1] for k in N if k[1] not in COLD}); PY = sorted({k[3] for k in N if k[2] == 'PyTorch'}); LG = sorted({(k[2], k[3]) for k in N if k[2] != 'PyTorch'})
 def speed(M, ph, s, v, pv):
     ra = [M[(c, p, 'PyTorch', pv)] / M[(c, p, s, v)] for (c, p, s2, v2) in M if p == ph and s2 == s and v2 == v and (c, p, 'PyTorch', pv) in M]
     return ra
-common = {k[:2] for k in N} & {k[:2] for k in R}
+common = {k[:2] for k in N if k[1] not in COLD} & {k[:2] for k in R if k[1] not in COLD}
 bi = os.path.join(os.path.dirname(os.path.abspath(a.new)), 'build_info.txt')
 build = [l.strip() for l in open(bi)] if os.path.exists(bi) else []
 out = [f'# Experiment 1 (1a, suite {a.suite}): this run vs the reference run\n', f'this run: {a.new}; reference: {a.ref}; points: {len({k[0] for k in N})} cases x phases {phases}; {len(common)} (case, phase) points in common with the reference' + ('' if len(common) >= 0.9 * len({k[:2] for k in N}) else '  **(the case sets differ - a --quick run? - so the comparison with the reference is not meaningful)**') + '\n']
@@ -93,6 +93,26 @@ for (sw, ph), cur in curves.items():
             up = lambda p: p[-1][1] > p[0][1]
             if up(pts) != up(ref): monot.append(f'{sw} {ph} {key[1]}')
 out.append(f'* time grows with the sweep value in the same direction as in the reference: {"yes, everywhere" if not monot else "NOT for " + ", ".join(monot[:10])}')
+# ---- 5. compilation / time to first result (cold rows; reference runs have none) ------------------------------------------------------------------------------------------------------
+cold_sys = sorted({(k[2], k[3]) for k in N if k[1] in COLD})
+if cold_sys:
+    out.append('\n## 5. Compilation: time to the first result of a model (build the graph / trace / compile + first forward + first forward+backward; ms, one cold sample per process, median over repetitions; process start and library import are excluded for both sides)\n')
+    cases_c = sorted({k[0] for k in N if k[1] in COLD}); tot = {}
+    for sv in cold_sys:
+        for c in cases_c:
+            parts = [N.get((c, ph, *sv)) for ph in COLD]
+            if all(x is not None for x in parts): tot[(c, sv)] = parts
+    lg = [sv for sv in cold_sys if sv[0] != 'PyTorch']; pyv = [sv for sv in cold_sys if sv[0] == 'PyTorch']
+    rows = []
+    for sv in cold_sys:
+        T_ = [sum(v) for (c, x), v in tot.items() if x == sv]
+        if T_: rows.append([f'{sv[0]}/{sv[1]}', f'{gm(T_):.3g}', f'{gm([v[0] for (c, x), v in tot.items() if x == sv]):.3g}', f'{gm([v[1] for (c, x), v in tot.items() if x == sv]):.3g}', f'{gm([v[2] for (c, x), v in tot.items() if x == sv]):.3g}', len(T_)])
+    out.append(md_table(['system', 'total (geomean)', 'build / trace', 'first forward', 'first fwd+bwd', 'cases'], rows))
+    for l in lg:
+        for q in pyv:
+            ra = [sum(tot[(c, q)]) / sum(tot[(c, l)]) for c in cases_c if (c, q) in tot and (c, l) in tot]
+            if ra: out.append(f'\n* {q[0]}/{q[1]} needs {gm(ra):.1f}x the time of {l[0]}/{l[1]} to the first result (geomean over {len(ra)} cases; min {min(ra):.1f}x, max {max(ra):.1f}x)')
+    out.append('\nNote: logds "jit" builds the tape and decides the routes at the first forward; it generates no code (the kernels are precompiled), so this is the one-time cost of its decision path, not of a compiler. eager has no cold rows (nothing to build).')
 open(os.path.join(a.out, 'exp1_report.md'), 'w').write('\n'.join(out) + '\n'); print('\n'.join(out))
 try:
     import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
