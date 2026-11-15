@@ -6,7 +6,9 @@
 #          tune      Optuna search of the GBM hyperparameters + veto (K, m) -> <exp_dir>/best_<suffix>.json  [needs lightgbm + optuna]
 #          eval      CV table of student / CART / GBM rows with best_<suffix>.json                         [needs lightgbm]
 #          final     cascade_real.py on the held-out test split, GBM params from best_<suffix>.json        [needs lightgbm]; prints the rows to compare with the CART stack
-#          all       data prepare tune eval final
+#          export    final boosted experts -> gbm_experts.json (+ parity rows), out-of-fold teacher, ablation arms A-D of the distilled student, student_v2.txt + router constants (export_stack.py) -> <exp_dir>/stack_<suffix>/
+#          parity    C++ check: build/gbm_parity reproduces the Python predictions of gbm_experts.json and student_v2.txt (BUILD=<dir with gbm_parity>, default <repo>/build_intel)
+#          all       data prepare tune eval final export parity
 # env: TUNE_ROUTES (default <repo>/build_intel/tune_routes), PYTHON (default python3), TRIALS=30, SEED=0, JOBS=1 (parallel Optuna workers share the study file), CORE (taskset core for the stages; unset = no pinning)
 # Table to use: the one measured with the fixed build (MKL GEMM + -fopenmp-simd), `table_cells.csv.gz` of scripts/exp3/run_table.sh (its median over the sessions x repetitions; the per-repetition rows are in table_reps).
 set -euo pipefail
@@ -36,8 +38,13 @@ stage_tune() {
 }
 stage_eval() { need_gbm; pin "$PY" "$HERE/tune_gbm_cv.py" eval --exp "$EXP" --suffix "$S" --params "$EXP/best_$S.json" --out "$EXP/cv_rows_$S.csv" | tee "$EXP/eval_$S.log"; }
 stage_final() { need_gbm; pin "$PY" "$HERE/cascade_real.py" --exp "$EXP" --suffix "$S" --gbm-params "$EXP/best_$S.json" --out "$EXP/final_$S.csv" | tee "$EXP/final_$S.log"; }
+stage_export() { need_gbm; pin env PYTHONPATH="$HERE/..${PYTHONPATH:+:$PYTHONPATH}" "$PY" -m metaexpert.export_stack --exp "$EXP" --suffix "$S" $([ -f "$EXP/best_$S.json" ] && echo --params "$EXP/best_$S.json") --out "$EXP/stack_$S" | tee "$EXP/export_$S.log"; }
+stage_parity() {
+  local gp="${BUILD:-$REPO/build_intel}/gbm_parity" d="$EXP/stack_$S"; [ -x "$gp" ] || { echo "gbm_parity not found at $gp (set BUILD)" >&2; exit 2; }
+  "$gp" "$d/gbm_experts.json" "$d/gbm_experts_parity.csv" "${PARITY_TOL:-1e-9}"
+}
 case "$ST" in
-  data) stage_data;; prepare) stage_prepare;; tune) stage_tune;; eval) stage_eval;; final) stage_final;;
-  all) stage_data; stage_prepare; stage_tune; stage_eval; stage_final;;
+  data) stage_data;; prepare) stage_prepare;; tune) stage_tune;; eval) stage_eval;; final) stage_final;; export) stage_export;; parity) stage_parity;;
+  all) stage_data; stage_prepare; stage_tune; stage_eval; stage_final; stage_export; stage_parity;;
   *) echo "unknown stage $ST" >&2; exit 2;;
 esac

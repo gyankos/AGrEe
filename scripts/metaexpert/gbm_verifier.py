@@ -4,7 +4,7 @@ categorical feature (integer code, declared categorical_feature); target y = ln(
 (a row is censored only on status 'timeout': the ablation tables hold none).  pok = LightGBM binary classifier on ok (constant when the training split has a single class).
 Output frame: sample, cand, q<tau>..., pok, score = exp(q_score_tau) where pok >= 0.5 (NaN otherwise) - the columns cascade_real's verifier reads."""
 from __future__ import annotations
-import time
+import os, time
 import numpy as np, pandas as pd
 from metaexpert import gbm_censored as G
 
@@ -12,7 +12,8 @@ EXTRA_FEATS = ['thr', 'pin', 'legacy', 'dense_out', 'native_row', 'rep']
 DEFAULTS = dict(rounds=300, lr=0.05, num_leaves=15, min_data_in_leaf=20, delta=0.1, feature_fraction=0.8, bagging_fraction=0.8, lambda_l2=0.0)
 
 
-def fit_predict(train: pd.DataFrame, test: pd.DataFrame, F2, taus=G.TAUS, score_tau=0.5, seed=0, **hp):
+def fit_predict(train: pd.DataFrame, test: pd.DataFrame, F2, taus=G.TAUS, score_tau=0.5, seed=0, export=None, **hp):
+    """export: path of a gbm_experts JSON for the C++ side (export_gbm.py): the fitted quantile boosters, the ok classifier, the feature and route tables"""
     import lightgbm as lgb
     p = {**DEFAULTS, **hp}; feats = list(F2) + EXTRA_FEATS
     routes = sorted(set(train.route) | set(test.route)); rc = {r: i for i, r in enumerate(routes)}
@@ -31,6 +32,11 @@ def fit_predict(train: pd.DataFrame, test: pd.DataFrame, F2, taus=G.TAUS, score_
                       lgb.Dataset(Xtr, label=ok.astype(float), categorical_feature=cat), num_boost_round=int(p['rounds']))
         out['pok'] = c.predict(Xte)
     else: out['pok'] = 1.0 if ok.all() else 0.0
+    if export:
+        from metaexpert import export_gbm as E
+        E.export_gbm(mdl, export, feats, routes, ok_model=c if len(set(ok)) == 2 else None, ok_const=1.0 if ok.all() else 0.0)
+        okm = c if len(set(ok)) == 2 else None; sub = slice(None, None, max(1, len(Xte) // 2000)); Q, pr = E.python_predict(mdl, okm, Xte[sub], ok_const=1.0 if ok.all() else 0.0)
+        E.write_parity(os.path.splitext(export)[0] + '_parity.csv', Xte[sub], Q, pr)   # held-out rows + the Python predictions: `gbm_parity <export> <parity.csv>` (C++) must reproduce them
     out['score'] = np.exp(out[f'q{int(round(100 * score_tau))}']).where(out.pok >= 0.5)
     if {'q25', 'q50', 'q75'} <= set(out.columns): out['lo'], out['mid'], out['hi'] = out.q25, out.q50, out.q75   # the veto's columns (ln ms)
     info = dict(train_rows=int(use.sum()), censored=int(cens.sum()), failed_rows=int((~ok).sum()), routes=len(routes), unseen_test_routes=len(set(test.route) - set(train.route)), fit_s=round(time.time() - t0, 1))

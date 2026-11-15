@@ -83,6 +83,8 @@ LoadError GbmModel::load(const std::string& path) {
         for (const json& t : j.at("init")) m.init.push_back(t.get<double>());
         if (m.taus.empty() || m.taus.size() != m.init.size() || j.at("quantile").size() != m.taus.size()) return LoadError::BadTimeModel;
         for (const json& d : j.at("quantile")) { m.q.emplace_back(); if (!load_booster(m.q.back(), d, nt)) return LoadError::BadTree; }
+        { auto near = [&](double t) { int b = 0; for (std::size_t i = 1; i < m.taus.size(); ++i) if (std::fabs(m.taus[i] - t) < std::fabs(m.taus[static_cast<std::size_t>(b)] - t)) b = static_cast<int>(i); return b; };
+          m.i25 = near(0.25); m.i50 = near(0.5); m.i75 = near(0.75); }   // the taus are stored ascending, so the output order (sorted) is the tau order
         const json& ok = j.at("ok");
         if (ok.contains("model") && !ok.at("model").is_null()) { if (!load_booster(m.ok, ok.at("model"), nt)) return LoadError::BadOkModel; m.has_ok = true; }
         else m.ok_const = ok.value("const", 1.0);

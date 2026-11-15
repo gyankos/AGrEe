@@ -32,6 +32,7 @@ struct GbmModel {
     std::vector<std::pair<Key, int>> routes;           // alg id of the route -> categorical code, sorted by id
     std::vector<double> taus, init;                    // quantile levels and their starting scores
     std::vector<GbmBooster> q;                         // one per tau
+    int i25 = 0, i50 = 0, i75 = 0;                     // positions (in the sorted quantile output) of the levels nearest to .25 / .5 / .75, set at load
     GbmBooster ok; bool has_ok = false; double ok_const = 1.0;
     bool empty() const { return q.empty(); }
     LoadError load(const std::string& path);
@@ -39,6 +40,14 @@ struct GbmModel {
     // x: the matrix row (features..., route code) = features.size() + 1 values. Writes the (sorted) quantile predictions into qout[taus.size()] and returns P(ok).
     double predict(const double* x, double* qout) const;
 };
+// The veto (cascade_real.veto): candidates are in the student's order (0 = its top-1); keep the top-1 unless an alternative with pok >= min_ok has hi < lo_top1 - m, then take the qualifying one with the lowest mid.
+// Returns the chosen index, or -1 when the top-1 fails its ok check (the caller falls back to the complete search). lo/mid/hi are the Q25 / Q50 / Q75 of ln(ms).
+inline int gbm_veto(int n, const double* lo, const double* mid, const double* hi, const double* pok, double min_ok, double m) {
+    if (n <= 0 || pok[0] < min_ok) return -1;
+    int best = 0; double bm = 0;
+    for (int i = 1; i < n; ++i) if (pok[i] >= min_ok && hi[i] < lo[0] - m && (best == 0 || mid[i] < bm)) { best = i; bm = mid[i]; }
+    return best;
+}
 // Replays a parity file written by export_gbm.write_parity: the largest absolute difference between the C++ and the Python quantiles / P(ok). Returns false when the file cannot be read.
 struct GbmParity { std::size_t rows = 0; double max_q = 0, max_ok = 0; };
 bool gbm_parity(const GbmModel& m, const std::string& csv, GbmParity& out);

@@ -21,4 +21,16 @@ def main(out):
     print('rows', len(Xt), 'size', os.path.getsize(os.path.join(out, 'gbm_parity.json')) // 1024, 'KiB')
 
 
-if __name__ == '__main__': main(sys.argv[1] if len(sys.argv) > 1 else 'tests/data')
+
+def make_student(out):
+    """student fixture: arm-D student on synthetic data, exported + parity rows (tests/test_gbm.cpp, [student])"""
+    import os
+    from metaexpert import student_distill as S
+    rng = np.random.default_rng(3); n, d, R = 600, 5, 6; X = np.abs(rng.normal(size=(n, d))) * [1, 10, 100, 1e3, 1e5]; W = rng.normal(size=(d, R)); Z = np.log1p(X) @ W * .3
+    V = rng.random((n, R)) > .1; U = np.where(V, -Z, -np.inf); m = S.fit_student(X, U, V, Z, np.where(V, .9, .1), arm='D', epochs=15, hidden=16)
+    S.export_student(m, [f'x{i}' for i in range(d)], [f'route{i}@{1 + i % 2}' for i in range(R)], os.path.join(out, 'student_parity.txt'), delta=.25, p_min=.5, ood_tau=4.0)
+    S.write_student_parity(os.path.join(out, 'student_parity.csv'), m, np.vstack([X[:60], X[:5] * 1e3, np.zeros((1, d))]))
+
+
+if __name__ == '__main__':
+    out = sys.argv[1] if len(sys.argv) > 1 else 'tests/data'; main(out); make_student(out)

@@ -17,7 +17,7 @@ Ablation arms (evaluate_arms): A = ListNet on MEASURED times (the existing stude
 from __future__ import annotations
 import numpy as np
 
-__all__ = ['teacher_targets', 'fit_student', 'predict_student', 'choose_margin', 'evaluate_arms', 'oof_teacher']
+__all__ = ['export_student', 'ood_score', 'write_student_parity', 'teacher_targets', 'fit_student', 'predict_student', 'choose_margin', 'evaluate_arms', 'oof_teacher']
 SIG = 1.4826 / 1.0986  # MAD of a Laplace-like spread from the interquartile range: (q75 - q25) / 1.349 = IQR * 0.7413
 
 
@@ -111,3 +111,34 @@ def evaluate_arms(Xtr, tr, Xte, te, T_tr=None, arms='ABCD', K=3, **hp):
         if s is not None: i = np.flatnonzero(valid_any); j = o[i, 0]; ok = V[i, j]; r['surr_mae'] = float(np.abs(s[i, j] - te[2][i, j])[ok].mean()) if ok.any() else float('nan')
         out[a] = r
     return out
+
+
+def _fmt(v): return ' '.join(f'{float(x):.9g}' for x in v)
+
+
+def export_student(m, features, cands, path, tau=0.3, delta=None, p_min=0.5, ood_tau=None):
+    """Writes the file experts::Student::load reads ("student 2": trunk + utility layers exactly as student_stack's 'student 1', then `head valid` / `head surr` and `router`).  `features` are the case-feature names of X's columns,
+    `cands` the route@threads names of the R outputs; mu / sd are the standardisation of sign*log1p(x) fitted in fit_student."""
+    net = m['net']; lin = lambda l: (l.weight.detach().double().numpy(), l.bias.detach().double().numpy())
+    with open(path, 'w') as f:
+        f.write('student 2\nfeatures ' + ' '.join(features) + '\n'); f.write('mu ' + _fmt(m['mu']) + '\n'); f.write('sd ' + _fmt(m['sd']) + '\n'); f.write(f'tau {tau:.9g}\nroutes {len(cands)}\n')
+        for c in cands: f.write(c + '\n')
+        def layer(kw, W, b):
+            f.write(f'{kw} {W.shape[1]} {W.shape[0]}\n'); [f.write(_fmt(r) + '\n') for r in W]; f.write(_fmt(b) + '\n')
+        for l in (net.trunk[0], net.trunk[2], net.util): layer('layer', *lin(l))
+        if net.valid is not None: layer('head valid', *lin(net.valid)); layer('head surr', *lin(net.surr))
+        if delta is not None: f.write(f'router delta {delta:.9g} pmin {p_min:.9g} ood {1e300 if ood_tau is None else ood_tau:.9g}\n')
+    return path
+
+
+def ood_score(m, X):
+    """max |z| over the standardised inputs (the C++ Student::ood); choose ood_tau as a high quantile of this on the training inputs"""
+    X = np.asarray(X, float); return np.abs((np.sign(X) * np.log1p(np.abs(X)) - m['mu']) / m['sd']).max(1)
+
+
+def write_student_parity(path, m, X):
+    u, v, s = predict_student(m, X); X = np.asarray(X, float); n, d = X.shape; R = u.shape[1]
+    with open(path, 'w') as f:
+        f.write(f'{n} {d} {R}\n')
+        for i in range(n): f.write(_fmt(X[i]) + ' | ' + _fmt(u[i]) + ' | ' + _fmt(v[i]) + ' | ' + _fmt(s[i]) + f' | {float(ood_score(m, X[i:i+1])[0]):.9g}\n')
+    return path
