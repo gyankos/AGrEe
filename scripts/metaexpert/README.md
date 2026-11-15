@@ -28,3 +28,9 @@ TUNE_ROUTES=build_intel/tune_routes TRIALS=30 CORE=1 scripts/metaexpert/run_gbm.
 # or stage by stage: data | prepare | tune | eval | final   (JOBS=4 runs 4 Optuna workers on one study)
 ```
 `data` splits by base case and fits the cost models on the train cases only (as `train_splits.sh`); `tune` writes `best_9.json`; `final` runs `cascade_real.py` on the held-out split with those parameters. Checked on the exp2 table of the OSF release: data and prepare run (1106 base cases -> 249 test cases, 5 folds); tune/eval/final need lightgbm, which the sandbox cannot install.
+
+## Student distilled from the boosted experts (`student_distill.py`)
+Out-of-fold teacher (GBM per fold of `tune_gbm_cv.make_folds`, grouped by base case) -> targets (valid, q50, sigma = IQR/1.349, utility U = -(q50 + lam*sigma)) -> student with util / valid / surrogate heads;
+focal weight + top-K hinge keep the teacher's winner inside the shortlist; margin escalation (`choose_margin`) decides K = 1 (student alone, surrogate gives T_est) vs K in {2, 3} (GBM verifier + Q25/Q75 veto).
+Ablation arms A (ListNet on measured times = the existing student), B (on teacher utility), C (+ focal + top-K hinge), D (+ validity + surrogate heads): `evaluate_arms`. Tests: `tests/test_student_distill.py` (synthetic).
+Not yet: C++ export/loader of the multi-head student, the router in `routes.cpp` (needs `gbm.hpp`, parity-tested), the protocol-ratio evaluation of the arms on the real table, the OOD score.
