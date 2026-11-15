@@ -9,8 +9,10 @@ suite,case,attrs,impl,variant,engine,phase,threads,reps,median_ms,min_ms,err_out
 Variants: eager (the model interpreted op by op), script (torch.jit.trace of the same function, profiling executor warmed up), script_fused (the same with the CPU fuser).
 Precision first: the output and the parameter gradients are compared with the float64 reference before anything is timed.
 """
-import argparse, csv, os, statistics, sys, time
+import argparse, atexit, csv, os, shutil, statistics, sys, tempfile, time
 import numpy as np
+if "TORCHINDUCTOR_CACHE_DIR" not in os.environ:      # cold compile: no on-disk Inductor / FX-graph cache shared between runs
+    _ic = tempfile.mkdtemp(prefix="inductor_"); os.environ["TORCHINDUCTOR_CACHE_DIR"] = _ic; os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "0"); atexit.register(shutil.rmtree, _ic, True)
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -170,15 +172,22 @@ def main():
                         from yaml_model import apply_op
                         v[op["name"]] = apply_op(op, [v[i] for i in op["inputs"]])
                     return v[m.output]
-                tr = torch.jit.trace(pure, tuple(list(m.inputs.values()) + list(m.params.values()) + list(m.const.values())), check_trace=False)
+                t0 = time.perf_counter()
+                tr = (torch.compile(pure, dynamic=False) if var == "compile" else torch.jit.trace(pure, tuple(list(m.inputs.values()) + list(m.params.values()) + list(m.const.values())), check_trace=False))
+                t_build = (time.perf_counter() - t0) * 1e3
                 args = tuple(list(m.inputs.values()) + list(m.params.values()) + list(m.const.values()))
                 def f_fwd(): return tr(*args)
                 def f_fb():
                     for p in plist: p.grad = None
                     o = tr(*args); o.backward(ext)
-                for _ in range(5): f_fb()   # the profiling executor specialises the graph
+                t0 = time.perf_counter(); f_fwd(); t_ffwd = (time.perf_counter() - t0) * 1e3      # cold: the first forward (compile: tracing + code generation happen here)
+                t0 = time.perf_counter(); f_fb(); t_ffb = (time.perf_counter() - t0) * 1e3        # cold: the first forward + backward
+                for _ in range(4): f_fb()   # the profiling executor specialises the graph
+                cold = (("cold_build", t_build), ("cold_first_fwd", t_ffwd), ("cold_first_fwd_bwd", t_ffb))
             except Exception as e:
-                print(f"variant {var} unavailable for {cname}: {str(e)[:100]}", file=sys.stderr); continue
+                print(f"variant {var} unavailable for {cname}: {str(e)[:int(os.environ.get("ERRLEN","100"))]}", file=sys.stderr); continue
+        if var != "eager":
+            for ph, v in cold: w.writerow([suite, cname, attrs, "pytorch", var, "-", ph, threads, 1, f"{v:.6g}", f"{v:.6g}", f"{err_out:.6g}", f"{err_grad:.6g}", pe])
         for ph in a.phases.split(","):
             med, mn, reps = measure(f_fwd if ph == "fwd" else f_fb, min_time)
             w.writerow([suite, cname, attrs, "pytorch", var, "-", ph, threads, reps, f"{med:.6g}", f"{mn:.6g}", f"{err_out:.6g}", f"{err_grad:.6g}", pe])

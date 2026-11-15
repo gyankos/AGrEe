@@ -16,7 +16,7 @@ for r in read_rows(*a.csv):
     if r['suite'] != a.suite: continue
     try: ms = float(r['median_ms'])
     except ValueError: continue
-    if ms <= 0: continue
+    if ms <= 0 or r['phase'].startswith('cold_'): continue
     T[(r['case'], r['phase'], *system_of(r['impl'], r['variant'], r['engine']))].append(ms); attrs[r['case']] = parse_attrs(r['attrs'])
 ms = {k: st.median(v) for k, v in T.items()}
 cases = sorted({(k[0], k[1]) for k in ms})
