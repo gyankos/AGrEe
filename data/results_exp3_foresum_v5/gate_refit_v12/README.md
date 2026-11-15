@@ -1,0 +1,6 @@
+# gate refit v12: experts + student + gateways retrained with 96 clean star cases (4752 rows: sbx,sby,sbz->s of the experiments' shape (S,8,16), n 96-3072, d 0.003-0.2, native binding, fwd+bwd) added to table v8; gate refit on clean labels (3216 train + 300 extra star, 1810 validation; one measurement process per run, nothing else on core 0)
+Gate regret vs oracle: train +6.2 %, validation +7.9 %; star forward validation +1.6 % (was +22.6 %), star_bwd +35 %, star_mixed_bwd +40 %.
+Experiment 3 (full, 3 reps, median): gate 2.56x vs best Python (70/72 wins), open 2.42x (67/72); 3n was 2.65x (70/72). Star family 1.89x -> 2.19x (17/18), chain3 2.67x -> 2.23x, batched 2.62x -> 2.49x, spmm 3.74x -> 3.55x.
+Losses vs best Python: star_n4096_d0.01 fwd_bwd (1.75 vs 1.25 ms; was 0.88 ms) and batched_n1024_d0.001 fwd (0.054 vs 0.048 ms).
+Cause of the star_n4096_d0.01 regression (checked with bench_yaml --dot): the new experts/student pick plan.ndvec.join.coo for the forward node, the old ones the dense star route (0.36 ms); the new star rows stop at n = 3072, so n = 4096 is an extrapolation.
+Not a clean improvement overall: retraining the whole pipeline also moved picks in the other families (float32 columns in expert_stack.py for memory, new forest randomness).

@@ -120,6 +120,10 @@ static NdVec einsum_at_pattern_impl(std::string_view equation, const std::vector
                     std::vector<std::uint64_t> c_a, c_b, c_e; bool c_ready = false; };   // c_*: the cells in B-row order (sddmm.colsorted.*): the two offsets and the storage index   // t_*: the cells sorted by A row (sddmm.tiled.dense), built on first use
     thread_local std::vector<Struct> cache; thread_local std::uint64_t tick = 0;
     std::uint64_t ck = pattern.pattern_hash() * 0x9E3779B97F4A7C15ull ^ nnz; for (char ch : equation) ck = (ck ^ static_cast<unsigned char>(ch)) * 0x100000001B3ull;
+    // pattern_hash() is independent of the stored order (it is carried through reorder()), but the offsets below are indexed by STORAGE position and the compact result is delivered in storage order:
+    // a planner that re-stored the same pattern in another loop order (the forward SpMM of a pinned parameter) must not hit an entry built for the old order
+    ck = (ck ^ static_cast<std::uint64_t>(pattern.reorders())) * 0x100000001B3ull;
+    for (int lv : pattern.order()) ck = (ck ^ static_cast<std::uint64_t>(lv + 1)) * 0x100000001B3ull;
     for (const NdVec& o : ops) for (auto d : o.shape()) ck = (ck ^ static_cast<std::uint64_t>(d)) * 0x100000001B3ull;
     Struct* hit = nullptr; for (Struct& c : cache) if (c.key == ck && c.flat.size() == nnz) { hit = &c; break; }
     if (!hit) {

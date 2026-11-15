@@ -9,6 +9,12 @@ namespace logds::AGREE::coo::routes::kernels {
 std::string text_of(const Equation& E);
 bool probe_batched(const Equation& E, const std::vector<Arg>& a, Feat& f);
 bool probe_tspmm(const Equation& E, const std::vector<Arg>& a, Feat& f);
+bool probe_dfstar(const Equation& E, const std::vector<Arg>& a, Feat& f);          // dense star contraction (forward or gradient of a star input): the fused kernels of dense_fused.hpp
+bool run_dfstar(const Equation& E, const std::vector<Arg>& a, Output& o);
+bool probe_tape(const Equation& E, const std::vector<Arg>& a, Feat& f);           // the universal tape (tape.hpp): any dense-representable einsum without a repeated output label
+bool run_tape(const Equation& E, const std::vector<Arg>& a, Output& o);
+bool probe_chainsp(const Equation& E, const std::vector<Arg>& a, Feat& f);        // one sparse operand x >= 2 dense ones (chain / its gradients), never densified
+bool run_chainsp(const Equation& E, const std::vector<Arg>& a, Output& o);
 bool probe_sddmm(const Equation& E, const std::vector<Arg>& a, Feat& f);
 bool run_sddmm(const Equation& E, const std::vector<Arg>& a, Output& o);
 bool run_sddmm_coo(const Equation& E, const std::vector<Arg>& a, Output& o);          // compact (Coo) results of the pattern product, one per kernel

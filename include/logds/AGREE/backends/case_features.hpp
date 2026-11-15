@@ -19,7 +19,12 @@ using CaseFeatures = std::map<std::string, CaseFeat>;
 // The decision path uses the ARRAY form: one fixed slot per feature (a numeric id, no string, no map, no allocation), filled by case_features_fast(); the map form above is the complete (slow) reference and the
 // table writer. Both give the same values (tests/test_coo.cpp, tune_routes `features-check`); case.touch (a cost-model prediction, avail 6) is only in the map.
 enum CF : int { kNnz, kNA, kNB, kCA, kCB, kN, kNnzN, kOutCells, kOutFar, kDflops, kAnumel, kBwd, kNsp, kNde, kOpat, kPatNnz, kPatWorkReal, kQNops, kQNlabels, kQNcontr, kQOutRank, kQNbatch, kQNrep, kQId,
-                kKReal, kNshReal, kTcellsReal, kRedReal, kWsCellsReal, kLiveReal, kLiveNReal, kRowsNZReal, kP4Real, kH2Real, kPatRatio, kPatRows, kCFCount };   // kPatRatio = pat_nnz / out_cells (fill of the output pattern), kPatRows = pat_nnz / first output extent (stored cells per output row); 0 without a pattern
+                kKReal, kNshReal, kTcellsReal, kRedReal, kWsCellsReal, kLiveReal, kLiveNReal, kRowsNZReal, kP4Real, kH2Real, kPatRatio, kPatRows,
+                // the LAYOUT of the first three operands (free at load, from the equation and the shapes): q.s<k> stored sparse (1) or dense (0), q.z<k> stored entries (nnz of a sparse operand, cells of a dense one),
+                // q.nc<k> contracted axes, q.cl<k> / q.ct<k> length of the leading / trailing run of contracted axes, q.in<k> cells of that trailing run (the contiguous inner block), q.ord<k> its kept labels are in the output's order;
+                // q.c2 cells of the third operand (cA, cB describe the first two), q.big index of the operand with the most cells. An absent operand has zeros.
+                kQS0, kQZ0, kQNc0, kQCl0, kQCt0, kQIn0, kQOrd0, kQS1, kQZ1, kQNc1, kQCl1, kQCt1, kQIn1, kQOrd1, kQS2, kQZ2, kQNc2, kQCl2, kQCt2, kQIn2, kQOrd2, kQC2, kQBig, kCFCount };
+static_assert(kCFCount <= 64, "CaseFeatArr::present is one 64-bit mask");   // kPatRatio = pat_nnz / out_cells (fill of the output pattern), kPatRows = pat_nnz / first output extent (stored cells per output row); 0 without a pattern
 struct CaseFeatArr { double v[kCFCount]; unsigned char avail[kCFCount]; std::uint64_t present = 0; bool has(int i) const noexcept { return (present >> i) & 1u; } };
 const char* case_feature_name(int id) noexcept;      // the table's column name of a slot
 int case_feature_id(const std::string& name) noexcept;   // slot of a column name, -1 if the name is not an array feature (done ONCE per model, at the edge)

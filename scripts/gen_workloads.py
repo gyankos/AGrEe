@@ -23,7 +23,7 @@ except ImportError:   # the progress bar is optional
         def update(self, *a, **k): pass
         def close(self): pass
 
-ap = argparse.ArgumentParser(); ap.add_argument('out'); ap.add_argument('--max-nnz', type=float, default=1e7); ap.add_argument('--R', type=int, default=16); ap.add_argument('--seed', type=int, default=20261103); ap.add_argument('--workers', type=int, default=None); ap.add_argument('--annotate', action='store_true'); ap.add_argument('--cases', default=None, help='file with one case name per line: generate only those cases of the grid (the thinned dataset in use; see gen_current_dataset.py)')
+ap = argparse.ArgumentParser(); ap.add_argument('out'); ap.add_argument('--rect', action='store_true'); ap.add_argument('--max-nnz', type=float, default=1e7); ap.add_argument('--R', type=int, default=16); ap.add_argument('--seed', type=int, default=20261103); ap.add_argument('--workers', type=int, default=None); ap.add_argument('--annotate', action='store_true'); ap.add_argument('--cases', default=None, help='file with one case name per line: generate only those cases of the grid (the thinned dataset in use; see gen_current_dataset.py)')
 a = ap.parse_args(); os.makedirs(a.out, exist_ok=True)
 LET = 'abcdefghijklmnop'
 DENS = [1e-4,1e-3,1e-2,1e-1,0.2,0.4,0.5]
@@ -85,6 +85,7 @@ if a.annotate:
         w = csv.DictWriter(f, fieldnames=list(old[0].keys()), lineterminator='\n'); w.writeheader(); w.writerows(old)
     print(len(old), 'cases annotated'); sys.exit(0)
 rows = []
+RECT = {}   # name -> (P, Q) of the rectangular cases (--rect)
 seen = set()   # several NUMELS targets can round to the same n: one case per name
 def add(**r):
     rows.append(r)
@@ -97,7 +98,19 @@ def generate_dataset(fam, r, tn, d, n, numel, nnz, name, rng, R):
     deliv = None
     b = None
     w = None
-    if fam == 'batched':
+    if fam == 'batched' and name in RECT:
+        P, Q = RECT[name]; dims = [P, Q]
+        keys, vals = sparse(rng, name, 0, dims, d)
+        B = dense(rng, name, 1, [Q, R]).astype(np.float64)
+        eq = "pq,qz->pz"; roles = 'SD'; deliv = 'dense'
+        cells, val, mag = [], [], []
+        g = np.random.default_rng(5)
+        for s_ in range(100):
+            pre = int(keys[g.integers(len(keys))] // Q) if s_ % 2 == 0 else int(g.integers(P)); z = int(g.integers(R))
+            lo, hi = np.searchsorted(keys, pre * Q), np.searchsorted(keys, (pre + 1) * Q); q = keys[lo:hi] - pre * Q
+            t = vals[lo:hi].astype(np.float64) * B[q, z]
+            cells.append(pre * R + z); val.append(t.sum()); mag.append(np.abs(t).sum())
+    elif fam == 'batched':
         dims = [n] * r;
         keys, vals = sparse(rng, name, 0, dims, d);
         B = dense(rng, name, 1, dims[:-2] + [n, R]).astype(np.float64)
@@ -232,8 +245,16 @@ def task(args):
 
 only = set(l.strip() for l in open(a.cases) if l.strip()) if a.cases else None
 tasks = []
+if a.rect:   # rectangular sparse x dense ("pq,qz->pz", A is P x Q with P != Q, R columns of B): the shapes of an SpMM layer (batch x features x hidden), absent from the square sweep; family stays "batched", rank 2
+    for P in (512, 2048, 4096):
+        for Q in (1536, 3072, 6144):
+            for R in (16, 64, 128):
+                for d in (0.002, 0.005, 0.02, 0.05):
+                    name = f"batched_r2_rect_p{P}_q{Q}_z{R}_d{d:g}"; RECT[name] = (P, Q)
+                    rng = np.random.default_rng(a.seed + zlib.crc32(name.encode()) % (1 << 20))
+                    tasks.append(('batched', 2, P * Q, d, Q, P * Q, max(8, int(round(d * P * Q))), name, rng, R))
 
-for fam in RANKS:
+for fam in (RANKS if not a.rect else ()):
     for r in RANKS[fam]:
         for tn in NUMELS[fam]:
             for d in DENS:

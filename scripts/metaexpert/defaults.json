@@ -1,0 +1,55 @@
+{
+ "_doc": "Single source of the stage-1 teacher's parameters. The pipeline (train_meta), the tests and the mock calibration read THIS file; a command-line flag may override a value and is then recorded in the run's meta_cfg.json.",
+ "cfg": {
+  "M": 4,
+  "arch": "shared",
+  "hidden": [
+   64,
+   64
+  ],
+  "epochs": 40,
+  "batch": 512,
+  "pair_batch": 256,
+  "lr": 0.002,
+  "wd": 1e-05,
+  "alpha_comp": 0.3,
+  "beta": 1.0,
+  "gamma": 0.05,
+  "margin_cap": 0.25,
+  "delta_prob": 1.0,
+  "at": 0.002,
+  "rt": 0.05,
+  "es": 2.0,
+  "spread": "iqr",
+  "use_est": true,
+  "clamp": true,
+  "bootstrap": true,
+  "cqr_folds": 5,
+  "kappa_cal": 50.0,
+  "lam_cal": 1.0,
+  "censored": true,
+  "seed": 0,
+  "q_tail": 0.9,
+  "w_cliff": 1.0,
+  "cliff_kappa": 1.5,
+  "rank_pow": 0.0,
+  "rank_w_cap": 10.0
+ },
+ "policy": {
+  "p_min": 0.85,
+  "eta_max": 0.5,
+  "at": 0.002,
+  "rt": 0.05,
+  "es": 2.0,
+  "k": 0.0,
+  "ood_action": "a1",
+  "cliff_max": 0.1,
+  "tail_max": 1.8
+ },
+ "mine": {
+  "policy": true,
+  "ood_thresholds": true,
+  "repeats": true,
+  "spread_estimator": true
+ }
+}

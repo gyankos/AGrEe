@@ -22,13 +22,23 @@ ap.add_argument('--ablation', required=True); ap.add_argument('--out', required=
 os.makedirs(a.out, exist_ok=True); MG = a.margin_us * 1e-3
 FAM = ['triangle', 'chain3', 'batched', 'star', 'outer2']
 # ---- best C++ (oracle) -------------------------------------------------------------------------------------------------------------------------------------------------
-t = pd.read_csv(a.table, usecols=['case', 'route', 'want', 'ms', 'status', 'r.native'])
+t = pd.read_csv(a.table, usecols=['case', 'route', 'want', 'ms', 'status', 'r.native', 'dflops'])
+DFL = t.drop_duplicates('case').set_index('case').dflops   # route-independent case feature: the size buckets of the unified table
 t = t[(t.status == 'ok') & (~t.case.str.contains(':bwd|cover\\.')) & (~t.route.str.contains('stream'))]
 dense = t[(t.want == 'dense') | ((t.want == 'any') & (t['r.native'] == 1))]; native = t[t.want == 'any']
 best = dense.loc[dense.groupby('case').ms.idxmin()].set_index('case')
 x = pd.read_csv(a.manifest); x['family'] = x.family; x = x.set_index('case')
-x['cpp_best_ms'] = best.ms; x['cpp_best_route'] = best.route; x['cpp_native_best_ms'] = native.groupby('case').ms.min()
-p = pd.read_csv(a.py3).set_index('case')
+x['dflops'] = DFL; x['cpp_best_ms'] = best.ms; x['cpp_best_route'] = best.route; x['cpp_native_best_ms'] = native.groupby('case').ms.min()
+def load_py3(path):
+    """the Python counterpart of the thin cases, one row per case with the original column names: accepts the old py3 file, python_thin_cells.csv(.gz) (columns *_med) and the per-session python_thin.csv(.gz) (median over its sessions)"""
+    d = pd.read_csv(path); d = d.rename(columns={c: c[:-4] for c in d.columns if c.endswith('_med')}).drop(columns=[c for c in d.columns if c in ('session', 'sess')])
+    if d.case.duplicated().any():
+        num = [c for c in d.columns if c != 'case' and pd.api.types.is_numeric_dtype(d[c])]; txt = [c for c in d.columns if c != 'case' and c not in num]
+        d = d.groupby('case', sort=False).agg({**{c: 'median' for c in num}, **{c: 'first' for c in txt}}).reset_index()
+    return d.set_index('case')
+
+
+p = load_py3(a.py3)
 ok = lambda s: s.where(s >= 0)
 x['py_dens_ms'] = ok(p.dens_ms); x['py_conv_scipy_ms'] = ok(p.conv_scipy_ms); x['py_conv_torch_ms'] = ok(p.conv_torch_ms)
 x['torch_einsum_ms'] = ok(p.einsum_tot).where(p.einsum_status == 'ok')            # densification + torch.einsum
@@ -51,14 +61,15 @@ for v in V:
     x[f'{v}_ms'] = pd.Series({c: st.median([t for t, _ in l]) for c, l in V[v].items()})
     x[f'{v}_mad'] = pd.Series({c: st.median([m_ for _, m_ in l]) for c, l in V[v].items()})   # raw MAD (ms)
 x['torch_einsum_mad'] = np.sqrt(ok(p.dens_mad if 'dens_mad' in p else 0 * p.dens_ms) ** 2 + ok(p.einsum_mad if 'einsum_mad' in p else 0 * p.einsum_ms) ** 2)
-VAR = [v for v in ['baseline', 'cost', 'L3', 'student', 'studentok', 'cost_notier', 'L3_notier', 'student_notier', 'studentok_notier'] if f'{v}_ms' in x]
+VAR = [v for v in ['baseline', 'cost', 'L3', 'student', 'studentok', 'gateway', 'gwall', 'cost_notier', 'L3_notier', 'student_notier', 'studentok_notier'] if f'{v}_ms' in x]
 x['best_of_three_ms'] = x[[f'{v}_ms' for v in ('baseline', 'cost', 'L3') if f'{v}_ms' in x]].min(axis=1)
-x['foresum_ms'] = x['L3_ms']
+if 'L3_ms' in x: x['foresum_ms'] = x['L3_ms']
 x = x.reset_index()
 x['family'] = x.family.astype(str)
 x = x[x.family.isin(FAM) & ~x.case.str.contains(':bwd')].reset_index(drop=True)
 # held-out cases of the main columns: baseline, cost model and L3 all produced a result (a variant that threw on a case is counted in the failure table, not dropped silently)
 MAIN = [f'{v}_ms' for v in ('baseline', 'cost', 'L3') if f'{v}_ms' in x]
+if f'cost_ms' not in x or 'L3_ms' not in x: MAIN = [f'{v}_ms' for v in ('baseline', 'studentok', 'gateway') if f'{v}_ms' in x]   # a directory with only the gateway run (baseline / studentok / gateway)
 held = x[MAIN].notna().all(axis=1) if MAIN else pd.Series(False, index=x.index)
 # ---- dimensions --------------------------------------------------------------------------------------------------------------------------------------------------------
 DIMS = ['n', 'rank', 'R', 'nnz', 'numel', 'density', 'out_cells']
@@ -101,7 +112,7 @@ out += ['## 1b  best C++ route vs best Python implementation (input conversion c
         md_table(['family', 'cases', 'sum best C++ (ms)', 'sum best Python (ms)', 'geomean speed-up C++/Python', 'C++ faster in', 'most frequent best Python impl'], rows)]
 if len(c):
     out.append('\n## 1c  ablation of ForeSum, held-out common cases (time = decision + kernel + delivery) vs torch.einsum (densification + einsum)\n')
-    COLS = [('baseline', 'baseline'), ('cost model', 'cost'), ('ForeSum L3 (experts+student)', 'L3'), ('student alone', 'student'), ('student + ok check (top-1)', 'studentok')]
+    COLS = [('baseline', 'baseline'), ('cost model', 'cost'), ('ForeSum L3 (experts+student)', 'L3'), ('student alone', 'student'), ('student + ok check (top-1)', 'studentok'), ('ForeSum + gateway', 'gateway')]
     COLS = [(n, k) for n, k in COLS if f'{k}_ms' in c]
     groups = [(fam, c[(c.family == fam) & c.torch_einsum_ms.notna()]) for fam in FAM] + [('ALL', c[c.torch_einsum_ms.notna()])]
     groups = [(g, f) for g, f in groups if len(f)]
@@ -143,6 +154,30 @@ if len(c):
     for n, k in COLS + [('best of baseline/cost/L3', 'best_of_three'), ('torch.einsum', 'torch_einsum')]:
         rr.append([n] + [f'{gm((f[f"{k}_ms"] / f.cpp_best_ms).dropna()):.2f}' for g, f in groups])
     out.append(md_table(['variant'] + [f'{g}' for g, f in groups], rr))
+    # ---- the unified table: per query type (and size bucket), one row per variant with the columns agreed for the ablation: regret | geomean time | speed-up vs fair torch | better than fair torch | better or tie
+    #      regret = geomean(time / best C++ route), 1.00 = oracle; geomean time in microseconds (decision + kernel + delivery); speed-up = geomean(torch.einsum time / variant time), torch.einsum on densified operands ("fair":
+    #      the densification is charged); better = gate winners (consistent AND meaningful), better or tie = winners + comparable (noise / negligible); also the speed-up against the best Python implementation (conversions charged).
+    ugroups = list(groups)
+    if 'dflops' in c and c.dflops.notna().any():
+        ct = c[c.torch_einsum_ms.notna()]
+        ugroups += [(f'dflops<={int(th):.0e}', ct[ct.dflops <= th]) for th in (1e5, 1e6)]
+    ugroups = [(g, f) for g, f in ugroups if len(f)]
+    urows = []; ucsv = []
+    for n, k in COLS + [('best of baseline/cost/L3 (oracle choice)', 'best_of_three')]:
+        if f'{k}_ms' not in c: continue
+        for g, f in ugroups:
+            f = f[f[f'{k}_ms'].notna()]
+            if not len(f): continue
+            cn = vs(f, k) if k != 'best_of_three' else None
+            fast = 100 * cn['faster'] / len(f) if cn else float('nan')
+            tie = 100 * (cn['faster'] + cn['comparable-noise'] + cn['comparable-negligible']) / len(f) if cn else float('nan')
+            regret = gm((f[f'{k}_ms'] / f.cpp_best_ms).dropna()); gt = gm(f[f'{k}_ms']) * 1e3
+            sp = gm((f.torch_einsum_ms / f[f'{k}_ms']).dropna()); spb = gm((f.py_best_ms / f[f'{k}_ms']).dropna()) if 'py_best_ms' in f else float('nan')
+            urows.append([g, n, len(f), f'{regret:.2f}', f'{gt:.1f}', f'{sp:.2f}x', f'{fast:.0f}%', f'{tie:.0f}%', f'{spb:.2f}x'])
+            ucsv.append(dict(query=g, variant=n, n=len(f), regret=regret, geomean_time_us=gt, speedup_vs_torch_einsum=sp, better_than_torch_pct=fast, better_or_tie_pct=tie, speedup_vs_best_python=spb))
+    out.append('\n**unified ablation table, per query type and size bucket: regret | geomean time (us) | speed-up vs fair torch.einsum | better than fair torch | better or tie | speed-up vs best Python**\n')
+    out.append(md_table(['query', 'variant', 'n', 'regret (time/best C++)', 'geomean time (us)', 'speed-up vs fair torch.einsum', 'better than fair torch', 'better or tie', 'speed-up vs best Python'], urows))
+    pd.DataFrame(ucsv).to_csv(os.path.join(a.out, '1c_columns.csv'), index=False, float_format='%.6g')
     out.append('\n**no timing: held-out cases where the variant produced no timing at all (should be 0; a case the table cannot score is still timed)**\n')
     out.append(md_table(['variant', 'held-out cases', 'no result'], [[n, len(c0), int(c0[f'{k}_ms'].isna().sum())] for n, k in COLS + [('student alone, no tier', 'student_notier'), ('ForeSum L3, no tier', 'L3_notier')] if f'{k}_ms' in c0]))
     out.append('\n**sum of times (ms), common cases**\n')

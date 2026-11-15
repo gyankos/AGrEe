@@ -23,6 +23,7 @@
 #include "logds/AGREE/backends/profile.hpp"
 #include "logds/AGREE/backends/canon.hpp"
 #include "logds/AGREE/backends/sddmm.hpp"
+#include "logds/AGREE/backends/chainsp.hpp"
 #include <fstream>
 #include <sstream>
 #include "logds/AGREE/memory_budget.hpp"
@@ -2338,6 +2339,7 @@ TEST_CASE("einsum_at_pattern (SDDMM) equals the dense einsum restricted to the s
         {"bn,kn->bk", {{40, 19}, {300, 19}}, {40, 300}, 0.3},          // contraction not a multiple of the SIMD width
         {"bn,kn->bk", {{12, 1100}, {9, 1100}}, {12, 9}, 0.4},          // contraction longer than the strip of 512
         {"bn,kn->bk", {{5, 3}, {4, 3}}, {5, 4}, 0.05},                 // fewer cells than lanes
+        {"bh,ih->bi", {{1024, 64}, {512, 64}}, {1024, 512}, 0.01},     // dX of a sparse parameter X[B,I] in bi,ih->bh (experiment 3, sparse-parameter suite)
         {"bk,hk,ih,i->bi", {{4, 3}, {5, 3}, {8, 5}, {8}}, {4, 8}, 0.51},   // density 0.51: the 1-D operand is all ones (ones-vector elimination in the new kernels)
     };
     int ci = 0;
@@ -2474,6 +2476,28 @@ TEST_CASE("dense 3-operand dP timing (legacy NdVec::einsum vs pairwise)", "[.][d
     std::printf("pairwise (bh,ba->ha ; ha,kh->ka): %.3f ms\n", t([&] { auto T = NdVec::einsum("bh,ba->ha", {g, a}); auto r = NdVec::einsum("ha,kh->ka", {T, P}); (void)r; }));
 }
 
+TEST_CASE("tune::measure with rep_rows: one row per repetition (ms, rep_idx in run order), the session on every row; without it one median row", "[coo][tune][reps]") {
+    using namespace logds::AGREE::coo;
+    const std::vector<std::int64_t> ad{40, 40};
+    const Triplets T = make_triplets(ad, 0.1, 0.0, 0.0, 5);
+    const Coo A = Coo::from_triplets(ad, T.coords.data(), T.vals.data(), T.vals.size());
+    std::vector<float> B(40 * 8, 0.5f);
+    tune::TuneCase tc; tc.name = "t"; tc.group = "g"; tc.equation = "ab,bc->ac";
+    Arg a0; a0.sparse = &A; tc.args.push_back(a0);
+    Arg a1; a1.dense = B.data(); a1.dense_dims = {40, 8}; tc.args.push_back(a1);
+    tune::MeasureOptions one; one.reps = 4; one.session = 3;
+    tune::Table t1; tune::measure({tc}, one, t1);
+    tune::MeasureOptions many = one; many.rep_rows = true;
+    tune::Table t4; tune::measure({tc}, many, t4);
+    REQUIRE(!t1.rows.empty());
+    std::map<std::string, int> n1, n4; std::map<std::string, std::set<int>> idx;
+    for (const auto& r : t1.rows) { if (r.status == "ok") ++n1[r.route + "|" + r.want]; CHECK(r.feat.at("session") == 3.0); CHECK(r.feat.at("rep_idx") == 0.0); CHECK(r.feat.count("ms_q25") == 0); }
+    for (const auto& r : t4.rows) { if (r.status != "ok") continue; ++n4[r.route + "|" + r.want]; idx[r.route + "|" + r.want].insert(static_cast<int>(r.feat.at("rep_idx"))); CHECK(r.feat.at("session") == 3.0); CHECK(r.ms > 0); }
+    for (const auto& [k, c] : n1) CHECK(c == 1);
+    int repeated = 0; for (const auto& [k, c] : n4) { CHECK(c >= 1); if (c == 4) { ++repeated; CHECK(idx[k] == std::set<int>({0, 1, 2, 3})); } }
+    CHECK(repeated > 0);
+}
+
 TEST_CASE("tune::measure re-binds operands (all S/D assignments, fresh/pinned) and records the structural features", "[coo][tune][bind]") {
     using namespace logds::AGREE::coo;
     const std::vector<std::int64_t> ad{40, 40};
@@ -2581,6 +2605,35 @@ TEST_CASE("case features: exact, route-independent, the numbers the table and th
     CHECK(g.count("live.real") == 0); CHECK(g.count("nB") == 0); CHECK(g.at("nA").v == 6);
     // every name the tree reads is produced (or is deliberately absent for this query)
     for (const std::string& n : routes::tree_feature_names()) if (n != "pat_work.real") CHECK(f.count(n) == 1);
+}
+TEST_CASE("case features: the operand layout tells the two gradients of an outer product apart (array form == map form)", "[coo][routes][casefeat]") {
+    using namespace logds::AGREE::coo;
+    routes::ensure_builtin_routes();
+    // forward ab,cd->abcd with a (2,3) and a (4,5) operand: the gradient of operand 0 is abcd,cd->ab, of operand 1 abcd,ab->cd. Every aggregated count is the same when the shapes are equal; here the layout differs.
+    std::vector<float> G(2 * 3 * 4 * 5, 1.f), X(4 * 5, 1.f), Y(2 * 3, 1.f);
+    const std::vector<float> Sd = {1, 0, 0, 0, 2,  0, 0, 0, 0, 0,  0, 3, 0, 0, 0,  0, 0, 0, 0, 0};
+    Coo S = Coo::from_dense(Sd.data(), Dims{4, 5});
+    auto feats = [&](const char* eq, std::vector<Arg> a) {
+        const Equation* E = compile_equation(eq); REQUIRE(E != nullptr);
+        const routes::CaseFeatures m = routes::case_features(*E, a, false); routes::CaseFeatArr arr; REQUIRE(routes::case_features_fast(*E, a, false, arr));
+        for (int i = routes::kQS0; i <= routes::kQBig; ++i) { REQUIRE(arr.has(i)); REQUIRE(m.count(routes::case_feature_name(i)) == 1); CHECK(m.at(routes::case_feature_name(i)).v == arr.v[i]); CHECK(m.at(routes::case_feature_name(i)).avail == 3); }
+        return m; };
+    std::vector<Arg> a0(2); a0[0].dense = G.data(); a0[0].dense_dims = {2, 3, 4, 5}; a0[1].sparse = &S;
+    const auto f0 = feats("abcd,cd->ab", a0);
+    CHECK(f0.at("q.s0").v == 0); CHECK(f0.at("q.s1").v == 1); CHECK(f0.at("q.z0").v == 120); CHECK(f0.at("q.z1").v == 3);
+    CHECK(f0.at("q.nc0").v == 2); CHECK(f0.at("q.cl0").v == 0); CHECK(f0.at("q.ct0").v == 2); CHECK(f0.at("q.in0").v == 20); CHECK(f0.at("q.ord0").v == 1);
+    CHECK(f0.at("q.nc1").v == 2); CHECK(f0.at("q.cl1").v == 2); CHECK(f0.at("q.ct1").v == 2); CHECK(f0.at("q.in1").v == 20);
+    CHECK(f0.at("q.s2").v == 0); CHECK(f0.at("q.z2").v == 0); CHECK(f0.at("q.in2").v == 0); CHECK(f0.at("q.c2").v == 0); CHECK(f0.at("q.big").v == 0);
+    std::vector<Arg> a1(2); a1[0].dense = G.data(); a1[0].dense_dims = {2, 3, 4, 5}; a1[1].dense = Y.data(); a1[1].dense_dims = {2, 3};
+    const auto f1 = feats("abcd,ab->cd", a1);
+    CHECK(f1.at("q.cl0").v == 2); CHECK(f1.at("q.ct0").v == 0); CHECK(f1.at("q.in0").v == 1); CHECK(f1.at("q.s1").v == 0); CHECK(f1.at("q.z1").v == 6);
+    // kept labels out of the output's order, a third operand, the largest operand not first
+    std::vector<float> A(3 * 2, 1.f), B(2 * 4, 1.f), C(4 * 5 * 6, 1.f);
+    std::vector<Arg> a2(3); a2[0].dense = A.data(); a2[0].dense_dims = {3, 2}; a2[1].dense = B.data(); a2[1].dense_dims = {2, 4}; a2[2].dense = C.data(); a2[2].dense_dims = {4, 5, 6};
+    const auto f2 = feats("ji,ik,klm->jml", a2);
+    CHECK(f2.at("q.ord0").v == 1); CHECK(f2.at("q.ord2").v == 0); CHECK(f2.at("q.c2").v == 120); CHECK(f2.at("q.big").v == 2);
+    CHECK(f2.at("q.nc2").v == 1); CHECK(f2.at("q.cl2").v == 1); CHECK(f2.at("q.ct2").v == 0); CHECK(f2.at("q.ct0").v == 1); CHECK(f2.at("q.in0").v == 2);
+    (void)X;
 }
 TEST_CASE("route tree in choose: the leaf's class costs rank the candidates; off by param; unknown candidates rank behind", "[coo][routes][tree]") {
     using namespace logds::AGREE::coo;
@@ -2839,4 +2892,46 @@ TEST_CASE("destination reuse: a seeded dense buffer is rewritten in place when u
     const std::vector<float> v1(r1.values().begin(), r1.values().end());
     NdVec r2 = einsum_auto_dense_reuse(*E, a, scratch, nullptr, opt);        // r1 still alive: shares scratch, so r2 gets another buffer and r1 is intact
     for (std::size_t i = 0; i < v1.size(); ++i) { REQUIRE(r1.values()[i] == v1[i]); REQUIRE(r2.values()[i] == v1[i]); }
+}
+
+TEST_CASE("chainsp: one sparse operand x dense operands equals the dense reference for every plan (dense-first and each sparse-first), also after the pattern was re-stored", "[coo][chainsp]") {
+    using namespace logds::AGREE::coo;
+    struct C { const char* eq; int si; std::vector<std::vector<std::int64_t>> d; double dens; };
+    const std::vector<C> cases = {
+        {"bk,bi,hk->ih", 1, {{40, 7}, {40, 30}, {9, 7}}, 0.1},              // dW1 of the chain X W1 W2
+        {"bk,bi,ih->hk", 1, {{40, 7}, {40, 30}, {30, 9}}, 0.1},             // dW2
+        {"bi,ih,hk->bk", 0, {{40, 30}, {30, 9}, {9, 7}}, 0.1},              // the forward chain
+        {"bi,ih,hk->bk", 0, {{40, 30}, {30, 9}, {9, 7}}, 0.9},              // dense-ish sparse operand
+        {"ab,bc,cd->ad", 1, {{6, 11}, {11, 13}, {13, 5}}, 0.2},             // the sparse operand in the middle
+        {"sbx,sby,sbz->s", 0, {{4, 6, 8}, {4, 6, 5}, {4, 6, 3}}, 0.2},    // star: a label of the sparse operand that is summed only there
+        {"bik,bkj,jl->bil", 0, {{3, 10, 12}, {3, 12, 5}, {5, 4}}, 0.15},   // batched label shared and kept
+        {"bi,ih,hk,kl->bl", 0, {{20, 15}, {15, 6}, {6, 7}, {7, 3}}, 0.1},  // four operands
+    };
+    int ci = 0;
+    for (const auto& c : cases) {
+        std::vector<NdVec> ops; std::vector<std::vector<float>> store(c.d.size());
+        for (std::size_t i = 0; i < c.d.size(); ++i) {
+            std::size_t n = 1; for (auto x : c.d[i]) n *= static_cast<std::size_t>(x);
+            store[i].resize(n);
+            for (std::size_t j = 0; j < n; ++j) { const bool z = static_cast<int>(i) == c.si && ((j * 2654435761u + static_cast<unsigned>(ci) * 97u) % 1000) >= static_cast<unsigned>(c.dens * 1000); store[i][j] = z ? 0.f : 0.05f * static_cast<float>((j * 7 + i * 3 + static_cast<std::size_t>(ci)) % 17) - 0.4f; }
+            ops.emplace_back(IntShape(c.d[i].begin(), c.d[i].end()), store[i]);
+        }
+        const NdVec ref = NdVec::einsum_reference(c.eq, ops);
+        auto S = std::make_shared<Coo>(Coo::from_dense(store[static_cast<std::size_t>(c.si)].data(), Dims(c.d[static_cast<std::size_t>(c.si)].begin(), c.d[static_cast<std::size_t>(c.si)].end())));
+        for (int reordered = 0; reordered < 2; ++reordered) {
+            if (reordered) { std::vector<int> o(S->dims.size()); for (std::size_t a = 0; a < o.size(); ++a) o[a] = static_cast<int>(o.size() - 1 - a); S->reorder(o); }
+            std::vector<Arg> args(c.d.size());
+            for (std::size_t i = 0; i < c.d.size(); ++i) { if (static_cast<int>(i) == c.si) args[i].sparse = S.get(); else { args[i].dense = store[i].data(); args[i].dense_dims = Dims(c.d[i].begin(), c.d[i].end()); } }
+            chainsp::Plan pl; REQUIRE(chainsp::plan(c.eq, args, pl));
+            for (int first = -1; first < static_cast<int>(c.d.size()); ++first) {
+                if (first == c.si) continue;
+                chainsp::Plan q = pl; q.first = first; FloatBuf out;
+                INFO(c.eq << " first=" << first << " reordered=" << reordered);
+                REQUIRE(chainsp::run(c.eq, args, q, out));
+                REQUIRE(out.size() == ref.size());
+                for (std::size_t i = 0; i < ref.size(); ++i) CHECK(std::fabs(out.data()[i] - ref.values().data()[i]) <= 1e-4f * (1.f + std::fabs(ref.values().data()[i])));
+            }
+        }
+        ++ci;
+    }
 }

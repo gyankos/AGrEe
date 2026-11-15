@@ -20,7 +20,14 @@ namespace {
 #define LOGDS_CLONES3
 #endif
 // Live-row index of a sparsity pattern: rows[r] = linear (b,p) id, ptr = CSR row pointers, col = global column (b*K+q) into D viewed as (Bt*K) x N.
-struct Live { std::vector<std::uint64_t> rows; std::vector<std::int32_t> ptr, col; };
+struct Live {
+    std::vector<std::uint64_t> rows; std::vector<std::int32_t> ptr, col;
+#ifdef LOGDS_WITH_MKL
+    std::vector<MKL_INT> mptr, mcol;   // the same indices in MKL's integer width, only when it is not 32 bit (ILP64 build: -DMKL_ILP64 + the ilp64 libraries)
+    const MKL_INT* mkl_ptr() const { if constexpr (sizeof(MKL_INT) == sizeof(std::int32_t)) return reinterpret_cast<const MKL_INT*>(ptr.data()); else return mptr.data(); }
+    const MKL_INT* mkl_col() const { if constexpr (sizeof(MKL_INT) == sizeof(std::int32_t)) return reinterpret_cast<const MKL_INT*>(col.data()); else return mcol.data(); }
+#endif
+};
 std::mutex g_mu;
 std::map<std::tuple<std::uint64_t, std::int64_t, std::size_t>, std::shared_ptr<Live>> g_live;
 std::vector<std::tuple<std::uint64_t, std::int64_t, std::size_t>> g_fifo;
@@ -33,6 +40,9 @@ std::shared_ptr<Live> live_of(const Coo& S, std::int64_t M, std::int64_t K, bool
     for (std::size_t i = 0; i < nnz;) { const std::uint64_t r = S.key[i] / uK; L->rows.push_back(r); L->ptr.push_back(static_cast<std::int32_t>(i)); const std::uint64_t end = (r + 1) * uK; while (i < nnz && S.key[i] < end) ++i; }
     L->ptr.push_back(static_cast<std::int32_t>(nnz));
     if (need_csr) { L->col.resize(nnz); for (std::size_t i = 0; i < nnz; ++i) { const std::uint64_t k = S.key[i]; L->col[i] = static_cast<std::int32_t>((k / (uM * uK)) * uK + k % uK); } }
+#ifdef LOGDS_WITH_MKL
+    if constexpr (sizeof(MKL_INT) != sizeof(std::int32_t)) { L->mptr.assign(L->ptr.begin(), L->ptr.end()); L->mcol.assign(L->col.begin(), L->col.end()); }
+#endif
     std::lock_guard<std::mutex> lk(g_mu);
     if (g_fifo.size() >= 16) { g_live.erase(g_fifo.front()); g_fifo.erase(g_fifo.begin()); }
     g_live[key] = L; g_fifo.push_back(key);
@@ -132,7 +142,7 @@ bool run(const std::string& eq, const std::vector<Arg>& args, bool mkl_kernel, R
     FloatBuf tmp;
     if (!rs) { tmp = FloatBuf::uninitialised(nl * uN); c = tmp.data(); }
     sparse_matrix_t m;
-    if (mkl_sparse_s_create_csr(&m, SPARSE_INDEX_BASE_ZERO, static_cast<MKL_INT>(nl), static_cast<MKL_INT>(Bt * K), const_cast<MKL_INT*>(reinterpret_cast<const MKL_INT*>(L->ptr.data())), const_cast<MKL_INT*>(reinterpret_cast<const MKL_INT*>(L->ptr.data())) + 1, const_cast<MKL_INT*>(reinterpret_cast<const MKL_INT*>(L->col.data())), const_cast<float*>(S.val.data())) != SPARSE_STATUS_SUCCESS) return false;
+    if (mkl_sparse_s_create_csr(&m, SPARSE_INDEX_BASE_ZERO, static_cast<MKL_INT>(nl), static_cast<MKL_INT>(Bt * K), const_cast<MKL_INT*>(L->mkl_ptr()), const_cast<MKL_INT*>(L->mkl_ptr()) + 1, const_cast<MKL_INT*>(L->mkl_col()), const_cast<float*>(S.val.data())) != SPARSE_STATUS_SUCCESS) return false;
     const matrix_descr d{SPARSE_MATRIX_TYPE_GENERAL, SPARSE_FILL_MODE_LOWER, SPARSE_DIAG_NON_UNIT};
     const int mkl_prev = mkl_set_num_threads_local(std::max(1, threads));
     const auto stt = mkl_sparse_s_mm(SPARSE_OPERATION_NON_TRANSPOSE, 1.f, m, d, SPARSE_LAYOUT_ROW_MAJOR, D, static_cast<MKL_INT>(N), static_cast<MKL_INT>(N), 0.f, c, static_cast<MKL_INT>(N));
@@ -172,7 +182,7 @@ bool run_stream(const std::string& eq, const std::vector<Arg>& args, bool mkl_ke
 #ifdef LOGDS_WITH_MKL
             sparse_matrix_t m;
             // rows_start / rows_end point into the cached CSR of the whole operand: absolute offsets into col / val, so a block is a window of row pointers
-            if (mkl_sparse_s_create_csr(&m, SPARSE_INDEX_BASE_ZERO, static_cast<MKL_INT>(nb), static_cast<MKL_INT>(sh.Bt * sh.K), const_cast<MKL_INT*>(reinterpret_cast<const MKL_INT*>(L->ptr.data())) + r0, const_cast<MKL_INT*>(reinterpret_cast<const MKL_INT*>(L->ptr.data())) + r0 + 1, const_cast<MKL_INT*>(reinterpret_cast<const MKL_INT*>(L->col.data())), const_cast<float*>(S.val.data())) != SPARSE_STATUS_SUCCESS) return false;
+            if (mkl_sparse_s_create_csr(&m, SPARSE_INDEX_BASE_ZERO, static_cast<MKL_INT>(nb), static_cast<MKL_INT>(sh.Bt * sh.K), const_cast<MKL_INT*>(L->mkl_ptr()) + r0, const_cast<MKL_INT*>(L->mkl_ptr()) + r0 + 1, const_cast<MKL_INT*>(L->mkl_col()), const_cast<float*>(S.val.data())) != SPARSE_STATUS_SUCCESS) return false;
             const matrix_descr d{SPARSE_MATRIX_TYPE_GENERAL, SPARSE_FILL_MODE_LOWER, SPARSE_DIAG_NON_UNIT};
             const auto stt = mkl_sparse_s_mm(SPARSE_OPERATION_NON_TRANSPOSE, 1.f, m, d, SPARSE_LAYOUT_ROW_MAJOR, D, static_cast<MKL_INT>(sh.N), static_cast<MKL_INT>(sh.N), 0.f, buf.data(), static_cast<MKL_INT>(sh.N));
             mkl_sparse_destroy(m);

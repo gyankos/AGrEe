@@ -1,0 +1,28 @@
+experts: pick over ALL candidates
+gbm verifier {'train_rows': 56062, 'censored': 0, 'failed_rows': 0, 'routes': 114, 'unseen_test_routes': 0, 'fit_s': 162.2, 'rounds': 2600, 'lr': 0.026529892011201338, 'num_leaves': 117, 'min_data_in_leaf': 8, 'feature_fraction': 0.9608352193892432, 'bagging_fraction': 0.6446182039552754, 'delta': 0.2023252481101964, 'lambda_l2': 0.0554583915223704, 'veto K, m': (3, -0.10279300687851647)}
+{'rung': 'S(measured) top1 + CART ok (deployed)', 'mean_ratio': 1.057, 'best_pct': 59.938, 'within5': 97.034, 'failed': 0, 'p90': 1.108, 'p99': 1.852, 'regret_pct': 8.406}
+{'rung': 'S(measured) CART veto (K5 m-0.100)', 'mean_ratio': 1.06, 'best_pct': 58.845, 'within5': 96.722, 'failed': 0, 'p90': 1.113, 'p99': 1.917, 'regret_pct': 8.123}
+{'rung': 'S(measured) GBM veto (K3 m-0.103)', 'mean_ratio': 1.055, 'best_pct': 61.03, 'within5': 97.138, 'failed': 0, 'p90': 1.095, 'p99': 1.914, 'regret_pct': 8.069}
+{'rung': 'S(measured) top1 + experts', 'mean_ratio': 1.057, 'best_pct': 59.938, 'within5': 97.034, 'failed': 0, 'p90': 1.108, 'p99': 1.852, 'regret_pct': 8.406}
+{'rung': 'S(measured) top1 + teacher', 'mean_ratio': 1.057, 'best_pct': 59.938, 'within5': 97.034, 'failed': 0, 'p90': 1.108, 'p99': 1.852, 'regret_pct': 8.406}
+{'rung': 'S(measured) top1 + gbm', 'mean_ratio': 1.057, 'best_pct': 59.938, 'within5': 97.034, 'failed': 0, 'p90': 1.108, 'p99': 1.852, 'regret_pct': 8.406}
+{'rung': 'S(measured) top3 + experts', 'mean_ratio': 1.079, 'best_pct': 54.318, 'within5': 94.693, 'failed': 0, 'p90': 1.171, 'p99': 2.145, 'regret_pct': 10.98}
+{'rung': 'S(measured) top3 + teacher', 'mean_ratio': 1.062, 'best_pct': 54.37, 'within5': 95.682, 'failed': 0, 'p90': 1.125, 'p99': 2.158, 'regret_pct': 8.804}
+{'rung': 'S(measured) top3 + gbm', 'mean_ratio': 1.052, 'best_pct': 59.417, 'within5': 96.462, 'failed': 0, 'p90': 1.112, 'p99': 1.901, 'regret_pct': 7.097}
+{'rung': 'S(measured) top5 + experts', 'mean_ratio': 1.087, 'best_pct': 52.706, 'within5': 94.173, 'failed': 0, 'p90': 1.197, 'p99': 2.247, 'regret_pct': 12.667}
+{'rung': 'S(measured) top5 + teacher', 'mean_ratio': 1.076, 'best_pct': 52.601, 'within5': 94.693, 'failed': 0, 'p90': 1.145, 'p99': 2.359, 'regret_pct': 9.219}
+{'rung': 'S(measured) top5 + gbm', 'mean_ratio': 1.053, 'best_pct': 58.897, 'within5': 96.098, 'failed': 0, 'p90': 1.118, 'p99': 1.903, 'regret_pct': 7.389}
+{'rung': 'S(distilled) top1 + experts', 'mean_ratio': 1.093, 'best_pct': 51.561, 'within5': 93.861, 'failed': 0, 'p90': 1.194, 'p99': 2.441, 'regret_pct': 11.604}
+{'rung': 'S(distilled) top1 + teacher', 'mean_ratio': 1.093, 'best_pct': 51.561, 'within5': 93.861, 'failed': 0, 'p90': 1.194, 'p99': 2.441, 'regret_pct': 11.604}
+{'rung': 'S(distilled) top1 + gbm', 'mean_ratio': 1.093, 'best_pct': 51.561, 'within5': 93.861, 'failed': 0, 'p90': 1.194, 'p99': 2.441, 'regret_pct': 11.604}
+{'rung': 'S(distilled) top3 + experts', 'mean_ratio': 1.087, 'best_pct': 50.156, 'within5': 93.861, 'failed': 0, 'p90': 1.188, 'p99': 2.305, 'regret_pct': 11.456}
+{'rung': 'S(distilled) top3 + teacher', 'mean_ratio': 1.104, 'best_pct': 50.78, 'within5': 93.028, 'failed': 0, 'p90': 1.213, 'p99': 2.623, 'regret_pct': 12.683}
+{'rung': 'S(distilled) top3 + gbm', 'mean_ratio': 1.062, 'best_pct': 56.712, 'within5': 95.63, 'failed': 0, 'p90': 1.123, 'p99': 2.039, 'regret_pct': 7.791}
+{'rung': 'S(distilled) top5 + experts', 'mean_ratio': 1.094, 'best_pct': 50.104, 'within5': 93.496, 'failed': 0, 'p90': 1.217, 'p99': 2.254, 'regret_pct': 13.504}
+{'rung': 'S(distilled) top5 + teacher', 'mean_ratio': 1.105, 'best_pct': 50.78, 'within5': 92.976, 'failed': 0, 'p90': 1.217, 'p99': 2.623, 'regret_pct': 12.742}
+{'rung': 'S(distilled) top5 + gbm', 'mean_ratio': 1.058, 'best_pct': 57.648, 'within5': 95.786, 'failed': 0, 'p90': 1.126, 'p99': 2.016, 'regret_pct': 7.85}
+{'rung': 'teacher over ALL candidates (N0)', 'mean_ratio': 1.105, 'best_pct': 50.78, 'within5': 92.976, 'failed': 0, 'p90': 1.217, 'p99': 2.623, 'regret_pct': 12.742}
+{'rung': 'experts over ALL candidates (L3)', 'mean_ratio': 1.116, 'best_pct': 47.555, 'within5': 92.508, 'failed': 0, 'p90': 1.347, 'p99': 2.447, 'regret_pct': 59.42}
+{'rung': 'gbm over ALL candidates (q50)', 'mean_ratio': 1.054, 'best_pct': 59.417, 'within5': 96.046, 'failed': 0, 'p90': 1.115, 'p99': 1.914, 'regret_pct': 51.365}
+S(measured) CART veto (K5 m-0.100): overrides 229, helped 108, hurt 121, net mean-ratio change +0.0028
+S(measured) GBM veto (K3 m-0.103): overrides 116, helped 73, hurt 43, net mean-ratio change -0.0017

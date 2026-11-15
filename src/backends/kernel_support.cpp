@@ -1,4 +1,5 @@
 // kernel_support.cpp - the probes and run helpers the algorithm kernels call (declared in algorithms/support.hpp). Moved out of routes_builtin.cpp so the kernels can live in headers, one per family.
+#include "logds/AGREE/memory_budget.hpp"
 #include <atomic>
 #include <fstream>
 #include <map>
@@ -8,7 +9,10 @@
 #include <cstdlib>
 #include <mutex>
 #include "logds/AGREE/backends/batched.hpp"
+#include "logds/AGREE/backends/chainsp.hpp"
+#include "logds/AGREE/backends/dense_fused.hpp"
 #include "logds/AGREE/backends/tspmm.hpp"
+#include "logds/AGREE/backends/tape.hpp"
 #include "logds/AGREE/backends/sddmm.hpp"
 #include "logds/AGREE/backends/learned_prior.hpp"
 #include "logds/AGREE/backends/nd_vec.hpp"
@@ -113,6 +117,83 @@ std::function<bool(const Equation&, const std::vector<Arg>&, Output&)> run_tspmm
         o.dense = FloatBuf::zeroed(static_cast<std::size_t>(rows * N), batched::prefer_huge(live, rows, N));
         return tspmm::run(eq, a, k, o.dense.data());
     };
+}
+// dense star (forward "sbx,sby,sbz->s" and the gradient of one star input): operands read from their dense buffers (a sparse operand through its dense twin), nothing of size S*B*X written
+static bool dfstar_plan(const Equation& E, const std::vector<Arg>& a, std::vector<const float*>& p, std::vector<std::vector<std::int64_t>>& sh, dense_fused::Kernel& k, std::vector<std::int64_t>& os) {
+    if (!E.valid || a.size() < 2 || a.size() > 5) return false;
+    for (const Arg& x : a) { const float* q = x.sparse ? x.twin : x.dense; if (!q || x.ones) return false; p.push_back(q); const Dims& d = x.sparse ? x.sparse->dims : x.dense_dims; sh.emplace_back(d.begin(), d.end()); }
+    if (!dense_fused::plan(text_of(E), sh, k, os)) return false;
+    return k == dense_fused::Kernel::StarFused || k == dense_fused::Kernel::StarPresum || k == dense_fused::Kernel::StarBwd;
+}
+bool probe_dfstar(const Equation& E, const std::vector<Arg>& a, Feat& f) {
+    std::vector<const float*> p; std::vector<std::vector<std::int64_t>> sh; dense_fused::Kernel k; std::vector<std::int64_t> os;
+    if (!dfstar_plan(E, a, p, sh, k, os)) return false;
+    double oc = 1; for (auto d : os) oc *= static_cast<double>(d);
+    f.v[I().cells] = oc; f.v[I().out_cells] = oc; f.v[I().out_stored] = oc;
+    return true;
+}
+bool run_dfstar(const Equation& E, const std::vector<Arg>& a, Output& o) {
+    std::vector<const float*> p; std::vector<std::vector<std::int64_t>> sh; dense_fused::Kernel k; std::vector<std::int64_t> os;
+    if (!dfstar_plan(E, a, p, sh, k, os)) return false;
+    std::size_t n = 1; for (auto d : os) n *= static_cast<std::size_t>(d);
+    o.format = Format::Dense; o.dims.assign(os.begin(), os.end()); o.dense = FloatBuf::uninitialised(n);
+    dense_fused::run_into(k, text_of(E), sh, p.data(), o.dense.data());
+    return true;
+}
+// ---- the universal tape (tape.hpp): every operand through its dense buffer (a sparse one through its twin, else densified into a thread-local buffer) ----
+namespace {
+bool tape_dims(const std::vector<Arg>& a, std::vector<std::vector<std::int64_t>>& dims) {
+    dims.clear();
+    for (const Arg& x : a) { if (x.nc_sparse || x.derived || x.ones) return false; const Dims& d = x.sparse ? x.sparse->dims : x.dense_dims; if (!x.sparse && !x.dense) return false; dims.emplace_back(d.begin(), d.end()); }
+    return true;
+}
+struct TapeCacheEntry { std::uint32_t id; std::vector<std::vector<std::int64_t>> dims; std::shared_ptr<const tape::Tape> t; };
+std::shared_ptr<const tape::Tape> tape_for(const Equation& E, const std::vector<std::vector<std::int64_t>>& dims) {   // compiled once per (interned equation, shapes), per thread
+    thread_local std::vector<TapeCacheEntry> cache;
+    if (E.id != 0) for (const TapeCacheEntry& e : cache) if (e.id == E.id && e.dims == dims) return e.t;
+    auto t = std::make_shared<tape::Tape>();
+    if (!tape::compile(E, dims, tape::Options{}, *t)) return nullptr;
+    if (E.id != 0) { if (cache.size() >= 64) cache.erase(cache.begin()); cache.push_back({E.id, dims, t}); }
+    return t;
+}
+}  // namespace
+bool probe_tape(const Equation& E, const std::vector<Arg>& a, Feat& f) {
+    std::vector<std::vector<std::int64_t>> dims; if (!E.valid || a.size() != E.nin || !tape_dims(a, dims)) return false;
+    const auto t = tape_for(E, dims); if (!t) return false;
+    f.v[I().cells] = static_cast<double>(t->out_numel); f.v[I().out_cells] = static_cast<double>(t->out_numel); f.v[I().out_stored] = static_cast<double>(t->out_numel);
+    return true;
+}
+bool run_tape(const Equation& E, const std::vector<Arg>& a, Output& o) {
+    std::vector<std::vector<std::int64_t>> dims; if (!E.valid || a.size() != E.nin || !tape_dims(a, dims)) return false;
+    const auto t = tape_for(E, dims); if (!t) return false;
+    thread_local std::vector<std::vector<float>> dens; dens.resize(a.size());   // densified sparse operands without a twin
+    {   // the budget covers what the tape materialises: the result, its arena and the operands it has to densify (OutOfBudget, never a SIGKILL)
+        unsigned long long need = memory::dense_bytes(static_cast<unsigned long long>(t->out_numel)) + memory::dense_bytes(t->ws_floats), held = 0;
+        for (const Arg& x : a) if (!x.dense && !x.twin) need += memory::dense_bytes(x.sparse->numel()); else if (x.sparse) held += x.sparse->bytes();
+        memory::require(need, held, "tape.compose");
+    }
+    const float* p[coo::kEqMaxOps];
+    for (std::size_t k = 0; k < a.size(); ++k) {
+        if (a[k].dense) p[k] = a[k].dense;
+        else if (a[k].twin) p[k] = a[k].twin;
+        else { const std::size_t n = a[k].sparse->numel(); dens[k].assign(n, 0.f); a[k].sparse->to_dense(dens[k].data()); p[k] = dens[k].data(); }
+    }
+    o.format = Format::Dense; o.dims.assign(t->out_dim, t->out_dim + t->out_rank); o.dense = FloatBuf::uninitialised(static_cast<std::size_t>(t->out_numel));
+    return tape::run(*t, p, o.dense.data());
+}
+bool probe_chainsp(const Equation& E, const std::vector<Arg>& a, Feat& f) {
+    chainsp::Plan pl;
+    if (!E.valid || E.has_repeat || !chainsp::plan(text_of(E), a, pl)) return false;
+    const double nnz = static_cast<double>(a[static_cast<std::size_t>(pl.si)].sparse->nnz()); double oc = 1; for (auto d : pl.out_dims) oc *= static_cast<double>(d);
+    f.v[I().nnz] = nnz; f.v[I().nnzN] = pl.sparse_flops; f.v[I().cells] = oc; f.v[I().out_cells] = oc; f.v[I().out_stored] = oc;
+    f.v[feature_id("chain_dflops")] = pl.dense_flops; f.v[feature_id("chain_sflops")] = pl.sparse_flops;
+    return true;
+}
+bool run_chainsp(const Equation& E, const std::vector<Arg>& a, Output& o) {
+    chainsp::Plan pl; const std::string eq = text_of(E);
+    if (!E.valid || !chainsp::plan(eq, a, pl)) return false;
+    o.format = Format::Dense; o.dims = pl.out_dims;
+    return chainsp::run(eq, a, pl, o.dense);
 }
 bool probe_star(const Equation& E, const std::vector<Arg>& a, Feat& f) {
     star::Shape sh;

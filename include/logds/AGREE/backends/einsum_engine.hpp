@@ -37,13 +37,14 @@ struct EinsumEngineParams {
     bool meta_gate = true;                            // the economics decision is made by gate_meta (fitted model + regret CART, backends/gate_meta.hpp) instead of the hand-set gate_ratio rules
     bool share_rowsums = true;                        // the dense star kernels keep the row sums of an operand in its step cache: forward and gradient einsums read each big tensor once
     bool dense_fused = true;                          // dense operands: star equations run the fused kernels of dense_fused.hpp (measured 2-3x faster than the library path)
+    int node_memo = 32;                               // per-node decision cache (routes::DecisionSlot): a node reuses the verdict of its last full decision for this many calls while (equation, shapes, mask) are unchanged, then decides afresh; 0 = off (every call decides)
     int memo_revalidate = 16;                         // a "legacy" verdict is reused (no scan at all) for this many calls of the same (equation, shapes, mask), then judged afresh; 0 = off
     double min_dense_work_ns = 2e5;                   // queries whose dense plan is estimated below this are not worth routing at all (conversion + decision cost more than any saving)
 };
 EinsumEngineParams& einsum_engine_params();
 
 struct EinsumEngineStats {                            // counters since the last reset (benchmarks, tests)
-    std::uint64_t calls = 0, auto_used = 0, fallback_dense = 0, fallback_other = 0, gated_dense = 0, gated_tiny = 0, count_hits = 0, view_hits = 0, memo_hits = 0, pinned_hits = 0, dense_fused = 0, gated_legacy = 0;   // gated_*: declined before converting (dense plan clearly cheaper / query too small)
+    std::uint64_t calls = 0, auto_used = 0, fallback_dense = 0, fallback_other = 0, gated_dense = 0, gated_tiny = 0, count_hits = 0, view_hits = 0, memo_hits = 0, node_hits = 0, pinned_hits = 0, dense_fused = 0, gated_legacy = 0;   // gated_*: declined before converting (dense plan clearly cheaper / query too small)
     double convert_ms = 0, auto_ms = 0;               // dense -> COO conversion (incl. density scan) and the einsum_auto_dense call
 };
 EinsumEngineStats einsum_engine_stats();

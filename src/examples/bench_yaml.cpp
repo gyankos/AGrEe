@@ -38,7 +38,7 @@ using clk = std::chrono::steady_clock;
 namespace {
 
 static bool g_open_gate = false;
-struct Args { bool profile = false, sparse_inputs = false, grad_pattern = false, keep_compact = false; std::string sparse_params;   // sparse_params: comma list of PARAMETERS bound as pinned COO (the fixed-mask parameter of the prototype memory); grad_pattern: their gradient only at the stored cells
+struct Args { bool profile = false, sparse_inputs = false, grad_pattern = false, keep_compact = false; std::string dot; std::string sparse_params;   // sparse_params: comma list of PARAMETERS bound as pinned COO (the fixed-mask parameter of the prototype memory); grad_pattern: their gradient only at the stored cells
      std::string model, tensors, reference, config, case_id, impl = "std", engine = "legacy", variant = "jit", csv, dump, phases = "fwd,fwd_bwd"; double min_time = -1; bool list = false; int threads = -1; };
 static std::string g_forced;   // --force-route
 // the run parameters appended to every row (key=value, '|'-separated, same keys as the Python bench where they exist): what is not in the engine / variant columns
@@ -46,7 +46,7 @@ static std::string params_extra(const Args& A) {
     static const coo::ParamList base = coo::run_parameters("bench_yaml", "");
     std::ostringstream o;
     for (const auto& kv : base) if (kv.first == "route_models" || kv.first == "learned_prior" || kv.first == "gemm" || kv.first == "cpu_affinity" || kv.first == "OMP_NUM_THREADS" || kv.first == "MKL_NUM_THREADS" || kv.first == "build" || kv.first == "machine") { std::string v = kv.second; for (char& c : v) if (c == '|' || c == ',' || c == '\n') c = ';'; o << "|" << kv.first << "=" << v; }
-    o << "|sparse_params=" << (A.sparse_params.empty() ? "-" : A.sparse_params) << "|grad_pattern=" << (A.grad_pattern ? 1 : 0) << "|keep_compact=" << (A.keep_compact ? 1 : 0) << "|forced_route=" << (g_forced.empty() ? "-" : g_forced) << "|open_gate=" << (g_open_gate ? 1 : 0) << "|min_time=" << A.min_time;
+    o << "|sparse_params=" << (A.sparse_params.empty() ? "-" : A.sparse_params) << "|grad_pattern=" << (A.grad_pattern ? 1 : 0) << "|keep_compact=" << (A.keep_compact ? 1 : 0) << "|forced_route=" << (g_forced.empty() ? "-" : g_forced) << "|open_gate=" << (g_open_gate ? 1 : 0) << "|node_memo=" << einsum_engine_params().node_memo << "|min_time=" << A.min_time;
     return o.str();
 }
 
@@ -142,20 +142,22 @@ int run_case(const Args& A, const YAML::Node& cfg, const YAML::Node& cs, const f
         if (A.grad_pattern && o["type"].as<std::string>() == "EinsteinSum") bag.set("grad_pattern", std::string("on"));
         bd.add_operation(o["type"].as<std::string>(), o["name"].as<std::string>(), in, {.params = bag});
     }
+    const auto t_b0 = clk::now();
     auto tape = bd.build(jit);
+    const double t_build_ms = std::chrono::duration<double, std::milli>(clk::now() - t_b0).count();
     tape->set_verbose(false);
     if (A.keep_compact) tape->set_keep_compact_grads(true);   // --keep-compact: the gradient of a sparse parameter stays nnz floats after backward (the timed loop never builds a dense one)
     const std::string out_node = model["output"].as<std::string>();
-    Tp ext = bk->zeros({1, 1});
+    Tp ext = bk->zeros({1, 1}); double t_ffwd_ms = 0, t_ffb_ms = 0;
     {   // all-ones gradient of the output's shape, or a file
-        tape->forward(inputs, sparse);
+        const auto t_f0 = clk::now(); tape->forward(inputs, sparse); t_ffwd_ms = std::chrono::duration<double, std::milli>(clk::now() - t_f0).count();   // cold: the first forward (the route decisions are made here)
         const auto shp = bk->shape(*tape->tensor(out_node).data);
         const fs::path egf = tdir / "_external_grad.npy";
         if (fs::exists(egf)) ext = to_tp(load_tensor(egf)); else ext = bk->from_vector(std::vector<float>(element_count(shp), 1.f), shp);
     }
     // ---- precision first: output and parameter gradients against the float64 reference ----
     double err_out = std::nan(""), err_grad = std::nan("");
-    tape->forward(inputs, sparse); tape->backward_with_external_grad(out_node, ext);
+    { const auto t_g0 = clk::now(); tape->forward(inputs, sparse); tape->backward_with_external_grad(out_node, ext); t_ffb_ms = std::chrono::duration<double, std::milli>(clk::now() - t_g0).count(); }   // cold: the first forward + backward
     if (!rdir.empty() && fs::exists(rdir / "out.npy")) {
         err_out = rel_err(bk->to_vector(*tape->tensor(out_node).data), npy::read((rdir / "out.npy").string()));
         err_grad = 0;
@@ -179,18 +181,23 @@ int run_case(const Args& A, const YAML::Node& cfg, const YAML::Node& cs, const f
     if (!A.csv.empty()) { const bool fresh = !fs::exists(A.csv) || fs::file_size(A.csv) == 0; fo.open(A.csv, std::ios::app); os = &fo;
         if (fresh) fo << "suite,case,attrs,impl,variant,engine,phase,threads,reps,median_ms,min_ms,err_out,err_grad,extra\n"; }
     const std::string suite = !cfg.IsNull() ? cfg["suite"].as<std::string>("suite") : std::string("adhoc");
-    for (const auto& ph : split(A.phases, ',')) {
+    auto phases = split(A.phases, ','); for (const char* cp : {"cold_build", "cold_first_fwd", "cold_first_fwd_bwd"}) if (std::find(phases.begin(), phases.end(), cp) == phases.end()) phases.push_back(cp);   // time-to-first-result rows (one sample each)
+    for (const auto& ph : phases) {
         reset_einsum_engine_stats();
         Stat st{};
         if (ph == "fwd") st = measure([&] { tape->forward(inputs, sparse); }, min_time);
         else if (ph == "bind") { st = measure([&] { for (auto& [nm, c] : sparse) { auto cp = std::make_shared<coo::Coo>(*c); tape->bind_sparse({{nm, cp}}); } }, min_time); tape->bind_sparse(sparse); }   // the cost of binding the sparse inputs alone
         else if (ph == "fwd_bwd") st = measure([&] { tape->forward(inputs, sparse); tape->backward_with_external_grad(out_node, ext); }, min_time);
+        else if (ph == "cold_build") st = {t_build_ms, t_build_ms, 1};
+        else if (ph == "cold_first_fwd") st = {t_ffwd_ms, t_ffwd_ms, 1};
+        else if (ph == "cold_first_fwd_bwd") st = {t_ffb_ms, t_ffb_ms, 1};
         else { std::cerr << "unknown phase " << ph << "\n"; return 2; }
         const auto s = einsum_engine_stats();
         std::ostringstream extra; extra << "auto_used=" << s.auto_used << "|gated_dense=" << s.gated_dense << "|memo_hits=" << s.memo_hits << "|convert_ms=" << s.convert_ms << "|pinned_hits=" << s.pinned_hits << "|sparse_inputs=" << sparse.size() << "|gated_legacy=" << s.gated_legacy << "|dense_fused=" << s.dense_fused << "|calls=" << s.calls << params_extra(A);
         *os << suite << ',' << case_name << ',' << attrs_string(!cs.IsNull() ? cs["attrs"] : YAML::Node()) << ',' << "logds-" << Bk::kName << ',' << (jit ? "jit" : "plain") << ',' << (A.engine + (A.engine != "auto" ? "" : coo::routes::cold() ? "-cold" : (!einsum_engine_params().meta_gate && !g_open_gate) ? "-prev" : A.sparse_inputs ? "+bound" : "") + (A.engine == "auto" && g_open_gate ? "+open" : "") + (A.engine == "auto" && coo::routes::param("routes.prior") != 0 ? "+prior" : "")) << ',' << ph << ',' << threads << ','
             << st.reps << ',' << st.median_ms << ',' << st.min_ms << ',' << err_out << ',' << err_grad << ',' << extra.str() << '\n';
     }
+    if (!A.dot.empty()) std::ofstream(A.dot) << tape->to_dot();   // per-node decisions (route, replays / decisions)
     return 0;
 }
 
@@ -203,8 +210,8 @@ int main(int argc, char** argv) {
         const std::string k = argv[i]; auto v = [&]() { if (i + 1 >= argc) { std::cerr << "missing value for " << k << "\n"; std::exit(2); } return std::string(argv[++i]); };
         if (k == "--config") A.config = v(); else if (k == "--case") A.case_id = v(); else if (k == "--model") A.model = v(); else if (k == "--tensors") A.tensors = v(); else if (k == "--reference") A.reference = v(); else if (k == "--impl") A.impl = v(); else if (k == "--engine") A.engine = v();
         else if (k == "--variant") A.variant = v(); else if (k == "--csv") A.csv = v(); else if (k == "--dump") A.dump = v(); else if (k == "--phases") A.phases = v();
-        else if (k == "--sparse-params") A.sparse_params = v(); else if (k == "--grad-pattern") A.grad_pattern = true; else if (k == "--keep-compact") A.keep_compact = true; else if (k == "--profile") A.profile = true; else if (k == "--min-time") A.min_time = std::stod(v()); else if (k == "--tensors") A.tensors = v(); else if (k == "--reference") A.reference = v(); else if (k == "--threads") A.threads = std::stoi(v()); else if (k == "--list") A.list = true; else if (k == "--sparse-inputs") A.sparse_inputs = true;
-        else if (k == "--force-route") { g_forced = argv[++i]; coo::routes::set_force_route(g_forced.c_str()); auto& P = einsum_engine_params(); P.meta_gate = false; P.gate_ratio = -1; P.spmm_over_gemm = 0; P.min_dense_work_ns = 0; } else if (k == "--list-routes") { coo::routes::ensure_builtin_routes(); for (const auto& n : coo::routes::route_names()) std::printf("%s\n", n.c_str()); return 0; } else if (k == "--prior") { coo::routes::ensure_builtin_routes(); std::string why; if (!coo::prior::load_file(argv[++i], &why)) { std::fprintf(stderr, "%s\n", why.c_str()); return 2; } coo::routes::set_param("routes.prior", 1.0); } else if (k == "--open-gate") { auto& P = einsum_engine_params(); P.meta_gate = false; P.gate_ratio = -1; P.spmm_over_gemm = 0; P.min_dense_work_ns = 0; g_open_gate = true; } else if (k == "--cold") coo::routes::set_cold(true); else if (k == "--no-meta-gate") einsum_engine_params().meta_gate = false;
+        else if (k == "--sparse-params") A.sparse_params = v(); else if (k == "--grad-pattern") A.grad_pattern = true; else if (k == "--keep-compact") A.keep_compact = true; else if (k == "--profile") A.profile = true; else if (k == "--dot") A.dot = v(); else if (k == "--min-time") A.min_time = std::stod(v()); else if (k == "--tensors") A.tensors = v(); else if (k == "--reference") A.reference = v(); else if (k == "--threads") A.threads = std::stoi(v()); else if (k == "--list") A.list = true; else if (k == "--sparse-inputs") A.sparse_inputs = true;
+        else if (k == "--force-route") { g_forced = argv[++i]; coo::routes::set_force_route(g_forced.c_str()); auto& P = einsum_engine_params(); P.meta_gate = false; P.gate_ratio = -1; P.spmm_over_gemm = 0; P.min_dense_work_ns = 0; } else if (k == "--list-routes") { coo::routes::ensure_builtin_routes(); for (const auto& n : coo::routes::route_names()) std::printf("%s\n", n.c_str()); return 0; } else if (k == "--prior") { coo::routes::ensure_builtin_routes(); std::string why; if (!coo::prior::load_file(argv[++i], &why)) { std::fprintf(stderr, "%s\n", why.c_str()); return 2; } coo::routes::set_param("routes.prior", 1.0); } else if (k == "--open-gate") { auto& P = einsum_engine_params(); P.meta_gate = false; P.gate_ratio = -1; P.spmm_over_gemm = 0; P.min_dense_work_ns = 0; g_open_gate = true; } else if (k == "--cold") coo::routes::set_cold(true); else if (k == "--no-meta-gate") einsum_engine_params().meta_gate = false; else if (k == "--share-rowsums") einsum_engine_params().share_rowsums = std::atoi(argv[++i]) != 0; else if (k == "--node-memo") einsum_engine_params().node_memo = std::atoi(argv[++i]);   // per-node decision cache: replays per full decision (0 = off)
         else { std::cerr << "unknown option " << k << "\n"; return 2; }
     }
     if (A.config.empty() && (A.model.empty() || A.tensors.empty())) { std::cerr << "usage: bench_yaml (--config file.yaml (--list | --case id) | --model m.yaml --tensors dir) [--impl std|numcpp] [--engine legacy|auto] [--variant plain|jit] [--phases fwd,fwd_bwd] [--min-time s] [--csv f] [--dump dir] [--reference subdir]\n"; return 2; }

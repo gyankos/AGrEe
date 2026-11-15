@@ -41,7 +41,7 @@ const std::map<std::string, double>& base_defaults() {
         {"conv.coo_to_dense_cell", 0.43}, {"conv.coo_to_dense_nnz", 2.0},      // zero / first touch of the image + scatter
         {"conv.rs_to_dense_cell", 0.43}, {"conv.rs_to_dense_stored", 0.3},
         {"conv.rs_to_coo_stored", 2.5},
-        {"allow_mirror", 0.0}, {"routes.canon", 1.0}, {"routes.mask_ns_cell", 0.3}, {"routes.prior", 0.0}, {"routes.tree", 1.0}, {"routes.gate", 1.0}, {"routes.experts", 1.0}, {"experts.lambda", 1.0}, {"experts.min_ok", 0.5}, {"routes.student", 1.0}, {"routes.fast", 1.0}, {"routes.features", 1.0}, {"experts.topk", 1.0}, {"routes.gate_verify", 0.0}, {"rank.risk", 0.0}, {"threads.max", 0.0}, {"mem.near", 0.6}, {"mem.k", 3.0}, {"mem.beta", 1.0}, {"range.slack", 4.0}, {"routes.explore_unreliable", 1.0}, {"routes.gateway", 1.0}, {"routes.min_work", 3e5}, {"rule.planner_density", 0.05}, {"routes.overhead_ms", 0.06}, {"llc_cells", 8e6}, {"hp4_us", 2.2}, {"hp2_us", 500.0},                                                  // 1: routes that need a dense mirror of a sparse operand may build it
+        {"allow_mirror", 0.0}, {"routes.canon", 1.0}, {"routes.canon_legacy", 1.0}, {"routes.tape", 1.0}, {"routes.mask_ns_cell", 0.3}, {"routes.prior", 0.0}, {"routes.tree", 1.0}, {"routes.gate", 1.0}, {"routes.experts", 1.0}, {"experts.lambda", 1.0}, {"experts.min_ok", 0.5}, {"routes.student", 1.0}, {"routes.fast", 1.0}, {"routes.features", 1.0}, {"experts.topk", 1.0}, {"routes.gate_verify", 0.0}, {"rank.risk", 0.0}, {"threads.max", 0.0}, {"mem.near", 0.6}, {"mem.k", 3.0}, {"mem.beta", 1.0}, {"range.slack", 4.0}, {"routes.explore_unreliable", 1.0}, {"routes.gateway", 1.0}, {"routes.min_work", 3e5}, {"rule.planner_density", 0.05}, {"routes.overhead_ms", 0.06}, {"llc_cells", 8e6}, {"hp4_us", 2.2}, {"hp2_us", 500.0},                                                  // 1: routes that need a dense mirror of a sparse operand may build it
     };
     return d;
 }
@@ -322,7 +322,7 @@ static const Cutoffs& cutoffs() {
     return c;
 }
 // the decision's own parameters, read once per param version (thread-local copy): no mutex, no string, no map on the hot path
-struct DecParams { double fast, gate, features, experts, student, prior, gate_verify, topk, lambda, min_ok, tree, risk, planner_density, explore_unreliable, canon, mask_ns_cell, gateway; };
+struct DecParams { double fast, gate, features, experts, student, prior, gate_verify, topk, lambda, min_ok, tree, risk, planner_density, explore_unreliable, canon, canon_legacy, tape, mask_ns_cell, gateway; };
 static const DecParams& dp() {
     thread_local std::uint64_t ver = ~0ull; thread_local DecParams d{};
     if (const std::uint64_t cur = g_param_version.load(std::memory_order_acquire); cur != ver) {
@@ -341,6 +341,7 @@ static const DecParams& dp() {
         d.planner_density = param("rule.planner_density");
         d.explore_unreliable = param("routes.explore_unreliable");
         d.canon = param("routes.canon");
+        d.canon_legacy = param("routes.canon_legacy"); d.tape = param("routes.tape");
         d.mask_ns_cell = param("routes.mask_ns_cell");
         d.gateway = param("routes.gateway");
         ver = cur;
@@ -364,6 +365,7 @@ std::uint64_t mix(std::uint64_t h, std::uint64_t v) { h ^= v + 0x9e3779b97f4a7c1
 std::uint64_t equation_hash(const Equation& E) { std::uint64_t h = 1469598103934665603ull; h = mix(h, E.nin); h = mix(h, E.nout); for (std::size_t q = 0; q < E.nin && q < E.rank.size(); ++q) { h = mix(h, 0x100 + E.rank[q]); for (std::size_t a = 0; a < E.rank[q]; ++a) h = mix(h, E.lab[q][a]); } for (std::size_t a = 0; a < E.nout && a < E.out.size(); ++a) h = mix(h, 0x200 + E.out[a]); return h; }   // structure as numbers (no text)
 bool fb_get(std::uint64_t q, std::uint64_t route, double& ms) { if (g_cold.load()) return false; FbState& s = fb(); const auto it = s.m.find(mix(q, route)); if (it == s.m.end() || it->second.n < 2) return false; ms = it->second.ms; return true; }
 }  // namespace
+int current_default_phase() { return g_phase_default; }
 PhaseScope::PhaseScope(int phase) : prev(g_phase_default) { g_phase_default = phase; }
 PhaseScope::~PhaseScope() { g_phase_default = prev; }
 RequestScope::RequestScope(const Coo* pattern, int phase) : prev_pat(g_pat), prev_phase(g_phase) { g_pat = pattern; g_phase = phase >= 0 ? phase : g_phase_default; }
@@ -931,7 +933,14 @@ static bool run_routed_impl(const Equation& E, const std::vector<Arg>& args, con
     }
     std::vector<Candidate> c = choose(E, args, req);
     if (debug_routes()) { std::fprintf(stderr, "routes: %.*s want=%s gate_work=%.0f candidates:", static_cast<int>(E.text_len), E.text.data(), format_name(req.want), gate_work(E, args)); for (const Candidate& k : c) std::fprintf(stderr, " %s(%.3g+%.3g%s)", route_name(k.route).c_str(), k.predicted_ms, k.conversion_ms, k.reliable ? "" : "?"); std::fprintf(stderr, "\n"); }
-    if (c.empty()) return false;
+    if (c.empty()) {   // no route applies: the universal tape (never ranked against the specialised routes; a fallback tier before the default planner)
+        if (req.force.empty() && dp().tape != 0 && !req.out_pattern) {
+            static const std::uint64_t kTape = alg_id("tape.compose");
+            const Route* tr = find_route_by_id(kTape); Output o; o.dense = FloatBuf();
+            if (tr && tr->run && tr->run(E, args, o)) { o.convert(req.want); out = std::move(o); if (info) { info->route = make_route_key(kTape, 1, false); info->specialised = true; } return true; }
+        }
+        return false;
+    }
     const std::uint64_t qk = query_key(E, args, req.want);
     std::size_t pick = 0; bool explored = false;
     if (req.force.empty() && req.explore_after > 0 && !g_cold.load() && c.size() > 1) {
@@ -971,7 +980,7 @@ static bool run_routed_impl(const Equation& E, const std::vector<Arg>& args, con
     return false;
 }
 
-bool run_routed(const Equation& E, const std::vector<Arg>& args, const Request& req_in, Output& out, RouteInfo* info) {
+static bool run_routed_full(const Equation& E, const std::vector<Arg>& args, const Request& req_in, Output& out, RouteInfo* info) {
     // a transposed sparse product (the backward pass of a sparse input) is the forward product of a permuted view: route that one when the equation as written has no taker
     const std::string& frc = !req_in.force.empty() ? req_in.force : g_force;
     const bool forced_tspmm = !frc.empty() && [&] { const Route* fr = find_route_by_id(key_id(parse_route(frc))); return fr && fr->tspmm; }();   // a forced name is converted to a route once, here; unforced calls build no string
@@ -981,6 +990,12 @@ bool run_routed(const Equation& E, const std::vector<Arg>& args, const Request& 
         if (cok) {
             Output o2; RouteInfo i2;
             if (run_routed_impl(*cr.eq, cr.args, req_in, o2, &i2) && i2.route != 0 && !route_is_legacy(i2.route)) { out = std::move(o2); if (info) { *info = i2; info->route = make_route_key(key_id(i2.route), key_threads(i2.route), true); } return true; }
+            // the judged pick was the planner (legacy) of the CANONICAL form: that is the time the models learned, so it runs there (on the original form the planner may choose differently - for the backward of a sparse
+            // input it chose sparse_join, 3-10x slower than the mkl_spmm it chooses on the canonical form), instead of being thrown away and re-decided on the form as written
+            else if (req_in.force.empty() && i2.route != 0 && route_is_legacy(i2.route) && dp().canon_legacy != 0) {
+                const Route* lr = find_route_by_id(key_id(i2.route)); Output o3; o3.dense = FloatBuf();
+                if (lr && lr->run && lr->run(*cr.eq, cr.args, o3)) { o3.convert(req_in.want); out = std::move(o3); if (info) { *info = i2; info->route = make_route_key(key_id(i2.route), key_threads(i2.route), true); } return true; }
+            }
         }
     }
     return run_routed_impl(E, args, req_in, out, info);
@@ -1042,5 +1057,41 @@ bool load_models_stream(std::istream& f, std::string* why) {
     if (!mems.empty()) { clear_memory(); for (auto& e : mems) add_memory(std::move(e)); }
     for (auto& [k, v] : params) set_param(k, v);
     return true;
+}
+
+// ---- per-node decision cache (routes.hpp) ---------------------------------------------------------------------------------------------------------
+namespace { thread_local DecisionSlot* t_slot = nullptr; }
+const char* verdict_name(Verdict v) { switch (v) { case Verdict::Dense: return "dense"; case Verdict::Legacy: return "legacy"; case Verdict::Planner: return "planner"; case Verdict::Routed: return "routed"; default: return "none"; } }
+DecisionSlot* current_decision_slot() { return t_slot; }
+DecisionScope::DecisionScope(DecisionSlot* s) : prev(t_slot) { t_slot = s; }
+DecisionScope::~DecisionScope() { t_slot = prev; }
+// Run exactly the route a previous decision of this node picked (no choose, no probes, no student, no experts). false = it could not run (the caller decides afresh).
+static bool replay_route(const Equation& E, const std::vector<Arg>& args, const Request& req, RouteKey rk, Output& out, RouteInfo* info) {
+    const Route* r = find_route_by_id(key_id(rk)); if (!r || !r->run) return false;
+    RequestScope rscope(req.out_pattern, req.phase);
+    Output o; bool ok;
+    g_threads = key_threads(rk);
+    if (key_perm(rk)) { canon::Result cr; if (!canon::canonicalise(E, args, cr)) { g_threads = 1; return false; } ok = r->run(*cr.eq, cr.args, o); }
+    else { if (g_phase == 0 && !req.out_pattern) o.dense = std::move(out.dense); ok = r->run(E, args, o); }   // the seed rule of run_routed_impl: never in a backward einsum, never with a pattern
+    g_threads = 1;
+    if (!ok) return false;
+    o.convert(req.want); out = std::move(o);
+    if (info) { *info = RouteInfo(); info->route = rk; info->specialised = !r->legacy; }
+    return true;
+}
+bool run_routed(const Equation& E, const std::vector<Arg>& args, const Request& req_in, Output& out, RouteInfo* info) {
+    DecisionSlot* sl = t_slot;
+    if (!sl) return run_routed_full(E, args, req_in, out, info);
+    t_slot = nullptr;   // the routes (and the planner they fall back to) run einsums of their own: those are not this node's
+    struct Restore { DecisionSlot* s; ~Restore() { t_slot = s; } } restore{sl};
+    RouteInfo local; RouteInfo* ip = info ? info : &local;
+    sl->out = Verdict::None; sl->out_route = 0;
+    if (sl->replay) {
+        sl->replay = false;
+        if (sl->route != 0 && req_in.force.empty() && !req_in.out_pattern && replay_route(E, args, req_in, sl->route, out, ip)) { sl->out = Verdict::Routed; sl->out_route = sl->route; return true; }
+    }
+    const bool ok = run_routed_full(E, args, req_in, out, ip);
+    sl->out = ok ? (ip->route != 0 ? Verdict::Routed : Verdict::None) : Verdict::Planner; sl->out_route = ip->route;
+    return ok;
 }
 }  // namespace logds::AGREE::coo::routes

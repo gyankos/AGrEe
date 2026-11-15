@@ -11,6 +11,7 @@
 #     --engines LIST       C++ einsum engines: legacy, cold (Auto engine from a cold start: fresh process, compiled-in models + tree, no feedback, no exploration; engine column auto-cold), auto (warm: feedback + exploration on, the full engine), auto_bound (auto + sparse inputs bound as COO, only meaningful where X is sparse: experiment 3), auto_prev (hand-set gate)   (default legacy,cold)
 #     --prior FILE         learned prior (JSON from scripts/fit_route_learner.py --prior-out) for the engines auto_prior / auto_bound_prior
 #     --impls LIST         C++ backends                              (default std)
+#     --py-variants LIST   PyTorch variants of the jit suites (default eager,script,script_fused; script_fused needs the NNC/LLVM CPU fuser and is skipped with a message where torch lacks it)
 #     --reps N             repetitions of every case, one process each (default 3)
 #     --quick              small grid (smoke test)
 #     --no-build | --no-gen | --no-cpp | --no-python
@@ -20,10 +21,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 BUILD=/tmp/cfg_avx2; MKL=/tmp/pt_env; PY=/tmp/pt_env/bin/python; EXP=experiments; OUT=""; SUITES=jit,jit_memory,einsum; ENGINES=legacy,cold; IMPLS=std; REPS=3
-PRIOR=""; QUICK=""; DO_BUILD=1; DO_GEN=1; DO_CPP=1; DO_PY=1; BCORE=1; RCORE=0
+PYVAR=""; PRIOR=""; QUICK=""; DO_BUILD=1; DO_GEN=1; DO_CPP=1; DO_PY=1; BCORE=1; RCORE=0
 while [ $# -gt 0 ]; do case "$1" in
   --build-dir) BUILD=$2; shift 2;; --mkl-root) MKL=$2; shift 2;; --python) PY=$2; shift 2;; --exp-dir) EXP=$2; shift 2;; --out) OUT=$2; shift 2;;
-  --suites) SUITES=$2; shift 2;; --engines) ENGINES=$2; shift 2;; --impls) IMPLS=$2; shift 2;; --reps) REPS=$2; shift 2;; --prior) PRIOR=$2; shift 2;; --quick) QUICK=--quick; shift;;
+  --suites) SUITES=$2; shift 2;; --engines) ENGINES=$2; shift 2;; --impls) IMPLS=$2; shift 2;; --reps) REPS=$2; shift 2;; --py-variants) PYVAR=$2; shift 2;; --prior) PRIOR=$2; shift 2;; --quick) QUICK=--quick; shift;;
   --no-build) DO_BUILD=0; shift;; --no-gen) DO_GEN=0; shift;; --no-cpp) DO_CPP=0; shift;; --no-python) DO_PY=0; shift;;
   --build-core) BCORE=$2; shift 2;; --run-core) RCORE=$2; shift 2;; -h|--help) sed -n 2,22p "$0"; exit 0;; *) echo "unknown option $1" >&2; exit 2;; esac; done
 [ -n "$OUT" ] || OUT=results/$(date +%Y%m%d_%H%M%S)
@@ -47,7 +48,7 @@ for s in ${SUITES//,/ }; do
         taskset -c "$RCORE" "$BUILD/bench_yaml" --config "$cfg" --case "$case" --impl "$impl" --engine "$e" $flag --variant jit --csv "$CSV_CPP" 2>/dev/null || echo "skipped $impl $eng $case (unsupported)" >> "$OUT/skipped.txt"
       done; done; fi
       if [ $DO_PY = 1 ]; then
-        hand=""; [ "$s" = einsum ] && hand="--hand --variants none"   # experiment 3: only the hand-written Python variants of the single node
+        hand=""; [ -n "$PYVAR" ] && hand="--variants $PYVAR"; [ "$s" = einsum ] && hand="--hand --variants none"   # experiment 3: only the hand-written Python variants of the single node
         taskset -c "$RCORE" "$PY" python/examples/bench_yaml.py --config "$cfg" --case "$case" $hand --csv "$CSV_PY" 2> >(grep -v -i warn >&2) || true
       fi
     done
