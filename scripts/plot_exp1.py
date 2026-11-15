@@ -6,7 +6,7 @@ Panels (one figure per phase):
   row 2   time against the model FLOPs (every case, all sweeps on one curve), speed-up of PyTorch eager over every other system against the same x, cold time to the first result (cold_* rows, if any)
 The FLOPs are 2 * batch * (cells of the weight matrices W*) for the forward pass, three times that for forward + backward: the GEMM work only, so what is left of the time is the cost of the other operations.
 Scales: every axis is decided by `auto_scale` (see its docstring) and the choice is printed and written under each panel, so a log-log, log-linear, linear-log or linear-linear plot is never an accident of the defaults.
-Also written: <out>/exp1_fig_<phase>.{png,pdf}, <out>/exp1_fit_<phase>.csv (log-log exponent of the time against the FLOPs, small and large half, per system)."""
+Also written: <out>/exp1_overview.{png,pdf} (ONE bird's-eye figure: the predominant x - the manifest column most rank-correlated with the time - against the median time over the cases sharing an x value; --x batch|width|depth forces the axis), <out>/exp1_fig_<phase>.{png,pdf}, <out>/exp1_fit_<phase>.csv (log-log exponent of the time against the FLOPs, small and large half, per system)."""
 import argparse, os, sys, collections
 import numpy as np, pandas as pd
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -125,12 +125,56 @@ def fits(d, phase):
     return pd.DataFrame(out)
 
 
+def predominant_x(d, candidates=('flops', 'batch', 'width', 'depth')):
+    """the x column with the largest |Spearman| correlation with log(time) over every (case, system) point of the phase -> (column, ranking dict)"""
+    r = {c: abs(float(d[c].rank().corr(np.log(d.ms).rank()))) for c in candidates if c in d and d[c].nunique() > 2}
+    return max(r, key=r.get), r
+
+
+def aggregate(d, xcol, max_bins=10):
+    """per system: one point per x value (the median over the cases that share it); when there are more than `max_bins` distinct x values they are merged into log-spaced bins
+    (x = geometric mean of the members, y = median time).  Band = interquartile range (min-max when a point pools fewer than 3 cases).  Returns system -> DataFrame(x, y, lo, hi, n)"""
+    out = {}
+    xs = np.sort(d[xcol].unique())
+    if len(xs) > max_bins:
+        edges = np.geomspace(xs.min(), xs.max() * (1 + 1e-9), max_bins + 1); key = np.digitize(d[xcol], edges[1:-1])
+    else: key = d[xcol].values
+    d = d.assign(_k=key)
+    for sy, g in d.groupby('sys'):
+        rows = []
+        for k, h in g.groupby('_k'):
+            q = h.ms.quantile([.25, .75]) if len(h) >= 3 else pd.Series({0.25: h.ms.min(), 0.75: h.ms.max()})
+            rows.append(dict(x=float(np.exp(np.log(h[xcol]).mean())), y=float(h.ms.median()), lo=float(q.iloc[0]), hi=float(q.iloc[1]), n=len(h)))
+        out[sy] = pd.DataFrame(rows).sort_values('x')
+    return out
+
+
+def overview(phases_data, a):
+    """ONE figure: the predominant x against the median runtime, one panel per phase, one line per system (median over the cases sharing an x value, IQR band, n pooled cases printed under the axis)"""
+    import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
+    fig, axs = plt.subplots(1, len(phases_data), figsize=(7.2 * len(phases_data), 5.6), squeeze=False); info = []
+    for ax, (ph, d) in zip(axs[0], phases_data):
+        xcol, rank = predominant_x(d) if a.x == 'flops' else (a.x, {})
+        agg = aggregate(d, xcol); systems = sorted(agg, key=lambda s: (s.startswith('logds'), s)); mk = {s: m for s, m in zip(systems, 'osD^vP*X')}
+        allx = np.concatenate([g.x for g in agg.values()]); ally = np.concatenate([np.r_[g.lo, g.hi] for g in agg.values()])
+        xs, wx = auto_scale(allx, a.xscale); ys, wy = auto_scale(ally, a.yscale)
+        for i, sy in enumerate(systems):
+            g = agg[sy]; ax.fill_between(g.x, g.lo, g.hi, color=f'C{i}', alpha=.12, lw=0); ax.plot(g.x, g.y, '-', marker=mk[sy], ms=4, color=f'C{i}', label=sy)
+        n = agg[systems[0]]; style(ax, xs, ys, {'flops': 'model FLOPs of the GEMMs'}.get(xcol, xcol), f'{ph} time (ms), median over the cases', f'x: {xs} ({wx}); y: {ys} ({wy})')
+        for x_, n_ in zip(n.x, n.n): ax.annotate(f'n={n_}', (x_, 0), xycoords=('data', 'axes fraction'), xytext=(0, 3), textcoords='offset points', ha='center', fontsize=6, color='0.4')
+        ax.set_title(f'{ph}: predominant x = {xcol}' + (f' (|rho| {rank[xcol]:.2f}; ' + ', '.join(f'{k} {v:.2f}' for k, v in rank.items() if k != xcol) + ')' if rank else ''), fontsize=9); info.append((ph, xcol, rank, xs, ys))
+    axs[0][0].legend(fontsize=7); fig.suptitle('Experiment 1 (jit_gated_mlp): runtime against the predominant size variable (median over the cases that share an x value; band = interquartile range)', fontsize=10)
+    fig.tight_layout(rect=(0, 0, 1, 0.95)); return fig, info
+
+
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument('csv', nargs='+'); ap.add_argument('--manifest', required=True); ap.add_argument('--out', default='.'); ap.add_argument('--phase', action='append')
     ap.add_argument('--x', default='flops'); ap.add_argument('--xscale', default='auto', choices=['auto', 'linear', 'log']); ap.add_argument('--yscale', default='auto', choices=['auto', 'linear', 'log']); a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
-    for ph in (a.phase or ['fwd', 'fwd_bwd']):
+    phs = a.phase or ['fwd', 'fwd_bwd']; pd_ = []
+    for ph in phs:
         d, cold = load(a.csv, a.manifest, ph)
+        if not d.empty: pd_.append((ph, d))
         if d.empty: print(f'no {ph} rows'); continue
         fig, dec = figure(d, cold, ph, a)
         for ext in ('png', 'pdf'): fig.savefig(os.path.join(a.out, f'exp1_fig_{ph}.{ext}'), dpi=140, bbox_inches='tight')
@@ -138,6 +182,10 @@ def main():
         print(f'\n== {ph}: scale decisions'); [print(f'  {n:18s} {s:6s} {w}') for n, s, w in dec]
         if len(f): print('  log-log exponent of time vs FLOPs (1 = proportional; < 1: a fixed cost dominates, e.g. per-operation overhead)\n' + f.round(2).to_string(index=False))
         print('  ->', os.path.join(a.out, f'exp1_fig_{ph}.png'))
+    if pd_:
+        fig, info = overview(pd_, a)
+        for ext in ('png', 'pdf'): fig.savefig(os.path.join(a.out, f'exp1_overview.{ext}'), dpi=140, bbox_inches='tight')
+        print('\n== overview:', ' | '.join(f'{ph}: x={x} ({xs}/{ys})' for ph, x, _, xs, ys in info), '->', os.path.join(a.out, 'exp1_overview.png'))
 
 
 if __name__ == '__main__': main()
