@@ -6,6 +6,7 @@
 # the same code (the reference run shows them equal within noise): the default is the baseline engine only (ENGINES=legacy,cold,auto,auto_bound to run them anyway, as a noise estimate). Then
 #   scripts/analyze_1a.py        the comparison table C++ vs Python (geomean speed-up, % of wins), the most correlated dimensions, one row per instance
 #   scripts/compare_exp1.py      the same tables next to the reference run (data/results_3exp/all.csv, our VM), the machine factor, the scalability sweeps (+ plot) and the compliance checks
+#   scripts/plot_exp1.py         the final figure (sweeps, time vs FLOPs, speed-up, cold time), axis scales chosen by auto_scale; exp1_fig_<phase>.png/pdf + the log-log exponents
 # One timing core (the fastest physical core; CPU=n forces one), every (case, engine, repetition) in its own process pinned to it (scripts/run_experiments.sh), nothing built here (<build_dir> has bench_yaml).
 # Environment:  PYTHON_BIN=python3 (needs torch, numpy, pyyaml, matplotlib for the plot)  REPS=3  IMPLS=std,numcpp  ENGINES=legacy  MKL_ROOT=<prefix with lib/ if the build uses MKL>
 #               REF=data/results_3exp/all.csv   SHIELD=1 / GOVERNOR=1 as in run_table.sh   QUICK=1 (smoke test)  PY_VARIANTS=eager,script,compile (compile = torch.compile, Inductor; needs a C++ compiler on PATH; script_fused needs the NNC / LLVM CPU fuser, which the pip CPU wheels lack (torch._C._llvm_enabled() is False, error "LLVM Backend not found"): it is skipped with 'variant script_fused unavailable' and the reference run has no such rows either)
@@ -44,4 +45,5 @@ echo "== 2. measuring (C++ backends $IMPLS x engines $ENGINES, PyTorch variants;
 echo "== 3. analysis"
 "$PYB" "$REPO/scripts/analyze_1a.py" "$OUT/all.csv" --out "$OUT/analysis" > /dev/null
 "$PYB" "$REPO/scripts/compare_exp1.py" "$OUT/all.csv" --ref "$REF" --out "$OUT/analysis"
+"$PYB" "$REPO/scripts/make_manifest.py" "$OUT/experiments" --out "$OUT/experiments/manifest_sizes.csv" > /dev/null && "$PYB" "$REPO/scripts/plot_exp1.py" "$OUT/all.csv" --manifest "$OUT/experiments/manifest_sizes.csv" --out "$OUT/analysis" || echo "(figure skipped: matplotlib missing?)"
 echo "done: $OUT/analysis (send it back with $OUT/all.csv, cores.log, python_env.txt, build_info.txt)"
