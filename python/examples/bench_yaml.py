@@ -170,15 +170,15 @@ def main():
                         from yaml_model import apply_op
                         v[op["name"]] = apply_op(op, [v[i] for i in op["inputs"]])
                     return v[m.output]
-                tr = torch.jit.trace(pure, tuple(list(m.inputs.values()) + list(m.params.values()) + list(m.const.values())), check_trace=False)
+                tr = (torch.compile(pure, dynamic=False) if var == "compile" else torch.jit.trace(pure, tuple(list(m.inputs.values()) + list(m.params.values()) + list(m.const.values())), check_trace=False))
                 args = tuple(list(m.inputs.values()) + list(m.params.values()) + list(m.const.values()))
                 def f_fwd(): return tr(*args)
                 def f_fb():
                     for p in plist: p.grad = None
                     o = tr(*args); o.backward(ext)
-                for _ in range(5): f_fb()   # the profiling executor specialises the graph
+                for _ in range(5): f_fb()   # the profiling executor specialises the graph (compile: the first call compiles)
             except Exception as e:
-                print(f"variant {var} unavailable for {cname}: {str(e)[:100]}", file=sys.stderr); continue
+                print(f"variant {var} unavailable for {cname}: {str(e)[:int(os.environ.get("ERRLEN","100"))]}", file=sys.stderr); continue
         for ph in a.phases.split(","):
             med, mn, reps = measure(f_fwd if ph == "fwd" else f_fb, min_time)
             w.writerow([suite, cname, attrs, "pytorch", var, "-", ph, threads, reps, f"{med:.6g}", f"{mn:.6g}", f"{err_out:.6g}", f"{err_grad:.6g}", pe])

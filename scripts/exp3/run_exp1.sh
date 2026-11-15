@@ -8,7 +8,7 @@
 #   scripts/compare_exp1.py      the same tables next to the reference run (data/results_3exp/all.csv, our VM), the machine factor, the scalability sweeps (+ plot) and the compliance checks
 # One timing core (the fastest physical core; CPU=n forces one), every (case, engine, repetition) in its own process pinned to it (scripts/run_experiments.sh), nothing built here (<build_dir> has bench_yaml).
 # Environment:  PYTHON_BIN=python3 (needs torch, numpy, pyyaml, matplotlib for the plot)  REPS=3  IMPLS=std,numcpp  ENGINES=legacy  MKL_ROOT=<prefix with lib/ if the build uses MKL>
-#               REF=data/results_3exp/all.csv   SHIELD=1 / GOVERNOR=1 as in run_table.sh   QUICK=1 (smoke test)  PY_VARIANTS=eager,script (script_fused needs the NNC / LLVM CPU fuser, which many torch builds lack: it is skipped with 'variant script_fused unavailable' and the reference run has no such rows either)
+#               REF=data/results_3exp/all.csv   SHIELD=1 / GOVERNOR=1 as in run_table.sh   QUICK=1 (smoke test)  PY_VARIANTS=eager,script,compile (compile = torch.compile, Inductor; needs a C++ compiler on PATH; script_fused needs the NNC / LLVM CPU fuser, which the pip CPU wheels lack (torch._C._llvm_enabled() is False, error "LLVM Backend not found"): it is skipped with 'variant script_fused unavailable' and the reference run has no such rows either)
 # Re-run: the C++/Python measurements are repeated in full (about 4x less than with all engines, i.e. a few minutes per backend on one core). Send back <out_dir>/analysis/ (exp1_report.md, exp1_scalability.png, 1a_summary.md), all.csv, cores.log.
 set -euo pipefail
 BUILD=${1:?build_dir (with bench_yaml)}; OUT=${2:?out_dir}; HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/../.." && pwd)
