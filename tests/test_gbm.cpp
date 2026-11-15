@@ -49,7 +49,7 @@ TEST_CASE("student 1 files (no heads) still load", "[gbm][student]") {
 TEST_CASE("gbm_veto: keeps the student's top-1 unless an alternative is clearly faster (hi < lo_top1 - m)", "[gbm]") {
     const double lo[3] = {1.0, 0.0, 0.2}, mid[3] = {1.2, 0.3, 0.1}, hi[3] = {1.4, 0.5, 0.4}, pk[3] = {0.9, 0.9, 0.9};
     CHECK(gbm_veto(3, lo, mid, hi, pk, 0.5, 0.0) == 2);                    // both alternatives qualify (hi < 1.0): the lower mid wins
-    CHECK(gbm_veto(3, lo, mid, hi, pk, 0.5, 0.55) == 0);                   // margin too strict: nobody overrides
+    CHECK(gbm_veto(3, lo, mid, hi, pk, 0.5, 0.7) == 0);                    // margin too strict (threshold 0.3 < every hi): nobody overrides
     const double pk2[3] = {0.9, 0.2, 0.9}; CHECK(gbm_veto(3, lo, mid, hi, pk2, 0.5, 0.0) == 2);   // an alternative failing its ok check cannot override
     const double pk3[3] = {0.3, 0.9, 0.9}; CHECK(gbm_veto(3, lo, mid, hi, pk3, 0.5, 0.0) == -1);  // the top-1 fails its ok check: the complete search decides
     CHECK(gbm_veto(1, lo, mid, hi, pk, 0.5, 0.0) == 0); CHECK(gbm_veto(0, lo, mid, hi, pk, 0.5, 0.0) == -1);
