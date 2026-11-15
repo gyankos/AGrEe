@@ -10,6 +10,15 @@ Two comparisons, both on forward cases:
          alone (dense operands given for free: the most favourable reading for Python).
 A difference is 'slower' only if it exceeds --margin-us microseconds AND 5 % (5-30 us kernels have 1-2 us noise)."""
 import sys, argparse, numpy as np, pandas as pd
+def load_py3(path):
+    """the Python counterpart of the thin cases, one row per case with the original column names: accepts the old py3 file, python_thin_cells.csv(.gz) (columns *_med) and the per-session python_thin.csv(.gz) (median over its sessions)"""
+    d = pd.read_csv(path); d = d.rename(columns={c: c[:-4] for c in d.columns if c.endswith('_med')}).drop(columns=[c for c in d.columns if c in ('session', 'sess')])
+    if d.case.duplicated().any():
+        num = [c for c in d.columns if c != 'case' and pd.api.types.is_numeric_dtype(d[c])]; txt = [c for c in d.columns if c != 'case' and c not in num]
+        d = d.groupby('case', sort=False).agg({**{c: 'median' for c in num}, **{c: 'first' for c in txt}}).reset_index()
+    return d.reset_index() if d.index.name == 'case' else d
+
+
 ap = argparse.ArgumentParser(); ap.add_argument('table'); ap.add_argument('py3'); ap.add_argument('auto', nargs='+'); ap.add_argument('--margin-us', type=float, default=2.0); ap.add_argument('--out', default='')
 ap.add_argument('--manifest', default='/tmp/wl_thin/manifest2.csv'); a = ap.parse_args(); mg = a.margin_us * 1e-3
 t = pd.read_csv(a.table, usecols=['case', 'route', 'want', 'ms', 'status', 'r.native'])
@@ -17,7 +26,7 @@ t = t[(t.status == 'ok') & (~t.case.str.contains(':bwd|cover\\.')) & (~t.route.s
 dense = t[(t.want == 'dense') | ((t.want == 'any') & (t['r.native'] == 1))]; coo = t[t.want == 'any']   # native delivery: for outer2 the route's own COO
 cd = dense.groupby('case').ms.min().rename('cpp_dense'); cc = coo.groupby('case').ms.min().rename('cpp_coo')
 bd = dense.loc[dense.groupby('case').ms.idxmin()].set_index('case').route.rename('cpp_dense_route')
-p = pd.read_csv(a.py3); m = pd.read_csv(a.manifest)[['case', 'rank', 'n', 'numel', 'density', 'nnz']]
+p = load_py3(a.py3); m = pd.read_csv(a.manifest)[['case', 'rank', 'n', 'numel', 'density', 'nnz']]
 au = pd.concat([pd.read_csv(f) for f in a.auto]); au = au[~au.case.str.contains(':bwd')].groupby('case').agg(auto_ms=('auto_ms', 'median'), choose_ms=('choose_ms', 'median'), pick=('pick', 'first'))
 x = m.merge(p, on='case').set_index('case').join([cd, cc, bd, au]).reset_index()
 ok = lambda s: s.where(s >= 0)
