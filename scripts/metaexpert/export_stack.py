@@ -14,7 +14,7 @@ import numpy as np, pandas as pd
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 from metaexpert import student_distill as S, gbm_verifier as V, tune_gbm_cv as T, export_gbm as EG
 from metaexpert.real_data import load_real
-from metaexpert.cascade_real import measured_logT
+from metaexpert.cascade_real import measured_logT, veto
 
 
 def main(argv=None):
@@ -42,6 +42,19 @@ def main(argv=None):
     Tm = measured_logT(rs.train); pos = {n: i for i, n in enumerate(rs.train_names)}; T_tr = np.vstack([Tm[pos[s]] if s in pos else np.full(len(cands), np.nan) for s in s_tr])
     res = S.evaluate_arms(Xtr, (U, Vv, r50, pok), Xte, (Ut, Vt, rt, pt), T_tr=T_tr, arms=a.arms, K=a.K, epochs=a.epochs, seed=a.seed)
     df = pd.DataFrame(res).T; df.index.name = 'arm'; df.to_csv(os.path.join(out, 'arms.csv'), float_format='%.5g')
+    # 2b. protocol ratio (tune_gbm_cv / ablation.py metric, measured times) of every arm: student top-1 | student top-K + GBM veto | router (K = 1 on a clear margin, else the veto)
+    gs = {n: i for i, n in enumerate(rs.test_names)}; cid = {c: i for i, c in enumerate(cands)}; Xall = rs.test.Xg; km_ = km or (a.K, -0.1028); rows = []
+    frame = fr_te.assign(lo=fr_te.q25, mid=fr_te.q50, hi=fr_te.q75)
+    for arm in a.arms:
+        mm = S.fit_student(Xtr, U, Vv, r50, pok, arm=arm, K=a.K, T=T_tr if arm == 'A' else None, epochs=a.epochs, seed=a.seed); ua, va_, _ = S.predict_student(mm, Xall)
+        uu = np.where(np.isfinite(ua), ua, -1e9); srt = np.sort(uu, 1)[:, ::-1]; margin = srt[:, 0] - srt[:, 1]
+        dl = res[arm]['delta']; ood = S.ood_score(mm, Xall); k1 = margin > dl if np.isfinite(dl) else np.zeros(len(margin), bool)
+        if va_ is not None: top1 = uu.argmax(1); k1 &= (va_[np.arange(len(top1)), top1] >= 0.5) & (ood <= float(np.quantile(S.ood_score(mm, Xtr), 0.99)))
+        p1, _ = veto(frame, uu, gs, cid, 1, km_[1]); pK, _ = veto(frame, uu, gs, cid, km_[0], km_[1]); pr = {s_: (p1[s_] if k1[gs[s_]] else pK[s_]) for s_ in pK if s_ in p1}
+        for lab, pk in ((f'{arm} student top-1', p1), (f'{arm} top-{km_[0]} + GBM veto', pK), (f'{arm} router', pr)):
+            r = rs.score(lab, pk); r['k1_share'] = float(np.mean([k1[gs[s_]] for s_ in pr])) if lab.endswith('router') else float('nan'); rows.append(dict(row=lab, **{k: r[k] for k in ('n', 'mean_ratio', 'best_pct', 'within5', 'failed', 'k1_share') if k in r}))
+    allc = {s_: g.loc[g.score.idxmin()].cand for s_, g in fr_te.groupby('sample') if g.score.notna().any()}; r = rs.score('GBM all candidates', allc); rows.append(dict(row='GBM all candidates (the teacher alone)', **{k: r[k] for k in ('n', 'mean_ratio', 'best_pct', 'within5', 'failed') if k in r}))
+    proto = pd.DataFrame(rows); proto.to_csv(os.path.join(out, 'protocol.csv'), index=False, float_format='%.5g'); print(proto.to_string(index=False), flush=True)
     # 3. export the chosen arm with its router constants
     m = S.fit_student(Xtr, U, Vv, r50, pok, arm=a.arm_export, K=a.K, epochs=a.epochs, seed=a.seed); u, v, s = S.predict_student(m, Xte)
     delta, share, ag = S.choose_margin(u, Ut, Vt, agree=a.agree); ood_tau = float(np.quantile(S.ood_score(m, Xtr), 0.99))
@@ -49,7 +62,7 @@ def main(argv=None):
     with open(os.path.join(out, 'stack_report.md'), 'w') as f:
         f.write(f'# LightGBM stack ablation ({sf})\n\nTeacher: censored-quantile GBM (params {hp or "defaults"}); student targets are OUT-OF-FOLD (GroupKFold by base case, {a.folds} folds); held-out = the test split.\n'
                 f'Veto (K, m) from --params: {km}.  Margin delta = {delta:.4g} (K = 1 share {share:.1%}, agreement {ag:.1%}); OOD bound {ood_tau:.3g}.\n\n' + df.to_markdown(floatfmt='.4g') +
-                '\n\nA = ListNet on measured times (the existing student) | B = ListNet on teacher utility | C = B + focal + top-K hinge | D = C + validity + surrogate heads. top1/top2/top3 = share of samples whose teacher winner is in the student\'s top K.\n')
+                '\n\nProtocol ratio on the held-out split (measured times; lower is better):\n\n' + proto.to_markdown(index=False, floatfmt='.4g') + '\n\nA = ListNet on measured times (the existing student) | B = ListNet on teacher utility | C = B + focal + top-K hinge | D = C + validity + surrogate heads. top1/top2/top3 = share of samples whose teacher winner is in the student\'s top K.\n')
     print(df.to_string()); print('files in', out)
 
 
