@@ -49,15 +49,15 @@ def expert_key(route, bwd):
     return f'{algo}|{int(bwd)}'
 
 
-def fit_predict_grouped(train, test, F2, min_rows=60, seed=0, **hp):
+def fit_predict_grouped(train, test, F2, min_rows=60, seed=0, taus=G.TAUS, **hp):
     """ONE booster set per expert (algorithm family x direction), as the CART experts are keyed; an expert with fewer than `min_rows` training rows (or one the test split has and train lacks) uses the POOLED model.
     Same output frame as fit_predict; info adds experts / pooled_rows."""
     kt = np.array([expert_key(r, b) for r, b in zip(train.route, train.bwd)]); ke = np.array([expert_key(r, b) for r, b in zip(test.route, test.bwd)])
-    pooled, info = fit_predict(train, test, F2, seed=seed, **hp); parts, n_exp, n_pooled = [], 0, 0
+    pooled, info = fit_predict(train, test, F2, taus=taus, seed=seed, **hp); parts, n_exp, n_pooled = [], 0, 0
     for k in sorted(set(ke)):
         te = test[ke == k]; tr = train[kt == k]
         if len(tr) >= min_rows and (tr.ok == 1).sum() >= min_rows // 2:
-            o, _ = fit_predict(tr, te, F2, seed=seed, **hp); parts.append(o); n_exp += 1
+            o, _ = fit_predict(tr, te, F2, taus=taus, seed=seed, **hp); parts.append(o); n_exp += 1
         else:
             m = pooled.merge(te[['sample', 'cand']], on=['sample', 'cand']); parts.append(m); n_pooled += len(te)
     out = pd.concat(parts, ignore_index=True); info = dict(info, experts=n_exp, rows_on_pooled=n_pooled); return out, info
