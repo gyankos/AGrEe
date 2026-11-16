@@ -24,11 +24,17 @@ FAM = ['triangle', 'chain3', 'batched', 'star', 'outer2']
 # ---- best C++ (oracle) -------------------------------------------------------------------------------------------------------------------------------------------------
 t = pd.read_csv(a.table, usecols=['case', 'route', 'want', 'ms', 'status', 'r.native', 'dflops'])
 DFL = t.drop_duplicates('case').set_index('case').dflops   # route-independent case feature: the size buckets of the unified table
-t = t[(t.status == 'ok') & (~t.case.str.contains(':bwd|cover\\.')) & (~t.route.str.contains('stream'))]
+t = t[(t.status == 'ok') & (~t.case.str.contains(':bwd|cover\\.'))]
+# three oracles (all over measured rows of the case, forward only):  A = dense delivery, stream.* excluded (the original convention; `auto` cannot select stream.*)
+#   B = dense delivery, stream.* allowed      C = ANY delivery (dense / coo / any), stream.* allowed = what the library can do when the caller accepts the cheapest representation
+#   (Python's scipy / torch-CSR results are sparse; forcing a dense result on the C++ side compares unlike things).  C is the reference interpretation of the ablation.
+tB = t[(t.want == 'dense') | ((t.want == 'any') & (t['r.native'] == 1))]; tC = t
+bestB = tB.loc[tB.groupby('case').ms.idxmin()].set_index('case'); bestC = tC.loc[tC.groupby('case').ms.idxmin()].set_index('case')
+t = t[~t.route.str.contains('stream')]
 dense = t[(t.want == 'dense') | ((t.want == 'any') & (t['r.native'] == 1))]; native = t[t.want == 'any']
 best = dense.loc[dense.groupby('case').ms.idxmin()].set_index('case')
 x = pd.read_csv(a.manifest); x['family'] = x.family; x = x.set_index('case')
-x['dflops'] = DFL; x['cpp_best_ms'] = best.ms; x['cpp_best_route'] = best.route; x['cpp_native_best_ms'] = native.groupby('case').ms.min()
+x['dflops'] = DFL; x['cpp_B_ms'] = bestB.ms; x['cpp_B_route'] = bestB.route; x['cpp_C_ms'] = bestC.ms; x['cpp_C_route'] = bestC.route; x['cpp_C_want'] = bestC.want; x['cpp_best_ms'] = best.ms; x['cpp_best_route'] = best.route; x['cpp_native_best_ms'] = native.groupby('case').ms.min()
 def load_py3(path):
     """the Python counterpart of the thin cases, one row per case with the original column names: accepts the old py3 file, python_thin_cells.csv(.gz) (columns *_med) and the per-session python_thin.csv(.gz) (median over its sessions)"""
     d = pd.read_csv(path); d = d.rename(columns={c: c[:-4] for c in d.columns if c.endswith('_med')}).drop(columns=[c for c in d.columns if c in ('session', 'sess')])
@@ -89,13 +95,13 @@ for i in (1, 2, 3):
     x[f'dim{i}_value'] = [r[r[f'dim{i}']] if r[f'dim{i}'] else float('nan') for _, r in x.iterrows()]
 # ---- instance files ----------------------------------------------------------------------------------------------------------------------------------------------------
 c1 = ['case', 'family', 'operands', 'delivery', 'n', 'rank', 'R', 'nnz', 'numel', 'density', 'out_cells', 'dim1', 'dim1_value', 'dim2', 'dim2_value', 'dim3', 'dim3_value',
-      'cpp_best_ms', 'cpp_best_route', 'py_best_ms', 'py_best_impl', 'py_dens_ms', 'py_conv_scipy_ms', 'py_conv_torch_ms', 'torch_einsum_ms', 'torch_einsum_kernel_ms']
+      'cpp_best_ms', 'cpp_best_route', 'cpp_B_ms', 'cpp_B_route', 'cpp_C_ms', 'cpp_C_route', 'cpp_C_want', 'py_best_ms', 'py_best_impl', 'py_dens_ms', 'py_conv_scipy_ms', 'py_conv_torch_ms', 'torch_einsum_ms', 'torch_einsum_kernel_ms']
 b = x[x.cpp_best_ms.notna() & x.py_best_ms.notna()].copy()
 b['speedup_cpp_vs_py'] = b.py_best_ms / b.cpp_best_ms; b['cpp_faster'] = b.cpp_best_ms <= b.py_best_ms + MG
 b[c1 + ['speedup_cpp_vs_py']].to_csv(os.path.join(a.out, '1b_instances.csv'), index=False, float_format='%.6g')
 c0 = x[held & x.cpp_best_ms.notna()].copy() if VAR else x.iloc[0:0]      # held-out cases where baseline, cost model and L3 ran
 c = c0[c0.student_ms.notna()].copy() if 'student_ms' in c0 else c0            # common set: every column below is over the SAME cases (the student alone threw on the others: see the failure table)
-cols_c = ['case', 'family', 'operands', 'delivery', 'nnz', 'density', 'out_cells', 'dim1', 'dim1_value', 'dim2', 'dim2_value', 'dim3', 'dim3_value', 'cpp_best_ms', 'torch_einsum_ms'] + \
+cols_c = ['case', 'family', 'operands', 'delivery', 'nnz', 'density', 'out_cells', 'dim1', 'dim1_value', 'dim2', 'dim2_value', 'dim3', 'dim3_value', 'cpp_best_ms', 'cpp_C_ms', 'cpp_C_route', 'torch_einsum_ms'] + \
          [f'{v}_ms' for v in VAR] + ['best_of_three_ms']
 c[[k for k in cols_c if k in c]].to_csv(os.path.join(a.out, '1c_instances.csv'), index=False, float_format='%.6g')
 # ---- tables ------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -110,6 +116,17 @@ for fam in FAM:
     rows.append([fam, len(f), f'{f.cpp_best_ms.sum():.3f}', f'{f.py_best_ms.sum():.3f}', f'{gm(f.speedup_cpp_vs_py):.2f}x', f'{100 * f.cpp_faster.mean():.0f}%', f.py_best_impl.value_counts().idxmax()])
 out += ['## 1b  best C++ route vs best Python implementation (input conversion charged; outer2: dense delivery). The oracle has no repetition MAD in the route table: only the practical threshold is applied here.\n',
         md_table(['family', 'cases', 'sum best C++ (ms)', 'sum best Python (ms)', 'geomean speed-up C++/Python', 'C++ faster in', 'most frequent best Python impl'], rows)]
+rows3 = []
+for fam in FAM + ['ALL']:
+    f = b if fam == 'ALL' else b[b.family == fam]
+    if f.empty or f.cpp_C_ms.isna().all(): continue
+    for lab, col in (('A dense, no stream', 'cpp_best_ms'), ('B dense, stream allowed', 'cpp_B_ms'), ('C any delivery, stream allowed', 'cpp_C_ms')):
+        g = f[f[col].notna()]; sp = g.py_best_ms / g[col]
+        rows3.append([fam, lab, len(g), f'{g[col].sum():.3f}', f'{g.py_best_ms.sum():.3f}', f'{g[col].sum() / g.py_best_ms.sum():.3f}', f'{gm(sp):.2f}x', f'{100 * (g[col] <= g.py_best_ms + MG).mean():.0f}%', int((g[col] > g.py_best_ms + MG).sum())])
+out += ['\n## 1b  three oracles against the best Python implementation (A = dense delivery without stream.*, B = dense with stream.*, C = any delivery with stream.*: the reference interpretation)\n',
+        md_table(['family', 'oracle', 'cases', 'sum C++ (ms)', 'sum Python (ms)', 'time C++/Python', 'geomean speed-up', 'C++ faster in', 'cases where Python is faster'], rows3)]
+slow = b[b.cpp_C_ms > b.py_best_ms + MG]
+out.append(f'\nCases where even oracle C is slower than the best Python implementation: {len(slow)} of {len(b)}' + ('.\n' if not len(slow) else ' (listed in 1b_instances.csv: cpp_C_ms > py_best_ms).\n'))
 if len(c):
     out.append('\n## 1c  ablation of ForeSum, held-out common cases (time = decision + kernel + delivery) vs torch.einsum (densification + einsum)\n')
     COLS = [('baseline', 'baseline'), ('cost model', 'cost'), ('ForeSum L3 (experts+student)', 'L3'), ('student alone', 'student'), ('student + ok check (top-1)', 'studentok'), ('ForeSum + gateway', 'gateway')]
@@ -153,6 +170,11 @@ if len(c):
     rr = []
     for n, k in COLS + [('best of baseline/cost/L3', 'best_of_three'), ('torch.einsum', 'torch_einsum')]:
         rr.append([n] + [f'{gm((f[f"{k}_ms"] / f.cpp_best_ms).dropna()):.2f}' for g, f in groups])
+    out.append(md_table(['variant'] + [f'{g}' for g, f in groups], rr))
+    out.append('\n**regret vs oracle C (best route of ANY delivery, stream.* allowed): geomean time/oracle C; sum of times / sum of oracle C**\n')
+    rr = []
+    for n, k in COLS + [('best of baseline/cost/L3', 'best_of_three'), ('torch.einsum', 'torch_einsum')]:
+        rr.append([n] + [f'{gm((f[f"{k}_ms"] / f.cpp_C_ms).dropna()):.1f} | {f[f"{k}_ms"].sum() / f.cpp_C_ms.sum():.1f}' for g, f in groups])
     out.append(md_table(['variant'] + [f'{g}' for g, f in groups], rr))
     # ---- the unified table: per query type (and size bucket), one row per variant with the columns agreed for the ablation: regret | geomean time | speed-up vs fair torch | better than fair torch | better or tie
     #      regret = geomean(time / best C++ route), 1.00 = oracle; geomean time in microseconds (decision + kernel + delivery); speed-up = geomean(torch.einsum time / variant time), torch.einsum on densified operands ("fair":
