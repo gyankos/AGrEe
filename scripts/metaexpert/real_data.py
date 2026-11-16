@@ -35,14 +35,19 @@ def names_of(rs, which): return rs.test_names if which == 'test' else rs.train_n
 
 
 def load_real(table, test_csv, test_est, train_est=None, phase='all'):
+    tmp_table = None
     if isinstance(table, (list, tuple)):      # ablation.py reads ONE table: abl_train_*.csv + abl_test_*.csv = the table of the abl_*.md results
-        import tempfile; tmp = tempfile.NamedTemporaryFile('w', suffix='.csv', delete=False); tmp.close(); pd.concat([pd.read_csv(p, low_memory=False) for p in table], ignore_index=True).to_csv(tmp.name, index=False); table = tmp.name
+        import tempfile; tmp = tempfile.NamedTemporaryFile('w', suffix='.csv', delete=False); tmp.close(); pd.concat([pd.read_csv(p, low_memory=False) for p in table], ignore_index=True).to_csv(tmp.name, index=False); table = tmp_table = tmp.name   # removed below once read (it was leaked: ~50 MB per call)
     src = open(ABLATION).read(); prefix = src[:src.index('# ---- L1: CART decides')]; ns = {'__name__': 'ablation_prefix', '__file__': ABLATION}; old = sys.argv
     sys.argv = ['ablation.py', table, test_csv, test_est, '--phase', phase]
     try:
         import contextlib, io
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()): exec(compile(prefix, 'ablation.py(prefix)', 'exec'), ns)
-    finally: sys.argv = old
+    finally:
+        sys.argv = old
+        if tmp_table:
+            try: os.unlink(tmp_table)
+            except OSError: pass
     R = ns['R'].copy(); F2 = ns['F2']
     if train_est:
         te = pd.read_csv(train_est, usecols=['case', 'route', 'want', 'thr', 'est_ms'], low_memory=False).drop_duplicates(['case', 'route', 'want', 'thr']).rename(columns={'est_ms': 'est_tr'})
