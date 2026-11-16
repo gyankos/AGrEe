@@ -15,7 +15,7 @@ ap.add_argument('--py3'); ap.add_argument('--top', type=int, default=15); a = ap
 t = pd.read_csv(a.table, usecols=['case', 'route', 'want', 'ms', 'status', 'dflops'], low_memory=False)
 t = t[(t.status == 'ok') & ~t.case.str.contains(':bwd|cover\\.')]
 oc = t.loc[t.groupby('case').ms.idxmin()].set_index('case'); ob = t[t.want == 'dense']; ob = ob.loc[ob.groupby('case').ms.idxmin()].set_index('case'); DFL = t.drop_duplicates('case').set_index('case').dflops
-tab = t.groupby(['case', 'route']).ms.min()                      # fastest measured delivery of a route on a case
+tab = t[t.want == 'dense'].groupby(['case', 'route']).ms.min()   # the DELIVERED format of the automatic call is dense: the picked route's table time must be its DENSE-delivery row (output materialisation included); no dense row (skipped_mem, failed) -> NaN = not evaluable, never a loss
 py = None
 if a.py3:
     p = pd.read_csv(a.py3); p = p.rename(columns=lambda c: c[:-4] if c.endswith('_med') else c).drop_duplicates('case').set_index('case')
