@@ -25,12 +25,13 @@ include_directories(/opt/intel/oneapi/mkl/latest/include)
 set(LOGDS_BLAS_INCLUDE_DIR "/opt/intel/oneapi/mkl/latest/include" CACHE PATH "Path to MKL headers" FORCE)
 set(CMAKE_C_COMPILER /opt/intel/oneapi/2026.2/bin/icx)
 set(CMAKE_CXX_COMPILER /opt/intel/oneapi/2026.2/bin/icpx)
+set(LOGDS_MKL_ROOT /opt/intel/oneapi/mkl/latest)
 
 
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
-set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG")
+set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG -xHost")
 if(NOT MSVC)
   add_compile_options(-ffp-contract=off)   # no FMA contraction: fused loops must reproduce the un-fused chain bit for bit
   add_compile_options(-fno-math-errno)      # sqrt / log1p / ... without errno handling so that the loops vectorise (results unchanged, NaN for domain errors as before)
@@ -100,9 +101,7 @@ SET(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -m64")
 set(MKL_THREADING "sequential")
 find_package(MKL CONFIG REQUIRED)
 #find_package(OpenMP REQUIRED)
-
-
-# ---------------------------------------------------------------------------------------------------------------------
+ #---------------------------------------------------------------------------------------------------------------------
 # Dependencies: lemon (graph), NumCpp (header only), yaml-cpp, indicators (header only)
 #   * submodules/ checked out (git submodule update --init --recursive)  -> add_subdirectory(...)
 #   * otherwise                                                           -> scripts/bootstrap_deps.sh (third_party/)
@@ -110,6 +109,12 @@ find_package(MKL CONFIG REQUIRED)
 set(LOGDS_SUBMODULES "${CMAKE_CURRENT_SOURCE_DIR}/submodules")
 set(LOGDS_THIRD_PARTY "${CMAKE_CURRENT_SOURCE_DIR}/third_party" CACHE PATH "directory filled by scripts/bootstrap_deps.sh")
 add_library(logds_deps INTERFACE)
+target_link_libraries(logds_deps INTERFACE MKL::MKL)
+target_compile_definitions(logds_deps INTERFACE LOGDS_HAVE_CBLAS LOGDS_CBLAS_HEADER="mkl_cblas.h"
+    LOGDS_CBLAS_SGEMM=cblas_sgemm LOGDS_BLAS_NAME="MKL" LOGDS_CBLAS_SET_THREADS=mkl_set_num_threads LOGDS_BLAS_MKL)
+message(STATUS "[logds] GEMM provider: MKL via MKL::MKL (${MKL_INTERFACE_FULL}, threading ${MKL_THREADING})")
+
+
 
   message(STATUS "[logds] dependencies from submodules/")
   set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
