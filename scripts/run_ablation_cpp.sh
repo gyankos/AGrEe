@@ -20,13 +20,13 @@ run() { # variant split env... -- args...
 }
 for s in $SPLITS; do
   for tier in "" _notier; do
-    T=1e7; [ -n "$tier" ] && T=0
+    T=1e7; BC=""; [ -n "$tier" ] && { T=0; BC="--param routes.by_class=0"; }   # the _notier arms: the per-class size thresholds (routes.thr.*) override min_dflops for classified queries, so by_class=0 is what really switches the tier off
     run "baseline$tier" "$s" X=1 -- --param routes.min_dflops=$([ -n "$tier" ] && echo 1e30 || echo 1e30)   # the baseline is the same with or without the tier
-    run "cost$tier" "$s" X=1 -- --models "$SPL/abl_models_$s.txt" --param routes.experts=0 --param routes.student=0 --param routes.min_dflops=$T
-    run "L3$tier" "$s" LOGDS_EXPERTS="$SPL/experts_$s.txt" LOGDS_STUDENT="$SPL/student_$s.txt" -- --param routes.min_dflops=$T
-    run "student$tier" "$s" LOGDS_EXPERTS="$SPL/experts_$s.txt" LOGDS_STUDENT="$SPL/student_$s.txt" -- --param experts.topk=1 --param experts.min_ok=0 --param routes.min_dflops=$T
-    [ -z "$tier" ] && run "gateway" "$s" LOGDS_EXPERTS="$SPL/experts_$s.txt" LOGDS_STUDENT="$SPL/student_$s.txt" LOGDS_GATEWAY="$SPL/gateway_$s.txt" -- --param experts.topk=1 --param routes.min_dflops=$T
+    run "cost$tier" "$s" X=1 -- --models "$SPL/abl_models_$s.txt" --param routes.experts=0 --param routes.student=0 --param routes.min_dflops=$T $BC
+    run "L3$tier" "$s" LOGDS_EXPERTS="$SPL/experts_$s.txt" LOGDS_STUDENT="$SPL/student_$s.txt" -- --param routes.min_dflops=$T $BC
+    run "student$tier" "$s" LOGDS_EXPERTS="$SPL/experts_$s.txt" LOGDS_STUDENT="$SPL/student_$s.txt" -- --param experts.topk=1 --param experts.min_ok=0 --param routes.min_dflops=$T $BC
+    [ -z "$tier" ] && run "gateway" "$s" LOGDS_EXPERTS="$SPL/experts_$s.txt" LOGDS_STUDENT="$SPL/student_$s.txt" LOGDS_GATEWAY="$SPL/gateway_$s.txt" -- --param experts.topk=1 --param routes.min_dflops=$T $BC ${GATEWAY_PARAMS:-}
     [ -z "$tier" ] && run "gwall" "$s" LOGDS_EXPERTS="$SPL/experts_$s.txt" LOGDS_STUDENT="$SPL/student_$s.txt" LOGDS_GATEWAY="$SPL/gateway_$s.txt" -- --param experts.topk=1 --param routes.min_dflops=1e30 --param routes.by_class=0
-    run "studentok$tier" "$s" LOGDS_EXPERTS="$SPL/experts_$s.txt" LOGDS_STUDENT="$SPL/student_$s.txt" -- --param experts.topk=1 --param routes.min_dflops=$T   # the student's top-1 verified by its ok forest; none passing -> the full forest search
+    run "studentok$tier" "$s" LOGDS_EXPERTS="$SPL/experts_$s.txt" LOGDS_STUDENT="$SPL/student_$s.txt" -- --param experts.topk=1 --param routes.min_dflops=$T $BC   # the student's top-1 verified by its ok forest; none passing -> the full forest search
   done
 done
