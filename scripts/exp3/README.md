@@ -79,4 +79,4 @@ scripts/run_1bc.sh build work "prep train ablate analyze"                       
 ```
 Report: `work/report/1bc_summary.md` (1b: best C++ vs best Python for the three oracles A dense/no-stream, B dense/stream, C any delivery/stream = reference; 1c: L1 baseline / L2 cost model / L3 experts+student, regret vs oracle C, speed-up vs torch.einsum),
 `diagnosis.md` (per variant: wrong-route loss vs decision/delivery cost, size tiers, worst cases, costly pick -> oracle confusions), `1b_oracles.png`, `1c_regret.png`. Send back `work/report/`, `work/ab/` and `work/table/run/*`.
-For experiment 3 (WORKLOAD=exp3) use the table phase as above; its Python side and the `e2e` arms are section 3 / 5.
+Folder names are free: `WL_DIR=wl_thin TABLE_DIR=table PY_DIR=py_thin AB_DIR=... SPLIT_DIR=... REPORT_DIR=...` (defaults `work/wl_thin`, `work/table`, `work/py`, ...), so data produced by hand with run_table.sh / run_python.sh can be reused. The script is for the THIN workload (1b/1c); experiment 3 / 1d is section 2-5 above.
