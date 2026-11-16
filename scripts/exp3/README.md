@@ -69,3 +69,14 @@ Send back `py_thin/py3_s*.csv` (+ `python_env.txt`) and `py_exp3/` (parts, meta.
 
 ## 6. Experiment 1 (1a) on your machine
 `run_exp1.sh <build_dir> <out_dir>` measures the JIT gated-MLP pipeline (batch / width / depth sweeps, fwd and fwd+bwd): C++ backends std and numcpp (baseline engine only: the pipeline has no einsum node, so the ForeSum engines and gates are not involved) against PyTorch eager / script, on one fast physical core (`CPU=n` to force one; `SHIELD=1 GOVERNOR=1` as above), then runs `analyze_1a.py` (the comparison table) and `compare_exp1.py` (the same tables next to the reference run `data/results_3exp/all.csv`, the machine factor, the scalability sweeps with a plot and the compliance checks). The build must contain `bench_yaml`; set `MKL_ROOT` if it was built with MKL. A few minutes per backend. Send back `<out>/analysis/`, `all.csv`, `cores.log`, `python_env.txt`.
+
+## 7. Experiments 1b / 1c in one command (phases)
+`scripts/run_1bc.sh <build> <work> [phases]` chains: `table` -> `python` -> `prep` -> `train` -> `ablate` -> `analyze` (each resumable, each runnable alone). Typical:
+```
+SHIELD=1 GOVERNOR=1 PYTHON_BIN=/path/to/python-with-torch scripts/run_1bc.sh build work "table"      # ~2 h/session; then the Python timings WITHOUT the table running:
+SHIELD=1 GOVERNOR=1 PYTHON_BIN=/path/to/python-with-torch scripts/run_1bc.sh build work "python"
+scripts/run_1bc.sh build work "prep train ablate analyze"                                              # train on core 1, time the real automatic pick on core 0
+```
+Report: `work/report/1bc_summary.md` (1b: best C++ vs best Python for the three oracles A dense/no-stream, B dense/stream, C any delivery/stream = reference; 1c: L1 baseline / L2 cost model / L3 experts+student, regret vs oracle C, speed-up vs torch.einsum),
+`diagnosis.md` (per variant: wrong-route loss vs decision/delivery cost, size tiers, worst cases, costly pick -> oracle confusions), `1b_oracles.png`, `1c_regret.png`. Send back `work/report/`, `work/ab/` and `work/table/run/*`.
+For experiment 3 (WORKLOAD=exp3) use the table phase as above; its Python side and the `e2e` arms are section 3 / 5.

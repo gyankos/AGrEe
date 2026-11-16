@@ -84,6 +84,8 @@ include_directories(/opt/intel/oneapi/dal/latest/etc/../include)
 include_directories(/opt/intel/oneapi/latest/include)
 include_directories(/opt/intel/oneapi/latest/include/dal)
 include_directories(/opt/intel/oneapi/latest/include)
+include_directories(submodules/magic_enum/include)
+include_directories(submodules/json/include)
 #CMAKE_PREFIX_PATH
 list(APPEND CMAKE_PREFIX_PATH "/opt/intel/oneapi/dal/latest/etc/../lib/cmake/pti")
 list(APPEND CMAKE_PREFIX_PATH "/opt/intel/oneapi/latest" "/opt/intel/oneapi/mkl/latest/lib/cmake/mkl")
@@ -136,6 +138,11 @@ message(STATUS "[logds] GEMM provider: MKL via MKL::MKL (${MKL_INTERFACE_FULL}, 
   # magic_enum (header only): enum names for the meta-model (include/logds/AGREE/meta/cart.hpp)
   find_path(MAGIC_ENUM_INCLUDE_DIR magic_enum/magic_enum.hpp HINTS "submodules/magic_enum/include" "${LOGDS_THIRD_PARTY}/magic_enum/include" /usr/local/include /usr/include REQUIRED)
   target_include_directories(logds_deps INTERFACE "${MAGIC_ENUM_INCLUDE_DIR}")
+
+# nlohmann/json (single header, third_party/json/include or a system install): reads the LightGBM dump_model() files of the boosted experts (backends/gbm.cpp), at load time only.
+#find_path(NLOHMANN_JSON_INCLUDE_DIR nlohmann/json.hpp HINTS "${LOGDS_THIRD_PARTY}/json/include" /usr/local/include /usr/include REQUIRED)
+#target_include_directories(logds_deps INTERFACE "${NLOHMANN_JSON_INCLUDE_DIR}")
+
 
 # Highway: portable SIMD with RUN-TIME dispatch (SSE2/SSSE3/SSE4/AVX2/AVX-512 on x86, NEON/SVE on ARM). The kernels written with it (csf_simd.cpp) are
 # compiled once per target and the best one the CPU supports is picked at start-up, so the default (non -march=native) build runs AVX2 code on a CPU
@@ -208,7 +215,7 @@ endif()
 # Drivers: each *.py file of the Python root folder is its own add_executable; tests are drivers too.
 # ---------------------------------------------------------------------------------------------------------------------
 if(LOGDS_BUILD_EXAMPLES)
-  foreach(ex main multiclause integration_test err_arch benchmark_nesy gradcheck test_jit bench_scalability bench_einsum bench_coo bench_coo_sort bench_tune cost_probe bench_highdim bench_overhead bench_mirror bench_scale bench_workloads tune_routes bench_engine bench_yaml calibrate bench_stats probe_visits probe_ss probe_plan probe_outer probe_overhead probe_precision probe_plan_cost probe_decide_loop probe_warm_loop probe_order probe_dense_direct probe_dense_fit probe_mttkrp_plan probe_mkl_shape probe_mkl_batched probe_gemm_shape probe_fused_chain bench_dense_fused fit_gate)
+  foreach(ex main multiclause integration_test err_arch benchmark_nesy gradcheck test_jit bench_scalability bench_einsum bench_coo bench_coo_sort bench_tune cost_probe bench_highdim bench_overhead bench_mirror bench_scale bench_workloads tune_routes bench_engine bench_yaml calibrate bench_stats probe_visits probe_ss probe_plan probe_outer probe_overhead probe_precision probe_plan_cost probe_decide_loop probe_warm_loop probe_order probe_dense_direct probe_dense_fit probe_mttkrp_plan probe_mkl_shape probe_mkl_batched probe_gemm_shape probe_fused_chain bench_dense_fused fit_gate probe_gated gbm_parity)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/examples/${ex}.cpp")
       add_executable(${ex} src/examples/${ex}.cpp)
       target_link_libraries(${ex} PRIVATE logds_agree PRIVATE MKL::MKL)
@@ -237,14 +244,13 @@ if(LOGDS_BUILD_TESTS)
   enable_testing()
   add_subdirectory(submodules/catch2)
   include(Catch)
-
-  add_executable(logds_tests tests/test_merge.cpp tests/test_proposals.cpp tests/test_grad_clip.cpp tests/test_inplace.cpp tests/test_einsum.cpp tests/test_coo.cpp tests/test_equation.cpp tests/test_cart.cpp tests/test_dense_fused.cpp tests/test_tape.cpp)
-  
+  add_executable(logds_tests tests/test_merge.cpp tests/test_proposals.cpp tests/test_grad_clip.cpp tests/test_inplace.cpp tests/test_einsum.cpp tests/test_coo.cpp tests/test_equation.cpp tests/test_cart.cpp tests/test_dense_fused.cpp tests/test_tape.cpp tests/test_gbm.cpp)
   target_link_libraries(logds_tests PRIVATE logds_agree Catch2::Catch2WithMain MKL::MKL)
 
   if(LOGDS_WITH_TORCH)
     target_sources(logds_tests PRIVATE tests/test_torch_backend.cpp tests/test_coo_torch.cpp)   # Backend<torch::Tensor> against the std backend (+ JIT on torch tensors)
   endif()
+  target_compile_definitions(logds_tests PRIVATE LOGDS_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
   logds_apply_cxx_standard(logds_tests)
   catch_discover_tests(logds_tests WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 endif()

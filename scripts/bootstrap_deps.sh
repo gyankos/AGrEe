@@ -17,6 +17,7 @@ mkdir -p "$TP/build" && cd "$TP"
 [ -d indicators ]  || git clone --depth 1 https://github.com/p-ranav/indicators.git   # header only
 [ -d magic_enum ] || git clone --depth 1 https://github.com/Neargye/magic_enum.git   # header only: enum reflection (meta-model)
 [ -d highway ]     || git clone --depth 1 --branch 1.2.0 https://github.com/google/highway.git   # portable SIMD (run-time dispatch)
+[ -f json/include/nlohmann/json.hpp ] || { mkdir -p json/include/nlohmann && curl -fsSL -o json/include/nlohmann/json.hpp https://github.com/nlohmann/json/releases/download/v3.11.3/json.hpp; }   # single header: JSON (boosted experts, include/logds/AGREE/backends/gbm.hpp)
 [ -d Catch2 ]      || git clone --depth 1 --branch v3.8.1 https://github.com/catchorg/Catch2.git   # unit tests (tests/)
 [ -d nanobind ]    || git clone --depth 1 --recursive https://github.com/wjakob/nanobind.git   # only for -DLOGDS_BUILD_PYTHON=ON
 cmake -S lemon-graph -B build/lemon -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$TP/install" \

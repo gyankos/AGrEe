@@ -63,16 +63,25 @@ struct Student {
     int find(Key k) const { const auto it = std::lower_bound(index.begin(), index.end(), k, [](const auto& a, Key v) { return a.first < v; }); return it != index.end() && it->first == k ? it->second : -1; }
     int find(const std::string& cand) const;          // "route@threads" (tests, dumps)
     void scores(const double* raw, std::vector<float>& out) const;   // raw = the feature values in the order of `features`
+    // Multi-head student (distilled from the boosted experts, scripts/metaexpert/student_distill.py): the layers above are trunk + utility head; "head valid" / "head surr" are two more linear layers on the SAME trunk
+    // activation (P(valid) = sigmoid, surrogate = ln ms of the candidate), "router delta d pmin p ood o" are the escalation constants (margin, validity floor, OOD bound = max |z| of the standardised inputs).
+    Layer hv, hs; bool has_heads = false; double delta = 1e300, p_min = 0.5, ood_tau = 1e300;
+    void forward(const double* raw, std::vector<float>& u, std::vector<float>* valid, std::vector<float>* surr) const;   // valid / surr: nullptr = skip; need has_heads
+    double ood(const double* raw) const;                                                                                  // max_i |z_i|: how far the query is from the training inputs (tens of ns)
 };
 // The decision model: ONE process-wide instance that OWNS the experts and the student (unique_ptr), set up once at initialisation - before any query; the JIT pipeline initialises the infrastructure ahead of the queries,
 // so loading is never part of a decision - and only read afterwards, by every auto node whatever its query. A read is a plain pointer load. Precondition: no auto node / pipeline runs while a model is (re)installed;
 // between experiments the held model is simply replaced (the old one is destroyed), nobody uses it any more.
 class Gateway;
+struct GbmModel;   // gbm.hpp
 class DecisionModel {
 public:
     static DecisionModel& instance() noexcept;
     LoadError init(const std::string& experts_path, const std::string& student_path = "");   // load the experts and (optionally) the student; nothing is installed on an error
     LoadError load_experts(const std::string& path);
+    LoadError load_gbm(const std::string& path);                                            // boosted experts (gbm.hpp); nothing is installed on an error
+    void clear_gbm() noexcept;
+    const GbmModel* gbm() const noexcept { return gb_.get(); }                              // nullptr: none installed
     // the student and the gateway exist PER DIRECTION (0 forward, 1 backward): two independent small models, trained on their own cases (a backward einsum is a different query from any forward one and the
     // two sets are not paired). A direction without its own model has none: it never borrows the other direction's.
     LoadError load_student(const std::string& path, int bwd = 0);
@@ -86,7 +95,7 @@ public:
 ~DecisionModel();
 private:
     DecisionModel();
-    std::unique_ptr<Model> e_; std::unique_ptr<Student> s_[2]; std::unique_ptr<Gateway> g_[2];
+    std::unique_ptr<Model> e_; std::unique_ptr<Student> s_[2]; std::unique_ptr<Gateway> g_[2]; std::unique_ptr<GbmModel> gb_;
 };
 // the expert key of a route and a direction: "family.strategy|bwd" ("legacy.ndvec.dense" -> "ndvec|0", "plan.batched.join.coo" -> "batched.join|0", other routes by their full name)
 std::string expert_key(const std::string& route, int bwd);

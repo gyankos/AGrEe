@@ -230,6 +230,7 @@ std::vector<double> tree_row(const meta::RouteTree& t, const Equation& E, const 
 const experts::Model* expert_model();                 // the singleton's experts (experts::DecisionModel), nullptr when none; owned by the singleton
 const experts::Student* student_model(int bwd = 0);               // the tiny ranking student in front of the experts, nullptr when none
 experts::LoadError load_experts(const std::string& path);     // installs into the singleton: call once at initialisation, never inside a query
+experts::LoadError load_gbm(const std::string& path);         // boosted experts (LOGDS_GBM): the verifier of the router, see experts.router / experts.gbm
 experts::LoadError load_student(const std::string& path, int bwd = 0);   // per direction: 0 forward, 1 backward (LOGDS_STUDENT / LOGDS_STUDENT_BWD)
 experts::LoadError load_gateway(const std::string& path, int bwd = 0);   // the piecewise-linear gateway for small queries (gateway.hpp); LOGDS_GATEWAY at registry start
 void clear_gateway(int bwd = -1);

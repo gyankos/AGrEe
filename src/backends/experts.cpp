@@ -1,5 +1,6 @@
 #include "logds/AGREE/backends/experts.hpp"
 #include "logds/AGREE/backends/gateway.hpp"
+#include "logds/AGREE/backends/gbm.hpp"
 #include <cmath>
 #include <fstream>
 #include <sstream>
@@ -98,6 +99,13 @@ LoadError Student::load(const std::string& path) {
     std::sort(s.order.begin(), s.order.end(), [&](int a, int b) { return s.features[a] < s.features[b]; });
     int prev = static_cast<int>(nf);
     while (in >> kw) {
+        if (kw == "head") {   // extra linear head on the trunk activation (the input width of the last-but-one layer's output)
+            std::string nm; Layer L; in >> nm >> L.in >> L.out; if (nm != "valid" && nm != "surr") return LoadError::BadLayer;
+            if (s.layer.size() < 2 || L.in != s.layer[s.layer.size() - 2].out || L.out != nr) return LoadError::LayerMismatch;
+            L.w.resize(static_cast<std::size_t>(L.in) * L.out); L.b.resize(L.out); for (auto& v : L.w) in >> v; for (auto& v : L.b) in >> v;
+            (nm == "valid" ? s.hv : s.hs) = std::move(L); continue;
+        }
+        if (kw == "router") { std::string k2; for (int i = 0; i < 3; ++i) { double v; in >> k2 >> v; if (k2 == "delta") s.delta = v; else if (k2 == "pmin") s.p_min = v; else if (k2 == "ood") s.ood_tau = v; else return LoadError::BadStudent; } continue; }
         if (kw != "layer") { return LoadError::BadLayer; }
         Layer L; in >> L.in >> L.out; if (L.in != prev) { return LoadError::LayerMismatch; }
         L.w.resize(static_cast<std::size_t>(L.in) * L.out); L.b.resize(L.out);
@@ -106,7 +114,30 @@ LoadError Student::load(const std::string& path) {
     }
     if (!in.eof() && in.fail() && !in.eof()) { return LoadError::ReadError; }
     if (s.layer.empty() || prev != nr) { return LoadError::OutputWidth; }
+    if (!s.hv.w.empty() || !s.hs.w.empty()) { if (s.hv.w.empty() || s.hs.w.empty()) return LoadError::BadLayer; s.has_heads = true; }
     *this = std::move(s); return LoadError::Ok;
+}
+namespace {
+inline void dense(const Student::Layer& L, const std::vector<float>& a, std::vector<float>& z, bool silu) {
+    z.assign(L.out, 0.f);
+    for (int o = 0; o < L.out; ++o) {
+        const float* w = &L.w[static_cast<std::size_t>(o) * L.in]; float acc[8] = {0, 0, 0, 0, 0, 0, 0, 0}; int i = 0;     // 8 independent partial sums: vectorises without -ffast-math
+        for (; i + 8 <= L.in; i += 8) for (int j = 0; j < 8; ++j) acc[j] += w[i + j] * a[i + j];
+        float s = L.b[o] + ((acc[0] + acc[4]) + (acc[1] + acc[5])) + ((acc[2] + acc[6]) + (acc[3] + acc[7])); for (; i < L.in; ++i) s += w[i] * a[i];
+        z[o] = silu ? s / (1.f + std::exp(-s)) : s;
+    }
+}
+}  // namespace
+double Student::ood(const double* raw) const {
+    double m = 0; for (std::size_t i = 0; i < features.size(); ++i) { const double x = raw[i]; m = std::max(m, std::fabs(((x < 0 ? -1.0 : x > 0 ? 1.0 : 0.0) * std::log1p(std::fabs(x)) - mu[i]) / sd[i])); } return m;
+}
+void Student::forward(const double* raw, std::vector<float>& u, std::vector<float>* valid, std::vector<float>* surr) const {
+    std::vector<float> a(features.size()), z;
+    for (std::size_t i = 0; i < a.size(); ++i) { const double x = raw[i]; a[i] = static_cast<float>(((x < 0 ? -1.0 : x > 0 ? 1.0 : 0.0) * std::log1p(std::fabs(x)) - mu[i]) / sd[i]); }
+    for (std::size_t k = 0; k + 1 < layer.size(); ++k) { dense(layer[k], a, z, true); a.swap(z); }   // trunk
+    dense(layer.back(), a, u, false);
+    if (valid && has_heads) { dense(hv, a, *valid, false); for (float& v : *valid) v = 1.f / (1.f + std::exp(-v)); }
+    if (surr && has_heads) dense(hs, a, *surr, false);
 }
 void Student::scores(const double* raw, std::vector<float>& out) const {
     std::vector<float> a(features.size()), z;
@@ -139,6 +170,8 @@ DecisionModel::~DecisionModel() = default;
 void DecisionModel::clear_gateway(int bwd) noexcept { if (bwd < 0) { g_[0].reset(); g_[1].reset(); } else g_[bwd > 0].reset(); }
 DecisionModel& DecisionModel::instance() noexcept { static DecisionModel d; return d; }
 LoadError DecisionModel::load_gateway(const std::string& path, int bwd) { auto g = std::make_unique<Gateway>(); if (const LoadError e = g->load(path); e != LoadError::Ok) return e; g_[bwd > 0] = std::move(g); return LoadError::Ok; }
+LoadError DecisionModel::load_gbm(const std::string& path) { auto m = std::make_unique<GbmModel>(); if (const LoadError e = m->load(path); e != LoadError::Ok) return e; gb_ = std::move(m); return LoadError::Ok; }
+void DecisionModel::clear_gbm() noexcept { gb_.reset(); }
 LoadError DecisionModel::load_experts(const std::string& path) { auto m = std::make_unique<Model>(); if (const LoadError e = m->load(path); e != LoadError::Ok) return e; e_ = std::move(m); return LoadError::Ok; }
 LoadError DecisionModel::load_student(const std::string& path, int bwd) { auto s = std::make_unique<Student>(); if (const LoadError e = s->load(path); e != LoadError::Ok) return e; s_[bwd > 0] = std::move(s); return LoadError::Ok; }
 LoadError DecisionModel::init(const std::string& experts_path, const std::string& student_path) {

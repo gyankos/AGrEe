@@ -4,7 +4,7 @@ categorical feature (integer code, declared categorical_feature); target y = ln(
 (a row is censored only on status 'timeout': the ablation tables hold none).  pok = LightGBM binary classifier on ok (constant when the training split has a single class).
 Output frame: sample, cand, q<tau>..., pok, score = exp(q_score_tau) where pok >= 0.5 (NaN otherwise) - the columns cascade_real's verifier reads."""
 from __future__ import annotations
-import time
+import os, time
 import numpy as np, pandas as pd
 from metaexpert import gbm_censored as G
 
@@ -12,7 +12,8 @@ EXTRA_FEATS = ['thr', 'pin', 'legacy', 'dense_out', 'native_row', 'rep']
 DEFAULTS = dict(rounds=300, lr=0.05, num_leaves=15, min_data_in_leaf=20, delta=0.1, feature_fraction=0.8, bagging_fraction=0.8, lambda_l2=0.0)
 
 
-def fit_predict(train: pd.DataFrame, test: pd.DataFrame, F2, taus=G.TAUS, score_tau=0.5, seed=0, **hp):
+def fit_predict(train: pd.DataFrame, test: pd.DataFrame, F2, taus=G.TAUS, score_tau=0.5, seed=0, export=None, **hp):
+    """export: path of a gbm_experts JSON for the C++ side (export_gbm.py): the fitted quantile boosters, the ok classifier, the feature and route tables"""
     import lightgbm as lgb
     p = {**DEFAULTS, **hp}; feats = list(F2) + EXTRA_FEATS
     routes = sorted(set(train.route) | set(test.route)); rc = {r: i for i, r in enumerate(routes)}
@@ -31,10 +32,37 @@ def fit_predict(train: pd.DataFrame, test: pd.DataFrame, F2, taus=G.TAUS, score_
                       lgb.Dataset(Xtr, label=ok.astype(float), categorical_feature=cat), num_boost_round=int(p['rounds']))
         out['pok'] = c.predict(Xte)
     else: out['pok'] = 1.0 if ok.all() else 0.0
+    if export:
+        from metaexpert import export_gbm as E
+        E.export_gbm(mdl, export, feats, routes, ok_model=c if len(set(ok)) == 2 else None, ok_const=1.0 if ok.all() else 0.0)
+        okm = c if len(set(ok)) == 2 else None; sub = slice(None, None, max(1, len(Xte) // 2000)); Q, pr = E.python_predict(mdl, okm, Xte[sub], ok_const=1.0 if ok.all() else 0.0)
+        E.write_parity(os.path.splitext(export)[0] + '_parity.csv', Xte[sub], Q, pr)   # held-out rows + the Python predictions: `gbm_parity <export> <parity.csv>` (C++) must reproduce them
     out['score'] = np.exp(out[f'q{int(round(100 * score_tau))}']).where(out.pok >= 0.5)
     if {'q25', 'q50', 'q75'} <= set(out.columns): out['lo'], out['mid'], out['hi'] = out.q25, out.q50, out.q75   # the veto's columns (ln ms)
     info = dict(train_rows=int(use.sum()), censored=int(cens.sum()), failed_rows=int((~ok).sum()), routes=len(routes), unseen_test_routes=len(set(test.route) - set(train.route)), fit_s=round(time.time() - t0, 1))
     return out, info
+
+
+def expert_key(route, bwd):
+    """the expert of a route and a direction, as the C++ side keys its experts (experts.cpp expert_key): legacy.X.Y -> X, plan.A.B.C -> A.B, else the full name; then |bwd"""
+    p = route.split('.'); algo = p[1] if route.startswith('legacy.') and len(p) == 3 else '.'.join(p[1:3]) if route.startswith('plan.') and len(p) == 4 else route
+    return f'{algo}|{int(bwd)}'
+
+
+def fit_predict_grouped(train, test, F2, min_rows=60, seed=0, taus=G.TAUS, **hp):
+    """ONE booster set per expert (algorithm family x direction), as the CART experts are keyed; an expert with fewer than `min_rows` training rows (or one the test split has and train lacks) uses the POOLED model.
+    Same output frame as fit_predict; info adds experts / pooled_rows."""
+    kt = np.array([expert_key(r, b) for r, b in zip(train.route, train.bwd)]); ke = np.array([expert_key(r, b) for r, b in zip(test.route, test.bwd)])
+    pooled, info = fit_predict(train, test, F2, taus=taus, seed=seed, **hp); parts, n_exp, n_pooled = [], 0, 0
+    for k in sorted(set(ke)):
+        te = test[ke == k]; tr = train[kt == k]
+        if len(tr) >= min_rows and (tr.ok == 1).sum() >= min_rows // 2:
+            try: o, _ = fit_predict(tr, te, F2, taus=taus, seed=seed, **hp); parts.append(o); n_exp += 1
+            except Exception:   # e.g. LightGBM: no usable feature when min_data_in_leaf exceeds what a thin expert can split -> the pooled model answers
+                parts.append(pooled.merge(te[['sample', 'cand']], on=['sample', 'cand'])); n_pooled += len(te)
+        else:
+            m = pooled.merge(te[['sample', 'cand']], on=['sample', 'cand']); parts.append(m); n_pooled += len(te)
+    out = pd.concat(parts, ignore_index=True); info = dict(info, experts=n_exp, rows_on_pooled=n_pooled); return out, info
 
 
 def picks_all(frame):

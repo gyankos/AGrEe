@@ -90,7 +90,10 @@ def veto_rows(rs, f, P, frame, label, base, grid):
     return out
 
 
-def gbm_frame(rs, seed=7, **hp): return V.fit_predict(rs.ns['train'], rs.ns['test'], rs.ns['F2'], taus=TAUS, seed=seed, **hp)[0]
+def gbm_frame(rs, seed=7, **hp):
+    """GBM_GROUP=expert: one booster set per expert (family x direction, as the CART experts are keyed) instead of one pooled model"""
+    fn = V.fit_predict_grouped if os.environ.get('GBM_GROUP') == 'expert' else V.fit_predict
+    return fn(rs.ns['train'], rs.ns['test'], rs.ns['F2'], taus=TAUS, seed=seed, **hp)[0]
 
 
 def pooled(df):
