@@ -57,7 +57,9 @@ def fit_predict_grouped(train, test, F2, min_rows=60, seed=0, taus=G.TAUS, **hp)
     for k in sorted(set(ke)):
         te = test[ke == k]; tr = train[kt == k]
         if len(tr) >= min_rows and (tr.ok == 1).sum() >= min_rows // 2:
-            o, _ = fit_predict(tr, te, F2, taus=taus, seed=seed, **hp); parts.append(o); n_exp += 1
+            try: o, _ = fit_predict(tr, te, F2, taus=taus, seed=seed, **hp); parts.append(o); n_exp += 1
+            except Exception:   # e.g. LightGBM: no usable feature when min_data_in_leaf exceeds what a thin expert can split -> the pooled model answers
+                parts.append(pooled.merge(te[['sample', 'cand']], on=['sample', 'cand'])); n_pooled += len(te)
         else:
             m = pooled.merge(te[['sample', 'cand']], on=['sample', 'cand']); parts.append(m); n_pooled += len(te)
     out = pd.concat(parts, ignore_index=True); info = dict(info, experts=n_exp, rows_on_pooled=n_pooled); return out, info
