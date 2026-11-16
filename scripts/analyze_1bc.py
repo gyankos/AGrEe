@@ -55,6 +55,11 @@ x['py_best_ms'] = cands.min(axis=1); x['py_best_impl'] = cands.fillna(np.inf).id
 o2 = x.family == 'outer2'
 dn = pd.concat([cands['torch.einsum'], cands['torch_dense']], axis=1)
 x.loc[o2, 'py_best_ms'] = dn.min(axis=1)[o2]; x.loc[o2, 'py_best_impl'] = dn.fillna(np.inf).idxmin(axis=1).where(dn.min(axis=1).notna())[o2]
+# MAD of the winning Python implementation (raw MAD of its repetitions, root-sum-square with the conversion that is charged to it): the 1b/1c verdicts against Python use the same two-step gate as against torch.einsum
+_mad = lambda c: ok(p[c]).fillna(0) if c in p else pd.Series(0.0, index=p.index)
+_pm = {'torch.einsum': np.sqrt(_mad('einsum_mad') ** 2 + _mad('dens_mad') ** 2), 'torch_dense': np.sqrt(_mad('torch_dense_mad') ** 2 + _mad('conv_torch_mad') ** 2),
+       'torch_sparse': np.sqrt(_mad('torch_csr_mad') ** 2 + _mad('conv_torch_mad') ** 2), 'scipy_csr': np.sqrt(_mad('scipy_csr_mad') ** 2 + _mad('conv_scipy_mad') ** 2)}
+x['py_best_mad'] = [(_pm[i].get(cs, 0.0) if isinstance(i, str) else 0.0) for cs, i in zip(x.index, x.py_best_impl)]
 x['out_cells'] = [float(np.prod([float(v) for v in [r[f'd{k}.out'] for k in range(14)] if v == v])) if True else 0 for _, r in x.iterrows()]
 x['operands'] = x.roles; x['delivery'] = x.delivery
 # ---- 1c variants -------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -95,7 +100,7 @@ for i in (1, 2, 3):
     x[f'dim{i}_value'] = [r[r[f'dim{i}']] if r[f'dim{i}'] else float('nan') for _, r in x.iterrows()]
 # ---- instance files ----------------------------------------------------------------------------------------------------------------------------------------------------
 c1 = ['case', 'family', 'operands', 'delivery', 'n', 'rank', 'R', 'nnz', 'numel', 'density', 'out_cells', 'dim1', 'dim1_value', 'dim2', 'dim2_value', 'dim3', 'dim3_value',
-      'cpp_best_ms', 'cpp_best_route', 'cpp_B_ms', 'cpp_B_route', 'cpp_C_ms', 'cpp_C_route', 'cpp_C_want', 'py_best_ms', 'py_best_impl', 'py_dens_ms', 'py_conv_scipy_ms', 'py_conv_torch_ms', 'torch_einsum_ms', 'torch_einsum_kernel_ms']
+      'cpp_best_ms', 'cpp_best_route', 'cpp_B_ms', 'cpp_B_route', 'cpp_C_ms', 'cpp_C_route', 'cpp_C_want', 'py_best_ms', 'py_best_mad', 'py_best_impl', 'py_dens_ms', 'py_conv_scipy_ms', 'py_conv_torch_ms', 'torch_einsum_ms', 'torch_einsum_kernel_ms']
 b = x[x.cpp_best_ms.notna() & x.py_best_ms.notna()].copy()
 b['speedup_cpp_vs_py'] = b.py_best_ms / b.cpp_best_ms; b['cpp_faster'] = b.cpp_best_ms <= b.py_best_ms + MG
 b[c1 + ['speedup_cpp_vs_py']].to_csv(os.path.join(a.out, '1b_instances.csv'), index=False, float_format='%.6g')
@@ -157,6 +162,15 @@ if len(c):
             cn = vs(f, k); line.append(f'{cn["faster"]} / {cn["comparable-noise"] + cn["comparable-negligible"]} / {cn["inconclusive"]} / {cn["slower"]}')
         rr.append(line)
     out.append(md_table(['variant'] + [f'{g} (n={len(f)})' for g, f in groups], rr))
+    gp = [(g, f[f.py_best_ms.notna()]) for g, f in groups]; gp = [(g, f) for g, f in gp if len(f)]
+    out.append('\n**full verdicts against the BEST PYTHON implementation (input conversion charged; same MAD gate): faster / comparable (noise+negligible) / inconclusive / slower, per query type. "comparable" = within noise or below the practical threshold**\n')
+    rr = []
+    for n, k in COLS:
+        line = [n]
+        for g, f in gp:
+            cn = vs(f, k, 'py_best'); line.append(f'{cn["faster"]} / {cn["comparable-noise"] + cn["comparable-negligible"]} / {cn["inconclusive"]} / {cn["slower"]}')
+        rr.append(line)
+    out.append(md_table(['variant'] + [f'{g} (n={len(f)})' for g, f in gp], rr))
     out.append('\n**pairwise: is one ForeSum candidate really better than another? (faster / comparable / inconclusive / slower for the FIRST against the second)**\n')
     pairs = [(a_, b_) for a_, b_ in [('L3', 'baseline'), ('student', 'baseline'), ('student', 'L3'), ('studentok', 'baseline'), ('studentok', 'L3'), ('studentok', 'student'), ('cost', 'baseline')] if f'{a_}_ms' in c and f'{b_}_ms' in c]
     rr = []
