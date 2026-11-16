@@ -12,5 +12,7 @@ for S in $SPLITS; do
   taskset -c "$CORE" "$TR" estimate "$OUT/abl_test_$S.csv" --models "$OUT/abl_models_$S.txt" --write "$OUT/abl_test_est_$S.csv" > "$OUT/est_$S.log" 2>&1
   taskset -c "$CORE" "$PY" "$HERE/expert_stack.py" "$T" "$OUT/abl_test_$S.csv" "$OUT/abl_test_est_$S.csv" --seed "$S" --export "$OUT/experts_$S.txt" > "$OUT/experts_$S.log" 2>&1
   taskset -c "$CORE" "$PY" "$HERE/student_stack.py" "$T" "$OUT/abl_test_$S.csv" "$OUT/abl_test_est_$S.csv" --seed "$S" --export-student "$OUT/student_$S.txt" > "$OUT/student_$S.log" 2>&1
+  taskset -c "$CORE" "$PY" "$HERE/model_selection/fit_gateway.py" "$T" "$OUT/gateway_$S" --train "$OUT/abl_train_$S.csv" --test "$OUT/abl_test_$S.csv" > "$OUT/gateway_$S.log" 2>&1   # the small-query gateway (header numbers only, tens of ns): gateway_$S.txt, trained on the TRAIN split only
+  [ -s "$OUT/gateway_$S.txt" ] || { echo "split $S: gateway_$S.txt was not written (see gateway_$S.log)" >&2; exit 1; }
   echo "split $S done"
 done
