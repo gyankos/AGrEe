@@ -32,6 +32,9 @@ python3 scripts/exp3/merge_exp3.py exp3/routes
 
 ## 3. End-to-end arms (needs the models to compare)
 ```
+# MODELDIR (once, from the whole thin table; core 1, resumable, ~minutes):
+scripts/exp3/make_models.sh work/table.csv MODELDIR BUILD
+# -> experts.txt student_fwd.txt student_bwd.txt gateway.txt gateway_bwd.txt (+ models.txt, est.csv)
 python3 scripts/exp3/run_exp3.py e2e --build-dir BUILD --config experiments/einsum.yaml --out exp3/e2e --cores 2 --sessions 3 --reps 3 \
         --models MODELDIR --python /path/to/python-with-torch
 ```
