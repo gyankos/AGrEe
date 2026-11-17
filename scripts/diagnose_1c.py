@@ -14,7 +14,7 @@ ap = argparse.ArgumentParser(); ap.add_argument('--table', required=True); ap.ad
 ap.add_argument('--py3'); ap.add_argument('--top', type=int, default=15); a = ap.parse_args(); os.makedirs(a.out, exist_ok=True)
 t = pd.read_csv(a.table, usecols=['case', 'route', 'want', 'ms', 'status', 'dflops'], low_memory=False)
 t = t[(t.status == 'ok') & ~t.case.str.contains(':bwd|cover\\.')]
-oc = t.loc[t.groupby('case').ms.idxmin()].set_index('case'); ob = t[t.want == 'dense']; ob = ob.loc[ob.groupby('case').ms.idxmin()].set_index('case'); DFL = t.drop_duplicates('case').set_index('case').dflops
+oc = t.loc[t.groupby('case').ms.idxmin()].set_index('case'); ob = t[(t.want == 'dense') & ~t.route.str.contains('stream')]; ob = ob.loc[ob.groupby('case').ms.idxmin()].set_index('case'); DFL = t.drop_duplicates('case').set_index('case').dflops
 tab = t[t.want == 'dense'].groupby(['case', 'route']).ms.min()   # the DELIVERED format of the automatic call is dense: the picked route's table time must be its DENSE-delivery row (output materialisation included); no dense row (skipped_mem, failed) -> NaN = not evaluable, never a loss
 py = None
 if a.py3:
@@ -35,14 +35,14 @@ if D.empty: sys.exit('no ab_<variant>_<split>.csv in ' + a.ablation)
 D['excess_ms'] = D.auto_ms - D.oracle_ms; D['route_loss_ms'] = (D.pick_table_ms - D.oracle_ms).clip(lower=0); D['overhead_ms'] = D.auto_ms - D.pick_table_ms
 D['same_route'] = D.pick == D.oracle_route; D['ratio'] = D.auto_ms / D.oracle_ms; D['delivery_gap_ms'] = D.oracle_ms - D.oracle_C_ms; D['tier'] = pd.cut(D.dflops, [-1, 1e5, 1e6, 1e8, np.inf], labels=['<=1e5', '1e5-1e6', '1e6-1e8', '>1e8'])
 D.to_csv(os.path.join(a.out, 'diagnosis_cases.csv'), index=False, float_format='%.6g')
-out = ['# 1c diagnosis: where the automatic pick loses (it delivers a DENSE result: the reachable reference is oracle B = fastest measured DENSE-delivery route, stream.* allowed; oracle C = any delivery is a lower bound it cannot reach)\n',
-       'excess = auto_ms - oracle B; **wrong route** = picked route\'s table time - oracle B (decision quality); **delivery gap** = oracle B - oracle C (what a sparse/any delivery would save; not a decision error); **decision/delivery** = auto_ms - picked route\'s table time (cost of deciding + cold call). Sums in ms over the held-out cases.\n']
+out = ['# 1c diagnosis: where the automatic pick loses (it delivers a DENSE result: the reachable reference is oracle A = fastest measured DENSE-delivery route WITHOUT stream.* (auto never selects stream.*); oracle C = any delivery, stream allowed, is a lower bound it cannot reach)\n',
+       'excess = auto_ms - oracle A; **wrong route** = picked route\'s table time - oracle A (decision quality); **delivery gap** = oracle A - oracle C (what a sparse/any delivery would save; not a decision error); **decision/delivery** = auto_ms - picked route\'s table time (cost of deciding + cold call). Sums in ms over the held-out cases.\n']
 rr = []
 for v, g in D.groupby('variant', sort=False):
     g = g[g.auto_ms.notna() & g.oracle_ms.notna()]; sp = g[g.python_ms.notna()]
     rr.append([v, len(g), f'{gm(g.ratio):.1f}', f'{g.auto_ms.sum():.2f}', f'{g.oracle_ms.sum():.3f}', f'{g.oracle_C_ms.sum():.3f}', f'{g.route_loss_ms.sum():.2f}', f'{g.overhead_ms.clip(lower=0).sum():.2f}', f'{100 * g.same_route.mean():.0f}%',
                f'{100 * (sp.auto_ms <= sp.python_ms).mean():.0f}%' if len(sp) else '-', f'{gm(sp.python_ms / sp.auto_ms):.2f}x' if len(sp) else '-'])
-out += [md_table(['variant', 'cases', 'geomean time/oracle B', 'sum auto (ms)', 'sum oracle B (ms)', 'sum oracle C (ms)', 'wrong-route loss (ms)', 'decision/delivery (ms)', 'pick = oracle B route', 'faster than Python', 'geomean speed-up vs Python'], rr)]
+out += [md_table(['variant', 'cases', 'geomean time/oracle A', 'sum auto (ms)', 'sum oracle A (ms)', 'sum oracle C (ms)', 'wrong-route loss (ms)', 'decision/delivery (ms)', 'pick = oracle A route', 'faster than Python', 'geomean speed-up vs Python'], rr)]
 for v, g in D.groupby('variant', sort=False):
     g = g[g.auto_ms.notna() & g.oracle_ms.notna()]
     out += [f'\n## {v}\n', '**by size tier (dflops)**\n', md_table(['tier', 'cases', 'geomean time/oracle', 'sum auto (ms)', 'sum oracle (ms)', 'wrong-route loss (ms)', 'decision/delivery (ms)', 'median decision/delivery (us)'],
@@ -50,8 +50,8 @@ for v, g in D.groupby('variant', sort=False):
     out += ['\n**by family**\n', md_table(['family', 'cases', 'geomean time/oracle', 'pick = oracle route', 'wrong-route loss (ms)', 'decision/delivery (ms)'],
             [[k, len(h), f'{gm(h.ratio):.1f}', f'{100 * h.same_route.mean():.0f}%', f'{h.route_loss_ms.sum():.2f}', f'{h.overhead_ms.clip(lower=0).sum():.2f}'] for k, h in g.groupby('family')])]
     top = g.sort_values('excess_ms', ascending=False).head(a.top)
-    out += [f'\n**{a.top} cases with the largest excess**\n', md_table(['case', 'auto (ms)', 'oracle B (ms)', 'picked route', 'oracle B route', 'picked route table (ms)', 'python (ms)'],
+    out += [f'\n**{a.top} cases with the largest excess**\n', md_table(['case', 'auto (ms)', 'oracle A (ms)', 'picked route', 'oracle A route', 'picked route table (ms)', 'python (ms)'],
             [[r.case, f'{r.auto_ms:.3g}', f'{r.oracle_ms:.3g}', r.pick, r.oracle_route, f'{r.pick_table_ms:.3g}', f'{r.python_ms:.3g}'] for r in top.itertuples()])]
     wr = g[g.route_loss_ms > 0].groupby(['pick', 'oracle_route']).agg(n=('case', 'size'), loss=('route_loss_ms', 'sum')).sort_values('loss', ascending=False).head(8)
-    out += ['\n**most costly (pick -> oracle) confusions**\n', md_table(['picked', 'oracle B', 'cases', 'loss (ms)'], [[i[0], i[1], r.n, f'{r.loss:.3g}'] for i, r in wr.iterrows()])]
+    out += ['\n**most costly (pick -> oracle) confusions**\n', md_table(['picked', 'oracle A', 'cases', 'loss (ms)'], [[i[0], i[1], r.n, f'{r.loss:.3g}'] for i, r in wr.iterrows()])]
 open(os.path.join(a.out, 'diagnosis.md'), 'w').write('\n'.join(out) + '\n'); print('\n'.join(out[:3]))
