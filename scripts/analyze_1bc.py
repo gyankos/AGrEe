@@ -185,7 +185,7 @@ if len(c):
     for n, k in COLS + [('best of baseline/cost/L3', 'best_of_three'), ('torch.einsum', 'torch_einsum')]:
         rr.append([n] + [f'{gm((f[f"{k}_ms"] / f.cpp_best_ms).dropna()):.2f}' for g, f in groups])
     out.append(md_table(['variant'] + [f'{g}' for g, f in groups], rr))
-    out.append('\n**regret vs oracle C (best route of ANY delivery, stream.* allowed): geomean time/oracle C; sum of times / sum of oracle C**\n')
+    out.append('\n**distance to oracle C (best route of ANY delivery, stream.* allowed): a LOWER BOUND that the automatic dense-delivery call cannot reach (it never selects stream.* and always delivers dense); the reachable reference is the regret table above. geomean time/oracle C | sum of times / sum of oracle C**\n')
     rr = []
     for n, k in COLS + [('best of baseline/cost/L3', 'best_of_three'), ('torch.einsum', 'torch_einsum')]:
         rr.append([n] + [f'{gm((f[f"{k}_ms"] / f.cpp_C_ms).dropna()):.1f} | {f[f"{k}_ms"].sum() / f.cpp_C_ms.sum():.1f}' for g, f in groups])
