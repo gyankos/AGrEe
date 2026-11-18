@@ -63,7 +63,7 @@ The NumCpp backend is 2-D only (rank ≥ 3 is rejected); use `--backend std` for
 python -m venv .venv && source .venv/bin/activate
 pip install -e .                       # scikit-build-core builds the nanobind module through CMakeLists.txt (needs a C++23 compiler); add ".[torch]" / ".[gbm]" for the extras
 pip install -e . -C wheel.cmake=false  # training / experiments / models only: no C++ build, no compiler
-python -m pytest                       # python/logds/AGREE/tests (the C++ module is needed only by test_agree)
+python -m pytest                       # python/logds/AGREE/tests; the end-to-end test of the C++ module runs as `python -m logds.AGREE.tests.test_agree`
 ```
 Without pip, by hand: `cmake -S . -B build -DLOGDS_BUILD_PYTHON=ON && cmake --build build --target logds_core -j2`, then `PYTHONPATH=build/python python -m logds.AGREE.tests.test_agree`.
 `from logds import AGREE as agree` exposes `TapeBuilder(backend)`, `make_loss(backend, name, **p)`, `randn(backend, shape, seed)`; the

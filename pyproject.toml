@@ -34,4 +34,5 @@ build.targets = ["logds_core"]
 
 [tool.pytest.ini_options]
 testpaths = ["python/logds/AGREE/tests"]
-addopts = "-p no:cacheprovider"
+# test_agree.py needs the built module and runs as a script: python -m logds.AGREE.tests.test_agree
+addopts = "-p no:cacheprovider --ignore=python/logds/AGREE/tests/test_agree.py"
