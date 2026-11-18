@@ -85,6 +85,9 @@ static std::vector<double> softmax_rows(const std::vector<double>& x, int rows, 
     return p;
 }
 
+// address of a temporary target tensor, valid until the end of the full expression
+static const NdVec* tgt(const NdVec& a) { return &a; }
+
 TEST_CASE("P1: Log / Log2 / Log10 backward clips the argument to [1e-6, 1e12] before dividing", "[proposals][P1]") {
     const std::vector<float> x = {1e-9f, 0.f, -3.f, 1e-6f, 0.5f, 3.f};
     const float up = 1e-7f;
@@ -110,7 +113,7 @@ TEST_CASE("P2: FuzzyImplication (Lukasiewicz) gradient mask: zero where 1-A+B is
 
 TEST_CASE("P3: MAE gradient is sign(pred - target)/N with sign(0) = 0", "[proposals][P3]") {
     auto l = loss("mae");
-    const A g = l->backward(vec({1.f, 2.f, 3.f, 4.f}, {2, 2}), vec({1.f, 0.f, 5.f, 4.f}, {2, 2}), *b);
+    const A g = l->backward(vec({1.f, 2.f, 3.f, 4.f}, {2, 2}), tgt(vec({1.f, 0.f, 5.f, 4.f}, {2, 2})), *b);
     report("P3 mae: 0 at equality, +-1/N elsewhere", flat(g) == std::vector<float>{0.f, 0.25f, -0.25f, 0.f});
 }
 
@@ -120,7 +123,7 @@ TEST_CASE("P4/P5: cross-entropy and KL gradients are the derivatives of the batc
     std::vector<float> t_ce(B * C, 0.f);
     for (int r = 0; r < B; ++r) t_ce[r * C + (r % C)] = 1.f;
     std::vector<float> lf(logits.begin(), logits.end());
-    auto ce = loss("cross_entropy")->backward(vec(lf, {B, C}), vec(t_ce, {B, C}), *b);
+    auto ce = loss("cross_entropy")->backward(vec(lf, {B, C}), tgt(vec(t_ce, {B, C})), *b);
     auto ce_num = numeric_grad(logits, [&](const std::vector<double>& x) {
         auto p = softmax_rows(x, B, C);
         double L = 0;
@@ -131,7 +134,7 @@ TEST_CASE("P4/P5: cross-entropy and KL gradients are the derivatives of the batc
 
     std::vector<double> tl = {0.5, 1.0, -0.3, 2.0, -1.0, 0.2, 0.0, 0.7, 1.3, -0.4, 0.8, 0.1};
     std::vector<float> tf(tl.begin(), tl.end());
-    auto kl = loss("kl_divergence_logits")->backward(vec(lf, {B, C}), vec(tf, {B, C}), *b);
+    auto kl = loss("kl_divergence_logits")->backward(vec(lf, {B, C}), tgt(vec(tf, {B, C})), *b);
     auto q = softmax_rows(tl, B, C);
     auto kl_num = numeric_grad(logits, [&](const std::vector<double>& x) {
         auto p = softmax_rows(x, B, C);
@@ -146,7 +149,7 @@ TEST_CASE("P6: Dice gradient is the quotient rule with eps in numerator and deno
     const double eps = 0.5;
     std::vector<double> p = {0.05, 0.4, 0.2, 0.1, 0.35, 0.15};
     std::vector<float> t = {1.f, 0.f, 1.f, 0.f, 0.f, 1.f}, pf(p.begin(), p.end());
-    auto g = LossRegistry<A>::instance().create("dice_f1", LossParams{{"eps", eps}})->backward(vec(pf, {6, 1}), vec(t, {6, 1}), *b);
+    auto g = LossRegistry<A>::instance().create("dice_f1", LossParams{{"eps", eps}})->backward(vec(pf, {6, 1}), tgt(vec(t, {6, 1})), *b);
     auto num = numeric_grad(p, [&](const std::vector<double>& x) {
         double I = 0, S = 0;
         for (int i = 0; i < 6; ++i) { I += x[i] * t[i]; S += x[i] + t[i]; }
