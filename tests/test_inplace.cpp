@@ -608,11 +608,11 @@ void epilogue_equals_separate_passes(const char* name) {
         for (int kind = 0; kind < 3; ++kind) {
             INFO("kind " << kind << " shape " << repr(sh));
             auto pre = pre0;
-            std::optional<T<Bk>> out, t;
+            Slot<T<Bk>> out, t;
             if (!bk.act_bias_into(kind, out, pre, bias, &t)) continue;  // no kernel on this backend: the chain falls back
             auto z = pre0;
             bk.add_(z, bias);
-            std::optional<T<Bk>> ref, tref;
+            Slot<T<Bk>> ref, tref;
             if (kind == 0) bk.act_sigmoid_into(ref, z);
             if (kind == 1) bk.act_tanh_into(ref, z);
             if (kind == 2) bk.act_gelu_into(ref, z, tref);
@@ -667,7 +667,7 @@ void epilogue_chain_tracks_plain_tape(const char* name, const GradClip& clip) {
     for (int batch : {8, 8, 5, 8, 3, 8}) {
         const auto xj = make(*bj, {batch, 4}, ++seed), xp = make(*bp, {batch, 4}, seed);
         std::string where = "jit";
-        std::optional<T<Bk>> oj, op;
+        Slot<T<Bk>> oj, op;
         try {
             oj = tj->transform({{"X", xj}}).at("out");
             where = "plain";
