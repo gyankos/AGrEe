@@ -1,5 +1,5 @@
 // experts.hpp - the expert stack as the dispatcher runs it: one expert per (algorithm, forward/backward), each a pair of random forests (the log of the delivered time, the probability of a correct run) over the
-// pre-run case features + the delivery / configuration of the candidate. Trained by scripts/expert_stack.py (scikit-learn), exported to a text file, evaluated here without any library.
+// pre-run case features + the delivery / configuration of the candidate. Trained by python/logds/AGREE/models/expert_stack/trees/cart/expert_stack.py (scikit-learn), exported to a text file, evaluated here without any library.
 //
 // File: "experts 1", "features <names>", then per expert "expert <algo|bwd> <rows>", the time model ("time <n>" + n trees | "consttime <v>" | "notime") and the ok model ("ok <n>" + n trees | "okconst <0|1>");
 // a tree is "tree <nodes>" followed by one line per node "<feature> <threshold> <left> <right> <value>" (feature -1: a leaf, value = its prediction; children are indices inside the tree).
@@ -51,7 +51,7 @@ struct Model {
     const Expert* find(Key k) const { const auto it = std::lower_bound(list.begin(), list.end(), k, [](const auto& a, Key v) { return a.first < v; }); return it != list.end() && it->first == k ? &it->second : nullptr; }
     const Expert* find(const std::string& name_bwd) const;   // "family|bwd" (tests, dumps)
 };
-// The student: a tiny MLP (case features -> one score per route) trained with a ListNet loss on the measured times (scripts/student_stack.py). One pass ranks every route; the forests only verify the top K.
+// The student: a tiny MLP (case features -> one score per route) trained with a ListNet loss on the measured times (python/logds/AGREE/models/student/student_stack.py). One pass ranks every route; the forests only verify the top K.
 // File: "student 1", "features <names>", "mu ..", "sd ..", "tau t", "routes n" + n names ("route@threads"), then 3 x ("layer in out" + out rows of in weights + one line of out biases). Inputs: (sign(x)*log1p|x| - mu) / sd, SiLU between layers.
 struct Student {
     std::vector<std::string> features; std::vector<double> mu, sd; double tau = 0.3; std::vector<int> order;   // order: feature indices sorted by name (merge join with the case features)
@@ -63,7 +63,7 @@ struct Student {
     int find(Key k) const { const auto it = std::lower_bound(index.begin(), index.end(), k, [](const auto& a, Key v) { return a.first < v; }); return it != index.end() && it->first == k ? it->second : -1; }
     int find(const std::string& cand) const;          // "route@threads" (tests, dumps)
     void scores(const double* raw, std::vector<float>& out) const;   // raw = the feature values in the order of `features`
-    // Multi-head student (distilled from the boosted experts, scripts/metaexpert/student_distill.py): the layers above are trunk + utility head; "head valid" / "head surr" are two more linear layers on the SAME trunk
+    // Multi-head student (distilled from the boosted experts, python/logds/AGREE/models/student/student_distill.py): the layers above are trunk + utility head; "head valid" / "head surr" are two more linear layers on the SAME trunk
     // activation (P(valid) = sigmoid, surrogate = ln ms of the candidate), "router delta d pmin p ood o" are the escalation constants (margin, validity floor, OOD bound = max |z| of the standardised inputs).
     Layer hv, hs; bool has_heads = false; double delta = 1e300, p_min = 0.5, ood_tau = 1e300;
     void forward(const double* raw, std::vector<float>& u, std::vector<float>* valid, std::vector<float>* surr) const;   // valid / surr: nullptr = skip; need has_heads

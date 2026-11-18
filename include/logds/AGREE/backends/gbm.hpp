@@ -1,5 +1,5 @@
 #pragma once
-// Boosted experts (LightGBM) for the decision: the C++ side of scripts/metaexpert/export_gbm.py.
+// Boosted experts (LightGBM) for the decision: the C++ side of python/logds/AGREE/models/expert_stack/trees/gbm/export_gbm.py.
 // One file ("gbm_experts 1", JSON) holds, for ONE model over every candidate row: the feature names (the inputs, in the order of the training matrix, the ROUTE code last), the route table
 // (name -> categorical code), one booster per quantile level (smooth right-censored pinball objective, raw score + init, sorted along the quantile axis so they never cross) and the ok classifier.
 // Every booster is LightGBM's own dump_model() tree structure; it is converted ONCE at load to flat vectors (no strings, no pointers, no allocation in predict). A route is a NUMBER: the file's route names

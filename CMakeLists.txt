@@ -6,7 +6,7 @@ project(logds_agree LANGUAGES CXX)
 # ---------------------------------------------------------------------------------------------------------------------
 option(LOGDS_USE_SUBMODULES "Build lemon / NumCpp / yaml-cpp / indicators from submodules/ when they are checked out" ON)
 option(LOGDS_WITH_TORCH     "Enable Backend<torch::Tensor> (needs libTorch: -DTorch_DIR=.../libtorch/share/cmake/Torch)" OFF)
-option(LOGDS_BUILD_PYTHON   "Build the nanobind module logds.AGREE._core (C++ backends exposed to Python)" OFF)
+option(LOGDS_BUILD_PYTHON   "Build the nanobind module logds.AGREE.pipeline._core (C++ backends exposed to Python)" OFF)
 option(LOGDS_BUILD_EXAMPLES "Build the drivers of src/examples (one add_executable per Python root script)" ON)
 option(LOGDS_BUILD_TESTS    "Build the Catch2 unit tests of tests/ (ctest discovers every TEST_CASE)" ON)
 set(LOGDS_CUDA_ROOT "" CACHE PATH "Optional CUDA toolkit root used together with LOGDS_WITH_TORCH (e.g. /usr/local/cuda-13.2)")
@@ -240,8 +240,8 @@ file(GLOB LOGDS_ALGORITHM_HEADERS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}
 list(FILTER LOGDS_ALGORITHM_HEADERS EXCLUDE REGEX "wiring\\.hpp$")
 if(Python3_Interpreter_FOUND)
   add_custom_command(OUTPUT "${CMAKE_CURRENT_SOURCE_DIR}/include/logds/AGREE/backends/algorithms/wiring.hpp"
-    COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_algorithm_wiring.py" "${CMAKE_CURRENT_SOURCE_DIR}/include/logds/AGREE/backends/algorithms"
-    DEPENDS ${LOGDS_ALGORITHM_HEADERS} "${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_algorithm_wiring.py"
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/python/logds/AGREE/data_gen/gen_algorithm_wiring.py" "${CMAKE_CURRENT_SOURCE_DIR}/include/logds/AGREE/backends/algorithms"
+    DEPENDS ${LOGDS_ALGORITHM_HEADERS} "${CMAKE_CURRENT_SOURCE_DIR}/python/logds/AGREE/data_gen/gen_algorithm_wiring.py"
     COMMENT "Generating the algorithm registrator (algorithms/wiring.hpp)")
   add_custom_target(RunAlgorithmWiring DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/logds/AGREE/backends/algorithms/wiring.hpp")
 endif()
@@ -319,14 +319,17 @@ if(LOGDS_BUILD_TESTS)
   if(LOGDS_WITH_TORCH)
     target_sources(logds_tests PRIVATE tests/test_torch_backend.cpp tests/test_coo_torch.cpp)   # Backend<torch::Tensor> against the std backend (+ JIT on torch tensors)
   endif()
-  target_compile_definitions(logds_tests PRIVATE LOGDS_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+  target_compile_definitions(logds_tests PRIVATE LOGDS_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/python/logds/AGREE/parities")   # the parity fixtures live with the Python package that writes them
   logds_apply_cxx_standard(logds_tests)
   catch_discover_tests(logds_tests WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 endif()
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Python module (nanobind): logds.AGREE._core. Build the wheel layout in <build>/python/logds/AGREE and use
-#   PYTHONPATH=<build>/python python -c "from logds import AGREE"
+# Python module (nanobind): logds.AGREE.pipeline._core, the C++ front-end of the package in python/logds/AGREE.
+#   pip install -e .   (pyproject.toml: scikit-build-core runs this file with -DLOGDS_BUILD_PYTHON=ON and installs the module to logds/AGREE/pipeline)
+#   by hand:           cmake -S . -B build -DLOGDS_BUILD_PYTHON=ON && cmake --build build --target logds_core
+#                      -> the module is built into <build>/python/logds/AGREE/pipeline and the package sources are copied next to it:
+#                         PYTHONPATH=<build>/python python -c "from logds import AGREE"
 # ---------------------------------------------------------------------------------------------------------------------
 if(LOGDS_BUILD_PYTHON)
   if(CMAKE_VERSION VERSION_LESS 3.18)
@@ -345,12 +348,10 @@ if(LOGDS_BUILD_PYTHON)
   endif()
   # NOMINSIZE: nanobind defaults to -Os, but the whole tape / operators / JIT kernels are header templates instantiated in this TU -> keep -O3
   nanobind_add_module(logds_core NB_STATIC NOMINSIZE src/python/bindings.cpp)
-  set_target_properties(logds_core PROPERTIES OUTPUT_NAME "_core" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/python/logds/AGREE")
+  set_target_properties(logds_core PROPERTIES OUTPUT_NAME "_core" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/python/logds/AGREE/pipeline")
   target_link_libraries(logds_core PRIVATE logds_agree)
   target_compile_features(logds_core PRIVATE cxx_std_23)
   add_custom_command(TARGET logds_core POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/python/logds/AGREE/__init__.py" "${CMAKE_CURRENT_BINARY_DIR}/python/logds/AGREE/__init__.py"
-    COMMAND ${CMAKE_COMMAND} -E touch "${CMAKE_CURRENT_BINARY_DIR}/python/logds/__init__.py")
-  install(TARGETS logds_core LIBRARY DESTINATION logds/AGREE)
-  install(FILES python/logds/AGREE/__init__.py DESTINATION logds/AGREE)
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/python/logds" "${CMAKE_CURRENT_BINARY_DIR}/python/logds")   # the package next to the module (manual builds)
+  install(TARGETS logds_core LIBRARY DESTINATION logds/AGREE/pipeline)
 endif()

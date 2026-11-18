@@ -1,4 +1,4 @@
-// algorithms/chainsp.hpp - the algorithm of the "chainsp" group: one sparse operand x two or more dense ones, the sparse operand is never densified. Scanned by scripts/gen_algorithm_wiring.py.
+// algorithms/chainsp.hpp - the algorithm of the "chainsp" group: one sparse operand x two or more dense ones, the sparse operand is never densified. Scanned by python/logds/AGREE/data_gen/gen_algorithm_wiring.py.
 #pragma once
 #include "logds/AGREE/backends/algorithm.hpp"
 #include "logds/AGREE/backends/algorithms.hpp"

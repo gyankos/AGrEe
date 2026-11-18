@@ -1,5 +1,10 @@
-experiments/
-results/
+/experiments/
+/results/
 config/machine.conf
 __pycache__/
 *.pyc
+
+build/
+*.egg-info/
+dist/
+_skbuild/

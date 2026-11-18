@@ -10,7 +10,7 @@
 //   finish   output ordering / densify
 //   total    convert + join + finish  (what one einsum call costs when the operands already ARE COO)
 // Baselines on the same data: dense_own = NdVec::einsum in dense mode (GEMM plans), densify = COO->dense scatter + dense_own (what a pipeline without
-// sparse support must do). torch.einsum on sparse COO / CSR inputs is `unsupported` in PyTorch (measured in python/examples/bench_coo.py).
+// sparse support must do). torch.einsum on sparse COO / CSR inputs is `unsupported` in PyTorch (measured in python/logds/AGREE/experiments/benchmarks/bench_coo.py).
 // check_err = max |result - dense reference| / max(1, max|reference|) over the whole output; the run aborts when it exceeds 1e-3 (float sums of up to 3e6 terms in different orders differ by ~1e-4; the unit tests check 1e-5 on small shapes and against a double-precision brute force).
 #include <algorithm>
 #include <chrono>

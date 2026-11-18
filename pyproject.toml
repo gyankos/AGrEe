@@ -1,0 +1,37 @@
+[build-system]
+requires = ["scikit-build-core>=0.10", "nanobind>=2.0"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "logds-agree"
+version = "0.1.0"
+description = "AGREE: learned automatic route decision for einsum over sparse / dense tensors (C++23 engine + nanobind bindings, Python training and experiments)"
+readme = "README.md"
+requires-python = ">=3.12,<3.15"
+dependencies = [
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "pandas>=2.0",
+    "PyYAML>=6.0",
+    "scikit-learn>=1.3",
+    "tqdm>=4.60",
+]
+
+[project.optional-dependencies]
+torch = ["torch>=2.2"]                    # CPU is enough: pip install -e ".[torch]" --extra-index-url https://download.pytorch.org/whl/cpu
+gbm = ["lightgbm>=4.0", "optuna>=3.0"]    # boosted censored-quantile experts (models/expert_stack/trees/gbm, train_models/expert_stack/trees/gbm)
+
+[dependency-groups]
+dev = ["pytest>=7.0"]
+
+[tool.scikit-build]
+# CMakeLists.txt at the repository root builds the nanobind module logds.AGREE.pipeline._core (target logds_core, install destination logds/AGREE/pipeline);
+# the Python sources are taken from python/logds. Pure-Python install (training, experiments, models; no C++ compiler): pip install -e . -C wheel.cmake=false
+wheel.packages = ["python/logds"]
+cmake.build-type = "Release"
+cmake.args = ["-DLOGDS_BUILD_PYTHON=ON", "-DLOGDS_BUILD_EXAMPLES=OFF", "-DLOGDS_BUILD_TESTS=OFF"]
+build.targets = ["logds_core"]
+
+[tool.pytest.ini_options]
+testpaths = ["python/logds/AGREE/tests"]
+addopts = "-p no:cacheprovider"

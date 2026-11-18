@@ -20,8 +20,8 @@ include/logds/AGREE/
 src/                      non-template code only (.cpp), built into liblogds_agree.a
 src/examples/             the drivers (one executable each, ports of the Python root scripts): main, gradcheck, test_jit, ...
 tests/                    Catch2 unit tests (logds_tests): test_proposals (P1-P9), test_merge (merge pass + einsum planner), test_grad_clip
-src/python/bindings.cpp   nanobind module (logds.AGREE._core)
-python/                   Python front-end (logds/AGREE/__init__.py) and examples/test_agree.py
+src/python/bindings.cpp   nanobind module (logds.AGREE.pipeline._core)
+python/logds/AGREE/       the Python package (pyproject.toml): pipeline (bindings), models, train_models, data_gen, experiments, oracles, tests, parities - see python/logds/AGREE/README.md
 ```
 Operators, losses and optimisers are templates on the tensor type, hence header-only; everything else has a `.cpp`.
 
@@ -60,9 +60,12 @@ The NumCpp backend is 2-D only (rank ≥ 3 is rejected); use `--backend std` for
 
 ## Python (nanobind)
 ```
-cmake -S . -B build -DLOGDS_BUILD_PYTHON=ON && cmake --build build --target logds_core -j2
-PYTHONPATH=build/python python python/examples/test_agree.py
+python -m venv .venv && source .venv/bin/activate
+pip install -e .                       # scikit-build-core builds the nanobind module through CMakeLists.txt (needs a C++23 compiler); add ".[torch]" / ".[gbm]" for the extras
+pip install -e . -C wheel.cmake=false  # training / experiments / models only: no C++ build, no compiler
+python -m pytest                       # python/logds/AGREE/tests (the C++ module is needed only by test_agree)
 ```
+Without pip, by hand: `cmake -S . -B build -DLOGDS_BUILD_PYTHON=ON && cmake --build build --target logds_core -j2`, then `PYTHONPATH=build/python python -m logds.AGREE.tests.test_agree`.
 `from logds import AGREE as agree` exposes `TapeBuilder(backend)`, `make_loss(backend, name, **p)`, `randn(backend, shape, seed)`; the
 tape offers `forward/transform/add_loss/backward*/create_optimizer/tensor_data/tensor_grad/jit_report/to_dot` and
 `TapeBuilder.build(optimize=True)` runs the JIT. Only the C++ backends are available (`std`, `numcpp`, `torch` if compiled in);
@@ -139,7 +142,7 @@ the occupied support box, `P[bound labels have a non-zero below] = prod(occ) * (
 costed differently from uniform ones (ablation: `LOGDS_EINSUM_NO_OCC=1`). Intermediate densities of the factorised plan use
 `1 - (1 - rho_a rho_b)^K` for K summed cells. A scan-floor rule skips all analysis when the conversion scan alone would exceed the dense estimate.
 
-Measured (1 thread, float32, `bench_einsum` vs `python/examples/bench_einsum.py`, JIT tapes, 35 forward cases, uniform-random sparsity;
+Measured (1 thread, float32, `bench_einsum` vs `python/logds/AGREE/experiments/benchmarks/bench_einsum.py`, JIT tapes, 35 forward cases, uniform-random sparsity;
 raw: `einsum_benchmark.csv`): 0 correctness violations in 717 rows (`check_err` <= 5e-5). `auto` is within 1% of the engine's own dense mode at the
 median (worst 1.8x, `triangle` at 3-10 %, where the model still picks sparse too eagerly). Against the best PyTorch variant (eager, TorchScript,
 pre-converted `torch.sparse` COO) the forward pass is faster or equal in 13/35 cases: `mttkrp` about 2x, `triangle` at <= 1 % 0.47-0.67x; it loses
@@ -172,7 +175,7 @@ argsort / take / diff / flatnonzero / searchsorted) feeds the same join.
   explicit-zero input, every axis order and sort variant, forward vs `NdVec::einsum_reference` (output pattern exact: nothing outside it is non-zero),
   backward vs an independent double-precision brute force (operands stored in other orders, sparse dY) and vs LibTorch autograd, `torch.sparse.mm`'s
   gradient (same pattern, same values). `torch::einsum` with a sparse COO or CSR operand throws (so the benchmark reports `unsupported`).
-* Benchmark (`bench_coo`, `python/examples/bench_coo.py`; `coo_benchmark.csv` = 1062 rows, `coo_benchmark_summary.csv`; 1 thread, float32, median;
+* Benchmark (`bench_coo`, `python/logds/AGREE/experiments/benchmarks/bench_coo.py`; `coo_benchmark.csv` = 1062 rows, `coo_benchmark_summary.csv`; 1 thread, float32, median;
   uniform-random sparsity; the baseline is **dense `torch.einsum`**, the only einsum PyTorch has). COO einsum / torch dense einsum:
 
 | workload | 30 % | 10 % | 3 % | 1 % | 0.3 % |
@@ -199,8 +202,8 @@ workload), (1) CSF join, (2) dense GEMM plan after densifying, (3) tiled dense o
 `memory::budget_bytes()` (slower, never OOM; forced dense throws `OutOfBudget`). Dense strategies run on a page-prefiltered label domain (1 bit per
 16 coordinates per label and sparse operand; lossy superset, exact refine by the dense engine; a strided sample skips the pass when nothing can be
 pruned). Costs: `sparse = est.sparse_ns + out_cell*cells`, `dense = est.dense_ns + zero*numel + scatter*nnz + extraction`; constants in
-`dispatch_constants()` and `NdVec::set_einsum_cost_constants` (fitted by `scripts/fit_cost.py`). Dense strategies keep non-zero cells, the join keeps
-the structural pattern: compare as dense tensors. Cold-start measurement (plan cache cleared before every call, 1 thread, uniform-random sparsity, 8 workloads x 6 densities, `scripts/cold_start_report.py`): the model picks the
+`dispatch_constants()` and `NdVec::set_einsum_cost_constants` (fitted by `python/logds/AGREE/train_models/cost_model/fit_cost.py`). Dense strategies keep non-zero cells, the join keeps
+the structural pattern: compare as dense tensors. Cold-start measurement (plan cache cleared before every call, 1 thread, uniform-random sparsity, 8 workloads x 6 densities, `python/logds/AGREE/experiments/benchmarks/cold_start_report.py`): the model picks the
 faster route in 40/48 points; `auto` is within 1.04x (geo-mean) of the better route, worst 1.60x, one point above 1.5x. Warm-up and persisted history only refine this.
 
 * **Free loop order** (`csf::join*` with `n_outer < 0`, chosen in `coo::einsum`): the class order (output labels, contracted, inner) enumerates the whole second operand per row of the first
@@ -217,7 +220,7 @@ faster route in 40/48 points; `auto` is within 1.04x (geo-mean) of the better ro
 * **Persistence** (`backends/profile.hpp`): `save_profile/load_profile` (cost constants, dispatcher constants, join tuning; version + machine fingerprint + checksum, atomic write) and
   `save_plan_hints/load_plan_hints` (measured warm times per plan key; a hint can only swap the model's choice when the alternative was >10% faster).
 * **High-dimensional / structured benchmarks**: `bench_highdim` (rank 5-9, extent up to 100, 1e18 cells; uniform, block, power-law, 2:4 sparsity; sparse x sparse), `bench_overhead`
-  (per-stage fixed costs and per-nnz slopes), `scripts/torch_highdim.py` (PyTorch on the dense-representable case).
+  (per-stage fixed costs and per-nnz slopes), `python/logds/AGREE/experiments/benchmarks/torch_highdim.py` (PyTorch on the dense-representable case).
 
 
 **Streaming results (`einsum_auto_stream`, pull-driven).** The same query delivered as a cursor of bounded batches (`Cursor::next(Batch&)`, default 65 536 cells): peak memory is the operands,

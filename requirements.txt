@@ -5,9 +5,9 @@
 
 numpy>=1.26         # everything: workload generation, the Python baselines, the learning stack
 scipy>=1.11         # gen_workloads.py, scale_python*.py (scipy CSR route), fit_*.py, meta.py
-pandas>=2.0         # scripts/exp3/merge_exp3.py (merging the measured tables), scripts/metaexpert (data.py, meta.py, ...)
+pandas>=2.0         # python/logds/AGREE/experiments/exp3/reports/merge_exp3.py (merging the measured tables), models/expert_stack/teacher (data.py, meta.py, ...)
 PyYAML>=6.0         # gen_experiments.py, make_exp3_cases.py (the experiment-3 tensors), python/logds yaml_model
-scikit-learn>=1.3   # scripts/metaexpert (CART experts, folds), ablation.py, ladder.py, small_models.py ...
+scikit-learn>=1.3   # models/expert_stack/teacher (CART experts, folds), ablation.py, ladder.py, small_models.py ...
 tqdm>=4.60          # progress bar of gen_workloads.py
 torch>=2.2          # Python baselines (scale_python3.py, bench_yaml.py --hand), gen_experiments.py, the student / teacher training.
                     # CPU is enough: pip install torch --index-url https://download.pytorch.org/whl/cpu

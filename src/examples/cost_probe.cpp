@@ -1,6 +1,6 @@
 // cost_probe.cpp - feature vectors of the einsum cost model. The model is linear in its eight constants (mac, copy, scan, node_sparse, node_dense, inner,
 // seek, term), so evaluating it with the constants set to the unit vectors gives, per workload and density, the coefficient of every constant for the sparse
-// (multiway CSF join) estimate and for the dense (GEMM plan) estimate. scripts/fit_cost.py fits the constants to measured times.
+// (multiway CSF join) estimate and for the dense (GEMM plan) estimate. python/logds/AGREE/train_models/cost_model/fit_cost.py fits the constants to measured times.
 //   cost_probe [--scale 1] > features.csv        columns: workload,density,kind,f_mac,...,f_term
 #include <algorithm>
 #include <chrono>

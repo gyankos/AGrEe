@@ -1,8 +1,8 @@
-// bindings.cpp - nanobind module `logds.AGREE._core`: the C++ engine (TapeBuilder, GradientTape, losses, optimisers, JIT)
+// bindings.cpp - nanobind module `logds.AGREE.pipeline._core`: the C++ engine (TapeBuilder, GradientTape, losses, optimisers, JIT)
 // exposed to Python with the C++ backends only ("std", "numcpp" and, if compiled in, "torch").
 //
 // One set of classes is generated per compiled-in backend by bind_backend<B>() (names <Class>_<backend>); the Python
-// package (python/logds/AGREE/__init__.py) offers the user-facing factories TapeBuilder("std"), make_loss(...).
+// package (python/logds/AGREE/pipeline/__init__.py) offers the user-facing factories TapeBuilder("std"), make_loss(...).
 // Tensors cross the boundary as float32 NumPy arrays (copied: the C++ side owns its storage). Because the whole engine is
 // templated on the tensor type, nothing of the C++ code had to change to be exported.
 #include <nanobind/nanobind.h>

@@ -17,7 +17,7 @@
 //   surviving pages. With uniformly random sparsity nothing is pruned (the plan says so); with clustered / block structure it prunes a lot.
 //
 // The choice uses  sparse = est.sparse_ns + out_cell * out_cells   and   dense = est.dense_ns + zero * numel + scatter * nnz + extraction  (COO in,
-// COO out; constants fitted by scripts/fit_cost.py, see NdVec::set_einsum_cost_constants and dispatch_constants()).
+// COO out; constants fitted by python/logds/AGREE/train_models/cost_model/fit_cost.py, see NdVec::set_einsum_cost_constants and dispatch_constants()).
 // The dense strategies keep only NON-ZERO cells; the sparse join keeps the structural pattern (cells with an empty join are absent in both; cells
 // whose terms cancel to exactly 0 are present in the join result and absent in the extracted one). Compare as dense tensors.
 #pragma once

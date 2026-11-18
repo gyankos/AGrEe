@@ -69,12 +69,12 @@ CostModel& cost_model() {
     return c;
 }
 
-// Constants of the COO dispatcher, FITTED to measurements of the tuned CSF join (scripts/fit_cost.py on bench_coo + cost_probe, AVX2-capped; leave-one-workload-out
+// Constants of the COO dispatcher, FITTED to measurements of the tuned CSF join (python/logds/AGREE/train_models/cost_model/fit_cost.py on bench_coo + cost_probe, AVX2-capped; leave-one-workload-out
 // validated). Kept apart from the legacy model above, which prices the older dense-input path. Order: mac, copy, scan, node_sparse, node_dense, inner, seek, term.
 CostModel& coo_model() {
     static CostModel m = [] {
         CostModel c;
-        c.mac = 0.003847; c.copy = 0.544; c.scan = 20.95; c.node_sparse = 0.0; c.node_dense = 18.24; c.inner = 0.0; c.seek = 0.5718; c.term = 2.107; c.row = 0.0;   // refit on cold-start stage timings (scripts/fit_cost.py)
+        c.mac = 0.003847; c.copy = 0.544; c.scan = 20.95; c.node_sparse = 0.0; c.node_dense = 18.24; c.inner = 0.0; c.seek = 0.5718; c.term = 2.107; c.row = 0.0;   // refit on cold-start stage timings (python/logds/AGREE/train_models/cost_model/fit_cost.py)
         return c;
     }();
     return m;

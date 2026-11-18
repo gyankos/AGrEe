@@ -1,5 +1,5 @@
 // npy.hpp - minimal NumPy .npy reader / writer (format 1.0-3.0, C order, '<f4' / '<f8' / '<i8' / '<i4' / '|u1' read as float32; float32 written).
-// It exists so that the C++ and the Python benchmark runners load the SAME bytes (experiments/tensors/*.npy written by scripts/gen_experiments.py).
+// It exists so that the C++ and the Python benchmark runners load the SAME bytes (experiments/tensors/*.npy written by python/logds/AGREE/data_gen/gen_experiments.py).
 // Everything returned lands in memory aligned for SIMD (AlignedVec, see aligned.hpp): the loader is the single entry point of external data.
 #pragma once
 #include <cstdint>

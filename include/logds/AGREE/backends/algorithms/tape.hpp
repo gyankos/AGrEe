@@ -1,5 +1,5 @@
 // algorithms/tape.hpp - the universal einsum tape (tape.hpp) as a route: the fallback tier. NOT automatic: the registry never ranks it against the specialised routes (the experiments' queries are all covered by those);
-// it runs when no route applies (run_routed's last resort), or when forced by name. Scanned by scripts/gen_algorithm_wiring.py.
+// it runs when no route applies (run_routed's last resort), or when forced by name. Scanned by python/logds/AGREE/data_gen/gen_algorithm_wiring.py.
 #pragma once
 #include "logds/AGREE/backends/algorithm.hpp"
 #include "logds/AGREE/backends/algorithms.hpp"

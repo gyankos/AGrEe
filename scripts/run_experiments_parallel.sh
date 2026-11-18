@@ -49,7 +49,7 @@ if [ $DO_BUILD = 1 ]; then
   cmake --build "$BUILD" --target bench_yaml -j"$BCORES" > "$OUT/build.log" 2>&1 || { tail -30 "$OUT/build.log"; exit 1; }
 fi
 [ -x "$BUILD/bench_yaml" ] || { echo "$BUILD/bench_yaml missing (build first)" >&2; exit 1; }
-[ $DO_GEN = 1 ] && "$PY" scripts/gen_experiments.py --out "$EXP" $QUICK --suite all 2>&1 | tail -1
+[ $DO_GEN = 1 ] && "$PY" -m logds.AGREE.data_gen.gen_experiments --out "$EXP" $QUICK --suite all 2>&1 | tail -1
 [ -z "$MKL" ] || export LD_LIBRARY_PATH="$MKL/lib:$MKL/lib/intel64:${LD_LIBRARY_PATH:-}"
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1   # 1 thread per job, as in the reference runs
 
@@ -81,7 +81,7 @@ run_job() {   # $1 core  $2 "suite|case|rep"  $3 worker
   done; fi
   if [ $DO_PY = 1 ]; then
     local hand=""; [ "$s" = einsum ] && hand="--hand --variants none"
-    taskset -c "$core" "$PY" python/examples/bench_yaml.py --config "$cfg" --case "$c" $hand --csv "$part.py.csv" > /dev/null 2>&1 || echo "skipped python $c" >> "$OUT/skipped.txt"
+    taskset -c "$core" "$PY" -m logds.AGREE.experiments.commons.bench_yaml --config "$cfg" --case "$c" $hand --csv "$part.py.csv" > /dev/null 2>&1 || echo "skipped python $c" >> "$OUT/skipped.txt"
   fi
 }
 
@@ -105,5 +105,5 @@ merge "$OUT/cpp.csv" "$OUT"/parts/w*.cpp.csv
 merge "$OUT/python.csv" "$OUT"/parts/w*.py.csv
 merge "$OUT/all.csv" "$OUT/cpp.csv" "$OUT/python.csv"
 echo "results: $OUT/all.csv  ($(($(wc -l < "$OUT/all.csv") - 1)) rows); skipped: $( [ -f "$OUT/skipped.txt" ] && wc -l < "$OUT/skipped.txt" || echo 0)"
-echo "summary:  $PY scripts/summarise_experiments.py $OUT/all.csv   (check its usage line)"
+echo "summary:  $PY -m logds.AGREE.experiments.commons.summarise_experiments $OUT/all.csv   (check its usage line)"
 exit $fail

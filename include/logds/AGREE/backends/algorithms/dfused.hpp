@@ -1,5 +1,5 @@
 // algorithms/dfused.hpp - the fused DENSE star kernels (dense_fused.hpp) as a route: the engine's meta gate ran them as its "Dense" class, outside the registry, so the learned decision could not choose them.
-// Scanned by scripts/gen_algorithm_wiring.py.
+// Scanned by python/logds/AGREE/data_gen/gen_algorithm_wiring.py.
 #pragma once
 #include "logds/AGREE/backends/algorithm.hpp"
 #include "logds/AGREE/backends/algorithms.hpp"

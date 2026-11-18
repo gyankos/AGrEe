@@ -1,5 +1,5 @@
-// bench_workloads.cpp - the remaining workloads of the sweep (batched, chain3, star, triangle, outer2; manifest2.csv written by scripts/gen_workloads.py) on the SAME files as
-// scripts/scale_python2.py. Same CSV schema as bench_scale (the mkl / gemm columns are n/a: these equations are not a single matrix product).
+// bench_workloads.cpp - the remaining workloads of the sweep (batched, chain3, star, triangle, outer2; manifest2.csv written by python/logds/AGREE/data_gen/gen_workloads.py) on the SAME files as
+// python/logds/AGREE/experiments/exp1bc/scale_python2.py. Same CSV schema as bench_scale (the mkl / gemm columns are n/a: these equations are not a single matrix product).
 // Routes: auto, auto without MKL, every strategy forced (sparse_join, dense_full). The error is checked against the sampled double reference stored with the case.
 // Usage: bench_workloads <cases_dir> [--csv out.csv] [--reps N] [--only substring]
 #include <algorithm>

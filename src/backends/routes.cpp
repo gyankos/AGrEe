@@ -955,7 +955,7 @@ static bool run_routed_impl(const Equation& E, const std::vector<Arg>& args, con
         bool small;   // is the decision worth its ~10 us? No: the default planner (or the gateway) runs
         if (qc != QClass::Other) {
             // that depends on what the DEFAULT path costs for this query structure (star / outer2: 40-140 us, batched / chain3 / triangle: 10-30 us), so the dense-flops
-            // threshold is per structure class, fitted on the TRAIN split of the measured table (scripts/fit_class_thresholds.py): decide iff dflops >= thr[class]
+            // threshold is per structure class, fitted on the TRAIN split of the measured table (python/logds/AGREE/train_models/cost_model/fit_class_thresholds.py): decide iff dflops >= thr[class]
             small = header_nums(E, args).dflops < co.thr[static_cast<std::size_t>(qc)];
         } else {   // a class without measurements (or routes.by_class=0): the former two scalar cut-offs
             small = (gate_work(E, args) < co.min_work && (req.want != Format::Dense || header_nums(E, args).out_cells < co.min_out)) || (co.min_dflops > 0 && header_nums(E, args).dflops < co.min_dflops);   // too small for the registry to pay ... unless the DENSE result is large

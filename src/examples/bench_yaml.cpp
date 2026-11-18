@@ -1,5 +1,5 @@
 // bench_yaml.cpp - THE C++ entry point of the benchmarks: the model (graph, parameters, operations) comes from a YAML file and every tensor from a .npy file,
-// so the Python twin (python/examples/bench_yaml.py) reads exactly the same bytes. One process runs one case (cases are listed with --list).
+// so the Python twin (python/logds/AGREE/experiments/commons/bench_yaml.py) reads exactly the same bytes. One process runs one case (cases are listed with --list).
 //
 //   bench_yaml --config experiments/jit.yaml --list
 //   bench_yaml --config experiments/jit_memory.yaml --case L4_H128_B128 --impl std --engine auto --variant jit --csv out.csv [--min-time 0.3] [--dump dir]
@@ -8,7 +8,7 @@
 // Model file  : STRUCTURE only - inputs[{name, shape}], parameters[{name, shape, requires_grad}], operations[{type, name, inputs, params}], output: node,
 //               external_grad: ones | <name>
 // Tensors     : a directory with <name>.npy for every input / parameter (and external gradient): a separate argument, `--tensors DIR` overrides the case's
-// Reference   : a directory with out.npy and grad_<parameter>.npy (float64 truth from scripts/gen_experiments.py): `--reference DIR` overrides the case's; `--reference none` skips the check
+// Reference   : a directory with out.npy and grad_<parameter>.npy (float64 truth from python/logds/AGREE/data_gen/gen_experiments.py): `--reference DIR` overrides the case's; `--reference none` skips the check
 // CSV (shared with the Python runner, so rows merge with cat):
 //   suite,case,attrs,impl,variant,engine,phase,threads,reps,median_ms,min_ms,err_out,err_grad,extra
 #include <algorithm>

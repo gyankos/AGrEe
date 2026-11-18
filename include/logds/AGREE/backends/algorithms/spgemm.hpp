@@ -1,5 +1,5 @@
 // algorithms/spgemm.hpp - the algorithm(s) of the "spgemm" group: traits (metadata, cost-model terms, sources, witness), kernel (probe / run) and the self-registration, together.
-// Scanned by scripts/gen_algorithm_wiring.py into algorithms/wiring.hpp; nothing else lists these algorithms.
+// Scanned by python/logds/AGREE/data_gen/gen_algorithm_wiring.py into algorithms/wiring.hpp; nothing else lists these algorithms.
 #pragma once
 #include "logds/AGREE/backends/algorithm.hpp"
 #include "logds/AGREE/backends/algorithms.hpp"

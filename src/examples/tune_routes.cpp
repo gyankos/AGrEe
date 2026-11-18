@@ -569,7 +569,7 @@ int main(int argc, char** argv) {
         });
         return 0;
     }
-    if (cmd == "gateway-scores" && argc >= 4) {   // tune_routes gateway-scores <cases_dir> <gateway.txt> [--only s]: per case the gateway's score of every applicable route (tab separated: case, route, log-ms score), best first; the check against scripts/model_selection/fit_gateway.py
+    if (cmd == "gateway-scores" && argc >= 4) {   // tune_routes gateway-scores <cases_dir> <gateway.txt> [--only s]: per case the gateway's score of every applicable route (tab separated: case, route, log-ms score), best first; the check against python/logds/AGREE/train_models/gateway/fit_gateway.py
         coo::routes::ensure_builtin_routes();
         if (const auto e = coo::routes::load_gateway(argv[3]); e != coo::routes::experts::LoadError::Ok) { std::cerr << "gateway: " << coo::routes::experts::to_string(e) << "\n"; return 1; }
         for_each_case(argv[2], opt(argc, argv, "--only"), "", [&](Loaded& L) {
@@ -771,7 +771,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (cmd == "experts-dump" && argc >= 6) {   // tune_routes experts-dump <cases_dir> <table.csv> <experts.txt> <out.csv> [--lambda x]: what the C++ expert stack predicts for every candidate of every (case, delivery) of the table
-        // sample,cand,mean,sd,pok,predicted_ms,rank: the numbers scripts/expert_stack.py --dump wrote for the same (sample, cand) - the parity check of the port
+        // sample,cand,mean,sd,pok,predicted_ms,rank: the numbers python/logds/AGREE/models/expert_stack/trees/cart/expert_stack.py --dump wrote for the same (sample, cand) - the parity check of the port
         coo::tune::Table t; std::string why; if (!t.read_csv(argv[3], &why)) { std::cerr << why << "\n"; return 1; }
         for (const auto& r : t.rows) if (r.case_name.find_first_of("@:") == std::string::npos) g_case_filter.insert(r.case_name);
         coo::routes::ensure_builtin_routes(); make_all_automatic(); coo::routes::set_cold(true);

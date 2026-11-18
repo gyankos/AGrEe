@@ -9,7 +9,7 @@
 #     --out DIR            results                                   (default results/<timestamp>)
 #     --suites LIST        comma list of jit (exp 1: the 36 original points, no einsum node), jit_memory (exp 2: same points + prototype memory/gate einsum block with a sparse P), einsum (exp 3: single-node suite vs the hand-written Python variants only)   (default all three)
 #     --engines LIST       C++ einsum engines: legacy, cold (Auto engine from a cold start: fresh process, compiled-in models + tree, no feedback, no exploration; engine column auto-cold), auto (warm: feedback + exploration on, the full engine), auto_bound (auto + sparse inputs bound as COO, only meaningful where X is sparse: experiment 3), auto_prev (hand-set gate)   (default legacy,cold)
-#     --prior FILE         learned prior (JSON from scripts/fit_route_learner.py --prior-out) for the engines auto_prior / auto_bound_prior
+#     --prior FILE         learned prior (JSON from python/logds/AGREE/models/others/fit_route_learner.py --prior-out) for the engines auto_prior / auto_bound_prior
 #     --impls LIST         C++ backends                              (default std)
 #     --py-variants LIST   PyTorch variants of the jit suites (default eager,script,script_fused; script_fused needs the NNC/LLVM CPU fuser and is skipped with a message where torch lacks it)
 #     --reps N             repetitions of every case, one process each (default 3)
@@ -35,7 +35,7 @@ if [ $DO_BUILD = 1 ]; then
       -DLOGDS_BLAS_LIBRARY="$MKL/lib/libmkl_rt.so.3" -DLOGDS_OPENMP=OFF -DLOGDS_MARCH_NATIVE=OFF -DLOGDS_WITH_TORCH=OFF -DLOGDS_BUILD_EXAMPLES=ON -DLOGDS_BUILD_TESTS=ON > "$OUT/cmake.log"
   taskset -c "$BCORE" cmake --build "$BUILD" --target bench_yaml logds_tests -j1 > "$OUT/build.log" 2>&1 || { tail -20 "$OUT/build.log"; exit 1; }
 fi
-[ $DO_GEN = 1 ] && "$PY" scripts/gen_experiments.py --out "$EXP" $QUICK --suite all 2>&1 | tail -1
+[ $DO_GEN = 1 ] && "$PY" -m logds.AGREE.data_gen.gen_experiments --out "$EXP" $QUICK --suite all 2>&1 | tail -1
 export LD_LIBRARY_PATH="$MKL/lib:${LD_LIBRARY_PATH:-}"
 CSV_CPP="$OUT/cpp.csv"; CSV_PY="$OUT/python.csv"
 for s in ${SUITES//,/ }; do
@@ -49,7 +49,7 @@ for s in ${SUITES//,/ }; do
       done; done; fi
       if [ $DO_PY = 1 ]; then
         hand=""; [ -n "$PYVAR" ] && hand="--variants $PYVAR"; [ "$s" = einsum ] && hand="--hand --variants none"   # experiment 3: only the hand-written Python variants of the single node
-        taskset -c "$RCORE" "$PY" python/examples/bench_yaml.py --config "$cfg" --case "$case" $hand --csv "$CSV_PY" 2> >(grep -v -i warn >&2) || true
+        taskset -c "$RCORE" "$PY" -m logds.AGREE.experiments.commons.bench_yaml --config "$cfg" --case "$case" $hand --csv "$CSV_PY" 2> >(grep -v -i warn >&2) || true
       fi
     done
   done

@@ -3,7 +3,7 @@
 //   de = log10(sparse density), oc = log10(output cells), ns / nd = number of sparse / dense operands.
 //   score_r = slope_r[seg]*d + icpt_r[seg] + wde_r*de + woc_r*oc + wns_r*ns + wnd_r*nd,   seg = clamp(int(d), 0, 8)       (lower = faster)
 // One SIMD pass (Highway, 6 FMAs per vector of routes) scores every route of the class: the tables are stored column-wise, [segment][route] and [term][route], so the loads are contiguous (no gather) - the
-// segment is the same for all routes of a query. Trained on the small cases of the TRAIN split only by scripts/model_selection/fit_gateway.py (file: "gateway 1"). The model is a member of experts::DecisionModel:
+// segment is the same for all routes of a query. Trained on the small cases of the TRAIN split only by python/logds/AGREE/train_models/gateway/fit_gateway.py (file: "gateway 1"). The model is a member of experts::DecisionModel:
 // set up once before any query, read-only afterwards (a plain pointer load: no lock, no reference count, no string). Route names are converted to numeric keys ONCE, at load.
 #pragma once
 #include <cstddef>
