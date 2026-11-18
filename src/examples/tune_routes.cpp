@@ -50,17 +50,17 @@
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <set>
-#include "logds/AGREE/ops/einsum_equation.hpp"
-#include "logds/AGREE/backends/npy_io.hpp"
-#include "logds/AGREE/backends/learned_prior.hpp"
-#include "logds/AGREE/backends/routes.hpp"
-#include "logds/AGREE/backends/case_features.hpp"
-#include "logds/AGREE/backends/algorithms.hpp"
-#include "logds/AGREE/backends/run_params.hpp"
-#include "logds/AGREE/backends/tune.hpp"
-#include "logds/AGREE/backends/sparse_dispatch.hpp"
-#include "logds/AGREE/backends/machine.hpp"
-#include "logds/AGREE/memory_budget.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/equation/einsum_equation.hpp"
+#include "logds/AGREE/computation_graph/operands/data/npy_io.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/ai/learned_prior.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/routes.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/case_features.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/algorithms.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/run_params.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/ai/tune.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/sparse_dispatch.hpp"
+#include "logds/AGREE/hw/machine.hpp"
+#include "logds/AGREE/hw/memory_budget.hpp"
 using namespace logds::AGREE;
 namespace {
 struct Loaded { coo::tune::TuneCase tc; coo::Coo pat; std::vector<coo::Coo> sp; std::vector<std::vector<float>> dn, tw; };

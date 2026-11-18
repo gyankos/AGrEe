@@ -6,10 +6,10 @@
 #include <cstring>
 #include <random>
 #include <vector>
-#include "logds/AGREE/backends/sparse_coo.hpp"
-#include "logds/AGREE/backends/mkl_route.hpp"
-#include "logds/AGREE/backends/sparse_dispatch.hpp"
-#include "logds/AGREE/backends/scratch.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/mkl/mkl_route.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/sparse_dispatch.hpp"
+#include "logds/AGREE/hw/scratch.hpp"
 using namespace logds::AGREE::coo;
 using logds::AGREE::NdVec;
 using clk = std::chrono::steady_clock;

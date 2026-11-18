@@ -2,8 +2,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <string>
 #include <vector>
-#include "logds/AGREE/backends/equation.hpp"
-#include "logds/AGREE/backends/mkl_route.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/equation/equation.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/mkl/mkl_route.hpp"
 using namespace logds::AGREE::coo;
 
 // compile-time: fixed equations are parsed by the compiler

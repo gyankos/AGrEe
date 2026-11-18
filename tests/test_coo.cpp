@@ -12,21 +12,21 @@
 #include <set>
 #include <map>
 #include <random>
-#include "logds/AGREE/backends/sparse_coo.hpp"
-#include "logds/AGREE/backends/dense_simd.hpp"
-#include "logds/AGREE/backends/sparse_dispatch.hpp"
-#include "logds/AGREE/backends/row_sparse.hpp"
-#include "logds/AGREE/backends/spgemm.hpp"
-#include "logds/AGREE/backends/outer.hpp"
-#include "logds/AGREE/backends/scratch.hpp"
-#include "logds/AGREE/backends/mkl_route.hpp"
-#include "logds/AGREE/backends/profile.hpp"
-#include "logds/AGREE/backends/canon.hpp"
-#include "logds/AGREE/backends/sddmm.hpp"
-#include "logds/AGREE/backends/chainsp.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/dense/dense_simd.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/sparse_dispatch.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/row_sparse.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/spgemm/spgemm.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/outer/outer.hpp"
+#include "logds/AGREE/hw/scratch.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/mkl/mkl_route.hpp"
+#include "logds/AGREE/hw/machine_profile.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/equation/canon.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/sddmm/sddmm.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/chainsp/chainsp.hpp"
 #include <fstream>
 #include <sstream>
-#include "logds/AGREE/memory_budget.hpp"
+#include "logds/AGREE/hw/memory_budget.hpp"
 
 namespace {
 using namespace logds::AGREE;
@@ -602,7 +602,7 @@ TEST_CASE("coo: a plan that follows the stored order re-stores nothing", "[coo][
     REQUIRE(st.reorders == 0);
 }
 
-#include "logds/AGREE/memory_budget.hpp"
+#include "logds/AGREE/hw/memory_budget.hpp"
 TEST_CASE("memory budget: probes, saturation and the dense-output guard", "[coo][memory]") {
     namespace mem = logds::AGREE::memory;
     using namespace logds::AGREE::coo;
@@ -1943,7 +1943,7 @@ TEST_CASE("header fast path: a decision read from the headers matches the forced
     SUCCEED();
 }
 
-#include "logds/AGREE/backends/batched.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/batched/batched.hpp"
 TEST_CASE("batched live-row products (own kernel, MKL on compact CSR; RowSparse and dense delivery) equal the dense reference", "[coo][dispatch][batched]") {
     using namespace logds::AGREE::coo;
     memory::set_budget_for_test(0);
@@ -1994,7 +1994,7 @@ TEST_CASE("batched live-row products (own kernel, MKL on compact CSR; RowSparse 
     CHECK(batched::prefer_huge(1e3, 2.5e6, 16) == false);
 }
 
-#include "logds/AGREE/backends/star.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/star/star.hpp"
 TEST_CASE("factorised star (private sums first, galloping intersection; keys or dense mirror) equals the dense reference; other shapes are refused", "[coo][dispatch][star]") {
     using namespace logds::AGREE::coo;
     memory::set_budget_for_test(0);
@@ -2027,8 +2027,8 @@ TEST_CASE("factorised star (private sums first, galloping intersection; keys or 
     CHECK_FALSE(star::run("ab,bc->ac", none, y));   // not sparse operands
 }
 
-#include "logds/AGREE/backends/routes.hpp"
-#include "logds/AGREE/backends/tune.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/routes.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/ai/tune.hpp"
 TEST_CASE("route registry: models are data, ranking uses predicted + conversion, forced routes run, models persist", "[coo][dispatch][routes]") {
     using namespace logds::AGREE::coo;
     memory::set_budget_for_test(0);
@@ -2538,7 +2538,7 @@ TEST_CASE("every registered route documents itself and has a cost model", "[coo]
 }
 
 // every algorithm that publishes itself (AutoRegisterAlgorithm, no central list) is a route, declares a witness query, and runs correctly on it (checked against a brute-force dense einsum)
-#include "logds/AGREE/backends/algorithms.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/algorithms.hpp"
 TEST_CASE("every self-registered algorithm is a route and correct on its witness", "[coo][routes][coverage]") {
     namespace R = logds::AGREE::coo::routes;
     R::ensure_builtin_routes();
@@ -2566,7 +2566,7 @@ TEST_CASE("every self-registered algorithm is a route and correct on its witness
 // the machine constants come from one configuration file: parse, round trip through calibrate_machine, and a models file can neither carry them nor override them
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <catch2/catch_approx.hpp>
-#include "logds/AGREE/backends/machine.hpp"
+#include "logds/AGREE/hw/machine.hpp"
 TEST_CASE("machine constants: configuration file", "[coo][machine]") {
     namespace M = logds::AGREE::coo::machine;
     M::Machine m; REQUIRE(M::parse_text("# c\nparam hp4_us 3.5\nparam llc_cells 1e6 # x\nparam other 9\n", m));
@@ -2580,7 +2580,7 @@ TEST_CASE("machine constants: configuration file", "[coo][machine]") {
     std::remove(path.c_str());
 }
 
-#include "logds/AGREE/backends/case_features.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/case_features.hpp"
 TEST_CASE("case features: exact, route-independent, the numbers the table and the route tree share", "[coo][routes][casefeat]") {
     using namespace logds::AGREE::coo;
     routes::ensure_builtin_routes();

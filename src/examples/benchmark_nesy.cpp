@@ -10,8 +10,8 @@
 #include <chrono>
 #include <iostream>
 
-#include "logds/AGREE/config.hpp"
-#include "logds/AGREE/numpy_random.hpp"
+#include "logds/AGREE/grad_engine/config.hpp"
+#include "logds/AGREE/utilities/numpy_random.hpp"
 
 using namespace logds::AGREE;
 

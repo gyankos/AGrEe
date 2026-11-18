@@ -7,7 +7,7 @@
 #include "jit_harness.hpp"
 
 #include <random>
-#include "logds/AGREE/backends/csf.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/csf.hpp"
 
 namespace {
 
@@ -407,7 +407,7 @@ TEST_CASE("einsum: precision modes trade time for accuracy", "[einsum][accum]") 
 }
 
 // ---- the Auto engine inside the tape (EinsteinSum node: forward and the gradient einsums of the backward pass) -----------------------------------------
-#include "logds/AGREE/backends/einsum_engine.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/einsum_engine.hpp"
 TEST_CASE("einsum engine: auto == reference on every equation and density (values and shapes)", "[einsum][engine]") {
     EinsumEngineScope scope(EinsumEngine::Auto);
     const EinsumEngineParams saved = einsum_engine_params();
@@ -548,7 +548,7 @@ TEST_CASE("sparse inputs: a COO tensor bound as the primary representation gives
     }
 }
 
-#include "logds/AGREE/backends/gate_meta.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/ai/gate_meta.hpp"
 TEST_CASE("einsum engine: the meta gate (fitted model + regret CART) decides without converting, and every verdict gives the reference value", "[einsum][engine][gate_meta]") {
     REQUIRE(gate_meta::tree_loaded());
     EinsumEngineScope scope(EinsumEngine::Auto);

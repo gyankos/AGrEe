@@ -2,7 +2,7 @@
 // Runs on the std backend because the intermediate tensor is rank 3 (the NumCpp backend is 2-D only).
 #include <iostream>
 
-#include "logds/AGREE/config.hpp"
+#include "logds/AGREE/grad_engine/config.hpp"
 
 using namespace logds::AGREE;
 

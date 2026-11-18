@@ -5,9 +5,9 @@
 #include <fstream>
 #include <string>
 #include <vector>
-#include "logds/AGREE/backends/npy_io.hpp"
-#include "logds/AGREE/backends/sparse_coo.hpp"
-#include "logds/AGREE/backends/sparse_dispatch.hpp"
+#include "logds/AGREE/computation_graph/operands/data/npy_io.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/sparse_dispatch.hpp"
 using namespace logds::AGREE;
 using clk = std::chrono::steady_clock;
 static double us_since(clk::time_point t) { return std::chrono::duration<double, std::micro>(clk::now() - t).count(); }

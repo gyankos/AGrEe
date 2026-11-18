@@ -2,7 +2,7 @@
 // A deliberately wrong architecture must be rejected at topology-building time, before any training.
 #include <iostream>
 
-#include "logds/AGREE/config.hpp"
+#include "logds/AGREE/grad_engine/config.hpp"
 
 using namespace logds::AGREE;
 

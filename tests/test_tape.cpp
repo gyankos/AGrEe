@@ -4,10 +4,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <random>
 #include <string>
-#include "logds/AGREE/backends/tape.hpp"
-#include "logds/AGREE/backends/nd_vec.hpp"
-#include "logds/AGREE/backends/routes.hpp"
-#include "logds/AGREE/backends/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/compiled/tape.hpp"
+#include "logds/AGREE/computation_graph/operands/backends/std/nd_vec_tensor.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/routes.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
 using namespace logds::AGREE;
 namespace {
 struct Case { std::string eq; std::vector<NdVec> ops; };

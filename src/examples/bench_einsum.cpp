@@ -19,8 +19,8 @@
 #include <sstream>
 #include <string>
 
-#include "logds/AGREE/backends/kernels.hpp"
-#include "logds/AGREE/config.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/maths/dense_kernels.hpp"
+#include "logds/AGREE/grad_engine/config.hpp"
 
 #ifdef MINI_WITH_TORCH
 #ifdef CHECK

@@ -10,8 +10,8 @@
 #include <string>
 #include <vector>
 
-#include "logds/AGREE/backends/nd_vec.hpp"
-#include "logds/AGREE/backends/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/operands/backends/std/nd_vec_tensor.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
 
 using namespace logds::AGREE;
 

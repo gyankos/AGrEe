@@ -1,0 +1,406 @@
+// gradient_tape.hpp - GradientTape<A>: forward / backward over the DAG, losses, optimiser factory, .dot export.
+#pragma once
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <exception>
+#include <unordered_set>
+#include <format>
+#include <iostream>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+#include <sstream>
+
+#include "logds/AGREE/computation_graph/components/nodes/maths/dense_kernels.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/graph/graph_state.hpp"
+#include "logds/AGREE/computation_graph/components/losses.hpp"
+#include "logds/AGREE/computation_graph/components/optimizers.hpp"
+
+namespace logds::AGREE {
+
+template <class A>
+class GradientTape {
+public:
+    using TensorPtr = std::shared_ptr<Tensor<A>>;
+    using BackendPtr = std::shared_ptr<const Backend<A>>;
+    using InputMap = std::map<std::string, A>;
+    using SparseInputMap = std::map<std::string, std::shared_ptr<coo::Coo>>;   // sparse inputs: the COO tensor is the primary representation (see forward(dense, sparse))
+
+    GradientTape(std::shared_ptr<GraphState<A>> g, BackendPtr b, std::shared_ptr<const OptimizerRegistry<A>> opt_registry)
+        : g_(std::move(g)), b_(std::move(b)), opt_registry_(std::move(opt_registry)) {}
+
+    // Python: create_optimizer(name, *args, **kwargs)  ->  create_optimizer(name, {.lr = ..., ...})
+    // The registry holds AdamW, SGDMomentum, AdaGrad, GradMax, RMSprop, Lion and NSLion (each self-registered).
+    std::unique_ptr<Optimizer<A>> create_optimizer(const std::string& optimizer_name, const OptimizerParams& params = {}) const {
+        std::vector<TensorPtr> parameters;
+        for (auto& [_, t] : g_->tracked) parameters.push_back(t);
+        auto opt = opt_registry_->create(optimizer_name, parameters, b_, params);
+        if (!opt) throw std::invalid_argument(std::format("Ottimizzatore '{}' non riconosciuto.", optimizer_name));
+        return opt;
+    }
+
+    // Explicit reset: afterwards every gradient really holds zeros.
+    void zero_graph_grads() {
+        reset_graph_grads();
+        materialize_grads();
+    }
+    // Writes the zeros that the lazy reset (reset_graph_grads in in-place mode) postponed. Called at the end of every backward pass for the tensors
+    // that received no contribution, and by readers that look at gradients between forward and backward (Python bindings).
+    // true: the gradient of a sparse parameter with a fixed mask stays nnz floats after backward (Tensor::cg); the optimisers of this library materialise it on first read. false (default): densified at the end of backward.
+    void set_keep_compact_grads(bool on) { keep_compact_ = on; }
+    void materialize_grads() {
+        for_each_graph_tensor([&](Tensor<A>& t) {
+            if (t.cg.valid) { if (!keep_compact_) t.materialize_compact(*b_); return; }   // keep_compact_: the nnz-sized gradient stays compact until somebody reads the dense one
+            t.ensure_zero_grad(*b_);
+        });
+    }
+
+    // Prints the "[Inizializzazione]/[Successo]" banners of the Python dry-run when verbose (default on).
+    void set_verbose(bool v) { verbose_ = v; }
+
+    // Geometric preprocessing (dry run): binds the symbolic dimensions to the real input shapes and propagates
+    // the shapes through the DAG BEFORE any computation, so shape errors cannot happen during training.
+    void check_compliance_before_forward(const InputMap& inputs_mapping) const {
+        if (verbose_) std::cout << "[Inizializzazione] Esecuzione del Preprocessing Geometrico (Compliance Check)..." << std::endl;
+        std::map<std::string, std::int64_t> symbol_env;
+        for (auto& [name, data_batch] : inputs_mapping) {
+            if (!g_->tensors.contains(name)) continue;
+            const Shape& proto = g_->tensors.at(name)->shape_prototype;
+            const IntShape real = b_->shape(data_batch);
+            if (proto.size() != real.size())
+                throw ShapeValidationError(std::format("Rango fallito per l'input '{}': Atteso {}, Ricevuto {}", name, repr(proto), repr(real)));
+            for (std::size_t i = 0; i < proto.size(); ++i) {
+                if (auto* sym = std::get_if<std::string>(&proto[i])) {
+                    auto it = symbol_env.find(*sym);
+                    if (it != symbol_env.end() && it->second != real[i])
+                        throw ShapeValidationError(std::format("Incoerenza sul parametro dinamico '{}': mappato a {} ma l'input richiede {}", *sym, it->second, real[i]));
+                    symbol_env[*sym] = real[i];
+                } else if (std::get<std::int64_t>(proto[i]) != real[i]) {
+                    throw ShapeValidationError(std::format("Dimensione rigida violata per '{}': Atteso {}, Ricevuto {}", name, std::get<std::int64_t>(proto[i]), real[i]));
+                }
+            }
+        }
+        std::unordered_map<std::string, Shape> virtual_shapes;
+        for (auto& [name, t] : g_->tensors) {
+            Shape resolved;
+            for (auto& d : t->shape_prototype) {
+                if (auto* sym = std::get_if<std::string>(&d)) {
+                    auto it = symbol_env.find(*sym);
+                    if (it == symbol_env.end()) throw ShapeValidationError(std::format("Parametro dinamico '{}' non risolto da alcun input", *sym));
+                    resolved.emplace_back(it->second);
+                } else resolved.push_back(d);
+            }
+            virtual_shapes[name] = std::move(resolved);
+        }
+        for (auto node : g_->topological_order()) {
+            auto& op = g_->op_of[node];
+            std::vector<Shape> parents;
+            for (auto& inp : op->inputs()) {
+                auto it = virtual_shapes.find(inp->name);
+                parents.push_back(it != virtual_shapes.end() ? it->second : inp->shape_prototype);
+            }
+            try {
+                // DISCREPANCY[D36]: Python stored the inferred shape under the node id ('<op>') but looked the parents up
+                // by Tensor.name ('<op>_out'), so it never found them and kept using the SYMBOLIC prototype of every
+                // intermediate tensor (the dry run only resolved inputs and parameters). Storing under both keys makes
+                // intermediate shapes fully resolved, so symbolic and concrete dims can no longer disagree.
+                Shape inferred = op->infer_output_shape(parents);
+                virtual_shapes[op->output()->name] = inferred;
+                virtual_shapes[g_->name_of[node]] = std::move(inferred);
+            } catch (const ShapeValidationError& e) {
+                throw ShapeValidationError(std::format("Errore di conformità strutturale sul nodo [{}]: {}", g_->name_of[node], e.what()));
+            }
+        }
+        if (verbose_) std::cout << "[Successo] Grafo dichiarato conforme al 100%. Nessun errore geometrico possibile in addestramento.\n" << std::endl;
+    }
+
+    // The gradients are reset AFTER the forward sweep (same observable result: they are cleared before any backward pass), so their buffers are sized
+    // from the values of THIS step. Resetting first used the previous step's shapes and broke a tape fed with a different batch size.
+    // Forward with SPARSE inputs. Each COO tensor is bound as the primary representation of its input: the einsums read it as it is (OperandCache::pinned: no nnz scan, no
+    // conversion, no re-sorting between steps) and every other consumer sees the dense buffer, a zero-copy view of the COO's persistent dense mirror (built once, shared
+    // copy-on-write: its memory is the price of the dual representation). Rebinding the name with forward(dense) drops the sparse binding.
+    void forward(const InputMap& dense, const SparseInputMap& sparse) { bind_sparse(sparse); forward(dense); }
+    void bind_sparse(const SparseInputMap& sparse) {
+        for (auto& [name, c] : sparse) {
+            if (!g_->tensors.contains(name)) throw std::invalid_argument(std::format("L'input '{}' non esiste nel registro del grafo.", name));
+            auto& t = *g_->tensors.at(name);
+            { std::lock_guard<std::mutex> lk(t.cache->mu); if (t.cache->pinned == c) continue; }   // already bound to this very COO: nothing to rebuild (the dense mirror is the expensive part)
+            auto mirror = std::make_shared<FloatBuf>(c->dense_mirror());
+            IntShape shp(c->dims.begin(), c->dims.end());
+            t.data = b_->from_buffer(mirror->data(), shp, mirror);
+            std::lock_guard<std::mutex> lk(t.cache->mu);
+            t.cache->pinned = c;
+        }
+    }
+    void forward(const InputMap& inputs_mapping) {
+        bump_step_epoch();   // everything cached about the previous step's tensors (operand_cache.hpp) is stale
+        for (auto& [name, batch] : inputs_mapping)
+            if (g_->tensors.contains(name)) { auto& t = *g_->tensors.at(name); t.data = batch; std::lock_guard<std::mutex> lk(t.cache->mu); t.cache->pinned.reset(); }   // a dense rebind ends a sparse binding
+        if (layer_parallel_) {
+            const auto& L = g_->layers();
+            for (const auto& layer : L.nodes) run_layer(layer, [&](Digraph::Node n) { g_->op_of[n]->forward(); });
+        } else {
+            for (auto node : g_->topological_order()) {
+                if (!profile_) { g_->op_of[node]->forward(); continue; }
+                const auto t0 = std::chrono::steady_clock::now();
+                g_->op_of[node]->forward();
+                auto& r = prof_[std::string(g_->op_of[node]->type_name())];
+                r[0] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                r[2] += 1;
+            }
+        }
+        reset_graph_grads();
+    }
+
+    // Layer-parallel execution (JIT option): independent nodes of one DAG layer run concurrently (OpenMP threads, one task per node).
+    // Forward: always safe, every operator writes its own output only. Backward: only layers whose nodes share no input tensor.
+    // Same results as the sequential order up to float rounding (a gradient with >= 3 consumers in different layers is summed in another order).
+    void set_layer_parallel(bool on) { layer_parallel_ = on; }
+
+    // Per-operator-type wall time (forward / backward), switched on by profile(true); profile_report() prints it sorted. Sequential schedule only.
+    void profile(bool on) { profile_ = on; prof_.clear(); }
+    std::string profile_report() const {
+        std::vector<std::pair<std::string, std::array<double, 3>>> rows(prof_.begin(), prof_.end());
+        std::sort(rows.begin(), rows.end(), [](auto& a, auto& b) { return a.second[0] + a.second[1] > b.second[0] + b.second[1]; });
+        std::ostringstream os;
+        for (auto& [k, v] : rows) os << std::format("  {:<22} fwd {:8.3f} ms  bwd {:8.3f} ms  ({:.0f} calls)\n", k, v[0], v[1], v[2]);
+        return os.str();
+    }
+    bool layer_parallel() const { return layer_parallel_; }
+
+    // Inference: runs the compliance check, then returns the outputs of the sink nodes (out-degree 0).
+    // DISCREPANCY[D37]: Python's transform() runs the forward pass but, unlike forward(), never calls
+    // zero_graph_grads(). Used as the forward step of a training loop (benchmark_nesy.py does exactly that) the
+    // parameter gradients of ALL the previous epochs silently pile up (the reported gradient norm grows linearly),
+    // and the stale intermediate gradients leak into the next backward pass. transform() now clears the gradients
+    // exactly like forward(). Code that calls transform() once per step gets per-step gradients, as intended.
+    std::map<std::string, A> transform(const InputMap& inputs) {
+        check_compliance_before_forward(inputs);
+        bump_step_epoch();
+        for (auto& [name, batch] : inputs) {
+            if (!g_->tensors.contains(name)) throw std::invalid_argument(std::format("L'input '{}' non esiste nel registro del grafo.", name));
+            g_->tensors.at(name)->data = batch;
+        }
+        const auto& topo = g_->topological_order();
+        for (auto node : topo) g_->op_of[node]->forward();
+        reset_graph_grads();  // after the forward sweep: see forward()
+        std::map<std::string, A> outputs;
+        for (auto node : topo)
+            if (g_->out_arcs(node).empty()) outputs.emplace(g_->name_of[node], value_of(g_->op_of[node]->output()->data));
+        return outputs;
+    }
+
+    // Attaches a loss (gradient function) and its target to a node; `target` is empty for target-less losses.
+    void add_loss(const std::string& node_name, LossFn<A> loss_backward_fn, std::optional<A> target = std::nullopt) {
+        require_live_node(node_name);
+        if (!g_->node_by_name.contains(node_name)) throw std::invalid_argument(std::format("Il nodo '{}' non esiste.", node_name));
+        registered_losses_.insert_or_assign(node_name, std::make_pair(std::move(loss_backward_fn), std::move(target)));
+    }
+    void add_loss(const std::string& node_name, std::shared_ptr<const LossFunction<A>> loss, std::optional<A> target = std::nullopt) {
+        add_loss(node_name, [loss](const A& p, const std::optional<A>& t, const Backend<A>& be) { return loss->backward(p, t, be); }, std::move(target));
+    }
+
+    // DISCREPANCY[D23] (graph backward, fan-out): Python distributed gradients with
+    //     inter_node_grads[pred] += pred_op.output.grad
+    // once per consumer, but `pred_op.output.grad` is ALREADY the running total accumulated by accumulate_grad() from
+    // every consumer processed so far. With one consumer that is exact; with k >= 2 consumers of the same node the
+    // contributions are counted 1, 2, ..., k times (e.g. 2*g1 + g2 for two consumers). Because the reverse-topological
+    // order guarantees that all the consumers have run before a node is visited, the gradient that has accumulated on
+    // its output tensor IS the complete upstream gradient, so it is simply read from there (inter_node_grads is gone).
+    // The same over-count happens when ONE producer feeds SEVERAL input slots of the same consumer (e.g.
+    // LukasiewiczAnd(A, A)): Python adds the already-complete total once per matching slot, i.e. twice.
+    // For fan-out 1 with distinct inputs the results are identical.
+    // KEPT: the per-node clip to [-5, 5] (together with the [-2, 2] clip in accumulate_grad) as in Python; both bounds are GradClip fields.
+    void backward() { run_backward(nullptr); }
+
+    // Injects an externally computed gradient (e.g. from a loss function) on one node and back-propagates it.
+    void backward_with_external_grad(const std::string& target_node_name, const A& external_gradient) {
+        backward_with_multiple_external_grads({{target_node_name, external_gradient}});
+    }
+    // Injects several external gradients simultaneously (one per node) and runs ONE aggregated backward pass.
+    void backward_with_multiple_external_grads(const std::map<std::string, A>& external_grads_mapping) {
+        for (auto& [name, _] : external_grads_mapping) {
+            require_live_node(name);
+            if (!g_->node_by_name.contains(name)) throw std::invalid_argument(std::format("Il nodo target '{}' non esiste nella topologia del grafo.", name));
+        }
+        run_backward(&external_grads_mapping);
+    }
+
+    Tensor<A>& tensor(const std::string& name) const {
+        if (!g_->tensors.contains(name)) throw std::out_of_range(std::format("Tensore '{}' non registrato", name));
+        return *g_->tensors.at(name);
+    }
+    const std::shared_ptr<GraphState<A>>& state() const { return g_; }
+    // JIT: one line per fusion performed by build(optimize=true) (empty for a plain tape).
+    const std::vector<std::string>& jit_report() const { return g_->jit_log; }
+    const BackendPtr& backend() const { return b_; }
+
+    // ---- Graphviz export: operator + *parametric* shapes known at topology-building time ----
+    std::string to_dot(const std::string& graph_name = "mini_dnn") const {
+        std::ostringstream os;
+        auto q = [](const std::string& s) { return "\"" + s + "\""; };
+        os << "digraph " << q(graph_name) << " {\n  rankdir=TB;\n  node [fontname=\"Helvetica\"];\n  edge [fontname=\"Helvetica\", fontsize=9];\n";
+        std::unordered_map<const Tensor<A>*, std::string> producer;
+        for (auto n : g_->nodes()) producer[g_->op_of[n]->output().get()] = g_->name_of[n];
+        for (auto& [name, t] : g_->tensors) {
+            if (t->kind == TensorKind::Intermediate) continue;
+            const bool in = t->kind == TensorKind::Input;
+            os << "  " << q(name) << " [shape=box, style=\"" << (in ? "filled" : "filled,rounded") << "\", fillcolor="
+               << (in ? "lightblue" : (t->requires_grad ? "khaki1" : "gray90")) << ", label=\"" << name << "\\n"
+               << (in ? "input" : (t->requires_grad ? "parameter" : "constant")) << " " << bracket(t->shape_prototype) << "\"];\n";
+        }
+        for (auto n : g_->nodes()) {
+            auto& op = g_->op_of[n];
+            std::string extra;
+            for (auto& [k, v] : op->effective_params().items()) extra += std::format("\\n{}={}", k, dot_escape(v.to_string()));
+            { std::vector<std::pair<std::string, std::string>> notes; op->decision_notes(notes); for (auto& [k, v] : notes) extra += std::format("\\n{}={}", k, dot_escape(v)); }
+            os << "  " << q(g_->name_of[n]) << " [shape=ellipse, style=filled, fillcolor=palegreen, label=\"" << g_->name_of[n] << "\\n"
+               << op->type_name() << extra << "\\n-> " << bracket(op->output_shape()) << "\"];\n";
+        }
+        for (auto n : g_->nodes()) {
+            auto& op = g_->op_of[n];
+            const auto& ins = op->inputs();
+            for (std::size_t i = 0; i < ins.size(); ++i) {
+                auto prod = producer.find(ins[i].get());
+                if (prod == producer.end()) {  // input / parameter tensor
+                    os << "  " << q(ins[i]->name) << " -> " << q(g_->name_of[n]) << " [style=dashed, label=\"in" << i << "\"];\n";
+                } else {
+                    auto pn = g_->node_by_name.at(prod->second);
+                    const bool has_arc = lemon::findArc(g_->graph, pn, n) != lemon::INVALID;
+                    os << "  " << q(prod->second) << " -> " << q(g_->name_of[n]) << " [" << (has_arc ? "" : "style=dotted, ") << "label=\"in" << i << "\"];\n";
+                }
+            }
+        }
+        os << "}\n";
+        return os.str();
+    }
+
+private:
+    // JIT: a node absorbed into a fused kernel has no gradient entry point any more; say which node replaced it.
+    void require_live_node(const std::string& name) const {
+        if (auto it = g_->absorbed.find(name); it != g_->absorbed.end())
+            throw std::invalid_argument(std::format("Il nodo '{}' e' stato assorbito dal kernel fuso '{}' dal JIT: usare il nodo fuso oppure build(optimize=false).", name, it->second));
+    }
+    static std::string dot_escape(std::string s) {
+        std::string r;
+        for (char c : s) {
+            if (c == '"' || c == '\\') r += '\\';
+            r += c;
+        }
+        return r;
+    }
+
+    template <class F>
+    static void run_layer(const std::vector<Digraph::Node>& layer, F&& f) {
+#ifdef _OPENMP
+        const int n = static_cast<int>(layer.size());
+        if (n > 1 && omp_get_max_threads() > 1 && !omp_in_parallel()) {
+            kernels::BlasSerialGuard serial_blas;
+            std::exception_ptr err;
+#pragma omp parallel for schedule(dynamic, 1) num_threads(std::min(n, omp_get_max_threads()))
+            for (int i = 0; i < n; ++i) {
+                try { f(layer[static_cast<std::size_t>(i)]); }
+                catch (...) {
+#pragma omp critical(logds_layer_err)
+                    if (!err) err = std::current_exception();
+                }
+            }
+            if (err) std::rethrow_exception(err);
+            return;
+        }
+#endif
+        for (auto v : layer) f(v);
+    }
+
+    void run_backward(const std::map<std::string, A>* external) {
+        auto& b = *b_;
+        const auto& topo = g_->topological_order();
+        if (layer_parallel_ && b.inplace()) {
+            const auto& L = g_->layers();
+            for (std::size_t l = L.nodes.size(); l-- > 0;) {
+                if (L.conflict_free[l] && L.nodes[l].size() > 1) { run_layer(L.nodes[l], [&](Digraph::Node n) { backward_node(n, external); }); }
+                else for (auto n : L.nodes[l]) backward_node(n, external);
+            }
+            if (!external) registered_losses_.clear();
+            materialize_grads();
+            return;
+        }
+        for (auto it = topo.rbegin(); it != topo.rend(); ++it) {
+            if (!profile_) { backward_node(*it, external); continue; }
+            const auto t0 = std::chrono::steady_clock::now();
+            backward_node(*it, external);
+            prof_[std::string(g_->op_of[*it]->type_name())][1] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        }
+        if (!external) registered_losses_.clear();
+        materialize_grads();  // tensors that received no contribution hold zeros (lazy reset), so optimisers and users read real values
+    }
+
+    void backward_node(Digraph::Node node, const std::map<std::string, A>* external) {
+        auto& b = *b_;
+        {
+            auto& op = g_->op_of[node];
+            const std::string& name = g_->name_of[node];
+            const A& out = value_of(op->output()->data, "output del nodo");
+            if (b.inplace()) {
+                // JIT / in-place mode: the accumulated output gradient is completed and clipped in its own buffer (no zeros_like, no copies)
+                std::optional<A> loss_term;
+                std::vector<const A*> terms;
+                if (auto l = registered_losses_.find(name); l != registered_losses_.end()) {
+                    loss_term = l->second.first(out, l->second.second, b);
+                    terms.push_back(&*loss_term);
+                }
+                if (external) if (auto e = external->find(name); e != external->end()) terms.push_back(&e->second);
+                bool fits = true;
+                for (auto* t : terms) fits = fits && broadcasts_into(b.shape(*t), b.shape(out));
+                if (fits) {
+                    A& g = op->output()->finish_grad(b, terms, g_->grad_clip.node);
+                    op->backward(g);
+                    return;
+                }
+            }
+            A current = b.zeros_like(out);
+            if (auto l = registered_losses_.find(name); l != registered_losses_.end())
+                current = b.add(current, l->second.first(out, l->second.second, b));
+            if (external) if (auto e = external->find(name); e != external->end()) current = b.add(current, e->second);
+            if (op->output()->grad) current = b.add(current, *op->output()->grad);  // total accumulated by the consumers (D23)
+            if (!std::isinf(g_->grad_clip.node)) current = b.clip(current, -g_->grad_clip.node, g_->grad_clip.node);
+            op->output()->grad = current;
+            op->backward(current);
+        }
+    }
+
+    // Every tensor of the graph exactly once (parameters, node outputs, inputs of nodes, tensors owned by fused kernels). The old reset visited a tensor
+    // once per consumer, i.e. it cleared the same 1 MB activation gradient two or three times per step.
+    template <class F>
+    void for_each_graph_tensor(F&& f) {
+        std::unordered_set<Tensor<A>*> seen;
+        auto visit = [&](const std::shared_ptr<Tensor<A>>& t) {
+            if (seen.insert(t.get()).second) f(*t);
+        };
+        for (auto& [_, p] : g_->tracked) visit(p);
+        for (auto n : g_->topological_order()) {  // cached; same node set as nodes()
+            auto& op = g_->op_of[n];
+            visit(op->output());
+            for (auto& inp : op->inputs()) visit(inp);
+            for (auto& inner : op->internal_tensors()) visit(inner);  // JIT-fused kernels own intermediates
+        }
+    }
+    // In in-place mode a reset only marks the buffers stale (Tensor::zero_grad); first contributions overwrite them.
+    void reset_graph_grads() {
+        for_each_graph_tensor([&](Tensor<A>& t) { t.zero_grad(*b_); });
+    }
+
+    std::shared_ptr<GraphState<A>> g_;
+    BackendPtr b_;
+    std::shared_ptr<const OptimizerRegistry<A>> opt_registry_;
+    std::map<std::string, std::pair<LossFn<A>, std::optional<A>>> registered_losses_;
+    bool verbose_ = true;
+    bool keep_compact_ = false;
+    bool layer_parallel_ = false;
+    bool profile_ = false;
+    std::map<std::string, std::array<double, 3>> prof_;
+};
+
+}  // namespace logds::AGREE

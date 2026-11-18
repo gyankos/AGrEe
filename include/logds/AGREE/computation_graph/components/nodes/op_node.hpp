@@ -1,0 +1,275 @@
+// op_node.hpp - OpNode<A> (the Python OpNode), the CRTP plumbing, and the auto-registrar.
+//
+// Every concrete operator lives in its own header (ops/<Name>Op.hpp). Operators are templates on the
+// tensor type A, hence header-only; the one-line `inline const AutoRegisterOp<...>` at the bottom of
+// each header is what makes the class creatable by its string name (no central map, no macros).
+#pragma once
+#include <algorithm>
+#include <array>
+#include <format>
+#include <functional>
+
+#include "logds/AGREE/computation_graph/operands/backends.hpp"
+#include "logds/AGREE/grad_engine/grad_clip.hpp"
+#include "logds/AGREE/utilities/params.hpp"
+#include "logds/AGREE/design_patterns/registry.hpp"
+#include "logds/AGREE/computation_graph/operands/tensor.hpp"
+
+namespace logds::AGREE {
+
+// kinds understood by Backend::unary_into / unary_grad_acc_ (must match simd::UnaryKind in backends/simd_kernels.hpp)
+namespace unary_kind { inline constexpr int relu = 0, leaky = 1, square = 2, exp_clipped = 3, silu = 4, scale = 5; }
+
+
+template <class A>
+class OpNode {
+public:
+    using TensorT = Tensor<A>;
+    using TensorPtr = std::shared_ptr<TensorT>;
+    using BackendPtr = std::shared_ptr<const Backend<A>>;
+
+    OpNode(std::string name, std::vector<TensorPtr> inputs, BackendPtr backend, Shape out_shape, OpParams params)
+        : name_(std::move(name)), inputs_(std::move(inputs)), b_(std::move(backend)), output_shape_(std::move(out_shape)), params_(std::move(params)) {
+        bool req_grad = false;
+        for (auto& t : inputs_) req_grad = req_grad || t->requires_grad;
+        output_ = std::make_shared<TensorT>(std::nullopt, name_ + "_out", req_grad, output_shape_);
+    }
+    virtual ~OpNode() = default;
+
+    virtual std::string_view type_name() const = 0;
+    // Python: static_shape_inference(input_shapes). Now an instance method because the output geometry
+    // of many operators depends on their parameters (axes, permutation, equation, ...).
+    virtual Shape infer_output_shape(const std::vector<Shape>& input_shapes) const = 0;
+    virtual const TensorPtr& forward() = 0;
+    // Epilogue fusion hook (JIT, FusedChainOp): the operator consumes the GEMM result `pre` of a preceding Linear WITHOUT its bias and computes
+    // its own output from pre + bias in one sweep. Returns false (and touches nothing) when it cannot; the chain then adds the bias and calls forward().
+    virtual bool forward_fused_bias([[maybe_unused]] A& pre, [[maybe_unused]] const A& bias) { return false; }
+    virtual void backward(const A& upstream_grad) = 0;
+
+    const OpParams& effective_params() const { return params_; }  // user values merged with defaults
+    // properties the node has accumulated at run time (the einsum's cached routing decisions ...): (key, text) pairs added to the node of the .dot graph. Text is built here, on dump, never on the decision path.
+    virtual void decision_notes([[maybe_unused]] std::vector<std::pair<std::string, std::string>>& out) const {}
+
+    // JIT support. A fused operator stands for several original operators: expanded() returns them in execution order
+    // (a plain operator returns itself) so that checkpoints / .dot can describe the un-fused architecture, and
+    // internal_tensors() lists the intermediate tensors it owns (their gradients must be cleared with the others).
+    virtual std::vector<const OpNode*> expanded() const { return {this}; }
+    virtual std::vector<TensorPtr> internal_tensors() const { return {}; }
+    const std::string& name() const { return name_; }
+    const std::vector<TensorPtr>& inputs() const { return inputs_; }
+    const TensorPtr& output() const { return output_; }
+    const Shape& output_shape() const { return output_shape_; }
+    // gradient clipping policy (grad_clip.hpp); fused operators forward it to the operators they contain
+    virtual void set_grad_clip(const GradClip& c) { clip_ = c; }
+    const GradClip& grad_clip() const { return clip_; }
+
+protected:
+    const Backend<A>& b() const { return *b_; }
+
+    // KEPT (intentional stabiliser): every contribution is clipped to [-c, c] (c = 2 by default, GradClip) before accumulation.
+    // DISCREPANCY[D22]: Python does `tensor.grad += ...` in place, which raises when the contribution is
+    // not broadcastable onto the gradient buffer; with value semantics a mismatched shape would instead
+    // silently *grow* the buffer, so the shape is checked explicitly and the same error is raised.
+    void accumulate_grad(TensorT& tensor, const A& grad_value) const {
+        if (!tensor.requires_grad) return;
+        tensor.materialize_compact(b());   // a dense contribution joins a compact one: make the dense gradient first
+        if (!tensor.grad) {
+            tensor.grad = b().zeros_like(tensor.data ? *tensor.data : grad_value);
+            tensor.grad_stale = false;
+        }
+        if (b().inplace()) {  // JIT mode: grad += clip(contribution) in ONE pass, no temporaries (the D22 check is the broadcast test)
+            if (!broadcasts_into(b().shape(grad_value), b().shape(*tensor.grad)))
+                throw ShapeValidationError(std::format("Gradiente di forma {} non accumulabile su '{}' di forma {}", repr(b().shape(grad_value)),
+                                                       tensor.name, repr(b().shape(*tensor.grad))));
+            bool overwrite = tensor.grad_stale;  // first contribution of this backward pass: write, do not add to the old content
+            if (overwrite && b().shape(grad_value) != b().shape(*tensor.grad)) {  // broadcast contribution: needs a real zero to add to
+                b().fill_zero_(*tensor.grad);
+                overwrite = false;
+            }
+            tensor.grad_stale = false;
+            b().add_clipped_(*tensor.grad, grad_value, clip_.contribution, overwrite);
+            return;
+        }
+        A sum = b().add(*tensor.grad, b().clip(grad_value, -clip_.contribution, clip_.contribution));
+        if (b().shape(sum) != b().shape(*tensor.grad))
+            throw ShapeValidationError(std::format("Gradiente di forma {} non accumulabile su '{}' di forma {}", repr(b().shape(grad_value)),
+                                                   tensor.name, repr(b().shape(*tensor.grad))));
+        tensor.grad = std::move(sum);
+    }
+    // COMPACT gradient contribution of a sparse parameter: `v` are the values at the stored cells of `pat` (storage order). Every contribution is clipped to [-c, c] like accumulate_grad.
+    // In JIT mode with a logically zero buffer (stale, or none) the values are kept as nnz floats (Tensor::cg) and further contributions add nnz vectors; anything else (another pattern, a
+    // dense contribution already there, a non-JIT backend) is added into the dense gradient by a scatter, so the result is always the dense gradient times nothing else: same values.
+    void accumulate_grad_compact(TensorT& tensor, const std::shared_ptr<const coo::Coo>& pat, std::vector<float>&& v) const {
+        if (!tensor.requires_grad) return;
+        const double c = clip_.contribution; const bool clipping = !std::isinf(c); const float lo = static_cast<float>(-c), hi = static_cast<float>(c);
+        auto clip_all = [&]() { if (clipping) for (float& x : v) x = std::min(std::max(x, lo), hi); };
+        auto dense_add = [&]() {   // fallback: scatter into the dense gradient
+            clip_all();
+            if (!tensor.grad) { tensor.grad = b().zeros_like(tensor.data ? *tensor.data : b().zeros({})); tensor.grad_stale = false; }
+            else tensor.ensure_zero_grad(b());
+            b().scatter_pattern_add_(*tensor.grad, *pat, v);
+        };
+        if (!b().inplace()) { tensor.materialize_compact(b()); dense_add(); return; }
+        if (tensor.cg.valid) {
+            tensor.cg.realign();   // the shared pattern may have been re-stored by another einsum since the first contribution
+            if (tensor.cg.pattern.get() == pat.get() && tensor.cg.v.size() == v.size()) {   // epilogue fused into the accumulation: one pass, clip + add (no separate clip pass, no temporary)
+                float* d = tensor.cg.v.data(); for (std::size_t i = 0; i < v.size(); ++i) d[i] += clipping ? std::min(std::max(v[i], lo), hi) : v[i];
+                return;
+            }
+            tensor.materialize_compact(b()); dense_add(); return;
+        }
+        if (tensor.grad && !tensor.grad_stale) { dense_add(); return; }   // a dense contribution may already be there (or the buffer holds zeros of a fresh step: correct either way)
+        clip_all(); tensor.cg.pattern = pat; tensor.cg.v = std::move(v); tensor.cg.valid = true; tensor.cg.stamp();
+    }
+    // JIT in-place mode: the gradient buffer of `t` for a one-pass accumulation, or nullptr when its shape differs from `like` (the generic
+    // accumulate_grad then raises / handles the mismatch exactly as before). Allocates the zeroed buffer on first use.
+    // `overwrite` is set when the buffer was stale (logically zero): the caller must then WRITE its contribution instead of adding to the old
+    // content. The stale mark is cleared only when a pointer is returned, so on nullptr nothing has changed.
+    A* grad_buffer_like(TensorT& t, const A& like, bool& overwrite) const {
+        t.materialize_compact(b());
+        if (!t.grad) {
+            t.grad = b().zeros_like(t.data ? *t.data : like);
+            t.grad_stale = false;
+        }
+        if (b().shape(*t.grad) != b().shape(like)) return nullptr;
+        overwrite = t.grad_stale;
+        t.grad_stale = false;
+        return &*t.grad;
+    }
+    // JIT fast path of the simple unary operators (ReLU, LeakyReLU, Square, Exp, SiLU): X.grad (+)= clip(up * f'(...)) in one pass. Returns false when the
+    // backend has no such kernel / not in in-place mode; nothing has been touched then (the caller runs its composite formula). kind = unary_kind::*.
+    bool unary_backward_fast(int kind, Tensor<A>& X, const A& up, const A* y, const A* aux, double alpha) {
+        auto& bk = b();
+        if (!bk.inplace() || !bk.supports_unary()) return false;
+        const A& x = value_of(X.data, "input");
+        if (!(bk.shape(up) == bk.shape(x))) return false;
+        bool ow = false;
+        A* g = grad_buffer_like(X, x, ow);
+        if (!g) return false;
+        bk.unary_grad_acc_(kind, *g, x, y, aux, up, alpha, clip_.contribution, ow);
+        return true;
+    }
+    // KEPT (anti-NaN): inputs of exp are clipped to [-15, 15].
+    A safe_sigmoid(const A& x) const {
+        return b().act_sigmoid(x);
+    }
+    A safe_softplus(const A& x) const {
+        return b().where(b().gts(x, 15.0), x, b().log1p(b().exp(b().clip(x, -15.0, 15.0))));
+    }
+    A safe_softplus_derivative(const A& x) const {
+        return b().rdivs(1.0, b().adds(b().exp(b().neg(b().clip(x, -15.0, 15.0))), 1.0));
+    }
+    const A& data_of(std::size_t i) const { return value_of(inputs_.at(i)->data, "tensore di input"); }
+
+    std::string name_;
+    std::vector<TensorPtr> inputs_;
+    BackendPtr b_;
+    Shape output_shape_;
+    OpParams params_;
+    TensorPtr output_;
+    GradClip clip_;
+};
+
+// CRTP base. The Derived class supplies
+//     static constexpr std::string_view kName;
+//     static inline const OpParams kDefaults{...};      // accepted parameter names and their defaults
+//     static Shape static_shape_inference(const std::vector<Shape>&, const OpParams& resolved);
+// and this base wires them into the virtual interface, validates the parameter names (unknown names
+// raise like Python's TypeError) and runs the shape inference at construction (topology build time).
+template <class Derived, class A>
+class OpCRTP : public OpNode<A> {
+public:
+    using Base = OpNode<A>;
+    using typename Base::BackendPtr;
+    using typename Base::TensorPtr;
+
+    OpCRTP(std::string name, std::vector<TensorPtr> inputs, BackendPtr backend, const OpParams& user = {})
+        : OpCRTP(std::move(name), std::move(inputs), std::move(backend), Resolved{resolve(user)}) {}
+
+    std::string_view type_name() const final { return Derived::kName; }
+    Shape infer_output_shape(const std::vector<Shape>& s) const final { return Derived::static_shape_inference(s, this->params_); }
+
+private:
+    struct Resolved {
+        OpParams params;
+    };
+    OpCRTP(std::string name, std::vector<TensorPtr> inputs, BackendPtr backend, Resolved r)
+        : Base(std::move(name), inputs, std::move(backend), Derived::static_shape_inference(shapes_of(inputs), r.params), r.params) {}
+
+    static OpParams resolve(const OpParams& user) {
+        std::vector<std::string_view> accepted;
+        for (auto& [k, _] : Derived::kDefaults.items()) accepted.push_back(k);
+        user.require_only(accepted, Derived::kName);
+        if constexpr (requires { Derived::kRequired; })  // parameters without a sensible default (Python: positional args)
+            for (auto key : Derived::kRequired)
+                if (!user.has(key)) throw std::invalid_argument(std::format("{}: parametro obbligatorio '{}' mancante", Derived::kName, key));
+        OpParams merged = Derived::kDefaults;
+        for (auto& [k, v] : user.items()) merged.set(k, v);
+        return merged;
+    }
+    static std::vector<Shape> shapes_of(const std::vector<TensorPtr>& in) {
+        std::vector<Shape> r;
+        for (auto& t : in) r.push_back(t->shape_prototype);
+        return r;
+    }
+};
+
+namespace detail {
+inline const Dim& dim(const Shape& s, std::size_t i) {
+    if (i >= s.size()) throw ShapeValidationError("Rango insufficiente per l'operazione richiesta.");
+    return s[i];
+}
+inline Shape unary_shape(const std::vector<Shape>& s, std::string_view who) {
+    if (s.size() != 1) throw ShapeValidationError(std::format("{} richiede esattamente 1 input.", who));
+    return s[0];
+}
+inline void require_arity(const std::vector<Shape>& s, std::size_t n, std::string_view who) {
+    if (s.size() != n) throw ShapeValidationError(std::format("{} richiede esattamente {} input.", who, n));
+}
+inline void require_same_shape(const std::vector<Shape>& s, std::string_view msg) {
+    for (std::size_t i = 1; i < s.size(); ++i)
+        if (s[i] != s[0]) throw ShapeValidationError(std::format("{} Ricevuto: {} e {}", msg, repr(s[0]), repr(s[i])));
+}
+// Normalises a possibly negative axis against a rank (shape-inference flavour: throws ShapeValidationError).
+inline int axis_of(std::int64_t axis, std::size_t rank, std::string_view who) {
+    const auto r = static_cast<std::int64_t>(rank);
+    const auto a = axis < 0 ? axis + r : axis;
+    if (a < 0 || a >= r) throw ShapeValidationError(std::format("{}: asse {} fuori range per rango {}", who, axis, rank));
+    return static_cast<int>(a);
+}
+}  // namespace detail
+
+// ---------------------------------------------------------------------------------------------
+// Registry (one Factory singleton per tensor type A) and the auto-registrar.
+// ---------------------------------------------------------------------------------------------
+template <class A>
+using OpRegistry = Factory<OpNode<A>, std::string, std::string, std::vector<std::shared_ptr<Tensor<A>>>,
+                           std::shared_ptr<const Backend<A>>, const OpParams&>;
+
+// Registers an extra string name for an operator that is already self-registered under Op::kName.
+template <template <class> class Op>
+struct AutoRegisterOpAlias {
+    explicit AutoRegisterOpAlias(const std::string& alias) {
+        for_each_tensor_type([&]<class A>() {
+            OpRegistry<A>::instance().add(
+                alias, [](std::string name, std::vector<std::shared_ptr<Tensor<A>>> in, std::shared_ptr<const Backend<A>> b,
+                          const OpParams& p) -> std::unique_ptr<OpNode<A>> { return std::make_unique<Op<A>>(std::move(name), std::move(in), std::move(b), p); });
+        });
+    }
+};
+
+template <template <class> class Op>
+struct AutoRegisterOp {
+    AutoRegisterOp() {
+        for_each_tensor_type([]<class A>() {
+            OpRegistry<A>::instance().add(
+                std::string(Op<A>::kName),
+                [](std::string name, std::vector<std::shared_ptr<Tensor<A>>> in, std::shared_ptr<const Backend<A>> b,
+                   const OpParams& p) -> std::unique_ptr<OpNode<A>> {
+                    return std::make_unique<Op<A>>(std::move(name), std::move(in), std::move(b), p);
+                });
+        });
+    }
+};
+
+}  // namespace logds::AGREE

@@ -1,7 +1,7 @@
 // gbm_parity <gbm_experts.json> <parity.csv> [tol=1e-9]: replays the Python predictions (export_gbm.write_parity) through the C++ boosted experts; exit 0 when the largest difference <= tol.
 #include <cstdio>
 #include <cstdlib>
-#include "logds/AGREE/backends/gbm.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/ai/experts/gbm.hpp"
 using namespace logds::AGREE::coo::routes::experts;
 int main(int argc, char** argv) {
     if (argc < 3) { std::fprintf(stderr, "usage: gbm_parity model.json parity.csv [tol]\n"); return 2; }

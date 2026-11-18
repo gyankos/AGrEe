@@ -2,14 +2,14 @@
 //                 reads the file back (round trip check) and prints every constant. A second run with --load profile.txt only loads and prints.
 #include <cstdio>
 #include <iostream>
-#include "logds/AGREE/backends/csf.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/csf.hpp"
 #include <utility>
 #include <vector>
 #include <string>
 
-#include "logds/AGREE/backends/calibrate.hpp"
-#include "logds/AGREE/backends/profile.hpp"
-#include "logds/AGREE/backends/sparse_dispatch.hpp"
+#include "logds/AGREE/hw/calibrate.hpp"
+#include "logds/AGREE/hw/machine_profile.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/sparse_dispatch.hpp"
 
 using namespace logds::AGREE::coo;
 static void dump() { for (const NamedParam& p : dispatch_params()) std::printf("  %-18s %.6g\n", p.name, dispatch_constants().*(p.field)); }

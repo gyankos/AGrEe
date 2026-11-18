@@ -6,9 +6,9 @@
 #include <fstream>
 #include <string>
 #include <vector>
-#include "logds/AGREE/backends/npy_io.hpp"
-#include "logds/AGREE/backends/sparse_coo.hpp"
-#include "logds/AGREE/backends/sparse_dispatch.hpp"
+#include "logds/AGREE/computation_graph/operands/data/npy_io.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/sparse_dispatch.hpp"
 using namespace logds::AGREE;
 int main(int argc, char** argv) {
     const std::string dir = argv[1], name = argv[2]; const int N = argc > 3 ? std::atoi(argv[3]) : 200;

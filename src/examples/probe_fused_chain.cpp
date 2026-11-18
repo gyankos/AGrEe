@@ -4,8 +4,8 @@
 #include <cstdio>
 #include <random>
 #include <vector>
-#include "logds/AGREE/backends/sparse_coo.hpp"
-#include "logds/AGREE/backends/sparse_dispatch.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/sparse_dispatch.hpp"
 using namespace logds::AGREE::coo;
 using clk = std::chrono::steady_clock;
 static double ms(clk::time_point a) { return std::chrono::duration<double, std::milli>(clk::now() - a).count(); }

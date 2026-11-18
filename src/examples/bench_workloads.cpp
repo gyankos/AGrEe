@@ -7,18 +7,18 @@
 #include <cmath>
 #include <fstream>
 #include <iostream>
-#include "logds/AGREE/backends/row_sparse.hpp"
-#include "logds/AGREE/backends/batched.hpp"
-#include "logds/AGREE/backends/star.hpp"
-#include "logds/AGREE/backends/spgemm.hpp"
-#include "logds/AGREE/backends/outer.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/row_sparse.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/batched/batched.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/star/star.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/spgemm/spgemm.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/outer/outer.hpp"
 #include <map>
 
-#include "logds/AGREE/backends/npy_io.hpp"
-#include "logds/AGREE/backends/sparse_coo.hpp"
-#include "logds/AGREE/backends/sparse_dispatch.hpp"
-#include "logds/AGREE/backends/scratch.hpp"
-#include "logds/AGREE/memory_budget.hpp"
+#include "logds/AGREE/computation_graph/operands/data/npy_io.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/sparse_dispatch.hpp"
+#include "logds/AGREE/hw/scratch.hpp"
+#include "logds/AGREE/hw/memory_budget.hpp"
 
 using namespace logds::AGREE;
 using clk = std::chrono::steady_clock;

@@ -7,7 +7,7 @@
 #include <filesystem>
 #include <iostream>
 
-#include "logds/AGREE/config.hpp"
+#include "logds/AGREE/grad_engine/config.hpp"
 
 using namespace logds::AGREE;
 using A = StdBackend::tensor_type;

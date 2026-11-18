@@ -8,9 +8,9 @@
 #include <fstream>
 #include <random>
 #include <string>
-#include "logds/AGREE/aligned.hpp"
-#include "logds/AGREE/backends/dense_fused.hpp"
-#include "logds/AGREE/backends/nd_vec.hpp"
+#include "logds/AGREE/utilities/aligned.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/dense/dense_fused.hpp"
+#include "logds/AGREE/computation_graph/operands/backends/std/nd_vec_tensor.hpp"
 using namespace logds::AGREE; namespace df = logds::AGREE::dense_fused;
 using clk = std::chrono::steady_clock;
 template <class F> double med_ms(F&& f, double min_time) {   // median of single-call times over >= min_time seconds (>= 7 calls)

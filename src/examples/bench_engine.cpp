@@ -9,8 +9,8 @@
 #include <map>
 #include <random>
 #include <string>
-#include "logds/AGREE/config.hpp"
-#include "logds/AGREE/backends/einsum_engine.hpp"
+#include "logds/AGREE/grad_engine/config.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/einsum_engine.hpp"
 using namespace logds::AGREE;
 using clk = std::chrono::steady_clock;
 namespace {

@@ -2,7 +2,7 @@
 // categorical route column, NaNs, a constant column, unseen / negative / NaN categories) and rejects malformed files with an enum.
 #include <catch2/catch_test_macros.hpp>
 #include <fstream>
-#include "logds/AGREE/backends/gbm.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/ai/experts/gbm.hpp"
 #ifndef LOGDS_TEST_DATA
 #define LOGDS_TEST_DATA "python/logds/AGREE/parities"
 #endif

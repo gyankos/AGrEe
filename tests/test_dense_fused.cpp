@@ -1,10 +1,10 @@
 // Fused dense star / chain3 kernels against a float64 reference (and the NdVec engine), random shapes including ragged ones.
 #include <catch2/catch_test_macros.hpp>
 #include <random>
-#include "logds/AGREE/backends/dense_fused.hpp"
-#include "logds/AGREE/backends/nd_vec.hpp"
-#include "logds/AGREE/backends/einsum_engine.hpp"
-#include "logds/AGREE/ops/einsum_equation.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/dense/dense_fused.hpp"
+#include "logds/AGREE/computation_graph/operands/backends/std/nd_vec_tensor.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/einsum_engine.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/equation/einsum_equation.hpp"
 using namespace logds::AGREE;
 namespace df = logds::AGREE::dense_fused;
 namespace {

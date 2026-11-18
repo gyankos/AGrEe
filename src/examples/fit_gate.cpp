@@ -13,16 +13,16 @@
 #include <random>
 #include <sstream>
 #include <string>
-#include "logds/AGREE/backends/einsum_engine.hpp"
-#include "logds/AGREE/jit/einsum_path.hpp"
-#include "logds/AGREE/ops/einsum_equation.hpp"
-#include "logds/AGREE/backends/nd_vec.hpp"
-#include "logds/AGREE/backends/gate_meta.hpp"
-#include "logds/AGREE/backends/routes.hpp"
-#include "logds/AGREE/backends/sparse_coo.hpp"
-#include "logds/AGREE/operand_cache.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/einsum_engine.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/equation/einsum_path.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/equation/einsum_equation.hpp"
+#include "logds/AGREE/computation_graph/operands/backends/std/nd_vec_tensor.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/ai/gate_meta.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/routes.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/operands/operand_cache.hpp"
 #include <memory>
-#include "logds/AGREE/meta/cart.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/ai/experts/cart.hpp"
 using namespace logds::AGREE; namespace meta = logds::AGREE::meta;
 using clk = std::chrono::steady_clock;
 

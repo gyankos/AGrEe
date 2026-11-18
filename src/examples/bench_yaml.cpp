@@ -22,14 +22,14 @@
 #include <sstream>
 #include <yaml-cpp/yaml.h>
 
-#include "logds/AGREE/config.hpp"
-#include "logds/AGREE/backends/npy_io.hpp"
-#include "logds/AGREE/npy.hpp"
-#include "logds/AGREE/yaml_util.hpp"
-#include "logds/AGREE/backends/einsum_engine.hpp"
-#include "logds/AGREE/backends/learned_prior.hpp"
-#include "logds/AGREE/backends/routes.hpp"
-#include "logds/AGREE/backends/run_params.hpp"
+#include "logds/AGREE/grad_engine/config.hpp"
+#include "logds/AGREE/computation_graph/operands/data/npy_io.hpp"
+#include "logds/AGREE/utilities/npy.hpp"
+#include "logds/AGREE/utilities/yaml_util.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/einsum_engine.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/ai/learned_prior.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/routes.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/run_params.hpp"
 
 using namespace logds::AGREE;
 namespace fs = std::filesystem;

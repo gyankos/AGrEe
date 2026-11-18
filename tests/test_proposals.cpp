@@ -6,7 +6,7 @@
 #include <cmath>
 #include <iostream>
 
-#include "logds/AGREE/config.hpp"
+#include "logds/AGREE/grad_engine/config.hpp"
 
 // libTorch defines its own glog-style CHECK macro: include the library first, drop it, then let Catch2 define CHECK
 #ifdef CHECK

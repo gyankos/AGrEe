@@ -6,8 +6,8 @@
 #include <cstring>
 #include <random>
 #include <vector>
-#include "logds/AGREE/backends/sparse_coo.hpp"
-#include "logds/AGREE/backends/mkl_route.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/mkl/mkl_route.hpp"
 using namespace logds::AGREE::coo;
 int main(int argc, char** argv) {
     const std::size_t nnz = argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 10000;
