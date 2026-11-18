@@ -179,8 +179,8 @@ void StdBackend::act_tanh_into(A& out, const A& x) const {
 }
 void StdBackend::act_gelu_into(A& out, const A& x, A& t) const {
     if (!(out.size() == x.size() && out.shape() == x.shape())) out = A::uninitialised(x.shape());
-    if (!(t->shape() == x.shape())) t = A::uninitialised(x.shape());
-    act::gelu(x.values().data(), out.values().data_for_overwrite(), (*t).values().data_for_overwrite(), x.values().size());
+    if (!(t.size() == x.size() && t.shape() == x.shape())) t = A::uninitialised(x.shape());
+    act::gelu(x.values().data(), out.values().data_for_overwrite(), t.values().data_for_overwrite(), x.values().size());
 }
 void StdBackend::affine_into(A& out, const A& x, double m, double c) const {
     if (!(out.size() == x.size() && out.shape() == x.shape())) out = A::uninitialised(x.shape());
@@ -212,7 +212,7 @@ bool StdBackend::act_bias_into(int kind, A& out, A& pre, const A& bias, A* t) co
         case 2: {
             if (!t) return false;
             if (!((*t).size() == pre.size() && (*t).shape() == pre.shape())) *t = A::uninitialised(pre.shape());
-            float* const pt = (*t).values().data_for_overwrite();
+            float* const pt = t.values().data_for_overwrite();
             float* const pz = pre.values().data();  // z = pre + bias is written back (the backward needs it)
             simd::rows_parallel(rows, cols, [&](std::size_t r, std::size_t m) { simd::gelu_bias_range(pz + r * cols, pb, po + r * cols, pt + r * cols, m, cols); });
             return true;
