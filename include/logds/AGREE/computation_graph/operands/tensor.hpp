@@ -21,11 +21,12 @@ struct Tensor {
     bool grad_present = false;
     bool has_data() const { return layout == Layout::Dense; }          // the dense value is there
     bool has_value() const { return layout != Layout::Absent; }        // a value in ANY layout (a Coo-resident one keeps its Coo in cache->pinned)
-    bool is_coo() const { return layout == Layout::Coo; }
+    bool is_sparse_layout() const { return layout != Layout::Absent && layout != Layout::Dense; }   // Coo / Csf / RowSparse / Stream: no dense buffer
     bool has_grad() const { return grad_present; }
-    void set_data(A d) { data = std::move(d); layout = Layout::Dense; if (cache->pinned) cache->pinned.reset(); }
+    void set_data(A d) { data = std::move(d); layout = Layout::Dense; drop_facets(); }
+    void drop_facets() { if (cache->pinned) cache->pinned.reset(); if (cache->rows) cache->rows.reset(); if (cache->stream) cache->stream.reset(); }
     void set_grad(A g) { grad = std::move(g); grad_present = true; }
-    A& emit() { layout = Layout::Dense; if (cache->pinned) cache->pinned.reset(); return data; }   // the buffer a kernel writes the value into (allocation is kept from step to step); marks it present
+    A& emit() { layout = Layout::Dense; drop_facets(); return data; }   // the buffer a kernel writes the value into (allocation is kept from step to step); marks it present
     void drop_data() { layout = Layout::Absent; }
     void drop_grad() { grad_present = false; }
     void release_data() { data = A{}; layout = Layout::Absent; }
@@ -75,7 +76,7 @@ struct Tensor {
     }
     // The dense value. A Coo-resident tensor is converted on demand (counted in layout_stats().densified); the const overload never converts (a Coo-resident value has no dense buffer).
     A& value_of_data() {
-        if (layout == Layout::Coo) densify();
+        if (is_sparse_layout()) densify();
         if (!has_data()) throw std::runtime_error(std::format("Il tensore '{}' non contiene dati (forward non eseguito?)", name));
         return data;
     }
@@ -129,7 +130,7 @@ struct Tensor {
 
 template <class A>
 const A& value_of(Tensor<A>& t, std::string_view what = "tensore") {
-    if (t.layout == Layout::Coo) t.densify();
+    if (t.is_sparse_layout()) t.densify();
     if (!t.has_data()) throw std::runtime_error(std::format("Il {} non contiene dati (forward non eseguito?)", what));
     return t.data;
 }

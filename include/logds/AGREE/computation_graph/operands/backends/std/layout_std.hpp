@@ -24,10 +24,16 @@ struct LayoutOps {
 template <>
 struct LayoutOps<NdVec> {
     static constexpr bool kSparse = true;
-    // the Coo of a tensor whose value it represents (Coo-resident, bound sparse input, or a Coo-resident value that was densified later); nullptr: dense only
+    // The Coo that represents the value WITHOUT any conversion: a Coo / Csf layout (Csf = the same Coo whose CSF index consumers build in the level order they need), or a bound sparse
+    // input (Dense with the Coo as its twin). nullptr for a RowSparse / Stream layout or a dense-only tensor.
     static const coo::Coo* facet(const Tensor<NdVec>& t);
-    static void set_coo(Tensor<NdVec>& t, std::shared_ptr<coo::Coo> c);
-    static void densify(Tensor<NdVec>& t);
+    // Any sparse layout as a Coo: RowSparse -> to_coo, Stream -> drain (a conversion, counted in layout_stats().converted; the result is cached as the Coo facet). nullptr: the tensor is dense.
+    static const coo::Coo* as_coo(Tensor<NdVec>& t);
+    static void set_coo(Tensor<NdVec>& t, std::shared_ptr<coo::Coo> c, Layout l = Layout::Coo);   // l = Coo or Csf
+    static void set_rows(Tensor<NdVec>& t, std::shared_ptr<coo::RowSparse> r);
+    static void set_stream(Tensor<NdVec>& t, std::shared_ptr<StreamSource> s);
+    static void densify(Tensor<NdVec>& t);   // any sparse layout -> Dense (counted); the sparse facet is kept
+    static IntShape shape_of(const Tensor<NdVec>& t);   // the shape of a value in any layout (from its representation)
 };
 
 }  // namespace logds::AGREE
