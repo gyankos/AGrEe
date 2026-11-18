@@ -90,7 +90,7 @@ void run_synthetic_benchmark(const std::string& model_path) {
     auto t0 = Clock::now();
     for (int epoch = 0; epoch < epochs; ++epoch) {
         auto preds = tape_classic->transform({{"X_Input", X_data}});
-        A loss_grad = dice->backward(preds.at("Prob_Predictions"), Y_target, *b);
+        A loss_grad = dice->backward(preds.at("Prob_Predictions"), &Y_target, *b);
         tape_classic->backward_with_external_grad("Prob_Predictions", loss_grad);
         norm = optimizer_classic->clip_grad_and_step(0.5);
     }
@@ -103,9 +103,9 @@ void run_synthetic_benchmark(const std::string& model_path) {
     for (int epoch = 0; epoch < epochs; ++epoch) {
         auto preds = tape_nesy->transform({{"X_Input", X_data}});
         std::map<std::string, A> pack{
-            {"Clause_1_Impl", semantic->backward(preds.at("Clause_1_Impl"), std::nullopt, *b)},
-            {"Clause_2_And", semantic->backward(preds.at("Clause_2_And"), std::nullopt, *b)},
-            {"Clause_3_Or", hinge->backward(preds.at("Clause_3_Or"), std::nullopt, *b)},
+            {"Clause_1_Impl", semantic->backward(preds.at("Clause_1_Impl"), nullptr, *b)},
+            {"Clause_2_And", semantic->backward(preds.at("Clause_2_And"), nullptr, *b)},
+            {"Clause_3_Or", hinge->backward(preds.at("Clause_3_Or"), nullptr, *b)},
         };
         tape_nesy->backward_with_multiple_external_grads(pack);
         norm_nesy = optimizer_nesy->clip_grad_and_step(0.25);

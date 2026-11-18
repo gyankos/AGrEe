@@ -87,7 +87,7 @@ static int check_backend() {
             const IntShape out_shape = b->shape(tape->tensor("out").data);
             tape->backward_with_external_grad("out", b->from_vector(G, out_shape));
             std::vector<std::vector<float>> analytic_all;  // read BEFORE the perturbation forwards (forward() zeroes the grads)
-            for (auto& n : names) analytic_all.push_back(tape->tensor(n).grad ? b->to_vector(tape->tensor(n).grad) : std::vector<float>{});
+            for (auto& n : names) analytic_all.push_back(tape->tensor(n).has_grad() ? b->to_vector(tape->tensor(n).grad) : std::vector<float>{});
             double max_abs = 0, max_rel = 0;
             for (std::size_t p = 0; p < names.size(); ++p) {
                 if (std::find(c.frozen.begin(), c.frozen.end(), p) != c.frozen.end()) continue;

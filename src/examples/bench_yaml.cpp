@@ -162,10 +162,10 @@ int run_case(const Args& A, const YAML::Node& cfg, const YAML::Node& cs, const f
         err_out = rel_err(bk->to_vector(tape->tensor(out_node).data), npy::read((rdir / "out.npy").string()));
         err_grad = 0;
         for (const auto& p : params) {
-            tape->tensor(p).materialize_compact(*bk); const auto g = tape->tensor(p).grad; if (!g) { err_grad = std::numeric_limits<double>::infinity(); continue; }
+            tape->tensor(p).materialize_compact(*bk); auto& tp = tape->tensor(p); if (!tp.has_grad()) { err_grad = std::numeric_limits<double>::infinity(); continue; } const auto& g = tp.grad;
             auto refg = npy::read((rdir / ("grad_" + p + ".npy")).string());
             if (A.grad_pattern && pmask.count(p)) { const auto& pm = pmask.at(p); for (std::size_t i = 0; i < refg.data.size() && i < pm.size(); ++i) if (pm[i] == 0.f) refg.data[i] = 0.f; }   // the gradient of a fixed-mask parameter lives on its stored cells
-            err_grad = std::max(err_grad, rel_err(bk->to_vector(*g), refg));
+            err_grad = std::max(err_grad, rel_err(bk->to_vector(g), refg));
         }
     }
     if (!A.dump.empty()) {
