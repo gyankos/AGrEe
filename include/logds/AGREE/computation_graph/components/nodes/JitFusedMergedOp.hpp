@@ -88,7 +88,7 @@ public:
             if (b.inplace()) {
                 std::vector<const A*> f;
                 for (std::size_t i = 1; i < n; ++i) f.push_back(&x(i));
-                if (ew::sum_prod_forward(b, this->output_->data, x(0), f)) return this->output_;
+                if (ew::sum_prod_forward(b, this->output_->emit(), x(0), f)) return this->output_;
             }
             A p = b.mul(x(1), x(2 < n ? 2 : 1));  // n >= 3 by construction (one sum operand + >= 2 factors)
             for (std::size_t i = 3; i < n; ++i) p = b.mul(std::move(p), x(i));
@@ -99,7 +99,7 @@ public:
             std::vector<const A*> ins;
             for (std::size_t i = 0; i < n; ++i) ins.push_back(&x(i));
             if (ew::same_shape_raw(b, ins)) {
-                ew::nary_forward(b, this->output_->data, ins, kind_ == Kind::Prod);
+                ew::nary_forward(b, this->output_->emit(), ins, kind_ == Kind::Prod);
                 return this->output_;
             }
         }

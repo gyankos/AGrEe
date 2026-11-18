@@ -46,7 +46,7 @@ public:
 
     bool forward_fused_bias(A& pre, const A& bias) override {
         auto& b = this->b();
-        return b.inplace() && b.act_bias_into(2, this->output_->data, pre, bias, &tanh_out_);
+        return b.inplace() && b.act_bias_into(2, this->output_->emit(), pre, bias, &tanh_out_);
     }
 
     void backward([[maybe_unused]] const A& up) override {
