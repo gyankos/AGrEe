@@ -13,3 +13,6 @@ sudo apt install python3-pip python3-venv
 python3 -m venv pyenv
 source pyenv/bin/activate
 pip install torch numpy  pyyaml scipy tqdm
+pip install -r requirements.txt
+pip install -r requirements-extra.txt
+pip install -r requirements-lock.txt

@@ -24,6 +24,18 @@ First, run the training data for fitting the predictive models for ForSum:
 ```{bash}
 SHIELD=1 GOVERNOR=1 WORKLOAD=thin scripts/exp3/run_table.sh wl_thin build table 3 3 5
 HIELD=1 GOVERNOR=1   scripts/exp3/run_python.sh wl_thin py_thin 3 3
+
+# 1) C++ route table (about 2 h per session); never run it at the same time as the Python timings
+SHIELD=1 GOVERNOR=1 WL_DIR=wl_thin TABLE_DIR=table \
+  scripts/run_1bc.sh build work "table"
+
+# 2) Python timings of the thin workload (forward only)
+SHIELD=1 GOVERNOR=1 PYTHON_BIN=/path/to/python-with-torch WL_DIR=wl_thin PY_DIR=py_thin \
+  scripts/run_1bc.sh build work "python"
+
+# 3) train on core 1, time the real automatic pick on core 0, analyse and plot
+WL_DIR=wl_thin TABLE_DIR=table PY_DIR=py_thin \
+  scripts/run_1bc.sh build work "prep train ablate analyze"
 ```
 
 ## 2c. Running experiment 3
@@ -33,4 +45,16 @@ First, run the training data for fitting the predictive models for ForSum:
 ```{bash}
 WORKLOAD=exp3 scripts/exp3/run_table.sh wl_exp3  build table_exp3 3 3 5 
 WORKLOAD=exp3 BUILD=build scripts/exp3/run_python.sh table_exp3/experiments_py py_exp3 3 3
+
+# 1) C++ route table (about 2 h per session); never run it at the same time as the Python timings
+SHIELD=1 GOVERNOR=1 WORKLOAD=exp3 \
+  scripts/exp3/run_table.sh wl_exp3 build table_exp3 3 3 5
+
+# 2) Python timings of the thin workload (forward only)
+WORKLOAD=exp3 BUILD=build SHIELD=1 GOVERNOR=1 \
+  scripts/exp3/run_python.sh table_exp3/experiments py_exp3 3 3
+
+# 3) train on core 1, time the real automatic pick on core 0, analyse and plot
+WORKLOAD=exp3 WL_DIR=wl_exp3 TABLE_DIR=table_exp3 PY_DIR=py_exp3 \
+  scripts/run_1bc.sh build work "prep train ablate analyze"
 ```
