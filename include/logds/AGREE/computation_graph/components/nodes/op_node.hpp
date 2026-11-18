@@ -73,28 +73,28 @@ protected:
     void accumulate_grad(TensorT& tensor, const A& grad_value) const {
         if (!tensor.requires_grad) return;
         tensor.materialize_compact(b());   // a dense contribution joins a compact one: make the dense gradient first
-        if (!tensor.grad) {
-            tensor.grad = b().zeros_like(tensor.data ? *tensor.data : grad_value);
+        if (!tensor.has_grad()) {
+            tensor.set_grad(b().zeros_like(tensor.has_data() ? tensor.data : grad_value));
             tensor.grad_stale = false;
         }
         if (b().inplace()) {  // JIT mode: grad += clip(contribution) in ONE pass, no temporaries (the D22 check is the broadcast test)
-            if (!broadcasts_into(b().shape(grad_value), b().shape(*tensor.grad)))
+            if (!broadcasts_into(b().shape(grad_value), b().shape(tensor.grad)))
                 throw ShapeValidationError(std::format("Gradiente di forma {} non accumulabile su '{}' di forma {}", repr(b().shape(grad_value)),
-                                                       tensor.name, repr(b().shape(*tensor.grad))));
+                                                       tensor.name, repr(b().shape(tensor.grad))));
             bool overwrite = tensor.grad_stale;  // first contribution of this backward pass: write, do not add to the old content
-            if (overwrite && b().shape(grad_value) != b().shape(*tensor.grad)) {  // broadcast contribution: needs a real zero to add to
-                b().fill_zero_(*tensor.grad);
+            if (overwrite && b().shape(grad_value) != b().shape(tensor.grad)) {  // broadcast contribution: needs a real zero to add to
+                b().fill_zero_(tensor.grad);
                 overwrite = false;
             }
             tensor.grad_stale = false;
-            b().add_clipped_(*tensor.grad, grad_value, clip_.contribution, overwrite);
+            b().add_clipped_(tensor.grad, grad_value, clip_.contribution, overwrite);
             return;
         }
-        A sum = b().add(*tensor.grad, b().clip(grad_value, -clip_.contribution, clip_.contribution));
-        if (b().shape(sum) != b().shape(*tensor.grad))
+        A sum = b().add(tensor.grad, b().clip(grad_value, -clip_.contribution, clip_.contribution));
+        if (b().shape(sum) != b().shape(tensor.grad))
             throw ShapeValidationError(std::format("Gradiente di forma {} non accumulabile su '{}' di forma {}", repr(b().shape(grad_value)),
-                                                   tensor.name, repr(b().shape(*tensor.grad))));
-        tensor.grad = std::move(sum);
+                                                   tensor.name, repr(b().shape(tensor.grad))));
+        tensor.set_grad(std::move(sum));
     }
     // COMPACT gradient contribution of a sparse parameter: `v` are the values at the stored cells of `pat` (storage order). Every contribution is clipped to [-c, c] like accumulate_grad.
     // In JIT mode with a logically zero buffer (stale, or none) the values are kept as nnz floats (Tensor::cg) and further contributions add nnz vectors; anything else (another pattern, a
@@ -105,9 +105,9 @@ protected:
         auto clip_all = [&]() { if (clipping) for (float& x : v) x = std::min(std::max(x, lo), hi); };
         auto dense_add = [&]() {   // fallback: scatter into the dense gradient
             clip_all();
-            if (!tensor.grad) { tensor.grad = b().zeros_like(tensor.data ? *tensor.data : b().zeros({})); tensor.grad_stale = false; }
+            if (!tensor.has_grad()) { tensor.set_grad(b().zeros_like(tensor.has_data() ? tensor.data : b().zeros({}))); tensor.grad_stale = false; }
             else tensor.ensure_zero_grad(b());
-            b().scatter_pattern_add_(*tensor.grad, *pat, v);
+            b().scatter_pattern_add_(tensor.grad, *pat, v);
         };
         if (!b().inplace()) { tensor.materialize_compact(b()); dense_add(); return; }
         if (tensor.cg.valid) {
@@ -118,7 +118,7 @@ protected:
             }
             tensor.materialize_compact(b()); dense_add(); return;
         }
-        if (tensor.grad && !tensor.grad_stale) { dense_add(); return; }   // a dense contribution may already be there (or the buffer holds zeros of a fresh step: correct either way)
+        if (tensor.has_grad() && !tensor.grad_stale) { dense_add(); return; }   // a dense contribution may already be there (or the buffer holds zeros of a fresh step: correct either way)
         clip_all(); tensor.cg.pattern = pat; tensor.cg.v = std::move(v); tensor.cg.valid = true; tensor.cg.stamp();
     }
     // JIT in-place mode: the gradient buffer of `t` for a one-pass accumulation, or nullptr when its shape differs from `like` (the generic
@@ -127,21 +127,21 @@ protected:
     // content. The stale mark is cleared only when a pointer is returned, so on nullptr nothing has changed.
     A* grad_buffer_like(TensorT& t, const A& like, bool& overwrite) const {
         t.materialize_compact(b());
-        if (!t.grad) {
-            t.grad = b().zeros_like(t.data ? *t.data : like);
+        if (!t.has_grad()) {
+            t.set_grad(b().zeros_like(t.has_data() ? t.data : like));
             t.grad_stale = false;
         }
-        if (b().shape(*t.grad) != b().shape(like)) return nullptr;
+        if (b().shape(t.grad) != b().shape(like)) return nullptr;
         overwrite = t.grad_stale;
         t.grad_stale = false;
-        return &*t.grad;
+        return &t.grad;
     }
     // JIT fast path of the simple unary operators (ReLU, LeakyReLU, Square, Exp, SiLU): X.grad (+)= clip(up * f'(...)) in one pass. Returns false when the
     // backend has no such kernel / not in in-place mode; nothing has been touched then (the caller runs its composite formula). kind = unary_kind::*.
     bool unary_backward_fast(int kind, Tensor<A>& X, const A& up, const A* y, const A* aux, double alpha) {
         auto& bk = b();
         if (!bk.inplace() || !bk.supports_unary()) return false;
-        const A& x = value_of(X.data, "input");
+        const A& x = value_of(X, "input");
         if (!(bk.shape(up) == bk.shape(x))) return false;
         bool ow = false;
         A* g = grad_buffer_like(X, x, ow);
@@ -159,7 +159,7 @@ protected:
     A safe_softplus_derivative(const A& x) const {
         return b().rdivs(1.0, b().adds(b().exp(b().neg(b().clip(x, -15.0, 15.0))), 1.0));
     }
-    const A& data_of(std::size_t i) const { return value_of(inputs_.at(i)->data, "tensore di input"); }
+    const A& data_of(std::size_t i) const { return value_of(*inputs_.at(i), "tensore di input"); }
 
     std::string name_;
     std::vector<TensorPtr> inputs_;

@@ -69,27 +69,27 @@ public:
     const TensorPtr& forward() override {
         auto& b = this->b();
         if (b.inplace() && b.supports_unary()) {  // JIT: persistent output, one pass (a head sum is one block-wise pass followed by the in-place affine)
-            auto& out = this->output_->data;
+            auto& out_t = *this->output_;
             if (!head_) {
-                b.affine_into(out, this->data_of(0), m_, c_);
+                b.affine_into(out_t.emit(), this->data_of(0), m_, c_);
                 return this->output_;
             }
             std::vector<const A*> ins;
             for (std::size_t i = 0; i < this->inputs_.size(); ++i) ins.push_back(&this->data_of(i));
             if (ew::same_shape_raw(b, ins)) {
-                ew::nary_forward(b, out, ins, /*product=*/false);
-                if (m_ != 1.0) b.muls_(*out, m_);
-                if (c_ != 0.0) b.adds_(*out, c_);
+                ew::nary_forward(b, out_t.emit(), ins, /*product=*/false);
+                if (m_ != 1.0) b.muls_(out_t.emit(), m_);
+                if (c_ != 0.0) b.adds_(out_t.emit(), c_);
                 return this->output_;
             }
         }
         // the first arithmetic step allocates, the following ones overwrite that temporary (rvalue overloads, in-place mode): no copy of input 0
         const A& first = this->data_of(0);
-        Slot<A> acc;
-        for (std::size_t i = 1; i < this->inputs_.size(); ++i) acc = acc ? b.add(std::move(*acc), this->data_of(i)) : b.add(first, this->data_of(i));
-        if (m_ != 1.0) acc = acc ? b.muls(std::move(*acc), m_) : b.muls(first, m_);
-        if (c_ != 0.0) acc = acc ? b.adds(std::move(*acc), c_) : b.adds(first, c_);
-        this->output_->data = acc ? std::move(*acc) : first;
+        A acc; bool have = false;
+        for (std::size_t i = 1; i < this->inputs_.size(); ++i) { acc = have ? b.add(std::move(acc), this->data_of(i)) : b.add(first, this->data_of(i)); have = true; }
+        if (m_ != 1.0) { acc = have ? b.muls(std::move(acc), m_) : b.muls(first, m_); have = true; }
+        if (c_ != 0.0) { acc = have ? b.adds(std::move(acc), c_) : b.adds(first, c_); have = true; }
+        this->output_->set_data(have ? std::move(acc) : first);
         return this->output_;
     }
 
@@ -99,11 +99,11 @@ public:
         if (!needed) return;
         auto& b = this->b();
         const A* cur = &up;     // the upstream gradient is only copied when something has to be computed
-        Slot<A> own;
-        auto scale = [&](double f) { own = own ? b.muls(std::move(*own), f) : b.muls(*cur, f); };
+        A own; bool has_own = false;
+        auto scale = [&](double f) { own = has_own ? b.muls(std::move(own), f) : b.muls(*cur, f); has_own = true; };
         auto clip_to = [&](double c) {
             if (std::isinf(c)) return;  // clipping off: nothing to do (no pass over memory)
-            own = own ? b.clip(std::move(*own), -c, c) : b.clip(*cur, -c, c);
+            own = has_own ? b.clip(std::move(own), -c, c) : b.clip(*cur, -c, c); has_own = true;
         };
         const double c2 = this->clip_.contribution;
         double pending = 1.0, bound = this->clip_.node;  // |up| <= node clip, done by the tape
@@ -118,17 +118,17 @@ public:
                 bound = c2;
             }
         }
-        if (pending != 1.0 && !own && b.inplace() && b.supports_unary()) {  // JIT: grad (+)= clip(up * pending) in ONE pass per input, no temporary
+        if (pending != 1.0 && !has_own && b.inplace() && b.supports_unary()) {  // JIT: grad (+)= clip(up * pending) in ONE pass per input, no temporary
             for (auto& t : this->inputs_) {
                 if (!t->requires_grad || this->unary_backward_fast(unary_kind::scale, *t, up, nullptr, nullptr, pending)) continue;
-                if (!own) { own = b.muls(up, pending); clip_to(c2); }
-                this->accumulate_grad(*t, *own);
+                if (!has_own) { own = b.muls(up, pending); has_own = true; clip_to(c2); }
+                this->accumulate_grad(*t, own);
             }
             return;
         }
         if (pending != 1.0) scale(pending);
         clip_to(c2);  // the contribution clip of accumulate_grad at the last (first-executed) node
-        const A& g = own ? *own : *cur;
+        const A& g = has_own ? own : *cur;
         for (auto& t : this->inputs_)
             if (t->requires_grad) this->accumulate_grad(*t, g);
     }

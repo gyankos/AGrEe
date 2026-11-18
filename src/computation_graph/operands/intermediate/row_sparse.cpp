@@ -58,7 +58,7 @@ bool chain_rows_sparse(const Coo& S, std::int64_t K, const float* D1, std::int64
     for (std::size_t i = 0; i < nnz;) { const std::uint64_t end = (S.key[i] / uK + 1) * uK; ++nrows; while (i < nnz && S.key[i] < end) ++i; }
     out.tail = Z;
     out.row.resize(nrows);
-    out.data = FloatBuf::uninitialised(nrows * static_cast<std::size_t>(Z));
+    out.set_data(FloatBuf::uninitialised(nrows * static_cast<std::size_t>(Z)));
     if (nrows == 0) return true;
     std::vector<float> tmp(static_cast<std::size_t>(N));
     rows_compact(S.key.data(), S.val.data(), nnz, uK, D1, N, D2, Z, out.row.data(), out.data.data(), tmp.data());

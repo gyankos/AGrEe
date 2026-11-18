@@ -234,23 +234,23 @@ public:
     }
     // ---- JIT in-place variants of the above (defaults = the composite forms, value semantics) ----
     // *_into: write the result into a persistent output buffer (re-allocated only if its shape does not fit).
-    virtual void act_sigmoid_into(Slot<A>& out, const A& x) const { out = act_sigmoid(x); }
-    virtual void act_tanh_into(Slot<A>& out, const A& x) const { out = act_tanh(x); }
-    virtual void act_gelu_into(Slot<A>& out, const A& x, Slot<A>& t) const { A tt; out = act_gelu(x, tt); t = std::move(tt); }
+    virtual void act_sigmoid_into(A& out, const A& x) const { out = act_sigmoid(x); }
+    virtual void act_tanh_into(A& out, const A& x) const { out = act_tanh(x); }
+    virtual void act_gelu_into(A& out, const A& x, A& t) const { A tt; out = act_gelu(x, tt); t = std::move(tt); }
     // Single-pass kernels for ReLU / LeakyReLU / Square / Exp (clipped to +-15) / SiLU (simd::UnaryKind). Only the raw-memory backends have them
     // (supports_unary()); the others keep the composite formulas of the operators. aux = sigmoid(x) for SiLU. grad (+)= clip(contribution).
     virtual bool supports_unary() const { return false; }
-    virtual void unary_into([[maybe_unused]] int kind, [[maybe_unused]] Slot<A>& out, [[maybe_unused]] const A& x, [[maybe_unused]] double alpha,
-                            [[maybe_unused]] Slot<A>* aux) const {}
+    virtual void unary_into([[maybe_unused]] int kind, [[maybe_unused]] A& out, [[maybe_unused]] const A& x, [[maybe_unused]] double alpha,
+                            [[maybe_unused]] A* aux) const {}
     virtual void unary_grad_acc_([[maybe_unused]] int kind, [[maybe_unused]] A& grad, [[maybe_unused]] const A& x, [[maybe_unused]] const A* y, [[maybe_unused]] const A* aux,
                                  [[maybe_unused]] const A& up, [[maybe_unused]] double alpha, [[maybe_unused]] double c, [[maybe_unused]] bool overwrite) const {}
     // out = (x * m) + c into a persistent buffer (steps with m == 1 / c == 0 skipped); only where supports_unary().
-    virtual void affine_into([[maybe_unused]] Slot<A>& out, [[maybe_unused]] const A& x, [[maybe_unused]] double m, [[maybe_unused]] double c) const {}
+    virtual void affine_into([[maybe_unused]] A& out, [[maybe_unused]] const A& x, [[maybe_unused]] double m, [[maybe_unused]] double c) const {}
     // Epilogue fusion: out = act(pre + bias) in ONE sweep (pre = GEMM result [B, C], bias [1, C]). kind: 0 sigmoid, 1 tanh, 2 gelu (t = its tanh buffer).
     // For sigmoid / tanh `pre` is left WITHOUT the bias (their backward only needs the output); for gelu `pre` receives pre + bias (its backward needs
     // the pre-activation). Returns false when the backend has no such kernel; the caller then falls back to add_ + act_*_into. Bit-identical either way.
-    virtual bool act_bias_into([[maybe_unused]] int kind, [[maybe_unused]] Slot<A>& out, [[maybe_unused]] A& pre, [[maybe_unused]] const A& bias,
-                               [[maybe_unused]] Slot<A>* t) const { return false; }
+    virtual bool act_bias_into([[maybe_unused]] int kind, [[maybe_unused]] A& out, [[maybe_unused]] A& pre, [[maybe_unused]] const A& bias,
+                               [[maybe_unused]] A* t) const { return false; }
     // *_grad_acc_: grad += clip(activation gradient, -c, c) in ONE pass, without the temporary tensor. grad, y/x and up must have the same shape.
     virtual void act_sigmoid_grad_acc_(A& grad, const A& y, const A& up, double c, bool overwrite = false) const { add_clipped_(grad, act_sigmoid_grad(y, up), c, overwrite); }
     virtual void act_tanh_grad_acc_(A& grad, const A& y, const A& up, double c, bool overwrite = false) const { add_clipped_(grad, act_tanh_grad(y, up), c, overwrite); }

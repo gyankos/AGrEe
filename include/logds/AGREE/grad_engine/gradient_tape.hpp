@@ -129,7 +129,7 @@ public:
             { std::lock_guard<std::mutex> lk(t.cache->mu); if (t.cache->pinned == c) continue; }   // already bound to this very COO: nothing to rebuild (the dense mirror is the expensive part)
             auto mirror = std::make_shared<FloatBuf>(c->dense_mirror());
             IntShape shp(c->dims.begin(), c->dims.end());
-            t.data = b_->from_buffer(mirror->data(), shp, mirror);
+            t.set_data(b_->from_buffer(mirror->data(), shp, mirror));
             std::lock_guard<std::mutex> lk(t.cache->mu);
             t.cache->pinned = c;
         }
@@ -137,7 +137,7 @@ public:
     void forward(const InputMap& inputs_mapping) {
         bump_step_epoch();   // everything cached about the previous step's tensors (operand_cache.hpp) is stale
         for (auto& [name, batch] : inputs_mapping)
-            if (g_->tensors.contains(name)) { auto& t = *g_->tensors.at(name); t.data = batch; std::lock_guard<std::mutex> lk(t.cache->mu); t.cache->pinned.reset(); }   // a dense rebind ends a sparse binding
+            if (g_->tensors.contains(name)) { auto& t = *g_->tensors.at(name); t.set_data(batch); std::lock_guard<std::mutex> lk(t.cache->mu); t.cache->pinned.reset(); }   // a dense rebind ends a sparse binding
         if (layer_parallel_) {
             const auto& L = g_->layers();
             for (const auto& layer : L.nodes) run_layer(layer, [&](Digraph::Node n) { g_->op_of[n]->forward(); });
@@ -181,14 +181,14 @@ public:
         bump_step_epoch();
         for (auto& [name, batch] : inputs) {
             if (!g_->tensors.contains(name)) throw std::invalid_argument(std::format("L'input '{}' non esiste nel registro del grafo.", name));
-            g_->tensors.at(name)->data = batch;
+            g_->tensors.at(name)->set_data(batch);
         }
         const auto& topo = g_->topological_order();
         for (auto node : topo) g_->op_of[node]->forward();
         reset_graph_grads();  // after the forward sweep: see forward()
         std::map<std::string, A> outputs;
         for (auto node : topo)
-            if (g_->out_arcs(node).empty()) outputs.emplace(g_->name_of[node], value_of(g_->op_of[node]->output()->data));
+            if (g_->out_arcs(node).empty()) outputs.emplace(g_->name_of[node], value_of(*g_->op_of[node]->output()));
         return outputs;
     }
 
@@ -342,7 +342,7 @@ private:
         {
             auto& op = g_->op_of[node];
             const std::string& name = g_->name_of[node];
-            const A& out = value_of(op->output()->data, "output del nodo");
+            const A& out = value_of(*op->output(), "output del nodo");
             if (b.inplace()) {
                 // JIT / in-place mode: the accumulated output gradient is completed and clipped in its own buffer (no zeros_like, no copies)
                 std::optional<A> loss_term;
@@ -364,9 +364,9 @@ private:
             if (auto l = registered_losses_.find(name); l != registered_losses_.end())
                 current = b.add(current, l->second.first(out, l->second.second, b));
             if (external) if (auto e = external->find(name); e != external->end()) current = b.add(current, e->second);
-            if (op->output()->grad) current = b.add(current, *op->output()->grad);  // total accumulated by the consumers (D23)
+            if (op->output()->has_grad()) current = b.add(current, op->output()->grad);  // total accumulated by the consumers (D23)
             if (!std::isinf(g_->grad_clip.node)) current = b.clip(current, -g_->grad_clip.node, g_->grad_clip.node);
-            op->output()->grad = current;
+            op->output()->set_grad(current);
             op->backward(current);
         }
     }

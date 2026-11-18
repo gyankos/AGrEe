@@ -115,7 +115,7 @@ bool run(const std::string& eq, const std::vector<Arg>& args, bool mkl_kernel, R
         rs->dims.clear(); rs->nprefix = 0;
         for (char ch : lo) { const auto ps = lsp.find(ch); if (ps != std::string::npos) { rs->dims.push_back(S.dims[ps]); ++rs->nprefix; } else rs->dims.push_back(args[static_cast<std::size_t>(1 - si)].dense_dims[ldn.find(ch)]); }
         rs->tail = N; rs->row = L->rows;
-        rs->data = FloatBuf::uninitialised(nl * uN);
+        rs->set_data(FloatBuf::uninitialised(nl * uN));
     }
     float* const out = rs ? rs->data.data() : dense_out;
     if (nnz == 0) return true;

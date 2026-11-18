@@ -51,10 +51,10 @@ static Run run_op(const std::string& op, const std::vector<IntShape>& shapes, co
     tape->set_verbose(false);
     tape->forward({});
     Run r;
-    const A& o = *tape->tensor("out").data;
+    const A& o = tape->tensor("out").data;
     r.out = flat(o);
     tape->backward_with_external_grad("out", vec(std::vector<float>(r.out.size(), up), b->shape(o)));
-    for (auto& n : names) r.grads.push_back(tape->tensor(n).grad ? flat(*tape->tensor(n).grad) : std::vector<float>{});
+    for (auto& n : names) r.grads.push_back(tape->tensor(n).grad ? flat(tape->tensor(n).grad) : std::vector<float>{});
     return r;
 }
 static std::unique_ptr<LossFunction<A>> loss(const std::string& name) { return LossRegistry<A>::instance().create(name, LossParams{}); }
@@ -180,9 +180,9 @@ TEST_CASE("P7: GradMax push_sign: +1 = Python (revives a dead ReLU), -1 = descen
             tape->add_loss("Out", std::shared_ptr<const LossFunction<A>>(loss("mae")), y);
             tape->backward();
             opt->clip_grad_and_step(0.5);
-            out = b->sum_all(*tape->tensor("Out").data);
+            out = b->sum_all(tape->tensor("Out").data);
         }
-        return std::make_pair(flat(*tape->tensor("W").data), out);
+        return std::make_pair(flat(tape->tensor("W").data), out);
     };
     auto [w_default, out_default] = experiment(std::nullopt, 5);
     auto [w_py, out_py] = experiment(1.0, 5);

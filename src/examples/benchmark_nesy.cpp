@@ -116,7 +116,7 @@ void run_synthetic_benchmark(const std::string& model_path) {
     // NaN guard (the Python text only claims it)
     for (auto* tp : {tape_classic.get(), tape_nesy.get()})
         for (auto& [name, t] : tp->state()->tracked)
-            for (float v : b->to_vector(*t->data))
+            for (float v : b->to_vector(t->data))
                 if (!std::isfinite(v)) throw std::runtime_error("NaN/Inf nel parametro " + name);
 
     // ---- save the learned model and verify it cold (new revision of benchmark_nesy.py) ----

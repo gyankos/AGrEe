@@ -36,30 +36,30 @@ public:
         [[maybe_unused]] auto x = [this](std::size_t i) -> const A& { return this->data_of(i); };
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto sp = [this](const A& v) { return this->safe_softplus(v); };
-        [[maybe_unused]] auto& out = this->output_->data;
+        [[maybe_unused]] auto& out_t = *this->output_;
         fuzzy_.clear();
         for (std::size_t i = 0; i < this->inputs_.size(); ++i) fuzzy_.push_back(sig(x(i)));
         A sum_fuzzy = fuzzy_[0];
         for (std::size_t i = 1; i < fuzzy_.size(); ++i) sum_fuzzy = b.add(sum_fuzzy, fuzzy_[i]);
         net_input_ = b.rsubs(1.0, sum_fuzzy);                // soft-OR: 1 - softplus(1 - sum)
-        p_or_ = b.rsubs(1.0, sp(*net_input_));
-        A p_safe = b.clip(*p_or_, eps_, 1.0 - eps_);
-        out = b.log(b.div(p_safe, b.rsubs(1.0, p_safe)));
+        p_or_ = b.rsubs(1.0, sp(net_input_)); fwd_ = true;
+        A p_safe = b.clip(p_or_, eps_, 1.0 - eps_);
+        out_t.set_data(b.log(b.div(p_safe, b.rsubs(1.0, p_safe))));
         return this->output_;
     }
 
     void backward([[maybe_unused]] const A& up) override {
         [[maybe_unused]] auto& b = this->b();
         [[maybe_unused]] auto& in = this->inputs_;
-        [[maybe_unused]] auto val = [&](std::size_t i) -> const A& { return value_of(in[i]->data, "input"); };
-        [[maybe_unused]] auto yv = [this]() -> const A& { return value_of(this->output_->data, "output"); };
+        [[maybe_unused]] auto val = [&](std::size_t i) -> const A& { return value_of(*in[i], "input"); };
+        [[maybe_unused]] auto yv = [this]() -> const A& { return value_of(*this->output_, "output"); };
         [[maybe_unused]] auto acc = [this](Tensor<A>& t, const A& g) { this->accumulate_grad(t, g); };
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto spd = [this](const A& v) { return this->safe_softplus_derivative(v); };
-        if (!p_or_) throw std::runtime_error("LukasiewiczOr: backward invocato prima del forward");
-        A pq = b.mul(*p_or_, b.rsubs(1.0, *p_or_));
+        if (!fwd_) throw std::runtime_error("LukasiewiczOr: backward invocato prima del forward");
+        A pq = b.mul(p_or_, b.rsubs(1.0, p_or_));
         A denom = b.where(b.lts(pq, eps_), eps_, pq);
-        A gate = spd(*net_input_);
+        A gate = spd(net_input_);
         for (std::size_t i = 0; i < in.size(); ++i) {
             if (!in[i]->requires_grad) continue;
             const A& p_i = fuzzy_[i];
@@ -71,7 +71,7 @@ public:
 private:
     double eps_;
     std::vector<A> fuzzy_;
-    Slot<A> net_input_, p_or_;
+    A net_input_, p_or_; bool fwd_ = false;
 };
 
 inline const AutoRegisterOp<LukasiewiczOrLogitOp> auto_register_lukasiewiczor{};

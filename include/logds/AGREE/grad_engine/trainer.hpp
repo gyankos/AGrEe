@@ -62,7 +62,7 @@ public:
             const double raw_norm = opt->clip_grad_and_step(T.max_norm);
             if (T.log_every && (step % T.log_every == 0 || step + 1 == T.steps)) {
                 std::string extra;
-                if (!T.watch.empty()) extra = std::format(" | {} Total Sum: {:.6f}", T.watch, b_->sum_all(value_of(tape->tensor(T.watch).data)));
+                if (!T.watch.empty()) extra = std::format(" | {} Total Sum: {:.6f}", T.watch, b_->sum_all(value_of(tape->tensor(T.watch))));
                 bar.status(std::format("Step {:5d} | Norma L2: {:6.4f}{}", step, raw_norm, extra));
             }
             bar.tick();

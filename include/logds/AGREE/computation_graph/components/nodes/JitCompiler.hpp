@@ -483,8 +483,8 @@ private:
         if (auto it = may_sparse_.find(t.get()); it != may_sparse_.end()) return it->second;
         bool s = false;
         if (t->kind == TensorKind::Input) s = true;
-        else if (t->kind == TensorKind::Parameter && t->data) {
-            const auto v = b_->to_vector(*t->data);
+        else if (t->kind == TensorKind::Parameter && t->has_data()) {
+            const auto v = b_->to_vector(t->data);
             std::size_t nz = 0;
             for (float f : v) nz += f != 0.f;
             s = !v.empty() && static_cast<double>(nz) <= 0.5 * static_cast<double>(v.size());

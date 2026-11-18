@@ -624,7 +624,7 @@ void measure_conversions(int reps) {
         RowSparse rs; rs.dims = {static_cast<std::int64_t>(n / 16), 16}; rs.nprefix = 1; rs.tail = 16;
         const std::size_t rows = std::max<std::size_t>(1, s / 16);
         rs.row.resize(rows); for (std::size_t i = 0; i < rows; ++i) rs.row[i] = (i * (n / 16 / rows));
-        rs.data = FloatBuf::filled(rows * 16, 1.f);
+        rs.set_data(FloatBuf::filled(rows * 16, 1.f));
         r2d.push_back({cells, static_cast<double>(rows * 16), best([&] { rs.to_dense(y.data()); })});
         r2c.push_back({cells, static_cast<double>(rows * 16), best([&] { Coo x = rs.to_coo(); (void)x; })});
     }

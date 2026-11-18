@@ -27,7 +27,7 @@ bool same_shape_raw(const Backend<A>& b, const std::vector<const A*>& ins) {
 
 // out = x0 (+|*) x1 (+|*) ... into the persistent output buffer
 template <class A>
-void nary_forward(const Backend<A>& b, Slot<A>& out, const std::vector<const A*>& ins, bool product) {
+void nary_forward(const Backend<A>& b, A& out, const std::vector<const A*>& ins, bool product) {
     if (!out || b.shape(*out) != b.shape(*ins[0])) out = b.zeros_like(*ins[0]);
     const float* p[simd::kMaxNary];
     for (std::size_t i = 0; i < ins.size(); ++i) p[i] = b.raw(*ins[i]);
@@ -38,7 +38,7 @@ void nary_forward(const Backend<A>& b, Slot<A>& out, const std::vector<const A*>
 
 // out = x + (f0 * f1 * ...) into the persistent output buffer. Returns false (nothing done) if the shapes / storage do not allow it.
 template <class A>
-bool sum_prod_forward(const Backend<A>& b, Slot<A>& out, const A& x, const std::vector<const A*>& factors) {
+bool sum_prod_forward(const Backend<A>& b, A& out, const A& x, const std::vector<const A*>& factors) {
     std::vector<const A*> all{&x};
     all.insert(all.end(), factors.begin(), factors.end());
     if (!b.inplace() || factors.size() < 2 || factors.size() > static_cast<std::size_t>(simd::kMaxNary) || !same_shape_raw(b, all)) return false;
@@ -54,7 +54,7 @@ bool sum_prod_forward(const Backend<A>& b, Slot<A>& out, const A& x, const std::
 template <class A>
 bool prod_backward(const Backend<A>& b, const std::vector<std::shared_ptr<Tensor<A>>>& in, const A& up, double c) {
     std::vector<const A*> ins;
-    for (auto& t : in) ins.push_back(&value_of(t->data, "input"));
+    for (auto& t : in) ins.push_back(&value_of(*t, "input"));
     if (!same_shape_raw(b, ins) || b.raw(up) == nullptr || b.shape(up) != b.shape(*ins[0])) return false;
     const float* p[simd::kMaxNary];
     for (std::size_t i = 0; i < ins.size(); ++i) p[i] = b.raw(*ins[i]);
@@ -65,15 +65,15 @@ bool prod_backward(const Backend<A>& b, const std::vector<std::shared_ptr<Tensor
         auto& t = *in[i];
         g[i] = nullptr;
         if (!t.requires_grad) continue;
-        if (t.grad && b.shape(*t.grad) != b.shape(*ins[0])) return false;  // a grad of another shape: the generic path raises / broadcasts as before
+        if (t.has_grad() && b.shape(t.grad) != b.shape(*ins[0])) return false;  // a grad of another shape: the generic path raises / broadcasts as before
     }
     for (std::size_t i = 0; i < in.size(); ++i) {  // (allocation only after every check passed, so a fallback leaves the tensors untouched)
         auto& t = *in[i];
         if (!t.requires_grad) continue;
-        if (!t.grad) { t.grad = b.zeros_like(*ins[0]); t.grad_stale = false; }
+        if (!t.has_grad()) { t.set_grad(b.zeros_like(*ins[0])); t.grad_stale = false; }
         ow[i] = t.grad_stale;  // stale buffer: this is the first contribution, overwrite instead of add
         t.grad_stale = false;
-        g[i] = b.raw_mut(*t.grad);
+        g[i] = b.raw_mut(t.grad);
     }
     // two inputs may be the same tensor (x * x): their gradient buffers coincide and are updated one after the other inside every block, as the generic path does
     simd::prod_grad_acc_all(b.raw(up), p, static_cast<int>(in.size()), g, ow, n, static_cast<float>(c), !std::isinf(c));

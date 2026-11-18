@@ -92,7 +92,7 @@ public:
             }
             A p = b.mul(x(1), x(2 < n ? 2 : 1));  // n >= 3 by construction (one sum operand + >= 2 factors)
             for (std::size_t i = 3; i < n; ++i) p = b.mul(std::move(p), x(i));
-            this->output_->data = b.add(x(0), std::move(p));
+            this->output_->set_data(b.add(x(0), std::move(p)));
             return this->output_;
         }
         if (b.inplace() && (kind_ == Kind::Sum || kind_ == Kind::Prod)) {  // one block-wise pass into the persistent output (ops/ew_fused.hpp)
@@ -126,14 +126,14 @@ public:
             case Kind::Not: r = b.logical_not(r); break;
             case Kind::SumProd: break;  // handled above
         }
-        this->output_->data = std::move(r);
+        this->output_->set_data(std::move(r));
         return this->output_;
     }
 
     void backward(const A& up) override {
         auto& b = this->b();
         auto& in = this->inputs_;
-        auto val = [&](std::size_t i) -> const A& { return value_of(in[i]->data, "input"); };
+        auto val = [&](std::size_t i) -> const A& { return value_of(*in[i], "input"); };
         auto acc = [this](Tensor<A>& t, const A& g) { this->accumulate_grad(t, g); };
         const std::size_t n = in.size();
         switch (kind_) {
@@ -150,12 +150,12 @@ public:
                 if (b.inplace() && ew::prod_backward(b, factors, up, this->clip_.contribution)) break;
                 for (std::size_t idx = 1; idx < n; ++idx) {
                     if (!in[idx]->requires_grad) continue;
-                    Slot<A> others;
+                    A others; bool have = false;
                     for (std::size_t j = 1; j < n; ++j) {
                         if (j == idx) continue;
-                        others = others ? b.mul(std::move(*others), val(j)) : val(j);
+                        others = have ? b.mul(std::move(others), val(j)) : val(j); have = true;
                     }
-                    acc(*in[idx], b.mul(std::move(*others), up));
+                    acc(*in[idx], b.mul(std::move(others), up));
                 }
                 break;
             }
@@ -168,21 +168,21 @@ public:
                 for (std::size_t idx = 0; idx < n; ++idx) {
                     if (!in[idx]->requires_grad) continue;
                     // product of the other factors in index order (same float result as before); no copy of a plain factor, temporaries reused
-                    Slot<A> others;
+                    A others; bool have = false;
                     const A* single = nullptr;  // the only other factor so far, still a reference to a stored tensor (Prod)
                     for (std::size_t j = 0; j < n; ++j) {
                         if (j == idx) continue;
                         if (kind_ == Kind::Prod) {
-                            if (!single && !others) single = &val(j);
-                            else if (single) { others = b.mul(*single, val(j)); single = nullptr; }
-                            else others = b.mul(std::move(*others), val(j));
+                            if (!single && !have) single = &val(j);
+                            else if (single) { others = b.mul(*single, val(j)); single = nullptr; have = true; }
+                            else others = b.mul(std::move(others), val(j));
                         } else {
                             A f = b.rsubs(1.0, val(j));
-                            others = others ? b.mul(std::move(*others), f) : std::move(f);
+                            others = have ? b.mul(std::move(others), f) : std::move(f); have = true;
                         }
                     }
                     if (single) acc(*in[idx], b.mul(up, *single));
-                    else acc(*in[idx], b.mul(std::move(*others), up));  // commutative: bitwise equal to up * others
+                    else acc(*in[idx], b.mul(std::move(others), up));  // commutative: bitwise equal to up * others
                 }
                 break;
             case Kind::Min:

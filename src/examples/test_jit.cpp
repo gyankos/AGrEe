@@ -41,7 +41,7 @@ static Result run(Builder& builder, bool optimize, const A& x, const std::vector
         ext.emplace(n, b->from_vector(std::vector<float>(r.out[n].size(), 1.f), b->shape(v)));
     }
     tape->backward_with_multiple_external_grads(ext);
-    for (auto& p : params) r.grad[p] = tape->tensor(p).grad ? b->to_vector(*tape->tensor(p).grad) : std::vector<float>{};
+    for (auto& p : params) r.grad[p] = tape->tensor(p).grad ? b->to_vector(tape->tensor(p).grad) : std::vector<float>{};
     r.log = tape->jit_report();
     return r;
 }
@@ -104,7 +104,7 @@ int main() {
         auto t = bd.build(true);
         t->set_verbose(false);
         bool threw = false;
-        try { t->add_loss("Atom_A", LossFn<A>([](const A& p, const Slot<A>&, const Backend<A>&) { return p; })); } catch (const std::exception& e) { threw = true; std::cout << "  absorbed-node request rejected: " << e.what() << "\n"; }
+        try { t->add_loss("Atom_A", LossFn<A>([](const A& p, const A&, const Backend<A>&) { return p; })); } catch (const std::exception& e) { threw = true; std::cout << "  absorbed-node request rejected: " << e.what() << "\n"; }
         failures += !threw;
         if (!threw) std::cout << "  absorbed node accepted a loss: FAIL\n";
     }

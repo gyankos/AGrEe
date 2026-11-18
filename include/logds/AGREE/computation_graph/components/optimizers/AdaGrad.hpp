@@ -21,11 +21,11 @@ public:
         [[maybe_unused]] const double lr = this->lr(), wd = this->weight_decay();
         const double eps = *this->hp_.eps;
         for (auto& p : this->params_) {
-            if (!p->grad) continue;
-            const A& g = *p->grad;
+            if (!p->has_grad()) continue;
+            const A& g = p->grad;
             const auto& key = p->name;
             if (!sum_squares_.contains(key)) sum_squares_.emplace(key, b.zeros_like(g));
-            A& w = *p->data;
+            A& w = p->data;
             if (b.inplace()) {  // JIT in-place mode: accumulator and weights updated in their own buffers, same arithmetic order
                 b.add_(sum_squares_.at(key), b.square(g));
                 A adaptive_lr = b.rdivs(lr, b.adds(b.sqrt(sum_squares_.at(key)), eps));

@@ -46,9 +46,9 @@ public:
         bool any = false;
         float total = 0.f;  // float accumulation, as in the float32 NumPy original
         for (auto& p : params_)
-            if (p->grad) {
+            if (p->has_grad()) {
                 any = true;
-                total += static_cast<float>(b_->sum_all(b_->square(*p->grad)));
+                total += static_cast<float>(b_->sum_all(b_->square(p->grad)));
             }
         return any ? static_cast<double>(std::sqrt(total)) : 0.0;
     }
@@ -59,7 +59,7 @@ public:
         if (total_norm > max_norm) {
             const double clip_coef = max_norm / (total_norm + 1e-6);
             for (auto& p : params_)
-                if (p->grad) p->grad = b_->muls(*p->grad, clip_coef);
+                if (p->has_grad()) p->set_grad(b_->muls(p->grad, clip_coef));
         }
         return total_norm;
     }

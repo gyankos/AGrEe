@@ -32,14 +32,14 @@ public:
         [[maybe_unused]] auto x = [this](std::size_t i) -> const A& { return this->data_of(i); };
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto sp = [this](const A& v) { return this->safe_softplus(v); };
-        [[maybe_unused]] auto& out = this->output_->data;
+        [[maybe_unused]] auto& out_t = *this->output_;
         const A& xv = x(0);
         if (b.inplace()) {  // JIT: persistent output and tanh buffers, no allocation
-            b.act_gelu_into(out, xv, tanh_out_);
+            b.act_gelu_into(out_t.emit(), xv, tanh_out_);
             return this->output_;
         }
         A t;
-        out = b.act_gelu(xv, t);
+        out_t.set_data(b.act_gelu(xv, t));
         tanh_out_ = std::move(t);
         return this->output_;
     }
@@ -52,8 +52,8 @@ public:
     void backward([[maybe_unused]] const A& up) override {
         [[maybe_unused]] auto& b = this->b();
         [[maybe_unused]] auto& in = this->inputs_;
-        [[maybe_unused]] auto val = [&](std::size_t i) -> const A& { return value_of(in[i]->data, "input"); };
-        [[maybe_unused]] auto yv = [this]() -> const A& { return value_of(this->output_->data, "output"); };
+        [[maybe_unused]] auto val = [&](std::size_t i) -> const A& { return value_of(*in[i], "input"); };
+        [[maybe_unused]] auto yv = [this]() -> const A& { return value_of(*this->output_, "output"); };
         [[maybe_unused]] auto acc = [this](Tensor<A>& t, const A& g) { this->accumulate_grad(t, g); };
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto spd = [this](const A& v) { return this->safe_softplus_derivative(v); };
@@ -63,15 +63,15 @@ public:
             bool ow = false;
             if (b.shape(up) == b.shape(xv))
                 if (A* g = this->grad_buffer_like(*in[0], xv, ow)) {
-                    b.act_gelu_grad_acc_(*g, xv, *tanh_out_, up, this->clip_.contribution, ow);
+                    b.act_gelu_grad_acc_(*g, xv, tanh_out_, up, this->clip_.contribution, ow);
                     return;
                 }
         }
-        acc(*in[0], b.act_gelu_grad(xv, *tanh_out_, up));
+        acc(*in[0], b.act_gelu_grad(xv, tanh_out_, up));
     }
 
 private:
-    Slot<A> tanh_out_;
+    A tanh_out_;
 };
 
 inline const AutoRegisterOp<GELUOp> auto_register_gelu{};

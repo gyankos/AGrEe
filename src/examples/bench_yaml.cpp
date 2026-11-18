@@ -151,7 +151,7 @@ int run_case(const Args& A, const YAML::Node& cfg, const YAML::Node& cs, const f
     Tp ext = bk->zeros({1, 1}); double t_ffwd_ms = 0, t_ffb_ms = 0;
     {   // all-ones gradient of the output's shape, or a file
         const auto t_f0 = clk::now(); tape->forward(inputs, sparse); t_ffwd_ms = std::chrono::duration<double, std::milli>(clk::now() - t_f0).count();   // cold: the first forward (the route decisions are made here)
-        const auto shp = bk->shape(*tape->tensor(out_node).data);
+        const auto shp = bk->shape(tape->tensor(out_node).data);
         const fs::path egf = tdir / "_external_grad.npy";
         if (fs::exists(egf)) ext = to_tp(load_tensor(egf)); else ext = bk->from_vector(std::vector<float>(element_count(shp), 1.f), shp);
     }
@@ -159,7 +159,7 @@ int run_case(const Args& A, const YAML::Node& cfg, const YAML::Node& cs, const f
     double err_out = std::nan(""), err_grad = std::nan("");
     { const auto t_g0 = clk::now(); tape->forward(inputs, sparse); tape->backward_with_external_grad(out_node, ext); t_ffb_ms = std::chrono::duration<double, std::milli>(clk::now() - t_g0).count(); }   // cold: the first forward + backward
     if (!rdir.empty() && fs::exists(rdir / "out.npy")) {
-        err_out = rel_err(bk->to_vector(*tape->tensor(out_node).data), npy::read((rdir / "out.npy").string()));
+        err_out = rel_err(bk->to_vector(tape->tensor(out_node).data), npy::read((rdir / "out.npy").string()));
         err_grad = 0;
         for (const auto& p : params) {
             tape->tensor(p).materialize_compact(*bk); const auto g = tape->tensor(p).grad; if (!g) { err_grad = std::numeric_limits<double>::infinity(); continue; }
@@ -170,9 +170,9 @@ int run_case(const Args& A, const YAML::Node& cfg, const YAML::Node& cs, const f
     }
     if (!A.dump.empty()) {
         fs::create_directories(A.dump);
-        const auto o = bk->to_vector(*tape->tensor(out_node).data); const auto sh = bk->shape(*tape->tensor(out_node).data);
+        const auto o = bk->to_vector(tape->tensor(out_node).data); const auto sh = bk->shape(tape->tensor(out_node).data);
         npy::write((fs::path(A.dump) / (case_name + "_out.npy")).string(), std::vector<std::int64_t>(sh.begin(), sh.end()), o.data());
-        for (auto& p : params) { tape->tensor(p).materialize_compact(*bk); const auto g = bk->to_vector(*tape->tensor(p).grad); const auto s2 = bk->shape(*tape->tensor(p).grad);
+        for (auto& p : params) { tape->tensor(p).materialize_compact(*bk); const auto g = bk->to_vector(tape->tensor(p).grad); const auto s2 = bk->shape(tape->tensor(p).grad);
             npy::write((fs::path(A.dump) / (case_name + "_grad_" + p + ".npy")).string(), std::vector<std::int64_t>(s2.begin(), s2.end()), g.data()); }
     }
     if (A.profile) { tape->profile(true); for (int i = 0; i < 20; ++i) { tape->forward(inputs, sparse); tape->backward_with_external_grad(out_node, ext); } std::cerr << tape->profile_report(); tape->profile(false); }

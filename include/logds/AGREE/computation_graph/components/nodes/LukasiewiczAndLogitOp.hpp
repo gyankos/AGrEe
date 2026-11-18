@@ -35,38 +35,38 @@ public:
         [[maybe_unused]] auto x = [this](std::size_t i) -> const A& { return this->data_of(i); };
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto sp = [this](const A& v) { return this->safe_softplus(v); };
-        [[maybe_unused]] auto& out = this->output_->data;
+        [[maybe_unused]] auto& out_t = *this->output_;
         A p_x = sig(x(0));
         A p_y = sig(x(1));
         net_input_ = b.subs(b.add(p_x, p_y), 1.0);
-        p_and_ = sp(*net_input_);
-        A p_safe = b.clip(*p_and_, 1e-4, 1.0 - 1e-4);
-        out = b.log(b.div(p_safe, b.rsubs(1.0, p_safe)));
+        p_and_ = sp(net_input_); fwd_ = true;
+        A p_safe = b.clip(p_and_, 1e-4, 1.0 - 1e-4);
+        out_t.set_data(b.log(b.div(p_safe, b.rsubs(1.0, p_safe))));
         return this->output_;
     }
 
     void backward([[maybe_unused]] const A& up) override {
         [[maybe_unused]] auto& b = this->b();
         [[maybe_unused]] auto& in = this->inputs_;
-        [[maybe_unused]] auto val = [&](std::size_t i) -> const A& { return value_of(in[i]->data, "input"); };
-        [[maybe_unused]] auto yv = [this]() -> const A& { return value_of(this->output_->data, "output"); };
+        [[maybe_unused]] auto val = [&](std::size_t i) -> const A& { return value_of(*in[i], "input"); };
+        [[maybe_unused]] auto yv = [this]() -> const A& { return value_of(*this->output_, "output"); };
         [[maybe_unused]] auto acc = [this](Tensor<A>& t, const A& g) { this->accumulate_grad(t, g); };
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto spd = [this](const A& v) { return this->safe_softplus_derivative(v); };
-        if (!p_and_) throw std::runtime_error("LukasiewiczAnd: backward invocato prima del forward");
+        if (!fwd_) throw std::runtime_error("LukasiewiczAnd: backward invocato prima del forward");
         auto &X = *in[0], &Y = *in[1];
         A p_x = sig(val(0));
         A p_y = sig(val(1));
-        A pq = b.mul(*p_and_, b.rsubs(1.0, *p_and_));
+        A pq = b.mul(p_and_, b.rsubs(1.0, p_and_));
         A denom = b.where(b.lts(pq, 1e-4), 1e-4, pq);
-        A gate = spd(*net_input_);
+        A gate = spd(net_input_);
         auto jac = [&](const A& p) { return b.div(b.mul(b.mul(p, b.rsubs(1.0, p)), gate), denom); };
         if (X.requires_grad) acc(X, b.mul(up, jac(p_x)));
         if (Y.requires_grad) acc(Y, b.mul(up, jac(p_y)));
     }
 
 private:
-    Slot<A> net_input_, p_and_;
+    A net_input_, p_and_; bool fwd_ = false;
 };
 
 inline const AutoRegisterOp<LukasiewiczAndLogitOp> auto_register_lukasiewiczand{};

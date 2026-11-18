@@ -520,9 +520,9 @@ TEST_CASE("sparse inputs: a COO tensor bound as the primary representation gives
         };
         auto legacy = make("legacy"); legacy->set_verbose(false);
         legacy->forward({{"X", x}});
-        const std::vector<float> ref_out = b->to_vector(*legacy->tensor("e").data);
+        const std::vector<float> ref_out = b->to_vector(legacy->tensor("e").data);
         legacy->backward_with_external_grad("e", b->from_vector(std::vector<float>(64 * 8, 1.f), {64, 8}));
-        const std::vector<float> ref_grad = b->to_vector(*legacy->tensor("W").grad);
+        const std::vector<float> ref_grad = b->to_vector(legacy->tensor("W").grad);
 
         const EinsumEngineParams saved = einsum_engine_params();
         einsum_engine_params().min_dense_work_ns = 0; einsum_engine_params().gate_ratio = 0; einsum_engine_params().memo_revalidate = 0;
@@ -534,7 +534,7 @@ TEST_CASE("sparse inputs: a COO tensor bound as the primary representation gives
             tape->forward({}, sp);
             tape->backward_with_external_grad("e", b->from_vector(std::vector<float>(64 * 8, 1.f), {64, 8}));
         }
-        const std::vector<float> out = b->to_vector(*tape->tensor("e").data), grad = b->to_vector(*tape->tensor("W").grad);
+        const std::vector<float> out = b->to_vector(tape->tensor("e").data), grad = b->to_vector(tape->tensor("W").grad);
         INFO("density " << density << (jit ? " jit" : " plain"));
         REQUIRE(out.size() == ref_out.size());
         for (std::size_t i = 0; i < out.size(); ++i) CHECK(std::abs(out[i] - ref_out[i]) <= 1e-4f * std::max(1.f, std::abs(ref_out[i])));
@@ -595,12 +595,12 @@ TEST_CASE("grad_pattern: the gradient of a sparse parameter is computed only at 
         const A up = b->from_vector(std::vector<float>(24 * 8, 1.f), {24, 8});
         auto full = make("off"); full->set_verbose(false);
         full->forward({}); full->backward_with_external_grad("e", up);
-        const std::vector<float> gX = b->to_vector(*full->tensor("X").grad), gW = b->to_vector(*full->tensor("W").grad);
+        const std::vector<float> gX = b->to_vector(full->tensor("X").grad), gW = b->to_vector(full->tensor("W").grad);
         auto pat = make("on"); pat->set_verbose(false);
         std::map<std::string, std::shared_ptr<coo::Coo>> sp;
         sp.emplace("X", std::make_shared<coo::Coo>(coo::Coo::from_dense(X.data(), {24, 40})));
         pat->forward({}, sp); pat->backward_with_external_grad("e", up);
-        const std::vector<float> pX = b->to_vector(*pat->tensor("X").grad), pW = b->to_vector(*pat->tensor("W").grad);
+        const std::vector<float> pX = b->to_vector(pat->tensor("X").grad), pW = b->to_vector(pat->tensor("W").grad);
         INFO("density " << density << (jit ? " jit" : " plain"));
         REQUIRE(pX.size() == gX.size());
         std::size_t nz = 0;
@@ -631,12 +631,12 @@ TEST_CASE("grad_pattern: the gradient of a sparse parameter is LARGE shape (1024
         const A up = b->from_vector(std::vector<float>(1024 * 64, 1.f), {1024, 64});
         auto full = make("off"); full->set_verbose(false);
         full->forward({}); full->backward_with_external_grad("e", up);
-        const std::vector<float> gX = b->to_vector(*full->tensor("X").grad), gW = b->to_vector(*full->tensor("W").grad);
+        const std::vector<float> gX = b->to_vector(full->tensor("X").grad), gW = b->to_vector(full->tensor("W").grad);
         auto pat = make("on"); pat->set_verbose(false);
         std::map<std::string, std::shared_ptr<coo::Coo>> sp;
         sp.emplace("X", std::make_shared<coo::Coo>(coo::Coo::from_dense(X.data(), {1024, 512})));
         pat->forward({}, sp); pat->backward_with_external_grad("e", up);
-        const std::vector<float> pX = b->to_vector(*pat->tensor("X").grad), pW = b->to_vector(*pat->tensor("W").grad);
+        const std::vector<float> pX = b->to_vector(pat->tensor("X").grad), pW = b->to_vector(pat->tensor("W").grad);
         INFO("density " << density << (jit ? " jit" : " plain"));
         REQUIRE(pX.size() == gX.size());
         std::size_t nz = 0;
@@ -719,12 +719,12 @@ TEST_CASE("compact gradient: a sparse parameter's gradient stays nnz floats thro
         INFO("step " << step);
         full->forward({}); full->backward_with_external_grad("e", up);
         pat->forward({}, sp); pat->backward_with_external_grad("e", up);
-        const std::vector<float> gX = b->to_vector(*full->tensor("X").grad);
+        const std::vector<float> gX = b->to_vector(full->tensor("X").grad);
         auto& tx = pat->tensor("X");
         if (step > 0) CHECK(tx.cg.valid);   // step 0 allocates the dense buffer; from step 1 on the gradient is compact
         tx.materialize_compact(*b);
         CHECK_FALSE(tx.cg.valid);
-        const std::vector<float> pX = b->to_vector(*tx.grad);
+        const std::vector<float> pX = b->to_vector(tx.grad);
         REQUIRE(pX.size() == gX.size());
         for (std::size_t i = 0; i < gX.size(); ++i) { const float mask = X[i] != 0.f ? 1.f : 0.f; CHECK(std::abs(pX[i] - gX[i] * mask) <= 1e-4f * std::max(1.f, std::abs(gX[i]))); }
     }
@@ -767,7 +767,7 @@ TEST_CASE("grad_pattern restricts parameters only: the gradient of an activation
     std::map<std::string, std::shared_ptr<coo::Coo>> sp; sp.emplace("X", std::make_shared<coo::Coo>(coo::Coo::from_dense(X.data(), {20, 30})));
     pat->forward({}, sp); pat->backward_with_external_grad("e2", up);
     for (const char* name : {"W", "V"}) {
-        const auto a1 = b->to_vector(*full->tensor(name).grad), a2 = b->to_vector(*pat->tensor(name).grad);
+        const auto a1 = b->to_vector(full->tensor(name).grad), a2 = b->to_vector(pat->tensor(name).grad);
         INFO(name); REQUIRE(a1.size() == a2.size());
         for (std::size_t i = 0; i < a1.size(); ++i) CHECK(std::abs(a1[i] - a2[i]) <= 1e-4f * std::max(1.f, std::abs(a1[i])));
     }

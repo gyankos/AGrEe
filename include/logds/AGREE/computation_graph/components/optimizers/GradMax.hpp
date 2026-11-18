@@ -28,9 +28,9 @@ public:
         [[maybe_unused]] const double lr = this->lr(), wd = this->weight_decay();
         const double growth_rate = *this->hp_.growth_rate, threshold = *this->hp_.threshold;
         for (auto& p : this->params_) {
-            if (!p->grad) continue;
-            const A& g = *p->grad;
-            A& w = *p->data;
+            if (!p->has_grad()) continue;
+            const A& g = p->grad;
+            A& w = p->data;
             if (b.inplace()) b.sub_(w, b.muls(w, lr * wd));                              // 1. decoupled weight decay (in place in JIT mode)
             else w = b.sub(w, b.muls(w, lr * wd));
             A is_dormant = b.where(b.eq(b.clip(w, -threshold, threshold), w), 1.0, 0.0);  // 2. |w| <= threshold

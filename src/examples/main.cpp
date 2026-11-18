@@ -89,7 +89,7 @@ void run_training_with_optimizer(const std::shared_ptr<Backend<A>>& b, const std
         const double raw_norm = training_step(*tape, *optimizer, data);
         if (step % 2000 == 0 || step == kSteps - 1)
             bar.status(std::format("Step {:5d} | Norma L2: {:6.4f} | K_Conv Total Sum: {:.6f}", step, raw_norm,
-                                   b->sum_all(*tape->tensor("K_Conv_Hidden").data)));
+                                   b->sum_all(tape->tensor("K_Conv_Hidden").data)));
         bar.tick();
     }
     bar.finish();
@@ -129,9 +129,9 @@ void run_experiment(const std::shared_ptr<Backend<A>>& b, const std::string& opt
         tape->add_loss("ReLU_Output", mae, Y_target);
         tape->backward();
         (void)optimizer->clip_grad_and_step(0.5);
-        const double total_mass = b->sum_all(b->clip(*w_tensor.data, -100, 100));
+        const double total_mass = b->sum_all(b->clip(w_tensor.data, -100, 100));
         bar.status(std::format("Step {} | Massa Pesi W_Dormant: {:.6f} | Output Medio: {:.4f}", step, total_mass,
-                               b->sum_all(*tape->tensor("ReLU_Output").data)));
+                               b->sum_all(tape->tensor("ReLU_Output").data)));
         bar.tick();
     }
     bar.finish();
@@ -165,7 +165,7 @@ bool run_resume_demo(const std::shared_ptr<Backend<A>>& b, const std::string& ck
 
     bool identical = true;
     for (const char* name : {"K_Conv_Hidden", "W_Shared", "B_Shared", "W_Branch1_AND", "W_Branch1_OR", "W_Sigmoid", "W_Leaky"})
-        identical = identical && b->to_vector(*ref->tensor(name).data) == b->to_vector(*loaded.tape->tensor(name).data);
+        identical = identical && b->to_vector(ref->tensor(name).data) == b->to_vector(loaded.tape->tensor(name).data);
     // second path, Python's tape.load_checkpoint(): restore parameters + optimiser state INTO an existing tape
     auto inplace = build_training_tape<A>(b);
     inplace->set_verbose(false);
@@ -174,11 +174,11 @@ bool run_resume_demo(const std::shared_ptr<Backend<A>>& b, const std::string& ck
     for (std::size_t s = resumed_at; s < N; ++s) training_step(*inplace, *inplace_opt, data);
     bool identical_inplace = true;
     for (const char* name : {"K_Conv_Hidden", "W_Shared", "B_Shared", "W_Branch1_AND", "W_Branch1_OR", "W_Sigmoid", "W_Leaky"})
-        identical_inplace = identical_inplace && b->to_vector(*ref->tensor(name).data) == b->to_vector(*inplace->tensor(name).data);
+        identical_inplace = identical_inplace && b->to_vector(ref->tensor(name).data) == b->to_vector(inplace->tensor(name).data);
     std::cout << "restore_checkpoint (in-place): " << (identical_inplace ? "IDENTICI (bit a bit)" : "DIVERSI") << "\n";
     identical = identical && identical_inplace;
-    std::cout << std::format("K_Conv sum: continuo={:.9f}  ripreso={:.9f}  -> {}\n", b->sum_all(*ref->tensor("K_Conv_Hidden").data),
-                             b->sum_all(*loaded.tape->tensor("K_Conv_Hidden").data), identical ? "IDENTICI (bit a bit)" : "DIVERSI");
+    std::cout << std::format("K_Conv sum: continuo={:.9f}  ripreso={:.9f}  -> {}\n", b->sum_all(ref->tensor("K_Conv_Hidden").data),
+                             b->sum_all(loaded.tape->tensor("K_Conv_Hidden").data), identical ? "IDENTICI (bit a bit)" : "DIVERSI");
     return identical;
 }
 

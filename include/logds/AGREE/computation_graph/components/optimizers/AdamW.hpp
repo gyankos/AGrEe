@@ -22,8 +22,8 @@ public:
         const double beta1 = *this->hp_.beta1, beta2 = *this->hp_.beta2, eps = *this->hp_.eps;
         ++t_;
         for (auto& p : this->params_) {
-            if (!p->grad) continue;
-            const A& g = *p->grad;
+            if (!p->has_grad()) continue;
+            const A& g = p->grad;
             const auto& key = p->name;
             if (!m_.contains(key)) { m_.emplace(key, b.zeros_like(g)); v_.emplace(key, b.zeros_like(g)); }
             if (b.inplace()) {  // JIT in-place mode: moments and weights updated in their own buffers, same arithmetic order
@@ -35,7 +35,7 @@ public:
                 b.add_(v, b.muls(b.square(g), 1.0 - beta2));
                 A upd = b.mul(b.rdivs(lr, b.adds(b.sqrt(b.divs(v, 1.0 - std::pow(beta2, static_cast<double>(t_)))), eps)),
                               b.divs(m, 1.0 - std::pow(beta1, static_cast<double>(t_))));
-                A& w = *p->data;
+                A& w = p->data;
                 b.sub_(w, b.muls(w, lr * wd));
                 b.sub_(w, upd);
                 continue;
@@ -44,7 +44,7 @@ public:
             v_.at(key) = b.add(b.muls(v_.at(key), beta2), b.muls(b.square(g), 1.0 - beta2));
             A m_hat = b.divs(m_.at(key), 1.0 - std::pow(beta1, static_cast<double>(t_)));
             A v_hat = b.divs(v_.at(key), 1.0 - std::pow(beta2, static_cast<double>(t_)));
-            A& w = *p->data;
+            A& w = p->data;
             w = b.sub(w, b.muls(w, lr * wd));                                        // decoupled weight decay
             w = b.sub(w, b.mul(b.rdivs(lr, b.adds(b.sqrt(v_hat), eps)), m_hat));
         }

@@ -261,24 +261,24 @@ A NumCppBackend::act_gelu_grad(const A& x, const A& t, const A& up) const {
 
 
 // ---- JIT in-place activations: persistent outputs and one-pass gradient accumulation (no temporary tensors) ----
-void NumCppBackend::act_sigmoid_into(Slot<A>& out, const A& x) const {
+void NumCppBackend::act_sigmoid_into(A& out, const A& x) const {
     if (!out || !(out->shape() == x.shape())) out = A::uninitialised(x.numRows(), x.numCols());
     act::sigmoid(x.data(), (*out).data_for_overwrite(), x.size());
 }
-void NumCppBackend::act_tanh_into(Slot<A>& out, const A& x) const {
+void NumCppBackend::act_tanh_into(A& out, const A& x) const {
     if (!out || !(out->shape() == x.shape())) out = A::uninitialised(x.numRows(), x.numCols());
     act::tanh_safe(x.data(), (*out).data_for_overwrite(), x.size());
 }
-void NumCppBackend::act_gelu_into(Slot<A>& out, const A& x, Slot<A>& t) const {
+void NumCppBackend::act_gelu_into(A& out, const A& x, A& t) const {
     if (!out || !(out->shape() == x.shape())) out = A::uninitialised(x.numRows(), x.numCols());
     if (!t || !(t->shape() == x.shape())) t = A::uninitialised(x.numRows(), x.numCols());
     act::gelu(x.data(), (*out).data_for_overwrite(), (*t).data_for_overwrite(), x.size());
 }
-void NumCppBackend::affine_into(Slot<A>& out, const A& x, double m, double c) const {
+void NumCppBackend::affine_into(A& out, const A& x, double m, double c) const {
     if (!out || !(out->shape() == x.shape())) out = A::uninitialised(x.numRows(), x.numCols());
     simd::affine(x.data(), (*out).data_for_overwrite(), x.size(), static_cast<float>(m), static_cast<float>(c), m != 1.0, c != 0.0);
 }
-void NumCppBackend::unary_into(int kind, Slot<A>& out, const A& x, double alpha, Slot<A>* aux) const {
+void NumCppBackend::unary_into(int kind, A& out, const A& x, double alpha, A* aux) const {
     if (!out || !(out->shape() == x.shape())) out = A::uninitialised(x.numRows(), x.numCols());
     float* ap = nullptr;
     if (aux) {
@@ -291,7 +291,7 @@ void NumCppBackend::unary_grad_acc_(int kind, A& grad, const A& x, const A* y, c
     simd::unary_grad_acc(kind, x.data(), y ? (*y).data() : nullptr, aux ? (*aux).data() : nullptr, up.data(), grad.data(), x.size(), static_cast<float>(alpha),
                          static_cast<float>(c), !std::isinf(c), overwrite);
 }
-bool NumCppBackend::act_bias_into(int kind, Slot<A>& out, A& pre, const A& bias, Slot<A>* t) const {
+bool NumCppBackend::act_bias_into(int kind, A& out, A& pre, const A& bias, A* t) const {
     if (!(true)) return false;
     const std::size_t rows = pre.numRows(), cols = pre.numCols();
     if (rows * cols == 0 || bias.size() != cols) return false;

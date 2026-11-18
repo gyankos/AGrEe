@@ -35,7 +35,7 @@ void save_checkpoint(const std::string& path, const GradientTape<A>& tape, const
         n["kind"] = t->kind == TensorKind::Input ? "input" : "parameter";
         n["requires_grad"] = t->requires_grad;
         n["shape"] = shape_to_yaml(t->shape_prototype);
-        if (t->kind == TensorKind::Parameter) n["data"] = floats_to_yaml(b.to_vector(value_of(t->data, name)));
+        if (t->kind == TensorKind::Parameter) n["data"] = floats_to_yaml(b.to_vector(value_of(*t, name)));
         tensors.push_back(n);
     }
     root["tensors"] = tensors;
@@ -171,9 +171,9 @@ std::size_t restore_checkpoint(const std::string& path, GradientTape<A>& tape, O
         }
         const IntShape saved = int_shape_from_yaml(t["shape"]);
         auto& dst = *st.tensors.at(name);  // frozen (requires_grad=false) parameters are restored too
-        if (b.shape(value_of(dst.data, name)) != saved)
-            throw ShapeValidationError(std::format("Il parametro '{}' ha forma {} nel checkpoint ma {} nel grafo.", name, repr(saved), repr(b.shape(*dst.data))));
-        dst.data = b.from_vector(t["data"].as<std::vector<float>>(), saved);
+        if (b.shape(value_of(dst, name)) != saved)
+            throw ShapeValidationError(std::format("Il parametro '{}' ha forma {} nel checkpoint ma {} nel grafo.", name, repr(saved), repr(b.shape(dst.data))));
+        dst.set_data(b.from_vector(t["data"].as<std::vector<float>>(), saved));
     }
     if (optimizer && root["optimizer"]) {
         auto o = root["optimizer"];

@@ -31,23 +31,23 @@ public:
         [[maybe_unused]] auto x = [this](std::size_t i) -> const A& { return this->data_of(i); };
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto sp = [this](const A& v) { return this->safe_softplus(v); };
-        [[maybe_unused]] auto& out = this->output_->data;
+        [[maybe_unused]] auto& out_t = *this->output_;
         if (b.inplace()) {
             std::vector<const A*> ins{&x(0), &x(1)};
             if (ew::same_shape_raw(b, ins)) {
-                ew::nary_forward(b, out, ins, /*product=*/true);
+                ew::nary_forward(b, out_t.emit(), ins, /*product=*/true);
                 return this->output_;
             }
         }
-        out = b.mul(x(0), x(1));
+        out_t.set_data(b.mul(x(0), x(1)));
         return this->output_;
     }
 
     void backward([[maybe_unused]] const A& up) override {
         [[maybe_unused]] auto& b = this->b();
         [[maybe_unused]] auto& in = this->inputs_;
-        [[maybe_unused]] auto val = [&](std::size_t i) -> const A& { return value_of(in[i]->data, "input"); };
-        [[maybe_unused]] auto yv = [this]() -> const A& { return value_of(this->output_->data, "output"); };
+        [[maybe_unused]] auto val = [&](std::size_t i) -> const A& { return value_of(*in[i], "input"); };
+        [[maybe_unused]] auto yv = [this]() -> const A& { return value_of(*this->output_, "output"); };
         [[maybe_unused]] auto acc = [this](Tensor<A>& t, const A& g) { this->accumulate_grad(t, g); };
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto spd = [this](const A& v) { return this->safe_softplus_derivative(v); };

@@ -27,7 +27,7 @@ TEST_CASE("gradients are clipped by default and are not when clipping is off", "
         tape->set_verbose(false);
         tape->transform({{"X", x}});
         tape->backward_with_external_grad("out", vec(std::vector<float>(64, 100.f), {32, 2}));
-        return std::make_pair(b->to_vector(*tape->tensor("W").grad), b->to_vector(*tape->tensor("Bi").grad));
+        return std::make_pair(b->to_vector(tape->tensor("W").grad), b->to_vector(tape->tensor("Bi").grad));
     };
     // reference: dW = X^T * up (up = 100 everywhere), dB = column sums of up  (up itself is first clipped to 5 by the node clip)
     const auto xs = b->to_vector(x);

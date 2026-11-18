@@ -144,7 +144,7 @@ LOGDS_OMP_SIMD()
             shape = {M, N};
         } else if (generic_) {
             ops_.front()->forward();  // the head keeps its own kernel; its output is the pre-activation
-            const A& z = value_of(ops_.front()->output()->data, "output della testa");
+            const A& z = value_of(*ops_.front()->output(), "output della testa");
             const auto& v = z.values();
             out.resize(v.size());
             forward_all(v.data(), out.data(), v.size());
@@ -156,7 +156,7 @@ LOGDS_OMP_SIMD()
             forward_all(v.data(), out.data(), v.size());
             shape = x.shape();
         }
-        this->output_->data = A(std::move(shape), std::move(out));
+        this->output_->set_data(A(std::move(shape), std::move(out)));
         return this->output_;
     }
 
@@ -167,7 +167,7 @@ LOGDS_OMP_SIMD()
         const std::size_t n = u.size();
         const float* entry = nullptr;
         if (linear_) entry = z_.data();
-        else if (generic_) entry = value_of(ops_.front()->output()->data, "output della testa").values().data();
+        else if (generic_) entry = value_of(*ops_.front()->output(), "output della testa").values().data();
         else entry = this->data_of(0).values().data();
 
         std::vector<float> g_entry(n);
@@ -185,9 +185,9 @@ LOGDS_OMP_SIMD()
         }
         const A gz(shape, std::move(g_entry));  // == the `up` the un-fused LinearOp receives
         auto &X = *this->inputs_[0], &W = *this->inputs_[1], &B = *this->inputs_[2];
-        if (W.requires_grad) this->accumulate_grad(W, b.matmul_t(value_of(X.data, "input"), gz, true, false));
+        if (W.requires_grad) this->accumulate_grad(W, b.matmul_t(value_of(X, "input"), gz, true, false));
         if (B.requires_grad) this->accumulate_grad(B, b.sum(gz, 0, true));
-        if (X.requires_grad) this->accumulate_grad(X, b.matmul_t(gz, value_of(W.data, "input"), false, true));
+        if (X.requires_grad) this->accumulate_grad(X, b.matmul_t(gz, value_of(W, "input"), false, true));
     }
 
     void set_grad_clip(const GradClip& c) override {

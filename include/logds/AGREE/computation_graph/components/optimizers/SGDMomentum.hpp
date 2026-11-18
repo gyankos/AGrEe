@@ -21,11 +21,11 @@ public:
         [[maybe_unused]] const double lr = this->lr(), wd = this->weight_decay();
         const double momentum = *this->hp_.momentum;
         for (auto& p : this->params_) {
-            if (!p->grad) continue;
-            const A& g = *p->grad;
+            if (!p->has_grad()) continue;
+            const A& g = p->grad;
             const auto& key = p->name;
             if (!v_.contains(key)) v_.emplace(key, b.zeros_like(g));
-            A& w = *p->data;
+            A& w = p->data;
             if (b.inplace()) {  // JIT in-place mode: same arithmetic in the same order, on the persistent state / parameter buffers
                 A& v = v_.at(key);
                 b.muls_(v, momentum);

@@ -39,35 +39,33 @@ public:
         [[maybe_unused]] auto x = [this](std::size_t i) -> const A& { return this->data_of(i); };
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto sp = [this](const A& v) { return this->safe_softplus(v); };
-        [[maybe_unused]] auto& out = this->output_->data;
+        [[maybe_unused]] auto& out_t = *this->output_;
         if (b.inplace()) {  // JIT mode: GEMM straight into the persistent output buffer, bias added in place
-            if (!out) out.emplace();
-            b.gemm(*out, x(0), x(1), false, false, 0.0);
-            b.add_(*out, x(2));
+            b.gemm(out_t.emit(), x(0), x(1), false, false, 0.0);
+            b.add_(out_t.emit(), x(2));
         } else {
-            out = b.add(b.dot(x(0), x(1)), x(2));
+            out_t.set_data(b.add(b.dot(x(0), x(1)), x(2)));
         }
         return this->output_;
     }
 
     // JIT epilogue fusion (FusedChainOp): the GEMM alone (no bias), and the bias separately for the fallback. forward() == gemm_only() + add_bias().
-    A& gemm_only() { return gemm_into(this->output_->data); }
+    A& gemm_only() { return gemm_into(this->output_->emit()); }
     // the same GEMM into any buffer (a shared scratch when nothing reads the pre-activation afterwards)
-    A& gemm_into(Slot<A>& out) {
+    A& gemm_into(A& out) {
         auto& b = this->b();
-        if (!out) out.emplace();
-        b.gemm(*out, this->data_of(0), this->data_of(1), false, false, 0.0);
-        return *out;
+        b.gemm(out, this->data_of(0), this->data_of(1), false, false, 0.0);
+        return out;
     }
     const A& input_value(std::size_t i) const { return this->data_of(i); }
     const A& bias() const { return this->data_of(2); }
-    void add_bias() { this->b().add_(*this->output_->data, this->data_of(2)); }
+    void add_bias() { this->b().add_(this->output_->data, this->data_of(2)); }
 
     void backward([[maybe_unused]] const A& up) override {
         [[maybe_unused]] auto& b = this->b();
         [[maybe_unused]] auto& in = this->inputs_;
-        [[maybe_unused]] auto val = [&](std::size_t i) -> const A& { return value_of(in[i]->data, "input"); };
-        [[maybe_unused]] auto yv = [this]() -> const A& { return value_of(this->output_->data, "output"); };
+        [[maybe_unused]] auto val = [&](std::size_t i) -> const A& { return value_of(*in[i], "input"); };
+        [[maybe_unused]] auto yv = [this]() -> const A& { return value_of(*this->output_, "output"); };
         [[maybe_unused]] auto acc = [this](Tensor<A>& t, const A& g) { this->accumulate_grad(t, g); };
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto spd = [this](const A& v) { return this->safe_softplus_derivative(v); };
@@ -76,13 +74,13 @@ public:
         const bool direct = b.inplace() && std::isinf(this->clip_.contribution);
         // a stale gradient buffer (logically zero) is overwritten by the first GEMM (beta = 0) instead of being cleared and added to
         auto grad_buffer = [&b](Tensor<A>& t, double& beta) -> A& {
-            if (!t.grad) {
-                t.grad = b.zeros_like(value_of(t.data, "input"));
+            if (!t.has_grad()) {
+                t.set_grad(b.zeros_like(value_of(t, "input")));
                 t.grad_stale = false;
             }
             beta = t.grad_stale ? 0.0 : 1.0;
             t.grad_stale = false;
-            return *t.grad;
+            return t.grad;
         };
         double beta = 1.0;
         if (W.requires_grad) {

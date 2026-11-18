@@ -22,10 +22,10 @@ public:
         [[maybe_unused]] const double lr = this->lr(), wd = this->weight_decay();
         const double alpha = *this->hp_.alpha, momentum = *this->hp_.momentum, eps = *this->hp_.eps;
         for (auto& p : this->params_) {
-            if (!p->grad) continue;
+            if (!p->has_grad()) continue;
             const auto& key = p->name;
-            A grad = *p->grad;                              // already rescaled by clip_grad_and_step
-            if (wd != 0.0) grad = b.add(grad, b.muls(*p->data, wd));
+            A grad = p->grad;                              // already rescaled by clip_grad_and_step
+            if (wd != 0.0) grad = b.add(grad, b.muls(p->data, wd));
             if (!v_.contains(key)) { v_.emplace(key, b.zeros_like(grad)); m_.emplace(key, b.zeros_like(grad)); }
             if (b.inplace()) {  // JIT in-place mode: moments and weights updated in their own buffers, same arithmetic order
                 A& v = v_.at(key);
@@ -35,13 +35,13 @@ public:
                 A step_direction = b.div(grad, b.adds(b.sqrt(v), eps));
                 b.muls_(m, momentum);
                 b.add_(m, step_direction);
-                b.sub_(*p->data, b.muls(m, lr));
+                b.sub_(p->data, b.muls(m, lr));
                 continue;
             }
             v_.at(key) = b.add(b.muls(v_.at(key), alpha), b.muls(b.square(grad), 1.0 - alpha));
             A step_direction = b.div(grad, b.adds(b.sqrt(v_.at(key)), eps));
             m_.at(key) = b.add(b.muls(m_.at(key), momentum), step_direction);
-            A& w = *p->data;
+            A& w = p->data;
             w = b.sub(w, b.muls(m_.at(key), lr));
         }
     }

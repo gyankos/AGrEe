@@ -79,15 +79,15 @@ static int check_backend() {
         try {
             auto tape = builder.add_operation(c.op, "out", names, {.params = c.params}).build();
             tape->set_verbose(false);
-            auto set_params = [&] { for (std::size_t i = 0; i < names.size(); ++i) tape->tensor(names[i]).data = b->from_vector(data[i], c.shapes[i]); };
-            auto run_forward = [&] { set_params(); tape->forward({}); return b->to_vector(*tape->tensor("out").data); };
+            auto set_params = [&] { for (std::size_t i = 0; i < names.size(); ++i) tape->tensor(names[i]).set_data(b->from_vector(data[i], c.shapes[i])); };
+            auto run_forward = [&] { set_params(); tape->forward({}); return b->to_vector(tape->tensor("out").data); };
             const auto out0 = run_forward();
             std::vector<float> G(out0.size());
             for (auto& g : G) g = lcg(seed) - 0.5f;
-            const IntShape out_shape = b->shape(*tape->tensor("out").data);
+            const IntShape out_shape = b->shape(tape->tensor("out").data);
             tape->backward_with_external_grad("out", b->from_vector(G, out_shape));
             std::vector<std::vector<float>> analytic_all;  // read BEFORE the perturbation forwards (forward() zeroes the grads)
-            for (auto& n : names) analytic_all.push_back(tape->tensor(n).grad ? b->to_vector(*tape->tensor(n).grad) : std::vector<float>{});
+            for (auto& n : names) analytic_all.push_back(tape->tensor(n).grad ? b->to_vector(tape->tensor(n).grad) : std::vector<float>{});
             double max_abs = 0, max_rel = 0;
             for (std::size_t p = 0; p < names.size(); ++p) {
                 if (std::find(c.frozen.begin(), c.frozen.end(), p) != c.frozen.end()) continue;

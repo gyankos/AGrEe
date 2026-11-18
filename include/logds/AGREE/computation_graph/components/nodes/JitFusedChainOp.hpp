@@ -67,11 +67,11 @@ public:
                 // Sigmoid / Tanh never read the pre-activation again (their backward uses the output only), so the GEMM result lives in a per-thread scratch
                 // buffer shared by every chain of the same shape: the working set shrinks by one tensor per layer and stays hot in cache.
                 const auto sx = b.shape(lin_->input_value(0)), sw = b.shape(lin_->input_value(1));
-                thread_local std::map<std::pair<std::int64_t, std::int64_t>, Slot<A>> pool;
+                thread_local std::map<std::pair<std::int64_t, std::int64_t>, A> pool;
                 auto& slot = pool[{static_cast<std::int64_t>(sx[0]), static_cast<std::int64_t>(sw[1])}];
                 A& pre = lin_->gemm_into(slot);
                 done = ops_[1]->forward_fused_bias(pre, lin_->bias());
-                if (done) { lin_->output()->scratch_shape = b.shape(pre); lin_->output()->data.release(); }
+                if (done) { lin_->output()->scratch_shape = b.shape(pre); lin_->output()->release_data(); }
             } else {
                 A& pre = lin_->gemm_only();
                 done = ops_[1]->forward_fused_bias(pre, lin_->bias());
@@ -92,10 +92,10 @@ public:
         for (std::size_t k = 0; k + 1 < ops_.size(); ++k) {
             auto& t = *ops_[k]->output();
             // the pre-activation of a scratch-epilogue chain holds no data (it lives in the shared scratch); its shape is the one of the next member's output
-            const auto& nxt = ops_[k + 1]->output()->data;
-            const A* shape_ref = t.data ? &*t.data : (scratch_ok_ && k == 0 && nxt ? &*nxt : nullptr);
-            if (b.inplace() && t.grad && shape_ref && b.shape(*t.grad) == b.shape(*shape_ref)) t.grad_stale = true;  // keep the allocation, logically zero (first contribution overwrites)
-            else t.grad.reset();                                                                                // only this call feeds them
+            const auto& nxt = *ops_[k + 1]->output();
+            const A* shape_ref = t.has_data() ? &t.data : (scratch_ok_ && k == 0 && nxt.has_data() ? &nxt.data : nullptr);
+            if (b.inplace() && t.has_grad() && shape_ref && b.shape(t.grad) == b.shape(*shape_ref)) t.grad_stale = true;  // keep the allocation, logically zero (first contribution overwrites)
+            else t.drop_grad();                                                                                // only this call feeds them
         }
         for (std::size_t k = ops_.size(); k-- > 0;) {
             auto& op = ops_[k];
@@ -107,11 +107,11 @@ public:
                 op->backward(op->output()->finish_grad(b, {}, this->clip_.node));
                 continue;
             }
-            const A& out = value_of(op->output()->data, "output del nodo fuso");
+            const A& out = value_of(*op->output(), "output del nodo fuso");
             A current = b.zeros_like(out);
-            if (op->output()->grad) current = b.add(current, *op->output()->grad);
+            if (op->output()->has_grad()) current = b.add(current, op->output()->grad);
             if (!std::isinf(this->clip_.node)) current = b.clip(current, -this->clip_.node, this->clip_.node);
-            op->output()->grad = current;
+            op->output()->set_grad(current);
             op->backward(current);
         }
     }

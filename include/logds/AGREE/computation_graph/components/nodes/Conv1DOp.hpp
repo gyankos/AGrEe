@@ -37,12 +37,11 @@ public:
         [[maybe_unused]] auto x = [this](std::size_t i) -> const A& { return this->data_of(i); };
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto sp = [this](const A& v) { return this->safe_softplus(v); };
-        [[maybe_unused]] auto& out = this->output_->data;
+        [[maybe_unused]] auto& out_t = *this->output_;
         if (b.inplace()) {  // JIT mode: GEMM straight into the persistent output buffer
-            if (!out) out.emplace();
-            b.gemm(*out, x(0), x(1), false, false, 0.0);
+            b.gemm(out_t.emit(), x(0), x(1), false, false, 0.0);
         } else {
-            out = b.dot(x(0), x(1));
+            out_t.set_data(b.dot(x(0), x(1)));
         }
         return this->output_;
     }
@@ -50,8 +49,8 @@ public:
     void backward([[maybe_unused]] const A& up) override {
         [[maybe_unused]] auto& b = this->b();
         [[maybe_unused]] auto& in = this->inputs_;
-        [[maybe_unused]] auto val = [&](std::size_t i) -> const A& { return value_of(in[i]->data, "input"); };
-        [[maybe_unused]] auto yv = [this]() -> const A& { return value_of(this->output_->data, "output"); };
+        [[maybe_unused]] auto val = [&](std::size_t i) -> const A& { return value_of(*in[i], "input"); };
+        [[maybe_unused]] auto yv = [this]() -> const A& { return value_of(*this->output_, "output"); };
         [[maybe_unused]] auto acc = [this](Tensor<A>& t, const A& g) { this->accumulate_grad(t, g); };
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto spd = [this](const A& v) { return this->safe_softplus_derivative(v); };
@@ -59,13 +58,13 @@ public:
         if (b.inplace()) {  // JIT mode: GEMM-accumulate into the gradient buffers when the contribution clip is off, else transposed GEMM without copies
             const bool direct = std::isinf(this->clip_.contribution);
             auto grad_buffer = [&b](Tensor<A>& t, double& beta) -> A& {  // stale (logically zero) buffer: first GEMM overwrites it (beta = 0)
-                if (!t.grad) {
-                    t.grad = b.zeros_like(value_of(t.data, "input"));
+                if (!t.has_grad()) {
+                    t.set_grad(b.zeros_like(value_of(t, "input")));
                     t.grad_stale = false;
                 }
                 beta = t.grad_stale ? 0.0 : 1.0;
                 t.grad_stale = false;
-                return *t.grad;
+                return t.grad;
             };
             double beta = 1.0;
             if (K.requires_grad) {

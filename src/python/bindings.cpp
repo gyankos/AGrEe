@@ -131,14 +131,14 @@ void bind_backend(nb::module_& m) {
         .def("create_optimizer", [](Tape& t, const std::string& name, nb::kwargs kw) { return t.create_optimizer(name, to_optimizer_params(kw)); }, "name"_a, "kwargs"_a)
         .def("tensor_data", [=](Tape& t, const std::string& n) -> nb::object {
             auto& x = t.tensor(n);
-            return x.data ? nb::cast(to_np(*x.data)) : nb::none();
+            return x.data ? nb::cast(to_np(x.data)) : nb::none();
         }, "name"_a)
         .def("tensor_grad", [=](Tape& t, const std::string& n) -> nb::object {
             t.materialize_grads();  // lazily reset gradients become real zeros before they are read
             auto& x = t.tensor(n);
-            return x.grad ? nb::cast(to_np(*x.grad)) : nb::none();
+            return x.grad ? nb::cast(to_np(x.grad)) : nb::none();
         }, "name"_a)
-        .def("set_tensor_data", [=](Tape& t, const std::string& n, nb::object a) { t.tensor(n).data = to_A(a); }, "name"_a, "value"_a)
+        .def("set_tensor_data", [=](Tape& t, const std::string& n, nb::object a) { t.tensor(n).set_data(to_A(a)); }, "name"_a, "value"_a)
         .def("set_verbose", &Tape::set_verbose, "verbose"_a)
         .def("zero_graph_grads", &Tape::zero_graph_grads)
         .def("jit_report", [](const Tape& t) { return t.jit_report(); })
