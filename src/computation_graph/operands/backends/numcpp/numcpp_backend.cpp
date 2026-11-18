@@ -240,12 +240,12 @@ void NumCppBackend::gemm(A& out, const A& x, const A& w, bool tx, bool tw, doubl
 // ---- fused activations ----
 A NumCppBackend::act_sigmoid(const A& x) const { A o = A::uninitialised(x.numRows(), x.numCols()); act::sigmoid(x.data(), o.data(), x.size()); return o; }
 A NumCppBackend::act_sigmoid_grad(const A& y, const A& up) const {
-    if (!(y.shape() == up.shape())) return Backend<A>::act_sigmoid_grad(y, up);
+    if (!(y.size() == up.size() && y.shape() == up.shape())) return Backend<A>::act_sigmoid_grad(y, up);
     A o = A::uninitialised(y.numRows(), y.numCols()); act::sigmoid_grad(y.data(), up.data(), o.data(), y.size()); return o;
 }
 A NumCppBackend::act_tanh(const A& x) const { A o = A::uninitialised(x.numRows(), x.numCols()); act::tanh_safe(x.data(), o.data(), x.size()); return o; }
 A NumCppBackend::act_tanh_grad(const A& y, const A& up) const {
-    if (!(y.shape() == up.shape())) return Backend<A>::act_tanh_grad(y, up);
+    if (!(y.size() == up.size() && y.shape() == up.shape())) return Backend<A>::act_tanh_grad(y, up);
     A o = A::uninitialised(y.numRows(), y.numCols()); act::tanh_grad(y.data(), up.data(), o.data(), y.size()); return o;
 }
 A NumCppBackend::act_gelu(const A& x, A& t) const {
@@ -255,37 +255,37 @@ A NumCppBackend::act_gelu(const A& x, A& t) const {
     return o;
 }
 A NumCppBackend::act_gelu_grad(const A& x, const A& t, const A& up) const {
-    if (!(x.shape() == up.shape())) return Backend<A>::act_gelu_grad(x, t, up);
+    if (!(x.size() == up.size() && x.shape() == up.shape())) return Backend<A>::act_gelu_grad(x, t, up);
     A o = A::uninitialised(x.numRows(), x.numCols()); act::gelu_grad(x.data(), t.data(), up.data(), o.data(), x.size()); return o;
 }
 
 
 // ---- JIT in-place activations: persistent outputs and one-pass gradient accumulation (no temporary tensors) ----
 void NumCppBackend::act_sigmoid_into(A& out, const A& x) const {
-    if (!out || !(out->shape() == x.shape())) out = A::uninitialised(x.numRows(), x.numCols());
-    act::sigmoid(x.data(), (*out).data_for_overwrite(), x.size());
+    if (!(out.size() == x.size() && out.shape() == x.shape())) out = A::uninitialised(x.numRows(), x.numCols());
+    act::sigmoid(x.data(), out.data_for_overwrite(), x.size());
 }
 void NumCppBackend::act_tanh_into(A& out, const A& x) const {
-    if (!out || !(out->shape() == x.shape())) out = A::uninitialised(x.numRows(), x.numCols());
-    act::tanh_safe(x.data(), (*out).data_for_overwrite(), x.size());
+    if (!(out.size() == x.size() && out.shape() == x.shape())) out = A::uninitialised(x.numRows(), x.numCols());
+    act::tanh_safe(x.data(), out.data_for_overwrite(), x.size());
 }
 void NumCppBackend::act_gelu_into(A& out, const A& x, A& t) const {
-    if (!out || !(out->shape() == x.shape())) out = A::uninitialised(x.numRows(), x.numCols());
-    if (!t || !(t->shape() == x.shape())) t = A::uninitialised(x.numRows(), x.numCols());
-    act::gelu(x.data(), (*out).data_for_overwrite(), (*t).data_for_overwrite(), x.size());
+    if (!(out.size() == x.size() && out.shape() == x.shape())) out = A::uninitialised(x.numRows(), x.numCols());
+    if (!(t->shape() == x.shape())) t = A::uninitialised(x.numRows(), x.numCols());
+    act::gelu(x.data(), out.data_for_overwrite(), (*t).data_for_overwrite(), x.size());
 }
 void NumCppBackend::affine_into(A& out, const A& x, double m, double c) const {
-    if (!out || !(out->shape() == x.shape())) out = A::uninitialised(x.numRows(), x.numCols());
-    simd::affine(x.data(), (*out).data_for_overwrite(), x.size(), static_cast<float>(m), static_cast<float>(c), m != 1.0, c != 0.0);
+    if (!(out.size() == x.size() && out.shape() == x.shape())) out = A::uninitialised(x.numRows(), x.numCols());
+    simd::affine(x.data(), out.data_for_overwrite(), x.size(), static_cast<float>(m), static_cast<float>(c), m != 1.0, c != 0.0);
 }
 void NumCppBackend::unary_into(int kind, A& out, const A& x, double alpha, A* aux) const {
-    if (!out || !(out->shape() == x.shape())) out = A::uninitialised(x.numRows(), x.numCols());
+    if (!(out.size() == x.size() && out.shape() == x.shape())) out = A::uninitialised(x.numRows(), x.numCols());
     float* ap = nullptr;
     if (aux) {
-        if (!*aux || !((*aux)->shape() == x.shape())) *aux = A::uninitialised(x.numRows(), x.numCols());
-        ap = (**aux).data_for_overwrite();
+        if (!((*aux).size() == x.size() && (*aux).shape() == x.shape())) *aux = A::uninitialised(x.numRows(), x.numCols());
+        ap = (*aux).data_for_overwrite();
     }
-    simd::unary(kind, x.data(), (*out).data_for_overwrite(), ap, x.size(), static_cast<float>(alpha));
+    simd::unary(kind, x.data(), out.data_for_overwrite(), ap, x.size(), static_cast<float>(alpha));
 }
 void NumCppBackend::unary_grad_acc_(int kind, A& grad, const A& x, const A* y, const A* aux, const A& up, double alpha, double c, bool overwrite) const {
     simd::unary_grad_acc(kind, x.data(), y ? (*y).data() : nullptr, aux ? (*aux).data() : nullptr, up.data(), grad.data(), x.size(), static_cast<float>(alpha),
@@ -295,15 +295,15 @@ bool NumCppBackend::act_bias_into(int kind, A& out, A& pre, const A& bias, A* t)
     if (!(true)) return false;
     const std::size_t rows = pre.numRows(), cols = pre.numCols();
     if (rows * cols == 0 || bias.size() != cols) return false;
-    if (!out || !(out->shape() == pre.shape())) out = A::uninitialised(pre.numRows(), pre.numCols());
-    float* const po = (*out).data_for_overwrite();
+    if (!(out.size() == pre.size() && out.shape() == pre.shape())) out = A::uninitialised(pre.numRows(), pre.numCols());
+    float* const po = out.data_for_overwrite();
     switch (kind) {
         case 0: { const float* pp = std::as_const(pre).data(); simd::rows_parallel(rows, cols, [&](std::size_t r, std::size_t m) { simd::sigmoid_bias_range(pp + r * cols, bias.data(), po + r * cols, m, cols); }); return true; }
         case 1: { const float* pp = std::as_const(pre).data(); simd::rows_parallel(rows, cols, [&](std::size_t r, std::size_t m) { simd::tanh_bias_range(pp + r * cols, bias.data(), po + r * cols, m, cols); }); return true; }
         case 2: {
             if (!t) return false;
-            if (!*t || !((*t)->shape() == pre.shape())) *t = A::uninitialised(pre.numRows(), pre.numCols());
-            float* const pt = (**t).data_for_overwrite();
+            if (!((*t).size() == pre.size() && (*t).shape() == pre.shape())) *t = A::uninitialised(pre.numRows(), pre.numCols());
+            float* const pt = (*t).data_for_overwrite();
             float* const pz = pre.data();  // z = pre + bias is written back (the backward needs it)
             simd::rows_parallel(rows, cols, [&](std::size_t r, std::size_t m) { simd::gelu_bias_range(pz + r * cols, bias.data(), po + r * cols, pt + r * cols, m, cols); });
             return true;
