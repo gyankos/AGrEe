@@ -1,0 +1,113 @@
+// test_layouts.cpp - the Coo layout of a Tensor<NdVec> against the dense execution of the same graph.
+// Graph:  X (input, bound as a COO)  ->  h1 = X * W1  ->  r = ReLU(h1)  ->  h2 = r * W2  ->  o = ReLU(h2)   (W1, W2 dense parameters; o is the sink, so it is dense).
+// h1, r and h2 are emitted as Coo (each consumer reads a Coo); o reads the Coo of h2, so exactly one conversion (h2 -> dense) is expected, none for h1 and r.
+// Every case is run twice, once with X bound sparse and once with X passed dense, and the outputs and the parameter gradients must agree (NaN-aware, the same
+// formulas on the same values, so the tolerance is tiny). Patterns are random, with explicit zeros, and with NaN / inf in the values (the exactness gates must fall back to dense).
+#include <cmath>
+#include <random>
+
+#include "logds/AGREE/grad_engine/config.hpp"
+#ifdef CHECK
+#undef CHECK
+#endif
+#ifdef CHECK_FALSE
+#undef CHECK_FALSE
+#endif
+#include <catch2/catch_test_macros.hpp>
+
+using namespace logds::AGREE;
+using A = StdBackend::tensor_type;
+
+namespace {
+std::shared_ptr<StdBackend> sb = std::make_shared<StdBackend>();
+
+struct Case { std::size_t rows, cols; double density; bool explicit_zeros; float bad_in_x; float bad_in_w; bool bad_up; unsigned seed; };
+struct Out { std::vector<float> o, gw1, gw2; };
+
+std::unique_ptr<GradientTape<A>> make_tape(const std::vector<float>& w1, const std::vector<float>& w2, std::size_t r, std::size_t c) {
+    TapeBuilder<A> bd(sb);
+    const IntShape sh{static_cast<std::int64_t>(r), static_cast<std::int64_t>(c)};
+    bd.register_input("X", Shape{static_cast<std::int64_t>(r), static_cast<std::int64_t>(c)});
+    bd.register_parameter("W1", sb->from_vector(w1, sh));
+    bd.register_parameter("W2", sb->from_vector(w2, sh));
+    auto t = bd.add_operation("HadamardProduct", "h1", {"X", "W1"}).add_operation("ReLU", "r", {"h1"}).add_operation("HadamardProduct", "h2", {"r", "W2"})
+               .add_operation("ReLU", "o", {"h2"}).build();
+    t->set_verbose(false);
+    return t;
+}
+
+bool same(const std::vector<float>& a, const std::vector<float>& b, double tol = 1e-6) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (std::isnan(a[i]) || std::isnan(b[i])) { if (std::isnan(a[i]) != std::isnan(b[i])) return false; continue; }
+        if (std::isinf(a[i]) || std::isinf(b[i])) { if (a[i] != b[i]) return false; continue; }
+        if (std::abs(a[i] - b[i]) > tol * (1.0 + std::abs(b[i]))) return false;
+    }
+    return true;
+}
+}  // namespace
+
+TEST_CASE("Coo layout: sparse-through graph equals the dense execution", "[layout][coo]") {
+    const std::vector<Case> cases = {
+        {16, 24, 0.30, false, 0.f, 0.f, false, 1}, {40, 33, 0.05, false, 0.f, 0.f, false, 2}, {8, 8, 0.9, false, 0.f, 0.f, false, 3},
+        {25, 31, 0.15, true, 0.f, 0.f, false, 4},                                              // explicit zeros in the pattern
+        {20, 20, 0.20, false, std::numeric_limits<float>::quiet_NaN(), 0.f, false, 5},          // NaN stored in X
+        {20, 20, 0.20, false, std::numeric_limits<float>::infinity(), 0.f, false, 6},           // inf stored in X
+        {20, 20, 0.20, false, 0.f, std::numeric_limits<float>::infinity(), false, 7},           // inf in a dense factor: the Hadamard gate must fall back
+        {20, 20, 0.20, false, 0.f, std::numeric_limits<float>::quiet_NaN(), false, 8},
+        {20, 20, 0.0, false, 0.f, 0.f, false, 9},                                                // empty pattern
+    };
+    for (const Case& cs : cases) {
+        INFO("rows=" << cs.rows << " cols=" << cs.cols << " density=" << cs.density << " seed=" << cs.seed);
+        std::mt19937 g(cs.seed); std::uniform_real_distribution<float> u(0.f, 1.f), w(-1.f, 1.f);
+        const std::size_t n = cs.rows * cs.cols;
+        std::vector<float> x(n, 0.f), w1(n), w2(n);
+        std::vector<std::uint64_t> keys; std::vector<float> vals;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (u(g) < cs.density) { x[i] = w(g); if (cs.explicit_zeros && u(g) < 0.3f) x[i] = 0.f; keys.push_back(i); vals.push_back(x[i]); }   // explicit zeros stay in the pattern
+        }
+        if (!vals.empty() && (std::isnan(cs.bad_in_x) || std::isinf(cs.bad_in_x))) { vals[0] = cs.bad_in_x; x[keys[0]] = cs.bad_in_x; }
+        for (auto& v : w1) v = w(g);
+        for (auto& v : w2) v = w(g);
+        if (cs.bad_in_w != 0.f || std::isnan(cs.bad_in_w)) w1[n / 3] = cs.bad_in_w;
+        const coo::Dims dims{static_cast<std::int64_t>(cs.rows), static_cast<std::int64_t>(cs.cols)};
+        auto c = std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(dims, keys, vals));
+        const IntShape sh{static_cast<std::int64_t>(cs.rows), static_cast<std::int64_t>(cs.cols)};
+        std::vector<float> upv(n); for (auto& v : upv) v = w(g);
+
+        auto run = [&](bool sparse) {
+            auto t = make_tape(w1, w2, cs.rows, cs.cols);
+            layout_stats().reset();
+            if (sparse) t->forward({}, {{"X", c}}); else t->forward({{"X", sb->from_vector(x, sh)}});
+            Out r; r.o = sb->to_vector(t->tensor("o").value_of_data());
+            const auto fwd_sparse = layout_stats().sparse_fwd.load(), fwd_dens = layout_stats().densified.load();
+            t->backward_with_external_grad("o", sb->from_vector(upv, sh));
+            r.gw1 = t->tensor("W1").has_grad() ? sb->to_vector(t->tensor("W1").grad) : std::vector<float>{};
+            r.gw2 = t->tensor("W2").has_grad() ? sb->to_vector(t->tensor("W2").grad) : std::vector<float>{};
+            return std::make_tuple(r, fwd_sparse, fwd_dens, layout_stats().sparse_bwd.load());
+        };
+        auto [dense, ds, dd, db] = run(false);
+        auto [sp, ss, sd, sbw] = run(true);
+        CHECK(ds == 0); CHECK(dd == 0); CHECK(db == 0);                       // a dense run never touches the layout machinery
+        CHECK(same(sp.o, dense.o)); CHECK(same(sp.gw1, dense.gw1)); CHECK(same(sp.gw2, dense.gw2));
+        const bool w_finite = cs.bad_in_w == 0.f;
+        if (w_finite) {
+            CHECK(ss == 3);        // h1, r and h2 were computed on the Coo
+            CHECK(sd == 1);        // only h2 -> dense (its consumer is the sink)
+        } else {
+            CHECK(ss < 3);         // a non-finite dense factor: the Hadamard gate refuses and the chain falls back to dense (still the same result)
+        }
+    }
+}
+
+TEST_CASE("Coo layout: dense-only graphs never see a Coo", "[layout]") {
+    std::mt19937 g(11); std::uniform_real_distribution<float> w(-1.f, 1.f);
+    const std::size_t r = 12, c = 9, n = r * c; std::vector<float> x(n), w1(n), w2(n);
+    for (auto& v : x) v = w(g); for (auto& v : w1) v = w(g); for (auto& v : w2) v = w(g);
+    auto t = make_tape(w1, w2, r, c);
+    layout_stats().reset();
+    t->forward({{"X", sb->from_vector(x, IntShape{static_cast<std::int64_t>(r), static_cast<std::int64_t>(c)})}});
+    CHECK(layout_stats().sparse_fwd.load() == 0);
+    CHECK(layout_stats().densified.load() == 0);
+    for (const char* nm : {"h1", "r", "h2", "o"}) CHECK(t->tensor(nm).has_data());
+}

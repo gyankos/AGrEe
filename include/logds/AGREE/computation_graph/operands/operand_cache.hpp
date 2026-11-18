@@ -10,7 +10,8 @@
 #include <mutex>
 #include <vector>
 namespace logds::AGREE {
-namespace coo { struct Coo; }
+namespace coo { struct Coo; struct RowSparse; }
+struct StreamSource;
 inline std::atomic<std::uint64_t>& step_epoch_ref() { static std::atomic<std::uint64_t> e{1}; return e; }
 inline std::uint64_t step_epoch() { return step_epoch_ref().load(std::memory_order_acquire); }
 inline void bump_step_epoch() { step_epoch_ref().fetch_add(1, std::memory_order_acq_rel); }
@@ -23,6 +24,9 @@ struct OperandCache {
     std::uint64_t rs_epoch = 0;         // epoch of `rs`: the row sums (sum over the last axis, rs_rows rows of length rs_n) the dense star kernels share between the forward and the gradient einsums
     std::size_t rs_rows = 0, rs_n = 0;
     std::shared_ptr<std::vector<float>> rs;
+    std::uint64_t fin_epoch = 0; bool fin = false;   // all elements finite (sparse_ew::dense_finite), valid for one step
+    std::shared_ptr<coo::RowSparse> rows;   // the RowSparse layout of a tensor (Layout::RowSparse)
+    std::shared_ptr<StreamSource> stream;   // the Stream layout of a tensor (Layout::Stream): a re-creatable cursor (stream_source.hpp)
     std::shared_ptr<coo::Coo> pinned;   // a SPARSE INPUT bound by the caller (GradientTape::forward(dense, sparse)): the primary representation, valid until the tensor is rebound - no scan, no conversion, any epoch
 };
 }  // namespace logds::AGREE

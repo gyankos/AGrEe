@@ -242,7 +242,7 @@ target_include_directories(logds_routes PUBLIC $<TARGET_PROPERTY:logds_agree,INT
 # Drivers: each *.py file of the Python root folder is its own add_executable; tests are drivers too.
 # ---------------------------------------------------------------------------------------------------------------------
 if(LOGDS_BUILD_EXAMPLES)
-  foreach(ex main multiclause integration_test err_arch benchmark_nesy gradcheck test_jit bench_scalability bench_einsum bench_coo bench_coo_sort bench_tune cost_probe bench_highdim bench_overhead bench_mirror bench_scale bench_workloads tune_routes bench_engine bench_yaml calibrate bench_stats probe_visits probe_ss probe_plan probe_outer probe_overhead probe_precision probe_plan_cost probe_decide_loop probe_warm_loop probe_order probe_dense_direct probe_dense_fit probe_mttkrp_plan probe_mkl_shape probe_mkl_batched probe_gemm_shape probe_fused_chain bench_dense_fused fit_gate probe_gated gbm_parity)
+  foreach(ex main multiclause integration_test err_arch benchmark_nesy gradcheck test_jit bench_scalability bench_einsum bench_coo bench_coo_sort bench_tune cost_probe bench_highdim bench_overhead bench_mirror bench_scale bench_workloads tune_routes bench_engine bench_layouts bench_yaml calibrate bench_stats probe_visits probe_ss probe_plan probe_outer probe_overhead probe_precision probe_plan_cost probe_decide_loop probe_warm_loop probe_order probe_dense_direct probe_dense_fit probe_mttkrp_plan probe_mkl_shape probe_mkl_batched probe_gemm_shape probe_fused_chain bench_dense_fused fit_gate probe_gated gbm_parity)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/examples/${ex}.cpp")
       add_executable(${ex} src/examples/${ex}.cpp)
       target_link_libraries(${ex} PRIVATE logds_agree PRIVATE MKL::MKL)
@@ -271,8 +271,9 @@ if(LOGDS_BUILD_TESTS)
   enable_testing()
   add_subdirectory(submodules/catch2)
   include(Catch)
-  add_executable(logds_tests tests/test_merge.cpp tests/test_proposals.cpp tests/test_grad_clip.cpp tests/test_inplace.cpp tests/test_einsum.cpp tests/test_coo.cpp tests/test_equation.cpp tests/test_cart.cpp tests/test_dense_fused.cpp tests/test_tape.cpp tests/test_gbm.cpp)
+  add_executable(logds_tests tests/test_merge.cpp tests/test_proposals.cpp tests/test_grad_clip.cpp tests/test_inplace.cpp tests/test_einsum.cpp tests/test_coo.cpp tests/test_equation.cpp tests/test_cart.cpp tests/test_dense_fused.cpp tests/test_tape.cpp tests/test_gbm.cpp tests/test_layouts.cpp)
   target_link_libraries(logds_tests PRIVATE logds_agree Catch2::Catch2WithMain MKL::MKL)
+
 
   if(LOGDS_WITH_TORCH)
     target_sources(logds_tests PRIVATE tests/test_torch_backend.cpp tests/test_coo_torch.cpp)   # Backend<torch::Tensor> against the std backend (+ JIT on torch tensors)

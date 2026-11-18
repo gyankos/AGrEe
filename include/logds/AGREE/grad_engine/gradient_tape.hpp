@@ -134,7 +134,25 @@ public:
             t.cache->pinned = c;
         }
     }
+    // Layout negotiation, once per graph (at the first forward; the graph is final by then): the output of an operator that can write a Coo is emitted as Coo only when EVERY
+    // consumer can read one (so no conversion back is needed) and the node is not a sink (the sinks are what the caller reads: always dense). Which layout a value really has is
+    // still decided at run time by the operators (a dense input simply gives a dense output); this only says where a Coo is welcome.
+    void negotiate_layouts() {
+        if (layouts_negotiated_) return;
+        layouts_negotiated_ = true;
+        if constexpr (LayoutOps<A>::kSparse) {
+            for (auto node : g_->topological_order()) {
+                auto& op = g_->op_of[node];
+                bool ok = op->can_emit_coo();
+                const auto arcs = g_->out_arcs(node);
+                ok = ok && !arcs.empty();
+                for (auto a : arcs) ok = ok && g_->op_of[g_->graph.target(a)]->accepts_coo();
+                op->set_emit_coo(ok);
+            }
+        }
+    }
     void forward(const InputMap& inputs_mapping) {
+        negotiate_layouts();
         bump_step_epoch();   // everything cached about the previous step's tensors (operand_cache.hpp) is stale
         for (auto& [name, batch] : inputs_mapping)
             if (g_->tensors.contains(name)) { auto& t = *g_->tensors.at(name); t.set_data(batch); std::lock_guard<std::mutex> lk(t.cache->mu); t.cache->pinned.reset(); }   // a dense rebind ends a sparse binding
@@ -178,6 +196,7 @@ public:
     // exactly like forward(). Code that calls transform() once per step gets per-step gradients, as intended.
     std::map<std::string, A> transform(const InputMap& inputs) {
         check_compliance_before_forward(inputs);
+        negotiate_layouts();
         bump_step_epoch();
         for (auto& [name, batch] : inputs) {
             if (!g_->tensors.contains(name)) throw std::invalid_argument(std::format("L'input '{}' non esiste nel registro del grafo.", name));
@@ -404,6 +423,7 @@ private:
     }
     bool verbose_ = true;
     bool keep_compact_ = false;
+    bool layouts_negotiated_ = false;
     bool layer_parallel_ = false;
     bool profile_ = false;
     std::map<std::string, std::array<double, 3>> prof_;

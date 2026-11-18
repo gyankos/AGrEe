@@ -1,0 +1,69 @@
+format: mini-checkpoint/2
+backend: std
+step: 0
+tensors:
+  - name: X
+    kind: input
+    requires_grad: false
+    shape: [B, 4]
+  - name: W_a
+    kind: parameter
+    requires_grad: true
+    shape: [4, 3]
+    data: [0.8121727, -0.3058782, -0.2640859, -0.5364843, 0.43270382, -1.1507694, 0.8724059, -0.38060346, 0.15951955, -0.12468519, 0.73105395, -1.0300703]
+  - name: B_a
+    kind: parameter
+    requires_grad: true
+    shape: [1, 3]
+    data: [0.1, 0.1, 0.1]
+  - name: W_b
+    kind: parameter
+    requires_grad: true
+    shape: [4, 3]
+    data: [-0.20837893, -0.028133413, -1.0680981, 0.8201354, -0.8967178, -0.42087367, 0.2514407, -0.62264407, -0.5289761, -0.4545038, 0.27572703, 1.146104]
+  - name: B_b
+    kind: parameter
+    requires_grad: true
+    shape: [1, 3]
+    data: [0.1, 0.1, 0.1]
+  - name: W_c
+    kind: parameter
+    requires_grad: true
+    shape: [4, 3]
+    data: [0.8943142, 0.21825492, 0.048248734, -0.93174636, -0.13869411, -0.17737949, -0.041370742, -0.31350034, -0.021909084, -0.23860902, -0.65693235, 0.4423112]
+  - name: B_c
+    kind: parameter
+    requires_grad: true
+    shape: [1, 3]
+    data: [0.1, 0.1, 0.1]
+operations:
+  - name: a
+    type: Linear
+    inputs: [X, W_a, B_a]
+    parents: []
+    output_shape: [B, 3]
+    params: {eps: 0.0001}
+  - name: b
+    type: Linear
+    inputs: [X, W_b, B_b]
+    parents: []
+    output_shape: [B, 3]
+    params: {eps: 0.0001}
+  - name: c
+    type: Linear
+    inputs: [X, W_c, B_c]
+    parents: []
+    output_shape: [B, 3]
+    params: {eps: 0.0001}
+  - name: s1
+    type: CellWiseSum
+    inputs: [a, b]
+    parents: []
+    output_shape: [B, 3]
+    params: {}
+  - name: s2
+    type: CellWiseSum
+    inputs: [s1, c]
+    parents: []
+    output_shape: [B, 3]
+    params: {}
