@@ -321,6 +321,6 @@ private:
 };
 
 template <class A>
-using LossFn = std::function<A(const A& pred, const Slot<A>& target, const Backend<A>& backend)>;
+using LossFn = std::function<A(const A& pred, const std::optional<A>& target, const Backend<A>& backend)>;
 
 }  // namespace logds::AGREE
