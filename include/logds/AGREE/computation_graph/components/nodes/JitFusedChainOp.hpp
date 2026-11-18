@@ -67,11 +67,11 @@ public:
                 // Sigmoid / Tanh never read the pre-activation again (their backward uses the output only), so the GEMM result lives in a per-thread scratch
                 // buffer shared by every chain of the same shape: the working set shrinks by one tensor per layer and stays hot in cache.
                 const auto sx = b.shape(lin_->input_value(0)), sw = b.shape(lin_->input_value(1));
-                thread_local std::map<std::pair<std::int64_t, std::int64_t>, std::optional<A>> pool;
+                thread_local std::map<std::pair<std::int64_t, std::int64_t>, Slot<A>> pool;
                 auto& slot = pool[{static_cast<std::int64_t>(sx[0]), static_cast<std::int64_t>(sw[1])}];
                 A& pre = lin_->gemm_into(slot);
                 done = ops_[1]->forward_fused_bias(pre, lin_->bias());
-                if (done) { lin_->output()->scratch_shape = b.shape(pre); lin_->output()->data.reset(); }
+                if (done) { lin_->output()->scratch_shape = b.shape(pre); lin_->output()->data.release(); }
             } else {
                 A& pre = lin_->gemm_only();
                 done = ops_[1]->forward_fused_bias(pre, lin_->bias());

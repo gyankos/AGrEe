@@ -138,14 +138,14 @@ public:
     A act_sigmoid_grad(const A& y, const A& up) const override;
     A act_tanh(const A& x) const override;
     A act_tanh_grad(const A& y, const A& up) const override;
-    void act_sigmoid_into(std::optional<A>& out, const A& x) const override;
-    void act_tanh_into(std::optional<A>& out, const A& x) const override;
-    void act_gelu_into(std::optional<A>& out, const A& x, std::optional<A>& t) const override;
+    void act_sigmoid_into(Slot<A>& out, const A& x) const override;
+    void act_tanh_into(Slot<A>& out, const A& x) const override;
+    void act_gelu_into(Slot<A>& out, const A& x, Slot<A>& t) const override;
     bool supports_unary() const override { return true; }
-    void affine_into(std::optional<A>& out, const A& x, double m, double c) const override;
-    void unary_into(int kind, std::optional<A>& out, const A& x, double alpha, std::optional<A>* aux) const override;
+    void affine_into(Slot<A>& out, const A& x, double m, double c) const override;
+    void unary_into(int kind, Slot<A>& out, const A& x, double alpha, Slot<A>* aux) const override;
     void unary_grad_acc_(int kind, A& grad, const A& x, const A* y, const A* aux, const A& up, double alpha, double c, bool overwrite) const override;
-    bool act_bias_into(int kind, std::optional<A>& out, A& pre, const A& bias, std::optional<A>* t) const override;
+    bool act_bias_into(int kind, Slot<A>& out, A& pre, const A& bias, Slot<A>* t) const override;
     void act_sigmoid_grad_acc_(A& grad, const A& y, const A& up, double c, bool overwrite = false) const override;
     void act_tanh_grad_acc_(A& grad, const A& y, const A& up, double c, bool overwrite = false) const override;
     void act_gelu_grad_acc_(A& grad, const A& x, const A& t, const A& up, double c, bool overwrite = false) const override;

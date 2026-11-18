@@ -52,7 +52,7 @@ public:
     }
 
 private:
-    std::optional<A> sig_out_;
+    Slot<A> sig_out_;
 };
 
 inline const AutoRegisterOp<SiLUOp> auto_register_silu{};

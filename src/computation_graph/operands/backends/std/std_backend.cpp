@@ -169,24 +169,24 @@ A StdBackend::act_gelu_grad(const A& x, const A& t, const A& up) const {
 
 
 // ---- JIT in-place activations: persistent outputs and one-pass gradient accumulation (no temporary tensors) ----
-void StdBackend::act_sigmoid_into(std::optional<A>& out, const A& x) const {
+void StdBackend::act_sigmoid_into(Slot<A>& out, const A& x) const {
     if (!out || !(out->shape() == x.shape())) out = A::uninitialised(x.shape());
     act::sigmoid(x.values().data(), (*out).values().data_for_overwrite(), x.values().size());
 }
-void StdBackend::act_tanh_into(std::optional<A>& out, const A& x) const {
+void StdBackend::act_tanh_into(Slot<A>& out, const A& x) const {
     if (!out || !(out->shape() == x.shape())) out = A::uninitialised(x.shape());
     act::tanh_safe(x.values().data(), (*out).values().data_for_overwrite(), x.values().size());
 }
-void StdBackend::act_gelu_into(std::optional<A>& out, const A& x, std::optional<A>& t) const {
+void StdBackend::act_gelu_into(Slot<A>& out, const A& x, Slot<A>& t) const {
     if (!out || !(out->shape() == x.shape())) out = A::uninitialised(x.shape());
     if (!t || !(t->shape() == x.shape())) t = A::uninitialised(x.shape());
     act::gelu(x.values().data(), (*out).values().data_for_overwrite(), (*t).values().data_for_overwrite(), x.values().size());
 }
-void StdBackend::affine_into(std::optional<A>& out, const A& x, double m, double c) const {
+void StdBackend::affine_into(Slot<A>& out, const A& x, double m, double c) const {
     if (!out || !(out->shape() == x.shape())) out = A::uninitialised(x.shape());
     simd::affine(x.values().data(), (*out).values().data_for_overwrite(), x.size(), static_cast<float>(m), static_cast<float>(c), m != 1.0, c != 0.0);
 }
-void StdBackend::unary_into(int kind, std::optional<A>& out, const A& x, double alpha, std::optional<A>* aux) const {
+void StdBackend::unary_into(int kind, Slot<A>& out, const A& x, double alpha, Slot<A>* aux) const {
     if (!out || !(out->shape() == x.shape())) out = A::uninitialised(x.shape());
     float* ap = nullptr;
     if (aux) {
@@ -199,7 +199,7 @@ void StdBackend::unary_grad_acc_(int kind, A& grad, const A& x, const A* y, cons
     simd::unary_grad_acc(kind, x.values().data(), y ? (*y).values().data() : nullptr, aux ? (*aux).values().data() : nullptr, up.values().data(), grad.values().data(), x.size(), static_cast<float>(alpha),
                          static_cast<float>(c), !std::isinf(c), overwrite);
 }
-bool StdBackend::act_bias_into(int kind, std::optional<A>& out, A& pre, const A& bias, std::optional<A>* t) const {
+bool StdBackend::act_bias_into(int kind, Slot<A>& out, A& pre, const A& bias, Slot<A>* t) const {
     if (!(pre.shape().size() == 2)) return false;
     const std::size_t rows = static_cast<std::size_t>(pre.shape()[0]), cols = static_cast<std::size_t>(pre.shape()[1]);
     if (rows * cols == 0 || bias.size() != cols) return false;

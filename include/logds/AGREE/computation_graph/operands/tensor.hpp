@@ -12,8 +12,8 @@ enum class TensorKind { Input, Parameter, Intermediate };
 
 template <class A>
 struct Tensor {
-    std::optional<A> data;
-    std::optional<A> grad;
+    Slot<A> data;
+    Slot<A> grad;
     // COMPACT gradient of a sparse parameter with a fixed mask (JIT / in-place mode): only the nnz values at the stored cells (storage order of `pattern`), no dense buffer. The dense `grad` is
     // built from it only when somebody reads it (materialize_compact: optimisers, clipping, users). While `cg.valid` the dense `grad` is logically zero plus this.
     // `v` is in the storage order the pattern had WHEN IT WAS COMPUTED (reorders / order): a planner may re-store the shared pinned Coo in another loop order afterwards (the forward / transposed SpMM of
@@ -43,7 +43,7 @@ struct Tensor {
     TensorKind kind = TensorKind::Intermediate;
     std::shared_ptr<OperandCache> cache = std::make_shared<OperandCache>();   // density / COO view of `data`, valid for one step (operand_cache.hpp)
 
-    Tensor(std::optional<A> d, std::string n, bool rg, Shape proto, TensorKind k = TensorKind::Intermediate)
+    Tensor(Slot<A> d, std::string n, bool rg, Shape proto, TensorKind k = TensorKind::Intermediate)
         : data(std::move(d)), name(std::move(n)), requires_grad(rg), shape_prototype(std::move(proto)), kind(k) {}
 
     // In-place mode (JIT): the gradient keeps its allocation from one training step to the next and is only zero-filled.
@@ -103,7 +103,7 @@ struct Tensor {
 };
 
 template <class A>
-const A& value_of(const std::optional<A>& o, std::string_view what = "tensore") {
+const A& value_of(const Slot<A>& o, std::string_view what = "tensore") {
     if (!o) throw std::runtime_error(std::format("Il {} non contiene dati (forward non eseguito?)", what));
     return *o;
 }

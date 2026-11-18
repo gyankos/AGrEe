@@ -27,7 +27,7 @@ bool same_shape_raw(const Backend<A>& b, const std::vector<const A*>& ins) {
 
 // out = x0 (+|*) x1 (+|*) ... into the persistent output buffer
 template <class A>
-void nary_forward(const Backend<A>& b, std::optional<A>& out, const std::vector<const A*>& ins, bool product) {
+void nary_forward(const Backend<A>& b, Slot<A>& out, const std::vector<const A*>& ins, bool product) {
     if (!out || b.shape(*out) != b.shape(*ins[0])) out = b.zeros_like(*ins[0]);
     const float* p[simd::kMaxNary];
     for (std::size_t i = 0; i < ins.size(); ++i) p[i] = b.raw(*ins[i]);
@@ -38,7 +38,7 @@ void nary_forward(const Backend<A>& b, std::optional<A>& out, const std::vector<
 
 // out = x + (f0 * f1 * ...) into the persistent output buffer. Returns false (nothing done) if the shapes / storage do not allow it.
 template <class A>
-bool sum_prod_forward(const Backend<A>& b, std::optional<A>& out, const A& x, const std::vector<const A*>& factors) {
+bool sum_prod_forward(const Backend<A>& b, Slot<A>& out, const A& x, const std::vector<const A*>& factors) {
     std::vector<const A*> all{&x};
     all.insert(all.end(), factors.begin(), factors.end());
     if (!b.inplace() || factors.size() < 2 || factors.size() > static_cast<std::size_t>(simd::kMaxNary) || !same_shape_raw(b, all)) return false;

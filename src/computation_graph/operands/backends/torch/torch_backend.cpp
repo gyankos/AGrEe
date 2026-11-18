@@ -79,7 +79,7 @@ A TorchBackend::gather_nd(const A& x, const A& indices) const {
 }
 A TorchBackend::scatter_add_nd(const A& like, const A& indices, const A& updates) const {
     const auto k = indices.size(-1);
-    c10::List<std::optional<A>> idx;
+    c10::List<Slot<A>> idx;
     A li = indices.to(torch::kLong);
     for (std::int64_t i = 0; i < k; ++i) idx.push_back(li.select(-1, i));
     return torch::zeros_like(like).index_put_(idx, updates, /*accumulate=*/true);

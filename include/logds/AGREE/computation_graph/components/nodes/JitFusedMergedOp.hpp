@@ -150,7 +150,7 @@ public:
                 if (b.inplace() && ew::prod_backward(b, factors, up, this->clip_.contribution)) break;
                 for (std::size_t idx = 1; idx < n; ++idx) {
                     if (!in[idx]->requires_grad) continue;
-                    std::optional<A> others;
+                    Slot<A> others;
                     for (std::size_t j = 1; j < n; ++j) {
                         if (j == idx) continue;
                         others = others ? b.mul(std::move(*others), val(j)) : val(j);
@@ -168,7 +168,7 @@ public:
                 for (std::size_t idx = 0; idx < n; ++idx) {
                     if (!in[idx]->requires_grad) continue;
                     // product of the other factors in index order (same float result as before); no copy of a plain factor, temporaries reused
-                    std::optional<A> others;
+                    Slot<A> others;
                     const A* single = nullptr;  // the only other factor so far, still a reference to a stored tensor (Prod)
                     for (std::size_t j = 0; j < n; ++j) {
                         if (j == idx) continue;

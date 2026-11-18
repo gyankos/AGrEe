@@ -66,7 +66,7 @@ public:
     }
 
 private:
-    std::optional<A> net_input_, p_and_;
+    Slot<A> net_input_, p_and_;
 };
 
 inline const AutoRegisterOp<LukasiewiczAndLogitOp> auto_register_lukasiewiczand{};

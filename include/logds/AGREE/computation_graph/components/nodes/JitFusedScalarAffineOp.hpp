@@ -85,7 +85,7 @@ public:
         }
         // the first arithmetic step allocates, the following ones overwrite that temporary (rvalue overloads, in-place mode): no copy of input 0
         const A& first = this->data_of(0);
-        std::optional<A> acc;
+        Slot<A> acc;
         for (std::size_t i = 1; i < this->inputs_.size(); ++i) acc = acc ? b.add(std::move(*acc), this->data_of(i)) : b.add(first, this->data_of(i));
         if (m_ != 1.0) acc = acc ? b.muls(std::move(*acc), m_) : b.muls(first, m_);
         if (c_ != 0.0) acc = acc ? b.adds(std::move(*acc), c_) : b.adds(first, c_);
@@ -99,7 +99,7 @@ public:
         if (!needed) return;
         auto& b = this->b();
         const A* cur = &up;     // the upstream gradient is only copied when something has to be computed
-        std::optional<A> own;
+        Slot<A> own;
         auto scale = [&](double f) { own = own ? b.muls(std::move(*own), f) : b.muls(*cur, f); };
         auto clip_to = [&](double c) {
             if (std::isinf(c)) return;  // clipping off: nothing to do (no pass over memory)

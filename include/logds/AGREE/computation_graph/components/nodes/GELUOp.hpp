@@ -71,7 +71,7 @@ public:
     }
 
 private:
-    std::optional<A> tanh_out_;
+    Slot<A> tanh_out_;
 };
 
 inline const AutoRegisterOp<GELUOp> auto_register_gelu{};

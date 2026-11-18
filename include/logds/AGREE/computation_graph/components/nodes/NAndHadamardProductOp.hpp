@@ -60,7 +60,7 @@ public:
         if (b.inplace() && ew::prod_backward(b, in, up, this->clip_.contribution)) return;  // one pass per input, no temporaries
         for (std::size_t idx = 0; idx < in.size(); ++idx) {
             if (!in[idx]->requires_grad) continue;
-            std::optional<A> prod_others;
+            Slot<A> prod_others;
             for (std::size_t j = 0; j < in.size(); ++j) {
                 if (j == idx) continue;
                 prod_others = prod_others ? b.mul(*prod_others, val(j)) : val(j);

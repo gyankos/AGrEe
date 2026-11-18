@@ -71,7 +71,7 @@ public:
 private:
     double eps_;
     std::vector<A> fuzzy_;
-    std::optional<A> net_input_, p_or_;
+    Slot<A> net_input_, p_or_;
 };
 
 inline const AutoRegisterOp<LukasiewiczOrLogitOp> auto_register_lukasiewiczor{};

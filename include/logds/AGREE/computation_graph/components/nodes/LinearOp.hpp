@@ -53,7 +53,7 @@ public:
     // JIT epilogue fusion (FusedChainOp): the GEMM alone (no bias), and the bias separately for the fallback. forward() == gemm_only() + add_bias().
     A& gemm_only() { return gemm_into(this->output_->data); }
     // the same GEMM into any buffer (a shared scratch when nothing reads the pre-activation afterwards)
-    A& gemm_into(std::optional<A>& out) {
+    A& gemm_into(Slot<A>& out) {
         auto& b = this->b();
         if (!out) out.emplace();
         b.gemm(*out, this->data_of(0), this->data_of(1), false, false, 0.0);
