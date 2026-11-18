@@ -111,3 +111,24 @@ TEST_CASE("Coo layout: dense-only graphs never see a Coo", "[layout]") {
     CHECK(layout_stats().densified.load() == 0);
     for (const char* nm : {"h1", "r", "h2", "o"}) CHECK(t->tensor(nm).has_data());
 }
+
+TEST_CASE("Coo layout: a sink delivers the layout its reader asked for", "[layout]") {
+    std::mt19937 g(21); std::uniform_real_distribution<float> u(0.f, 1.f), w(-1.f, 1.f);
+    const std::size_t r = 14, cc = 10, n = r * cc; std::vector<float> x(n, 0.f), w1(n), w2(n);
+    std::vector<std::uint64_t> keys; std::vector<float> vals;
+    for (std::size_t i = 0; i < n; ++i) if (u(g) < 0.3f) { x[i] = w(g); keys.push_back(i); vals.push_back(x[i]); }
+    for (auto& v : w1) v = w(g); for (auto& v : w2) v = w(g);
+    const coo::Dims dims{static_cast<std::int64_t>(r), static_cast<std::int64_t>(cc)};
+    auto c = std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(dims, keys, vals));
+    auto dense_ref = [&] { auto t = make_tape(w1, w2, r, cc); t->forward({{"X", sb->from_vector(x, IntShape{static_cast<std::int64_t>(r), static_cast<std::int64_t>(cc)})}}); return sb->to_vector(t->tensor("o").value_of_data()); }();
+    for (std::uint32_t mask : {kDenseOnly, layout_bit(Layout::Coo)}) {
+        auto t = make_tape(w1, w2, r, cc);
+        t->set_default_sink_layouts(mask);
+        layout_stats().reset();
+        t->forward({}, {{"X", c}});
+        const bool sparse_sink = (mask & kAnySparse) != 0;
+        CHECK((t->tensor("o").layout == Layout::Coo) == sparse_sink);
+        CHECK(layout_stats().densified.load() == (sparse_sink ? 0u : 1u));   // dense sink: h2 -> dense; Coo sink: nothing is densified until the reader asks
+        CHECK(same(sb->to_vector(t->tensor("o").value_of_data()), dense_ref));
+    }
+}

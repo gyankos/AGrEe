@@ -138,6 +138,10 @@ public:
     // consumer can read one (so no conversion back is needed) and the node is not a sink (the sinks are what the caller reads: always dense). Which layout a value really has is
     // still decided at run time by the operators (a dense input simply gives a dense output); this only says where a Coo is welcome.
     // Allow Stream deliveries between operators (forward / inference graphs: a stream feeds one consumer and is not kept for the backward pass). Call before the first forward.
+    // The layouts a sink (a node with no consumer) may deliver, as layout_bit masks of the sparse layouts (Dense is always possible): the preferred input format of whatever reads the output,
+    // e.g. set from the YAML configuration. Default kDenseOnly. The tensor is then read with tensor(name) (its `layout` says what was delivered; value_of() densifies, counted).
+    void set_sink_layouts(const std::string& node, std::uint32_t mask) { sink_layouts_[node] = mask; layouts_negotiated_ = false; }
+    void set_default_sink_layouts(std::uint32_t mask) { default_sink_layouts_ = mask; layouts_negotiated_ = false; }
     void set_stream_delivery(bool on) { stream_delivery_ = on; layouts_negotiated_ = false; }
     void negotiate_layouts() {
         if (layouts_negotiated_) return;
@@ -147,7 +151,10 @@ public:
                 auto& op = g_->op_of[node];
                 std::uint32_t m = op->deliver_mask();
                 const auto arcs = g_->out_arcs(node);
-                if (arcs.empty()) m = 0;   // a sink delivers dense (the user reads it)
+                if (arcs.empty()) {   // a sink delivers what the consumer of the graph asked for (default: dense, which is what a loss reads); a node with a registered loss is read densely by it
+                    const auto it = sink_layouts_.find(g_->name_of[node]);
+                    m &= (it != sink_layouts_.end() ? it->second : default_sink_layouts_);
+                }
                 for (auto a : arcs) m &= g_->op_of[g_->graph.target(a)]->accepts_mask();
                 if (!stream_delivery_ || arcs.size() != 1) m &= ~layout_bit(Layout::Stream);   // a stream is re-run on each read: only for a single consumer, and only when asked for
                 op->set_emit_mask(m);
@@ -427,6 +434,8 @@ private:
     bool verbose_ = true;
     bool keep_compact_ = false;
     bool stream_delivery_ = false;
+    std::map<std::string, std::uint32_t> sink_layouts_;
+    std::uint32_t default_sink_layouts_ = kDenseOnly;
     bool layouts_negotiated_ = false;
     bool layer_parallel_ = false;
     bool profile_ = false;
