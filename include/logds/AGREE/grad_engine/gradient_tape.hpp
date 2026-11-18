@@ -146,18 +146,57 @@ public:
     void negotiate_layouts() {
         if (layouts_negotiated_) return;
         layouts_negotiated_ = true;
+        deferred_sinks_.clear();
         if constexpr (LayoutOps<A>::kSparse) {
-            for (auto node : g_->topological_order()) {
-                auto& op = g_->op_of[node];
-                std::uint32_t m = op->deliver_mask();
+            const auto& topo = g_->topological_order();
+            // (1) which nodes are downstream of an Einsum (its output layout is decided at run time: nothing there is fixed a priori)
+            std::map<Digraph::Node, bool> after_blocker;
+            for (auto node : topo) {
+                bool f = false;
+                for (auto a : g_->in_arcs(node)) { auto p = g_->graph.source(a); f = f || after_blocker[p] || g_->op_of[p]->blocks_layout(); }
+                after_blocker[node] = f;
+            }
+            // (2) required layouts, backwards from the sinks; an Einsum (and everything after it) puts no requirement
+            std::map<Digraph::Node, std::uint32_t> required;
+            for (auto it = topo.rbegin(); it != topo.rend(); ++it) {
+                const auto node = *it; auto& op = g_->op_of[node];
                 const auto arcs = g_->out_arcs(node);
-                if (arcs.empty()) {   // a sink delivers what the consumer of the graph asked for (default: dense, which is what a loss reads); a node with a registered loss is read densely by it
-                    const auto it = sink_layouts_.find(g_->name_of[node]);
-                    m &= (it != sink_layouts_.end() ? it->second : default_sink_layouts_);
+                std::uint32_t r = ~0u;
+                if (!op->blocks_layout() && !after_blocker[node]) {
+                    if (arcs.empty()) { const auto f = sink_layouts_.find(g_->name_of[node]); r = f != sink_layouts_.end() ? f->second : default_sink_layouts_; }
+                    for (auto a : arcs) r &= g_->op_of[g_->graph.target(a)]->input_mask_for(required[g_->graph.target(a)]);
+                }
+                required[node] = r;
+            }
+            // (3) the emit mask: what the node can deliver, every consumer can read, and the requirement allows
+            for (auto node : topo) {
+                auto& op = g_->op_of[node];
+                std::uint32_t m = op->deliver_mask() & required[node];
+                const auto arcs = g_->out_arcs(node);
+                if (arcs.empty() && after_blocker[node]) {   // a sink behind an Einsum stays flexible; its declared format is applied when the value arrives (apply_sink_layouts)
+                    const auto f = sink_layouts_.find(g_->name_of[node]);
+                    deferred_sinks_.emplace_back(op->output(), f != sink_layouts_.end() ? f->second : default_sink_layouts_);
+                    m = op->deliver_mask();
                 }
                 for (auto a : arcs) m &= g_->op_of[g_->graph.target(a)]->accepts_mask();
                 if (!stream_delivery_ || arcs.size() != 1) m &= ~layout_bit(Layout::Stream);   // a stream is re-run on each read: only for a single consumer, and only when asked for
                 op->set_emit_mask(m);
+            }
+        }
+    }
+    // The format of a sink that sits behind an Einsum is applied on arrival: Dense wanted -> densify (counted), otherwise a Coo when one is allowed (a sparse layout is read as its Coo, a dense value is
+    // compacted); a layout the sink allows is left alone.
+    void apply_sink_layouts() {
+        if constexpr (LayoutOps<A>::kSparse) {
+            for (auto& [t, mask] : deferred_sinks_) {
+                if (!t->has_value() || (mask & layout_bit(t->layout))) continue;
+                if (mask & layout_bit(Layout::Dense)) { t->densify(); continue; }
+                if (!(mask & layout_bit(Layout::Coo))) continue;
+                if (t->layout == Layout::Dense) {
+                    const auto sh = t->data.shape(); coo::Dims dims(sh.begin(), sh.end());
+                    LayoutOps<A>::set_coo(*t, std::make_shared<coo::Coo>(coo::Coo::from_dense(t->data.values().data(), dims)));
+                    layout_stats().converted.fetch_add(1, std::memory_order_relaxed);
+                } else if (LayoutOps<A>::as_coo(*t)) t->layout = Layout::Coo;
             }
         }
     }
@@ -179,6 +218,7 @@ public:
                 r[2] += 1;
             }
         }
+        apply_sink_layouts();
         reset_graph_grads();
     }
 
@@ -214,6 +254,7 @@ public:
         }
         const auto& topo = g_->topological_order();
         for (auto node : topo) g_->op_of[node]->forward();
+        apply_sink_layouts();
         reset_graph_grads();  // after the forward sweep: see forward()
         std::map<std::string, A> outputs;
         for (auto node : topo)
@@ -435,6 +476,7 @@ private:
     bool keep_compact_ = false;
     bool stream_delivery_ = false;
     std::map<std::string, std::uint32_t> sink_layouts_;
+    std::vector<std::pair<TensorPtr, std::uint32_t>> deferred_sinks_;   // sinks behind an Einsum: (tensor, declared layouts)
     std::uint32_t default_sink_layouts_ = kDenseOnly;
     bool layouts_negotiated_ = false;
     bool layer_parallel_ = false;

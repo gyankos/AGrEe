@@ -51,6 +51,8 @@ public:
         return spec.infer_shape(s);
     }
 
+    bool blocks_layout() const override { return true; }   // decides its operand routes and its output layout at run time (the auto dispatcher), never a priori
+
     const TensorPtr& forward() override {
         [[maybe_unused]] auto& b = this->b();
         [[maybe_unused]] auto x = [this](std::size_t i) -> const A& { return this->data_of(i); };

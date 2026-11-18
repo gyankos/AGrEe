@@ -63,6 +63,11 @@ public:
     // Layout masks (layout_bit): the sparse layouts the operator READS without a conversion, and the ones it CAN DELIVER. The tape negotiates once per graph the layouts a node may emit:
     // deliver_mask() AND the accepts_mask() of every consumer (Stream only for a single consumer and when the tape allows it: a stream is re-run on each read). Dense is always accepted and
     // always possible. emit_coo() stays "some sparse layout is allowed".
+    // Static layout inference (the tape, backwards from the sinks, like shape inference): the layouts the INPUTS should arrive in when this node's output must be in `out`. The operators of this library ADAPT (a zero-preserving map delivers a Coo when its consumers cannot read the input layout, an operator that cannot read a layout densifies it once, counted), and
+    // working on the stored values then converting once at the end is never worse than converting first, so the default puts no requirement on the inputs (~0); an operator that cannot adapt overrides it. An operator that decides its own output layout at run time from the operands it receives (the Einsum) returns blocks_layout()
+    // = true: nothing is propagated through it and nothing downstream of it is fixed a priori (the sink applies its format on arrival).
+    virtual bool blocks_layout() const { return false; }
+    virtual std::uint32_t input_mask_for(std::uint32_t out) const { (void)out; return ~0u; }
     virtual std::uint32_t accepts_mask() const { return accepts_coo() ? kAnySparse : 0u; }
     virtual std::uint32_t deliver_mask() const { return can_emit_coo() ? kAnySparse : 0u; }
     void set_emit_mask(std::uint32_t m) { emit_mask_ = m; emit_coo_ = (m & kAnySparse) != 0; }

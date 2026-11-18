@@ -132,3 +132,26 @@ TEST_CASE("Coo layout: a sink delivers the layout its reader asked for", "[layou
         CHECK(same(sb->to_vector(t->tensor("o").value_of_data()), dense_ref));
     }
 }
+
+TEST_CASE("Layout inference: an Einsum blocks the requirement; the sink applies its format on arrival", "[layout]") {
+    std::mt19937 g(5); std::uniform_real_distribution<float> w(-1.f, 1.f);
+    const std::int64_t n = 9; std::vector<float> a(n * n), b(n * n);
+    for (auto& v : a) v = w(g); for (auto& v : b) v = w(g);
+    for (std::uint32_t mask : {kDenseOnly, layout_bit(Layout::Coo)}) {
+        TapeBuilder<A> bd(sb); const IntShape sh{n, n};
+        bd.register_input("A", Shape{n, n}); bd.register_parameter("B", sb->from_vector(b, sh));
+        OpOptions o; o.params = OpParams{{"equation", std::string("ij,jk->ik")}};
+        auto t = bd.add_operation("EinsteinSum", "e", {"A", "B"}, o).add_operation("ReLU", "o", {"e"}).build();
+        t->set_verbose(false); t->set_default_sink_layouts(mask);
+        layout_stats().reset();
+        t->forward({{"A", sb->from_vector(a, sh)}});
+        const bool want_coo = (mask & kAnySparse) != 0;
+        CHECK((t->tensor("o").layout == Layout::Coo) == want_coo);
+        CHECK(layout_stats().converted.load() == (want_coo ? 1u : 0u));   // dense einsum result -> the sink's Coo: one conversion; a dense sink needs none
+        TapeBuilder<A> bd2(sb);
+        bd2.register_input("A", Shape{n, n}); bd2.register_parameter("B", sb->from_vector(b, sh));
+        auto t2 = bd2.add_operation("EinsteinSum", "e", {"A", "B"}, o).add_operation("ReLU", "o", {"e"}).build();
+        t2->set_verbose(false); t2->forward({{"A", sb->from_vector(a, sh)}});
+        CHECK(same(sb->to_vector(t->tensor("o").value_of_data()), sb->to_vector(t2->tensor("o").value_of_data())));
+    }
+}
