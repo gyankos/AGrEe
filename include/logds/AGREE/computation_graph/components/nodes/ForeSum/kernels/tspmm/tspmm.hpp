@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/sparse_coo_kernels.hpp"
 namespace logds::AGREE::coo::tspmm {
 struct Shape { int si = 0; std::int64_t Bt = 1, R = 1, C = 1, N = 1; Dims out_dims; std::vector<int> axB, axR, axC; };   // ax*: axes of the sparse operand (original numbering) that form each group, in label order
 enum class Kernel { L1Workspace, Csc };

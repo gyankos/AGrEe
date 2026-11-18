@@ -5,6 +5,7 @@
 #include <vector>
 #include "logds/AGREE/computation_graph/operands/data/npy_io.hpp"
 #include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/sparse_coo_kernels.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/sparse_dispatch.hpp"
 using namespace logds::AGREE;
 int main(int argc, char** argv) {

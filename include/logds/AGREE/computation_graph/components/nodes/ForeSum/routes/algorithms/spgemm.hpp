@@ -1,5 +1,5 @@
 // algorithms/spgemm.hpp - the algorithm(s) of the "spgemm" group: traits (metadata, cost-model terms, sources, witness), kernel (probe / run) and the self-registration, together.
-// Scanned by python/logds/AGREE/data_gen/gen_algorithm_wiring.py into algorithms/wiring.hpp; nothing else lists these algorithms.
+// Registered in spgemm.cpp (object library logds_routes); nothing else lists these algorithms.
 #pragma once
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/algorithm.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/algorithms.hpp"
@@ -21,10 +21,9 @@ struct SpgemmTwoPhaseTraits {   // C = A.B for two sparse matrices, Gustavson wi
     static constexpr Complexity complexity = {"O(flops + output emit), flops = sum over A[i,k] of nnz(B[k,:])", "O(N) accumulator + O(nnz(C))"};
 };
 
-// ---- kernels and their self-registration (priority = registration order within the registry) ----
+// ---- kernels (their self-registration, with the priority = registration order, is in spgemm.cpp) ----
 struct SpgemmTwoPhaseAlg : SpgemmTwoPhaseTraits {   // C = A.B for two sparse matrices, Gustavson with a symbolic pass
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_spgemm(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { if (!einsum_spgemm(E, a, o.coo, true)) return false; o.format = Format::Coo; o.dims = o.coo.dims; return true; }
 };
-inline const AutoRegisterAlgorithm<SpgemmTwoPhaseAlg, 190> auto_register_spgemm_twophase{};
 }  // namespace logds::AGREE::coo::routes::algo

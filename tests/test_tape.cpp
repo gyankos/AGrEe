@@ -8,6 +8,7 @@
 #include "logds/AGREE/computation_graph/operands/backends/std/nd_vec_tensor.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/routes.hpp"
 #include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/sparse_coo_kernels.hpp"
 using namespace logds::AGREE;
 namespace {
 struct Case { std::string eq; std::vector<NdVec> ops; };

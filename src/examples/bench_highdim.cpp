@@ -17,6 +17,8 @@
 
 #include "logds/AGREE/hw/memory_budget.hpp"
 #include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/sparse_coo_kernels.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/csf_kernels.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/sparse_dispatch.hpp"
 
 using namespace logds::AGREE;

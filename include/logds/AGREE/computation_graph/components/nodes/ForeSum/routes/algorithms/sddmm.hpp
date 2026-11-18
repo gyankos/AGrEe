@@ -1,5 +1,5 @@
 // algorithms/sddmm.hpp - the algorithm(s) of the "sddmm" group: traits (metadata, cost-model terms, sources, witness), kernel (probe / run) and the self-registration, together.
-// Scanned by python/logds/AGREE/data_gen/gen_algorithm_wiring.py into algorithms/wiring.hpp; nothing else lists these algorithms.
+// Registered in sddmm.cpp (object library logds_routes); nothing else lists these algorithms.
 #pragma once
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/algorithm.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/algorithms.hpp"
@@ -23,12 +23,11 @@ struct SddmmPatternTraits {   // the gradient of a fixed-mask sparse parameter: 
     static constexpr Complexity complexity = {"O(nnz(pattern) * K) for two operands; O(T flops + nnz(pattern) * H) with a dense intermediate of T cells", "O(T cells) intermediate + the output"};
 };
 
-// ---- kernels and their self-registration (priority = registration order within the registry) ----
+// ---- kernels (their self-registration, with the priority = registration order, is in sddmm.cpp) ----
 struct SddmmPatternAlg : SddmmPatternTraits {   // the gradient of a fixed-mask sparse parameter: only the cells of the output pattern are computed
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_sddmm(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { return kernels::run_sddmm(E, a, o); }
 };
-inline const AutoRegisterAlgorithm<SddmmPatternAlg, 110> auto_register_sddmm_pattern{};
 
 // NEW (separate from sddmm.pattern.dense, which is unchanged): the same pattern product with a blocked dot kernel for the backward pass - four consecutive stored cells that share the A row (cells are sorted by
 // output key) are computed together from one load of the A vector, and the B rows of the next cells are prefetched (random column indices defeat the hardware prefetcher).
@@ -51,7 +50,6 @@ struct SddmmBlockedAlg : SddmmBlockedTraits {
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_sddmm(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { return kernels::run_sddmm_blocked(E, a, o); }
 };
-inline const AutoRegisterAlgorithm<SddmmBlockedAlg, 111> auto_register_sddmm_blocked{};
 
 // NEW: row-panel GEMM. When every output label is in exactly one of the two operands (rows of A x rows of B, no batch label) the pattern product is C = A B^T sampled at the stored cells: C is computed one row panel at a
 // time (panel x MB floats, ~1 MB in L2) with the vendor sgemm, and only the stored cells are gathered into the output. No full dense product is ever held, and the FMA work runs at GEMM rate; it pays when the pattern is
@@ -75,7 +73,6 @@ struct SddmmTiledAlg : SddmmTiledTraits {
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_sddmm(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { return kernels::run_sddmm_tiled(E, a, o); }
 };
-inline const AutoRegisterAlgorithm<SddmmTiledAlg, 112> auto_register_sddmm_tiled{};
 
 // NEW: cell-vectorised pattern product for short contractions: one SIMD lane per stored cell, a gather of both operands per contraction index and one FMA; no horizontal reduction per cell.
 struct SddmmCellvecTraits {
@@ -97,7 +94,6 @@ struct SddmmCellvecAlg : SddmmCellvecTraits {
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_sddmm(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { return kernels::run_sddmm_cellvec(E, a, o); }
 };
-inline const AutoRegisterAlgorithm<SddmmCellvecAlg, 113> auto_register_sddmm_cellvec{};
 
 // NEW route sddmm.pattern.coo: compact result (a Coo over the pattern's cells, native Coo): the dot kernel of sddmm.pattern.dense without the dense output (no zero-fill of rows*cols floats, no scatter)
 struct SddmmCooTraits {
@@ -119,7 +115,6 @@ struct SddmmCooAlg : SddmmCooTraits {
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_sddmm(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { return kernels::run_sddmm_coo(E, a, o); }
 };
-inline const AutoRegisterAlgorithm<SddmmCooAlg, 114> auto_register_sddmmcoo{};
 
 // NEW route sddmm.blocked.coo: compact (Coo) result with the blocked dot kernel (4 cells sharing the A row, prefetch)
 struct SddmmBlockedCooTraits {
@@ -141,7 +136,6 @@ struct SddmmBlockedCooAlg : SddmmBlockedCooTraits {
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_sddmm(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { return kernels::run_sddmm_blocked_coo(E, a, o); }
 };
-inline const AutoRegisterAlgorithm<SddmmBlockedCooAlg, 115> auto_register_sddmmblockedcoo{};
 
 // NEW route sddmm.cellvec.coo: compact (Coo) result with the cell-vectorised gather-FMA kernel, which reads a strided contraction directly (no operand transposes)
 struct SddmmCellvecCooTraits {
@@ -163,7 +157,6 @@ struct SddmmCellvecCooAlg : SddmmCellvecCooTraits {
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_sddmm(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { return kernels::run_sddmm_cellvec_coo(E, a, o); }
 };
-inline const AutoRegisterAlgorithm<SddmmCellvecCooAlg, 116> auto_register_sddmmcellveccoo{};
 
 // NEW route sddmm.colsorted.dense: blocked dot kernel over the cells in B-row order (a B row stays hot, the A rows stream: the CSC counterpart of the blocked kernel), dense result
 struct SddmmColsortedDenseTraits {
@@ -185,7 +178,6 @@ struct SddmmColsortedDenseAlg : SddmmColsortedDenseTraits {
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_sddmm(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { return kernels::run_sddmm_colsorted(E, a, o); }
 };
-inline const AutoRegisterAlgorithm<SddmmColsortedDenseAlg, 117> auto_register_sddmmcolsorteddense{};
 
 // NEW route sddmm.colsorted.coo: blocked dot kernel over the cells in B-row order, compact (Coo) result
 struct SddmmColsortedCooTraits {
@@ -207,7 +199,6 @@ struct SddmmColsortedCooAlg : SddmmColsortedCooTraits {
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_sddmm(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { return kernels::run_sddmm_colsorted_coo(E, a, o); }
 };
-inline const AutoRegisterAlgorithm<SddmmColsortedCooAlg, 118> auto_register_sddmmcolsortedcoo{};
 
 // NEW route sddmm.fused.dense: 3+ operands, no dense intermediate: every stored cell walks all contracted labels; dense result
 struct SddmmFusedDenseTraits {
@@ -228,7 +219,6 @@ struct SddmmFusedDenseAlg : SddmmFusedDenseTraits {
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_sddmm_fused(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { return kernels::run_sddmm_fused(E, a, o); }
 };
-inline const AutoRegisterAlgorithm<SddmmFusedDenseAlg, 119> auto_register_sddmmfuseddense{};
 
 // NEW route sddmm.fused.coo: 3+ operands, no dense intermediate, compact (Coo) result
 struct SddmmFusedCooTraits {
@@ -249,7 +239,6 @@ struct SddmmFusedCooAlg : SddmmFusedCooTraits {
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_sddmm_fused(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { return kernels::run_sddmm_fused_coo(E, a, o); }
 };
-inline const AutoRegisterAlgorithm<SddmmFusedCooAlg, 120> auto_register_sddmmfusedcoo{};
 
 // NEW route sddmm.strip.dense: blocked dot kernel over the contraction in chunks of 512 floats (long contractions stay in L1), dense result
 struct SddmmStripDenseTraits {
@@ -271,7 +260,6 @@ struct SddmmStripDenseAlg : SddmmStripDenseTraits {
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_sddmm(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { return kernels::run_sddmm_strip(E, a, o); }
 };
-inline const AutoRegisterAlgorithm<SddmmStripDenseAlg, 121> auto_register_sddmmstripdense{};
 
 // NEW route sddmm.strip.coo: strip-mined blocked dot kernel, compact (Coo) result
 struct SddmmStripCooTraits {
@@ -293,7 +281,6 @@ struct SddmmStripCooAlg : SddmmStripCooTraits {
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_sddmm(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { return kernels::run_sddmm_strip_coo(E, a, o); }
 };
-inline const AutoRegisterAlgorithm<SddmmStripCooAlg, 122> auto_register_sddmmstripcoo{};
 
 // NEW route sddmm.tilemask.dense: block-masked GEMM: only the 32x64 tiles that hold a stored cell are multiplied (sgemm per tile), the cells are gathered from the tile; dense result
 struct SddmmTilemaskDenseTraits {
@@ -315,7 +302,6 @@ struct SddmmTilemaskDenseAlg : SddmmTilemaskDenseTraits {
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_sddmm(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { return kernels::run_sddmm_tilemask(E, a, o); }
 };
-inline const AutoRegisterAlgorithm<SddmmTilemaskDenseAlg, 123> auto_register_sddmmtilemaskdense{};
 
 // NEW route sddmm.tilemask.coo: block-masked GEMM, compact (Coo) result
 struct SddmmTilemaskCooTraits {
@@ -337,5 +323,4 @@ struct SddmmTilemaskCooAlg : SddmmTilemaskCooTraits {
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_sddmm(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { return kernels::run_sddmm_tilemask_coo(E, a, o); }
 };
-inline const AutoRegisterAlgorithm<SddmmTilemaskCooAlg, 124> auto_register_sddmmtilemaskcoo{};
 }  // namespace logds::AGREE::coo::routes::algo

@@ -1,5 +1,5 @@
 // algorithms/batched.hpp - the algorithm(s) of the "batched" group: traits (metadata, cost-model terms, sources, witness), kernel (probe / run) and the self-registration, together.
-// Scanned by python/logds/AGREE/data_gen/gen_algorithm_wiring.py into algorithms/wiring.hpp; nothing else lists these algorithms.
+// Registered in batched.cpp (object library logds_routes); nothing else lists these algorithms.
 #pragma once
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/algorithm.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/algorithms.hpp"
@@ -41,21 +41,13 @@ template <bool Mkl, bool Dense> struct BatchedStreamTraits {   // the same produ
     static constexpr Complexity complexity = {"O(nnz*N + live_rows*N)", "O(block*N) working set + the result"};
 };
 
-// ---- kernels and their self-registration (priority = registration order within the registry) ----
+// ---- kernels (their self-registration, with the priority = registration order, is in batched.cpp) ----
 template <bool Mkl, bool Dense> struct BatchedAlg : BatchedTraits<Mkl, Dense> {   // C[b,p,:] = sum_q S[b,p,q] D[b,q,:] over the LIVE rows only; result RowSparse (live rows) or dense (calloc'd, live rows written)
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_batched(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { static const auto f = kernels::run_batched(Mkl, Dense); return f(E, a, o); }
 };
-inline const AutoRegisterAlgorithm<BatchedAlg<false, false>, 10> auto_register_batched_own_rowsparse{};
-inline const AutoRegisterAlgorithm<BatchedAlg<true, false>, 20> auto_register_batched_mkl_rowsparse{};
-inline const AutoRegisterAlgorithm<BatchedAlg<false, true>, 30> auto_register_batched_own_dense{};
-inline const AutoRegisterAlgorithm<BatchedAlg<true, true>, 40> auto_register_batched_mkl_dense{};
 template <bool Mkl, bool Dense> struct BatchedStreamAlg : BatchedStreamTraits<Mkl, Dense> {   // the same product consumed in bounded batches of live rows (bounded memory whatever the batch count)
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_batched(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { static const auto f = kernels::run_batched_stream(Mkl, Dense); return f(E, a, o); }
 };
-inline const AutoRegisterAlgorithm<BatchedStreamAlg<false, false>, 50> auto_register_batched_stream_own_rowsparse{};
-inline const AutoRegisterAlgorithm<BatchedStreamAlg<false, true>, 60> auto_register_batched_stream_own_dense{};
-inline const AutoRegisterAlgorithm<BatchedStreamAlg<true, false>, 70> auto_register_batched_stream_mkl_rowsparse{};
-inline const AutoRegisterAlgorithm<BatchedStreamAlg<true, true>, 80> auto_register_batched_stream_mkl_dense{};
 }  // namespace logds::AGREE::coo::routes::algo

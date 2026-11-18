@@ -13,6 +13,8 @@
 #include <map>
 #include <random>
 #include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/sparse_coo_kernels.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/csf_kernels.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/dense/dense_simd.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/sparse_dispatch.hpp"
 #include "logds/AGREE/computation_graph/operands/intermediate/row_sparse.hpp"
@@ -21,6 +23,7 @@
 #include "logds/AGREE/hw/scratch.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/mkl/mkl_route.hpp"
 #include "logds/AGREE/hw/machine_profile.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/plan_hints.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/equation/canon.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/sddmm/sddmm.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/chainsp/chainsp.hpp"

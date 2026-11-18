@@ -1,4 +1,4 @@
-"""Export of the boosted experts (gbm_censored.fit_quantiles + the ok classifier) to the JSON file the C++ side reads (backends/gbm.hpp, experts::GbmModel), and the parity rows.
+"""Export of the boosted experts (gbm_censored.fit_quantiles + the ok classifier) to the JSON file the C++ side reads (computation_graph/components/nodes/ForeSum/ai/experts/gbm.hpp, experts::GbmModel), and the parity rows.
 
 File "gbm_experts 1" (JSON):  features (the matrix columns without the route), routes (names; the categorical code of a route is its position), taus, init,
 quantile (one lgb.Booster.dump_model() per tau: raw score, to which init[j] is added; the quantiles are sorted afterwards), ok {model: dump_model of the binary classifier | null, const}.

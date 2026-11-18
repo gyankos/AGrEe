@@ -8,6 +8,7 @@
 
 #include <random>
 #include "logds/AGREE/computation_graph/operands/intermediate/csf.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/csf_kernels.hpp"
 
 namespace {
 

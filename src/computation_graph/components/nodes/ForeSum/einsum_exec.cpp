@@ -27,6 +27,7 @@
 #include <string>
 
 #include "logds/AGREE/computation_graph/operands/intermediate/csf.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/csf_kernels.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/maths/dense_kernels.hpp"
 #include "logds/AGREE/computation_graph/operands/backends/std/nd_vec_tensor.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/equation/einsum_path.hpp"

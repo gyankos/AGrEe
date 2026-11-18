@@ -1,5 +1,5 @@
 // algorithms/tspmm.hpp - the algorithm(s) of the "tspmm" group: traits (metadata, cost-model terms, sources, witness), kernel (probe / run) and the self-registration, together.
-// Scanned by python/logds/AGREE/data_gen/gen_algorithm_wiring.py into algorithms/wiring.hpp; nothing else lists these algorithms.
+// Registered in tspmm.cpp (object library logds_routes); nothing else lists these algorithms.
 #pragma once
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/algorithm.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/algorithms.hpp"
@@ -24,11 +24,9 @@ template <tspmm::Kernel K> struct TspmmTraits {   // out[b,c,:] = sum_r S[b,r,c]
     static constexpr Complexity complexity = {"O(nnz*N)", L1 ? "O(C*N) workspace + the output" : "O(nnz) CSC index (cached per pattern) + the output"};
 };
 
-// ---- kernels and their self-registration (priority = registration order within the registry) ----
+// ---- kernels (their self-registration, with the priority = registration order, is in tspmm.cpp) ----
 template <tspmm::Kernel K> struct TspmmAlg : TspmmTraits<K> {   // out[b,c,:] = sum_r S[b,r,c] G[b,r,:]: the backward of a sparse input, dD = X^T g
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_tspmm(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { static const auto f = kernels::run_tspmm(K); return f(E, a, o); }
 };
-inline const AutoRegisterAlgorithm<TspmmAlg<tspmm::Kernel::L1Workspace>, 90> auto_register_tspmm_l1{};
-inline const AutoRegisterAlgorithm<TspmmAlg<tspmm::Kernel::Csc>, 100> auto_register_tspmm_csc{};
 }  // namespace logds::AGREE::coo::routes::algo

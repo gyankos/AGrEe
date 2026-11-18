@@ -1,5 +1,5 @@
 // algorithms/star.hpp - the algorithm(s) of the "star" group: traits (metadata, cost-model terms, sources, witness), kernel (probe / run) and the self-registration, together.
-// Scanned by python/logds/AGREE/data_gen/gen_algorithm_wiring.py into algorithms/wiring.hpp; nothing else lists these algorithms.
+// Registered in star.cpp (object library logds_routes); nothing else lists these algorithms.
 #pragma once
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/algorithm.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/algorithms.hpp"
@@ -26,7 +26,7 @@ template <bool Mirror, bool Bitmap> struct StarTraits {   // factorised star: pr
     static constexpr Complexity complexity = {"O(sum_i nnz_i + intersection of the reduced lists)", "O(sum_i reduced list sizes) + the output"};
 };
 
-// ---- kernels and their self-registration (priority = registration order within the registry) ----
+// ---- kernels (their self-registration, with the priority = registration order, is in star.cpp) ----
 template <bool Mirror, bool Bitmap> struct StarAlg : StarTraits<Mirror, Bitmap> {   // factorised star: private sums first, then galloping intersection of the sorted (shared-key, partial) lists
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) {
         if constexpr (Mirror) return kernels::probe_star(E, a, f) && (kernels::all_mirrors(a) || param("allow_mirror") > 0);
@@ -34,7 +34,4 @@ template <bool Mirror, bool Bitmap> struct StarAlg : StarTraits<Mirror, Bitmap> 
     }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { return kernels::run_star(E, a, o, Mirror, Bitmap); }
 };
-inline const AutoRegisterAlgorithm<StarAlg<false, false>, 140> auto_register_star_bitmapless{};
-inline const AutoRegisterAlgorithm<StarAlg<true, false>, 150> auto_register_star_mirror{};
-inline const AutoRegisterAlgorithm<StarAlg<false, true>, 160> auto_register_star_bitmap{};
 }  // namespace logds::AGREE::coo::routes::algo

@@ -93,7 +93,7 @@ Not fused (honest list): reductions and normalisations (by decision: their backw
 operator such as Hadamard(Sigmoid(z), y) (explicitly excluded by the user), and any pointwise kernel on the NumCpp / torch backends (chain, affine and
 merge fusion are backend independent).
 
-## Merge pass: n-ary operators of one family collapsed into one (`jit/FusedMergedOp.hpp`, tests `tests/test_merge.cpp`)
+## Merge pass: n-ary operators of one family collapsed into one (`computation_graph/components/nodes/JitFusedMergedOp.hpp`, tests `tests/test_merge.cpp`)
 | family | members | forward | backward |
 |---|---|---|---|
 | Sum | CellWiseSum | bit-identical | bit-identical (clip2(clip5(clip2(g))) == clip2(g)) |
@@ -120,7 +120,7 @@ columns; labels private to one operand are aggregated before any join (projectio
 gradients are not kept: 67% fewer kept elements in the 3-matrix test; the backward recomputes partial contractions, a time-for-space trade as in gradient
 checkpointing) and, when the dimensions are skewed, speed (the planner may re-associate, which the nested graph cannot: about 40x fewer multiply-adds in the m=512, a=4, b=96, c=4 test).
 
-## Performance layer: GEMM dispatch, OpenMP, in-place buffers (`backends/kernels.hpp`, `Backend` "in-place layer")
+## Performance layer: GEMM dispatch, OpenMP, in-place buffers (`computation_graph/components/nodes/maths/dense_kernels.hpp`, `Backend` "in-place layer")
 * **Numerics.** The std / NumCpp matmul used a textbook triple loop with a sequential float accumulator; OpenBLAS / MKL / the blocked kernel sum in a different
   order, so results differ from the old ones by a few ulps (same order of magnitude as the backend-to-backend differences already tolerated). Plain tape vs JIT tape
   stay equal because every path calls the same `sgemm` with the same transpose flags (`Backend::matmul_t`, also inside `FusedPointwiseOp`); tests that used absolute
@@ -163,7 +163,7 @@ a `Backend<nb::object>` calling back into Python for every primitive, and would 
   backward must stay the chain of original operators to keep the clipping contract; forward-only fusion saves ~2 ms of ~60 ms), a bias+activation epilogue
   for the torch backend (ATen exposes no fused op and eager mode has no fusion; TorchScript/inductor are the tools for that), CUDA (no device here).
 
-## Zero-copy tensors (`backends/float_buf.hpp`)
+## Zero-copy tensors (`computation_graph/operands/intermediate/float_buf.hpp`)
 * **PROPOSAL[P11]**: std (`NdVec`) and NumCpp (`NcArray`) tensors now hold a `FloatBuf`, a shared copy-on-write handle with `torch::Tensor`-like
   semantics. Copying a tensor, `reshape`/`squeeze`/`expand_dims`, and the tape's inputs/outputs share the storage; the first mutable access to a
   shared or foreign buffer makes a private copy, so a caller's array can never be corrupted. Kernels that overwrite everything (`gemm` with beta = 0,
@@ -173,7 +173,7 @@ a `Backend<nb::object>` calling back into Python for every primitive, and would 
   are visible to the caller. Outputs returned to NumPy are still copied (`to_vector`).
 * Verified: all suites pass (OpenBLAS cfg at 1 and 2 threads, second CPU cfg, torch cfg); new test `[zerocopy]`. CUDA remains untested.
 
-## Einstein sums: CSF multiway join, factorised plans, cost model (`backends/einsum_exec.cpp`, `backends/csf.*`, `jit/einsum_path.hpp`)
+## Einstein sums: CSF multiway join, factorised plans, cost model (`backends/einsum_exec.cpp`, `computation_graph/operands/intermediate/csf.*`, `computation_graph/components/nodes/ForeSum/equation/einsum_path.hpp`)
 - DISCREPANCY vs Python: none in results; Python's `einsum` is a single dense `np.einsum`/`torch.einsum` call. The C++ port evaluates the same
   equation along an optimised plan; outputs agree with the reference loop nest bit for bit (single-component multiway join) or to float rounding
   (GEMM, re-associated or factorised plans), and with `torch::einsum` / torch autograd within 5e-5 relative (tests `[einsum]`).
@@ -184,7 +184,7 @@ a `Backend<nb::object>` calling back into Python for every primitive, and would 
   factorised strategy; Insum (indirect einsum, GPU) = gather/scatter formulation of the inner loop, relevant to a future CUDA backend; SySTeC
   (symmetry) is not implemented. Not implemented: sparse intermediates between graph nodes, symmetric-operand savings, non-sum reductions.
 
-## Sparse COO einsum (`backends/sparse_coo.*`)
+## Sparse COO einsum (`computation_graph/operands/intermediate/sparse_coo.*`)
 - DISCREPANCY vs Python: none in results (Python has no sparse einsum; `torch.einsum` rejects sparse COO/CSR operands - measured). New, additive API.
 - PROPOSAL: gradients of a sparse operand are the dense gradient restricted to the stored pattern (the stored values are the parameters, every other cell a
   constant 0); verified against dense autograd masked to the pattern and against `torch.sparse.mm`'s gradient. Pattern growth is a separate dense-gradient mode, not implemented.
@@ -195,7 +195,7 @@ a `Backend<nb::object>` calling back into Python for every primitive, and would 
   CSF construction has one scalar loop (duplicate segment sum); single-thread numbers only (> 2 threads not measurable here); CUDA not built or tested.
 - Not done: specialised kernels / SIMD for the join (roadmap step 5 stays open), symmetric-operand savings, sparse intermediates between graph nodes of the tape (only inside one einsum).
 
-## Dispatcher, free loop order, precision modes, persistence (`backends/sparse_dispatch.*`, `csf.*`, `profile.*`)
+## Dispatcher, free loop order, precision modes, persistence (`computation_graph/components/nodes/ForeSum/sparse_dispatch.*`, `csf.*`, `profile.*`)
 - DISCREPANCY vs Python: none in results. Strategies agree within the rounding bound of (operands + 1) roundings, not bitwise; free-order joins sum duplicate leaves in an unspecified order.
 - PROPOSAL (implemented): precision modes fast/balanced/exact for the join accumulation (default fast = the reference's float order; balanced/exact differ from the reference loop nest by
   design and the bit-equality test applies to fast only). Not implemented: bf16/fp16 storage, deterministic plan pinning.
@@ -293,7 +293,7 @@ Next: cache parse_eq/matricise per equation, drop the nnz·N<4096 skip in favour
   (LOGDS_STATS_MIN overrides, huge = off). Effect on the high-dimensional suite: none measurable (A/B on hd9_ttm 30-31 ms vs 30-34 ms, strategies unchanged). A BENEFIT is not demonstrated: it needs skewed / correlated data where independence is wrong.
 * calibrate(): measures the statistics cost against from_keys (stats_min_nnz = smallest size with cost <= 10%: 200000 here, 0.59 ns/nnz vs 21 ns/nnz load), adds very large dense images (up to 5e7 cells) and fits the beyond-cache conversion surcharge
   (`zero_far` 0.285 ns/cell beyond `llc_cells` = 2.5e5 cells on this machine). New persisted parameters: zero_far, llc_cells, stats_min_nnz (+ gemm_ridge_n, gemm_kn_ns, gemm_mn_ns, mkl_row_ns, mkl_cell_ns from before). Held-out routing 261/278, regret geo 1.020.
-* NOT fixed by this: chain3 / batched still pick dense on ~1e8-cell images. The dense estimate moved from 138 to 162 ms (measured 225-243 ms) but the join estimate is unchanged (311 ms vs measured 5.8 ms): the planner prices a fused 3-way loop, the executor runs pairwise. That needs the sparse-aware contraction planner (extend jit/einsum_path.hpp).
+* NOT fixed by this: chain3 / batched still pick dense on ~1e8-cell images. The dense estimate moved from 138 to 162 ms (measured 225-243 ms) but the join estimate is unchanged (311 ms vs measured 5.8 ms): the planner prices a fused 3-way loop, the executor runs pairwise. That needs the sparse-aware contraction planner (extend computation_graph/components/nodes/ForeSum/equation/einsum_path.hpp).
 
 ## Planner fixes: data-driven join estimate, header-only plan key, extraction model (2026-11-04)
 
@@ -504,7 +504,7 @@ Sweep `/tmp/wl_star_G.csv` (one process per case, core 0), best of ours vs best 
 
 ## Route registry and the C++ retuning loop (auto restructuring)
 
-Design (include/logds/AGREE/backends/routes.hpp, tune.hpp; src/backends/routes*.cpp, tune.cpp; CLI src/examples/tune_routes.cpp):
+Design (include/logds/AGREE/computation_graph/components/nodes/ForeSum/routes/routes.hpp, tune.hpp; src/backends/routes*.cpp, tune.cpp; CLI src/examples/tune_routes.cpp):
 - A `Route` = probe (applicability + FEATURES from headers / cached ingest statistics, never a speculative run) + predictor (`Model`: sum of coefficient x product-of-features terms, data not code) + run (the kernel,
   delivering its native `Output`: dense buffer, COO or RowSparse). Built-in routes: batched.{own,mkl}.{rowsparse,dense}, star.{keys,mirror,bitmap}, outer.emit, rows.chain, spgemm.twophase, and one
   `legacy.<family>.{dense,coo}` route per family that runs the general planner (AutoOptions::routes = false) so planner and specialised kernels are ranked by the same kind of model.

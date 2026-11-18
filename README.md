@@ -8,15 +8,29 @@ package root is a separate executable.
 (one class → one file)
 
 ```
-include/logds/AGREE/
-  ops/<Name>Op.hpp        43 operators, each self-registering (CRTP + one `inline const AutoRegisterOp<...>` line)
-  losses/<Name>Loss.hpp   8 losses (mae, cross_entropy, focal, huber, kl_divergence_logits, semantic_consistency, fuzzy_hinge, dice_f1)
-  optim/<Name>.hpp        AdamW, SGDMomentum, AdaGrad, GradMax, RMSprop, Lion, NSLion
-  backends/               NdVec (rank-agnostic), StdBackend, NumCppBackend (2-D), TorchBackend (optional)
-  backend.hpp tensor.hpp params.hpp shape.hpp registry.hpp ioc.hpp
-  jit/                    JitCompiler + FusedChainOp / FusedScalarAffineOp / FusedPointwiseOp / FusedMergedOp + einsum_path (query planner)
-  graph_state.hpp (Lemon SmartDigraph) gradient_tape.hpp tape_builder.hpp checkpoint.hpp
-  model_config.hpp graph_loader.hpp trainer.hpp config.hpp progress.hpp (indicators)
+include/logds/AGREE/                       (src/ mirrors this tree: the .cpp of a header sits at the same relative path)
+  AGREE.hpp                                umbrella header (the foundation layer)
+  hw/                                      memory_budget, scratch, machine, calibrate, machine_profile (save/load_profile)
+  utilities/                               npy, numpy_random, aligned, OrderedMap, yaml_util, progress, simd_pragma, params, checked_file
+  design_patterns/                         ioc, registry
+  data/                                    model_config
+  computation_graph/
+    operands/                              tensor, operand_cache, backends.hpp
+      structures/ data/                    shape; npy_io
+      backends/{numcpp,std,torch}/         Backend<A> (backend.hpp); NumCppBackend (2-D), StdBackend + NdVec (nd_vec_tensor.hpp, rank-agnostic), TorchBackend (optional)
+      intermediate/                        the REPRESENTATIONS: sparse_coo (Coo + lazy CSF views), csf (tree, view, tuning), row_sparse, float_buf
+    components/
+      losses/  optimizers/                 8 losses; AdamW, SGDMomentum, AdaGrad, GradMax, RMSprop, Lion, NSLion
+      nodes/                               43 operators (<Name>Op.hpp, self-registering) + Jit*Op fused operators + JitCompiler
+        maths/                             activations, simd_kernels, tape_simd, dense_kernels (GEMM / element-wise loops)
+        ForeSum/                           the automatic einsum route decision (EinsteinSumOp's `auto`)
+          einsum_engine, case_features, plan_hints, sparse_dispatch
+          ai/                              DecisionModel (singleton owner), students, gateway, gate_meta, learned_prior, tune, experts/{experts,cart,route_tree,gbm}
+          equation/ compiled/              equation, canon, einsum_equation, einsum_path (planner); compiled/tape.hpp (the einsum tape)
+          routes/                          algorithm, algorithms, routes, run_params, algorithms/*.hpp (traits + kernels of each route; registered in src/.../routes/algorithms/*.cpp -> object library logds_routes)
+          kernels/<family>/                batched, chainsp, dense, mkl, outer, sddmm, spgemm, star, tspmm (+ _simd); csf_kernels, sparse_coo_kernels (the operations on the representations)
+    graph/                                 graph_state (Lemon SmartDigraph), graph_loader
+  grad_engine/                             gradient_tape, tape_builder, grad_clip, checkpoint, config, trainer
 src/                      non-template code only (.cpp), built into liblogds_agree.a
 src/examples/             the drivers (one executable each, ports of the Python root scripts): main, gradcheck, test_jit, ...
 tests/                    Catch2 unit tests (logds_tests): test_proposals (P1-P9), test_merge (merge pass + einsum planner), test_grad_clip
@@ -80,7 +94,7 @@ Gradient clipping is a policy (`GradClip{contribution=2, node=5}`, default = Pyt
 `b.set_grad_clip(None, None)`, set it BEFORE `build`). Merge pass (`FusedMergedOp`, `test_merge`): trees of one associative n-ary family collapse into
 ONE explicit operator: CellWiseSum, Goedel And/Or (ties keep going to the leftmost operand), `not(not(x))→x` (exact with the default clipping), and, **only
 with clipping OFF**, Hadamard/ProductAnd, ProductOr and EinsteinSum trees (a clip on a removed inner node would change the gradient; the einsum equation is REWRITTEN),
-evaluated through a cost-based query plan (`jit/einsum_path.hpp`: join order by dynamic programming over the label sizes + projection push-down).
+evaluated through a cost-based query plan (`computation_graph/components/nodes/ForeSum/equation/einsum_path.hpp`: join order by dynamic programming over the label sizes + projection push-down).
 The gain is memory (the intermediate tensors and their gradients disappear; the backward recomputes partial contractions) and, for einsum, the
 freedom to re-associate. Reductions/normalisations and unary-stage+binary mixes such as Hadamard(Sigmoid(z), y) are NOT fused. See DISCREPANCIES.md.
 
@@ -123,7 +137,7 @@ Further JIT-time optimisations (all exact up to float rounding, all covered by t
 
 | strategy | what it is | when |
 |---|---|---|
-| `dense` | pairwise contractions along the planner's tree (`jit/einsum_path.hpp`, projection push-down), each pair a batched GEMM after a transposition; unary reductions are contiguous sums; tiny per-batch problems skip the library call | default; also whenever conversion would cost more than it saves |
+| `dense` | pairwise contractions along the planner's tree (`computation_graph/components/nodes/ForeSum/equation/einsum_path.hpp`, projection push-down), each pair a batched GEMM after a transposition; unary reductions are contiguous sums; tiny per-batch problems skip the library call | default; also whenever conversion would cost more than it saves |
 | `multiway` | Compressed Sparse Fibers (Smith et al. 2017) + one **leapfrog / sort-merge multiway join** over all operands: fibres are intersected with galloping seeks driven by the smallest one, dense operands are random-accessed, dense-only output labels become an inner `out_row += x * dense_row` loop, operands sharing no label form components joined independently and combined by a Cartesian product (ascending size) | cyclic / star-like queries (triangle, mttkrp) at low density |
 | `factorised` | variable elimination: the planner's pairwise tree is evaluated bottom-up, every step re-enters the dispatcher, so each step is a GEMM or a CSF join according to the density measured on *its* inputs | acyclic chains where the multiway join would multiply work (`nnz * a * c` instead of `nnz * a + b * a * c`) |
 
@@ -153,7 +167,7 @@ excludes conversion. Persisting sparse tensors between graph nodes (sparse outpu
 sparse intermediate lives only inside one factorised einsum, between nodes tensors are dense. This machine is memory-bound and noisy (+-30 % between
 processes); the sweep reports medians.
 
-## Sparse einsum on COO inputs (`backends/sparse_coo.*`, `backends/csf.*`)
+## Sparse einsum on COO inputs (`computation_graph/operands/intermediate/sparse_coo.*`, `computation_graph/operands/intermediate/csf.*`)
 
 Sparse tensors arrive as COO and are never densified. `coo::Coo` is **one allocation**, `[keys u64 | vals f32 | slack]`, holding the entries
 sorted by a packed row-major key in the order of the loop nest the query plan chose (`order()`). The CSF index (idx/ptr per level) is a function of
@@ -195,7 +209,7 @@ argsort / take / diff / flatnonzero / searchsorted) feeds the same join.
   Ingest (unsorted triplets -> block), 4M entries, 3 levels: in-place radix 258 ms, LSD 355 ms, `std::stable_sort` index 1238 ms; peak RSS 92 / 137 / 153 MB;
   one re-store costs about as much (`bench_coo_sort`). The NumCpp-only storage is 1-3x slower than the std storage (argsort instead of radix, index rebuilt per call).
 
-### Dispatcher: `coo::einsum_auto` (`backends/sparse_dispatch.*`)
+### Dispatcher: `coo::einsum_auto` (`computation_graph/components/nodes/ForeSum/sparse_dispatch.*`)
 
 One entry point picks the engine from a fitted cost model and the memory budget: (0) private-label pre-reduction (exact factorisation; fixes the star
 workload), (1) CSF join, (2) dense GEMM plan after densifying, (3) tiled dense over slabs of an output label when the dense plan exceeds
@@ -217,7 +231,7 @@ faster route in 40/48 points; `auto` is within 1.04x (geo-mean) of the better ro
   accumulate in double in balanced/exact.
 * **Fixed overhead**: the memory probe (`/proc/meminfo` + cgroup, ~50k instructions) is cached for 20 ms; `auto` on a plan-cache hit went 35 -> 5 us, cold plan 47 -> 8 us (join alone: 3 us).
   The prefilter's sampling gate uses splitmix64 positions (a fixed or multiplicative stride aliased with power-of-two extents and ran the exact pass for nothing: up to 33 ms).
-* **Persistence** (`backends/profile.hpp`): `save_profile/load_profile` (cost constants, dispatcher constants, join tuning; version + machine fingerprint + checksum, atomic write) and
+* **Persistence** (`hw/machine_profile.hpp`, plan hints in `computation_graph/components/nodes/ForeSum/plan_hints.hpp`): `save_profile/load_profile` (cost constants, dispatcher constants, join tuning; version + machine fingerprint + checksum, atomic write) and
   `save_plan_hints/load_plan_hints` (measured warm times per plan key; a hint can only swap the model's choice when the alternative was >10% faster).
 * **High-dimensional / structured benchmarks**: `bench_highdim` (rank 5-9, extent up to 100, 1e18 cells; uniform, block, power-law, 2:4 sparsity; sparse x sparse), `bench_overhead`
   (per-stage fixed costs and per-nnz slopes), `python/logds/AGREE/experiments/benchmarks/torch_highdim.py` (PyTorch on the dense-representable case).
@@ -276,5 +290,5 @@ Cold / warm auto: `bench_yaml --engine auto --cold` (models only, no feedback) /
 Backends: the C++ benchmarks use `StdBackend` (`--impl std`, default) or NumCpp (`--impl numcpp`); the Torch backend has no route registry (full gradient, no pattern gradient, no streaming) and is used only as the reference from Python.
 
 ## Algorithms as types, and the route catalogue
-Every built-in kernel is a type (`include/logds/AGREE/backends/algorithm.hpp`): its name, family, phase (fwd / bwd / any), native result format, flags (automatic, parallel, exploits_pattern), what it takes, the library of cost-model terms, the cold-start coefficients, its sources (literature / library / own) and its time and space complexity are `constexpr` members next to the `probe` and `run` of the kernel, and `register_algorithm<A>()` does not compile when one is missing. A gradient kernel names the forward algorithm it is the gradient of. Planner routes (`legacy.*`, `plan.*`) get their metadata from the strategy they wrap. `tune_routes docs x > ALGORITHMS_ROUTES.md` regenerates the catalogue; the test `[routes][meta]` fails when a registered route lacks documentation, terms or a model; `tune_routes dump-routes x` prints every attribute the dispatcher reads (the golden file of the refactor: the 115 routes were identical before and after).
+Every built-in kernel is a type (`include/logds/AGREE/computation_graph/components/nodes/ForeSum/routes/algorithm.hpp`): its name, family, phase (fwd / bwd / any), native result format, flags (automatic, parallel, exploits_pattern), what it takes, the library of cost-model terms, the cold-start coefficients, its sources (literature / library / own) and its time and space complexity are `constexpr` members next to the `probe` and `run` of the kernel, and `register_algorithm<A>()` does not compile when one is missing. A gradient kernel names the forward algorithm it is the gradient of. Planner routes (`legacy.*`, `plan.*`) get their metadata from the strategy they wrap. `tune_routes docs x > ALGORITHMS_ROUTES.md` regenerates the catalogue; the test `[routes][meta]` fails when a registered route lacks documentation, terms or a model; `tune_routes dump-routes x` prints every attribute the dispatcher reads (the golden file of the refactor: the 115 routes were identical before and after).
 New kernel checklist: write the type, `register_algorithm<A>()`, add it to a tune case, `tune_routes fit`, regenerate the catalogue.

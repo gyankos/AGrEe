@@ -8,6 +8,7 @@
 
 #include "logds/AGREE/computation_graph/operands/data/npy_io.hpp"
 #include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/sparse_coo_kernels.hpp"
 using namespace logds::AGREE;
 static std::vector<std::string> split_csv(const std::string& l) {
     std::vector<std::string> o; std::string cur; bool q = false;

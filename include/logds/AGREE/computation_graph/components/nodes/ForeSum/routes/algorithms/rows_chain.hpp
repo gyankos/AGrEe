@@ -1,5 +1,5 @@
 // algorithms/rows_chain.hpp - the algorithm(s) of the "rows_chain" group: traits (metadata, cost-model terms, sources, witness), kernel (probe / run) and the self-registration, together.
-// Scanned by python/logds/AGREE/data_gen/gen_algorithm_wiring.py into algorithms/wiring.hpp; nothing else lists these algorithms.
+// Registered in rows_chain.cpp (object library logds_routes); nothing else lists these algorithms.
 #pragma once
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/algorithm.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/algorithms.hpp"
@@ -21,10 +21,9 @@ struct RowsChainTraits {   // sparse x dense x dense ... chains whose result sup
     static constexpr Complexity complexity = {"O(sum over chain steps of nnz * N)", "O(stored rows * tail)"};
 };
 
-// ---- kernels and their self-registration (priority = registration order within the registry) ----
+// ---- kernels (their self-registration, with the priority = registration order, is in rows_chain.cpp) ----
 struct RowsChainAlg : RowsChainTraits {   // sparse x dense x dense ... chains whose result support is whole rows: RowSparse result
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_rows(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { if (!einsum_rows(E, a, o.rs)) return false; o.format = Format::RowSparse; o.dims = o.rs.dims; return true; }
 };
-inline const AutoRegisterAlgorithm<RowsChainAlg, 180> auto_register_rows_chain{};
 }  // namespace logds::AGREE::coo::routes::algo

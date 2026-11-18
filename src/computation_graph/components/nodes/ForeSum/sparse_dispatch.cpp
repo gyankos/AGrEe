@@ -28,6 +28,13 @@
 #include "logds/AGREE/hw/memory_budget.hpp"
 
 namespace logds::AGREE::coo {
+// Ingest statistics are consulted only for operands with at least dispatch_constants().stats_min_nnz non-zeros (the whole join takes microseconds below that).
+// LOGDS_STATS_MIN=<n> overrides (a huge value switches the statistics off).
+std::size_t stats_min_nnz() {
+    static const char* e = std::getenv("LOGDS_STATS_MIN");
+    return e ? static_cast<std::size_t>(std::strtoull(e, nullptr, 10)) : static_cast<std::size_t>(dispatch_constants().stats_min_nnz);
+}
+
 namespace {
 using Clock = std::chrono::steady_clock;
 double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }

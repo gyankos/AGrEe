@@ -1,5 +1,5 @@
 // algorithms/tape.hpp - the universal einsum tape (tape.hpp) as a route: the fallback tier. NOT automatic: the registry never ranks it against the specialised routes (the experiments' queries are all covered by those);
-// it runs when no route applies (run_routed's last resort), or when forced by name. Scanned by python/logds/AGREE/data_gen/gen_algorithm_wiring.py.
+// it runs when no route applies (run_routed's last resort), or when forced by name. Registered in compiled_tape.cpp (object library logds_routes); nothing else lists these algorithms.
 #pragma once
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/algorithm.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/algorithms.hpp"
@@ -24,5 +24,4 @@ struct TapeAlg : TapeTraits {
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_tape(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { return kernels::run_tape(E, a, o); }
 };
-inline const AutoRegisterAlgorithm<TapeAlg, 127> auto_register_tape{};
 }  // namespace logds::AGREE::coo::routes::algo

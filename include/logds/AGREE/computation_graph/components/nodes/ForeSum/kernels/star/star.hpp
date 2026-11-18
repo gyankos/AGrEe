@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 #include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/sparse_coo_kernels.hpp"
 namespace logds::AGREE::coo::star {
 struct Shape { int k = 0; double nsh = 0, outer = 0, nnz = 0, cells = 0, red_est = 0; std::vector<std::int64_t> out_dims; };
 // is eq a factorised star of sparse operands? (header-only features; red_est = expected entries of the reduced lists, sum of nsh*(1-exp(-nnz_i/nsh)))

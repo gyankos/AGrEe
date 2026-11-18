@@ -1,5 +1,5 @@
 // algorithms/dfused.hpp - the fused DENSE star kernels (dense_fused.hpp) as a route: the engine's meta gate ran them as its "Dense" class, outside the registry, so the learned decision could not choose them.
-// Scanned by python/logds/AGREE/data_gen/gen_algorithm_wiring.py.
+// Registered in dfused.cpp (object library logds_routes); nothing else lists these algorithms.
 #pragma once
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/algorithm.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/algorithms.hpp"
@@ -24,5 +24,4 @@ struct DfstarAlg : DfstarTraits {
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_dfstar(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { return kernels::run_dfstar(E, a, o); }
 };
-inline const AutoRegisterAlgorithm<DfstarAlg, 126> auto_register_dfstar{};
 }  // namespace logds::AGREE::coo::routes::algo

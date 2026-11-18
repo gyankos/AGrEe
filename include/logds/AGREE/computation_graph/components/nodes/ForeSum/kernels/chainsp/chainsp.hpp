@@ -9,6 +9,7 @@
 #include <vector>
 #include "logds/AGREE/computation_graph/operands/intermediate/float_buf.hpp"
 #include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/sparse_coo_kernels.hpp"
 namespace logds::AGREE::coo::chainsp {
 struct Plan { bool ok = false; int si = 0; int first = -1; /* -1: dense-first, else the index of the dense operand paired with S first */ double dense_flops = 0, sparse_flops = 0, est_ns = 0; Dims out_dims; };
 // applicable: >= 3 operands, exactly one sparse (plain COO, no 'ones' / derived view), the others dense, explicit output, no repeated labels. est_ns: 0.03 ns per dense flop + 0.3 ns per sparse multiply-add.

@@ -1,5 +1,5 @@
 // algorithms/outer.hpp - the algorithm(s) of the "outer" group: traits (metadata, cost-model terms, sources, witness), kernel (probe / run) and the self-registration, together.
-// Scanned by python/logds/AGREE/data_gen/gen_algorithm_wiring.py into algorithms/wiring.hpp; nothing else lists these algorithms.
+// Registered in outer.cpp (object library logds_routes); nothing else lists these algorithms.
 #pragma once
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/algorithm.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/algorithms.hpp"
@@ -21,12 +21,11 @@ struct OuterEmitTraits {   // sparse outer product: nothing to accumulate; Krone
     static constexpr Complexity complexity = {"O(nnzA * nnzB)", "O(nnzA * nnzB) (the output)"};
 };
 
-// ---- kernels and their self-registration (priority = registration order within the registry) ----
+// ---- kernels (their self-registration, with the priority = registration order, is in outer.cpp) ----
 struct OuterEmitAlg : OuterEmitTraits {   // sparse outer product: nothing to accumulate; Kronecker product of the two sorted entry lists
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_outer(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { if (!einsum_outer(E, a, o.coo)) return false; o.format = Format::Coo; o.dims = o.coo.dims; return true; }
 };
-inline const AutoRegisterAlgorithm<OuterEmitAlg, 170> auto_register_outer_emit{};
 
 struct OuterDenseTraits {   // dense delivery of the outer product: write-once broadcast kernel
     static constexpr std::string_view name = "outer.dense", family = "outer", inputs = "two sparse operands, no shared and no summed label; output = A's labels then B's (or B's then A's)";
@@ -45,5 +44,4 @@ struct OuterDenseAlg : OuterDenseTraits {
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_outer(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { Dims od; if (!einsum_outer_dense(E, a, o.dense, od)) return false; o.format = Format::Dense; o.dims = od; return true; }
 };
-inline const AutoRegisterAlgorithm<OuterDenseAlg, 171> auto_register_outer_dense{};
 }  // namespace logds::AGREE::coo::routes::algo

@@ -8,6 +8,7 @@
 #include <vector>
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/equation/equation.hpp"
 #include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/sparse_coo_kernels.hpp"
 namespace logds::AGREE::coo::prior {
 constexpr int kNumFeatures = 46;
 // structural feature vector (kNumFeatures values) of a query; false when the equation is not of the form "a,b->c" with 1..8 operands

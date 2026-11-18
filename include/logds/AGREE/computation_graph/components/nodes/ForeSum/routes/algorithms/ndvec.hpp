@@ -1,5 +1,5 @@
 // algorithms/ndvec.hpp - the algorithm(s) of the "ndvec" group: traits (metadata, cost-model terms, sources, witness), kernel (probe / run) and the self-registration, together.
-// Scanned by python/logds/AGREE/data_gen/gen_algorithm_wiring.py into algorithms/wiring.hpp; nothing else lists these algorithms.
+// Registered in ndvec.cpp (object library logds_routes); nothing else lists these algorithms.
 #pragma once
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/algorithm.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/algorithms.hpp"
@@ -35,15 +35,13 @@ struct StreamAutoTraits {   // streamed delivery: the cursor consumed batch by b
     static constexpr Complexity complexity = {"same as the planner's strategy for the query", "O(batch) + whatever the consumer keeps"};
 };
 
-// ---- kernels and their self-registration (priority = registration order within the registry) ----
+// ---- kernels (their self-registration, with the priority = registration order, is in ndvec.cpp) ----
 struct NdvecEinsumAlg : NdvecEinsumTraits {   // the tape's dense/sparse einsum engine
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_ndvec_twin(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { return kernels::run_ndvec(E, a, o); }
 };
-inline const AutoRegisterAlgorithm<NdvecEinsumAlg, 120> auto_register_ndvec_einsum{};
 struct StreamAutoAlg : StreamAutoTraits {   // streamed delivery: the cursor consumed batch by batch, nothing kept
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_ndvec(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { return kernels::run_stream(E, a, o); }
 };
-inline const AutoRegisterAlgorithm<StreamAutoAlg, 130> auto_register_stream_auto{};
 }  // namespace logds::AGREE::coo::routes::algo

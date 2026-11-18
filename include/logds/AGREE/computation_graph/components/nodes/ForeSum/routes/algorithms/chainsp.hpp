@@ -1,4 +1,4 @@
-// algorithms/chainsp.hpp - the algorithm of the "chainsp" group: one sparse operand x two or more dense ones, the sparse operand is never densified. Scanned by python/logds/AGREE/data_gen/gen_algorithm_wiring.py.
+// algorithms/chainsp.hpp - the algorithm of the "chainsp" group: one sparse operand x two or more dense ones, the sparse operand is never densified. Registered in chainsp.cpp (object library logds_routes); nothing else lists these algorithms.
 #pragma once
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/algorithm.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/algorithms.hpp"
@@ -23,5 +23,4 @@ struct ChainspAlg : ChainspTraits {
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_chainsp(E, a, f); }
     static bool run(const Equation& E, const std::vector<Arg>& a, Output& o) { return kernels::run_chainsp(E, a, o); }
 };
-inline const AutoRegisterAlgorithm<ChainspAlg, 125> auto_register_chainsp{};
 }  // namespace logds::AGREE::coo::routes::algo

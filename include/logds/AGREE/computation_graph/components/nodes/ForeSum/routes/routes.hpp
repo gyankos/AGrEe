@@ -19,6 +19,7 @@
 #include "logds/AGREE/computation_graph/operands/intermediate/float_buf.hpp"
 #include "logds/AGREE/computation_graph/operands/intermediate/row_sparse.hpp"
 #include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/sparse_coo_kernels.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/ai/experts/route_tree.hpp"
 namespace logds::AGREE::coo::routes {
 
@@ -100,7 +101,7 @@ struct RouteMeta {
     std::vector<Src> sources;
 };
 // the id of an algorithm: FNV-1a (64 bit) of its name, cut to 52 bits so it survives a double (the feature maps and the CSV); computed at compile time from the name, so it is a constant of the algorithm type.
-// Uniqueness: checked at compile time over the registered algorithms (generated algorithms/wiring.hpp) and again, with the name compared, whenever a route is registered or looked up by id.
+// Uniqueness: checked at registration (and by the route-registry test) over the registered algorithms and again, with the name compared, whenever a route is registered or looked up by id.
 constexpr std::uint64_t alg_id(std::string_view name) noexcept { std::uint64_t h = 14695981039346656037ULL; for (unsigned char c : name) { h ^= c; h *= 1099511628211ULL; } return h & ((1ULL << 52) - 1); }
 // A route in a decision is a NUMBER: bits 0-51 its algorithm id (alg_id of the base name), bits 52-61 the thread count, bit 62 "run through a permuted view" (the canonical form of a transposed product). 0 = none.
 // Names exist only at the edges: parse_route() turns a configured / tabulated name ("name", "name@T", "name@T@perm") into a key once, route_name() turns a key back into text for a dump, a CSV or a log.

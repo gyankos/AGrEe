@@ -30,6 +30,7 @@
 
 #include "logds/AGREE/computation_graph/operands/backends/std/nd_vec_tensor.hpp"
 #include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/sparse_coo_kernels.hpp"
 
 namespace logds::AGREE::coo {
 
@@ -183,5 +184,9 @@ struct StreamOptions {
 std::unique_ptr<Cursor> einsum_auto_stream(std::string_view equation, const std::vector<Arg>& args, const AutoOptions& opt = {}, const StreamOptions& sopt = {});
 // Drains a cursor into one COO tensor. Throws memory::OutOfBudget when the cells actually delivered (measured, not estimated) would not fit in the free memory.
 Coo drain(Cursor& c);
+
+// Ingest statistics (prefix counts, distinct-value estimates of a COO operand) are consulted only for operands with at least this many non-zeros: the whole join takes microseconds below it.
+// dispatch_constants().stats_min_nnz; LOGDS_STATS_MIN=<n> overrides (a huge value switches the statistics off).
+std::size_t stats_min_nnz();
 
 }  // namespace logds::AGREE::coo
