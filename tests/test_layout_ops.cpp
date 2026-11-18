@@ -135,3 +135,83 @@ TEST_CASE("zero-preserving operators: Coo-through graph equals the dense executi
         else CHECK(fss == 0);   // g is not emitted sparse (its consumer cannot read a Coo): the whole graph runs dense
     }
 }
+
+namespace {
+struct BinCase { const char* op; OpParams params; bool intersect; };
+}
+
+TEST_CASE("merge operators: two sparse operands equal the dense execution", "[layout][ops]") {
+    const std::vector<BinCase> ops = {
+        {"HadamardProduct", {}, true}, {"ProductAnd", {}, true}, {"GoedelAnd", {}, false}, {"GoedelOr", {}, false}, {"ProductOr", {}, false}, {"CellWiseSum", {}, false},
+        {"AlternativeFuzzy", OpParams{}, true},
+        {"AlternativeFuzzy", OpParams{{"t_norm", std::string("Goedel")}, {"op_type", std::string("OR")}}, false},
+        {"AlternativeFuzzy", OpParams{{"t_norm", std::string("Product")}, {"op_type", std::string("OR")}}, false},
+    };
+    const std::int64_t R = 15, C = 19; const std::size_t n = R * C;
+    const coo::Dims dims{R, C};
+    const float inf = std::numeric_limits<float>::infinity(), nan = std::numeric_limits<float>::quiet_NaN();
+    for (const BinCase& oc : ops) for (int variant = 0; variant < 6; ++variant) {
+        INFO("op=" << oc.op << " variant=" << variant);
+        const double d1 = variant == 4 ? 0.0 : 0.2, d2 = variant == 3 ? 0.9 : 0.25;
+        Pattern p1 = make_pattern(n, d1, variant == 2, 21 + variant), p2 = make_pattern(n, d2, variant == 2, 57 + variant);
+        if (variant == 1 && !p1.vals.empty()) { p1.vals[0] = nan; p1.dense[p1.keys[0]] = nan; }
+        if (variant == 5 && !p2.vals.empty()) { p2.vals[0] = inf; p2.dense[p2.keys[0]] = inf; }   // inf stored: an intersection must fall back to dense
+        std::mt19937 g(5); std::uniform_real_distribution<float> w(-1.f, 1.f);
+        std::vector<float> w1(n), w2(n), w3(n), upv(n);
+        for (auto& v : w1) v = w(g); for (auto& v : w2) v = w(g); for (auto& v : w3) v = w(g); for (auto& v : upv) v = w(g);
+        auto c1 = std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(dims, p1.keys, p1.vals));
+        auto c2 = std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(dims, p2.keys, p2.vals));
+        auto run = [&](bool sparse) {
+            TapeBuilder<A> bd(sb); const IntShape sh{R, C};
+            bd.register_input("X1", Shape{R, C}); bd.register_input("X2", Shape{R, C});
+            bd.register_parameter("W1", sb->from_vector(w1, sh)); bd.register_parameter("W2", sb->from_vector(w2, sh)); bd.register_parameter("W3", sb->from_vector(w3, sh));
+            OpOptions o; o.params = oc.params;
+            auto t = bd.add_operation("HadamardProduct", "a", {"X1", "W1"}).add_operation("HadamardProduct", "b", {"X2", "W2"}).add_operation(oc.op, "u", {"a", "b"}, o)
+                       .add_operation("ReLU", "r", {"u"}).add_operation("HadamardProduct", "o", {"r", "W3"}).build();
+            t->set_verbose(false);
+            layout_stats().reset();
+            if (sparse) t->forward({}, {{"X1", c1}, {"X2", c2}});
+            else t->forward({{"X1", sb->from_vector(p1.dense, sh)}, {"X2", sb->from_vector(p2.dense, sh)}});
+            auto out = sb->to_vector(t->tensor("o").value_of_data());
+            const auto fs = layout_stats().sparse_fwd.load();
+            t->backward_with_external_grad("o", sb->from_vector(upv, sh));
+            auto gr = [&](const char* nm) { return t->tensor(nm).has_grad() ? sb->to_vector(t->tensor(nm).grad) : std::vector<float>{}; };
+            return std::make_tuple(out, gr("W1"), gr("W2"), gr("W3"), fs);
+        };
+        auto [od, a1, a2, a3, fsd] = run(false);
+        auto [os, b1, b2, b3, fss] = run(true);
+        CHECK(fsd == 0);
+        CHECK(same(os, od)); CHECK(same(b1, a1)); CHECK(same(b2, a2)); CHECK(same(b3, a3));
+        const bool bad = variant == 1 || variant == 5;   // NaN / inf stored: an intersection falls back to dense (0 * NaN is NaN in the dense product)
+        if (!(oc.intersect && bad)) CHECK(fss >= 4);   // a, b, u, r on the Coo
+        else CHECK(fss == 2);
+    }
+}
+
+TEST_CASE("merge_forward: mixed layouts (Coo, Csf, RowSparse, Stream) equal the dense fold", "[layout][ops]") {
+    const std::int64_t R = 11, C = 14; const std::size_t n = R * C; const coo::Dims dims{R, C};
+    const Pattern pa = make_pattern(n, 0.3, false, 1), pb = make_pattern(n, 0.2, true, 2), pc = make_pattern(n, 0.25, false, 3);
+    auto ca = std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(dims, pa.keys, pa.vals));
+    auto cb = std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(dims, pb.keys, pb.vals));
+    auto cc = std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(dims, pc.keys, pc.vals));
+    auto rs = std::make_shared<coo::RowSparse>(); rs->dims = {R, C}; rs->nprefix = 1; rs->tail = C;
+    std::vector<float> rs_dense(n, 0.f);
+    for (std::int64_t r = 0; r < R; r += 2) rs->row.push_back(r);
+    rs->data = FloatBuf::uninitialised(rs->row.size() * C);
+    for (std::size_t k = 0; k < rs->row.size(); ++k) for (std::int64_t j = 0; j < C; ++j) { const float v = pa.dense[rs->row[k] * C + j] * 0.5f; rs->data.data()[k * C + j] = v; rs_dense[rs->row[k] * C + j] = v; }
+    for (bool intersect : {true, false}) {
+        sparse_ew::CombineFn f = intersect ? sparse_ew::CombineFn([](const NdVec& a, const NdVec& b) { return sb->mul(a, b); })
+                                           : sparse_ew::CombineFn([](const NdVec& a, const NdVec& b) { return sb->add(a, b); });
+        Tensor<A> X1(std::nullopt, "x1", false, Shape{R, C}), X2(std::nullopt, "x2", false, Shape{R, C}), X3(std::nullopt, "x3", false, Shape{R, C}), O(std::nullopt, "o", false, Shape{R, C});
+        LayoutOps<A>::set_rows(X1, rs);
+        LayoutOps<A>::set_stream(X2, stream_of(std::shared_ptr<const coo::Coo>(cb), 9));
+        LayoutOps<A>::set_coo(X3, cc, Layout::Csf);
+        layout_stats().reset();
+        REQUIRE(sparse_ew::merge_forward({&X1, &X2, &X3}, O, intersect, f));
+        CHECK(layout_stats().converted.load() == 2);   // RowSparse and Stream -> Coo
+        LayoutOps<A>::densify(O);
+        std::vector<float> ref(n);
+        for (std::size_t i = 0; i < n; ++i) ref[i] = intersect ? (rs_dense[i] * pb.dense[i]) * pc.dense[i] : (rs_dense[i] + pb.dense[i]) + pc.dense[i];
+        CHECK(same(sb->to_vector(O.data), ref));
+    }
+}

@@ -54,8 +54,12 @@ public:
     // sparse forward in every layout (Coo / Csf / RowSparse / Stream, sparse_ew::map_forward) then comes for free, the layout of the input is the layout of the output.
     virtual bool zero_preserving() const { return false; }
     virtual A map_values([[maybe_unused]] const A& v) const { throw std::logic_error("map_values: not a zero-preserving map"); }
-    virtual bool accepts_coo() const { return zero_preserving(); }
-    virtual bool can_emit_coo() const { return zero_preserving(); }
+    // An n-ary operator that combines same-shape operands cell by cell: merge_kind() 1 = INTERSECTION (product-like: absent in any operand -> 0, exact for finite values), 2 = UNION
+    // (f(0, 0) = 0: sum, min, max, ...); combine(a, b) is its dense formula for two operands (n-ary operators are folded left to right). sparse_ew::merge_forward does the rest.
+    virtual int merge_kind() const { return 0; }
+    virtual A combine([[maybe_unused]] const A& a, [[maybe_unused]] const A& c) const { throw std::logic_error("combine: not a merge operator"); }
+    virtual bool accepts_coo() const { return zero_preserving() || merge_kind() != 0; }
+    virtual bool can_emit_coo() const { return zero_preserving() || merge_kind() != 0; }
     void set_emit_coo(bool on) { emit_coo_ = on; }
     bool emit_coo() const { return emit_coo_; }
 
@@ -84,6 +88,18 @@ protected:
         return nullptr;
     }
     bool emit_coo_ = false;
+    // forward of a merge operator whose operands are ALL sparse (any layout): true when it delivered a Coo output
+    bool sparse_merge_forward() {
+        if constexpr (LayoutOps<A>::kSparse) {
+            const int k = merge_kind();
+            if (!k || !emit_coo_ || b_->inplace()) return false;
+            std::vector<Tensor<A>*> ins; for (auto& t : inputs_) ins.push_back(t.get());
+            if (!sparse_ew::merge_forward(ins, *output_, k == 1, [this](const A& a, const A& c) { return combine(a, c); })) return false;
+            layout_stats().sparse_fwd.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+        return false;
+    }
     // forward of a zero-preserving map on a sparse input (any layout): true when it delivered the output (not in the JIT in-place mode, not when the output is not to be emitted sparse)
     bool sparse_map_forward() {
         if constexpr (LayoutOps<A>::kSparse) {

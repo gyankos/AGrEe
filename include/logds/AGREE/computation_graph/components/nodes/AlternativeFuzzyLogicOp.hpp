@@ -36,12 +36,20 @@ public:
         return s[0];
     }
 
+    int merge_kind() const override { return (t_norm_ == "Product" && op_type_ == "AND") ? 1 : 2; }
+    A combine(const A& p, const A& q) const override {
+        auto& b = this->b();
+        if (t_norm_ == "Product") return op_type_ == "AND" ? b.mul(p, q) : b.sub(b.add(p, q), b.mul(p, q));
+        return op_type_ == "AND" ? b.where(b.le(p, q), p, q) : b.where(b.ge(p, q), p, q);
+    }
+
     const TensorPtr& forward() override {
         [[maybe_unused]] auto& b = this->b();
         [[maybe_unused]] auto x = [this](std::size_t i) -> const A& { return this->data_of(i); };
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto sp = [this](const A& v) { return this->safe_softplus(v); };
         [[maybe_unused]] auto& out_t = *this->output_;
+        if (this->sparse_merge_forward()) return this->output_;
         const A &p = x(0), &q = x(1);
         if (t_norm_ == "Product") out_t.set_data(op_type_ == "AND" ? b.mul(p, q) : b.sub(b.add(p, q), b.mul(p, q)));
         else out_t.set_data(op_type_ == "AND" ? b.where(b.le(p, q), p, q) : b.where(b.ge(p, q), p, q));

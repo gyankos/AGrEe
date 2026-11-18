@@ -73,6 +73,48 @@ bool map_forward(Tensor<NdVec>& X, Tensor<NdVec>& out, const ValueFn& f) {
     return false;
 }
 
+bool merge_forward(const std::vector<Tensor<NdVec>*>& ins, Tensor<NdVec>& out, bool intersect, const CombineFn& f) {
+    using L = LayoutOps<NdVec>;
+    if (ins.size() < 2) return false;
+    for (auto* t : ins)   // every operand must already have a sparse representation (a dense operand makes the result dense: nothing to gain)
+        if (!(t->layout == Layout::RowSparse || t->layout == Layout::Stream || L::facet(*t))) return false;
+    std::vector<const coo::Coo*> cs;
+    for (auto* t : ins) { const coo::Coo* c = L::as_coo(*t); if (!c) return false; cs.push_back(c); }
+    for (const coo::Coo* c : cs) {
+        if (c->dims != cs[0]->dims) return false;
+        const auto o = c->order(); for (std::size_t l = 0; l < o.size(); ++l) if (o[l] != static_cast<int>(l)) return false;
+    }
+    if (intersect) for (const coo::Coo* c : cs) if (!csf::all_finite(c->val.data(), c->nnz())) return false;
+    std::vector<std::uint64_t> key(cs[0]->key.data(), cs[0]->key.data() + cs[0]->nnz());
+    std::vector<float> val(cs[0]->val.data(), cs[0]->val.data() + cs[0]->nnz());
+    std::vector<std::uint64_t> k2; std::vector<float> va, vb;
+    for (std::size_t q = 1; q < cs.size(); ++q) {
+        const coo::Coo& c = *cs[q]; const std::uint64_t* ck = c.key.data(); const float* cv = c.val.data(); const std::size_t nb = c.nnz(), na = key.size();
+        k2.clear(); va.clear(); vb.clear(); k2.reserve(intersect ? std::min(na, nb) : na + nb); va.reserve(k2.capacity()); vb.reserve(k2.capacity());
+        std::size_t i = 0, j = 0;
+        while (i < na && j < nb) {
+            if (key[i] == ck[j]) { k2.push_back(key[i]); va.push_back(val[i]); vb.push_back(cv[j]); ++i; ++j; }
+            else if (key[i] < ck[j]) { if (!intersect) { k2.push_back(key[i]); va.push_back(val[i]); vb.push_back(0.f); } ++i; }
+            else { if (!intersect) { k2.push_back(ck[j]); va.push_back(0.f); vb.push_back(cv[j]); } ++j; }
+        }
+        if (!intersect) {
+            for (; i < na; ++i) { k2.push_back(key[i]); va.push_back(val[i]); vb.push_back(0.f); }
+            for (; j < nb; ++j) { k2.push_back(ck[j]); va.push_back(0.f); vb.push_back(cv[j]); }
+        }
+        const std::size_t n = k2.size();
+        val.assign(n, 0.f);
+        if (n) {
+            NdVec A1 = NdVec::uninitialised({static_cast<std::int64_t>(n)}), B1 = NdVec::uninitialised({static_cast<std::int64_t>(n)});
+            std::memcpy(A1.values().data(), va.data(), n * sizeof(float)); std::memcpy(B1.values().data(), vb.data(), n * sizeof(float));
+            const NdVec r = f(A1, B1);
+            std::memcpy(val.data(), r.values().data(), n * sizeof(float));
+        }
+        key.swap(k2);
+    }
+    L::set_coo(out, std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(cs[0]->dims, key, val)), Layout::Coo);
+    return true;
+}
+
 bool finite(const NdVec& x) { return csf::all_finite(x.values().data(), x.size()); }
 
 bool dense_finite(Tensor<NdVec>& t) {

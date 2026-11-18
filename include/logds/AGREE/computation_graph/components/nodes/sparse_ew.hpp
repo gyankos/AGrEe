@@ -21,6 +21,15 @@ void mul_dense_backward(const coo::Coo& s, const NdVec& up, NdVec& g);          
 // Returns false (nothing touched) when X holds no sparse representation.
 using ValueFn = std::function<NdVec(const NdVec&)>;
 bool map_forward(Tensor<NdVec>& X, Tensor<NdVec>& out, const ValueFn& f);
+// N-ary merge of sparse operands of the SAME shape, folded left to right with the operator's own dense formula `f(acc, next)` applied to 1-D arrays of the aligned values
+// (so each cell is computed by exactly the dense kernel's arithmetic, an absent operand cell being the literal 0 it stands for):
+//   intersect = true : product-like operators (a cell absent in any operand is 0 * x = 0). Exact only if every stored value of every operand is finite (0 * inf = NaN in the dense
+//                      product): otherwise returns false before computing anything.
+//   intersect = false: union operators with f(0, 0) = 0 (sum, min, max, a + b - ab, ...): the result pattern is the union, exact for any values.
+// Operands may be in any sparse layout (RowSparse / Stream are converted to Coo, counted in layout_stats().converted); returns false (nothing touched, nothing converted) when some operand has
+// no sparse representation, the dims differ, or an operand is stored in a non-identity axis order (the caller then runs the dense kernel).
+using CombineFn = std::function<NdVec(const NdVec&, const NdVec&)>;
+bool merge_forward(const std::vector<Tensor<NdVec>*>& ins, Tensor<NdVec>& out, bool intersect, const CombineFn& f);
 bool finite(const NdVec& x);                                                          // every element finite (one Highway pass)
 bool dense_finite(Tensor<NdVec>& t);                                                  // same, cached in the tensor's OperandCache for the step
 

@@ -31,8 +31,8 @@ public:
     }
 
     // two inputs, one with a Coo (the sparse factor S) and the other with a dense buffer (D): Y = S * D keeps S's pattern (0 * d = 0 for finite d)
-    bool accepts_coo() const override { return this->inputs_.size() == 2; }
-    bool can_emit_coo() const override { return this->inputs_.size() == 2; }
+    bool accepts_coo() const override { return this->inputs_.size() >= 2; }
+    bool can_emit_coo() const override { return this->inputs_.size() >= 2; }
     int sparse_factor() const {
         if constexpr (std::is_same_v<A, NdVec>) {
             if (this->inputs_.size() != 2) return -1;
@@ -40,6 +40,9 @@ public:
         }
         return -1;
     }
+
+    int merge_kind() const override { return 1; }
+    A combine(const A& a, const A& c) const override { return this->b().mul(a, c); }
 
     const TensorPtr& forward() override {
         [[maybe_unused]] auto& b = this->b();
@@ -57,6 +60,7 @@ public:
                 }
             }
         }
+        if (this->sparse_merge_forward()) return this->output_;
         if (b.inplace()) {  // JIT mode: one block-wise pass into the persistent output (see ops/ew_fused.hpp)
             std::vector<const A*> ins;
             for (std::size_t i = 0; i < this->inputs_.size(); ++i) ins.push_back(&x(i));

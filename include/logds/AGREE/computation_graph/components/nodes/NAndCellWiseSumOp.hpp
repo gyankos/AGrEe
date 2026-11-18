@@ -33,12 +33,16 @@ public:
         return s[0];
     }
 
+    int merge_kind() const override { return 2; }
+    A combine(const A& a, const A& c) const override { return this->b().add(a, c); }
+
     const TensorPtr& forward() override {
         [[maybe_unused]] auto& b = this->b();
         [[maybe_unused]] auto x = [this](std::size_t i) -> const A& { return this->data_of(i); };
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto sp = [this](const A& v) { return this->safe_softplus(v); };
         [[maybe_unused]] auto& out_t = *this->output_;
+        if (this->sparse_merge_forward()) return this->output_;
         if (b.inplace()) {  // JIT mode: one block-wise pass into the persistent output (see ops/ew_fused.hpp)
             std::vector<const A*> ins;
             for (std::size_t i = 0; i < this->inputs_.size(); ++i) ins.push_back(&x(i));
