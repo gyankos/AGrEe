@@ -24,7 +24,7 @@ struct Tensor {
     bool is_sparse_layout() const { return layout != Layout::Absent && layout != Layout::Dense; }   // Coo / Csf / RowSparse / Stream: no dense buffer
     bool has_grad() const { return grad_present; }
     void set_data(A d) { data = std::move(d); layout = Layout::Dense; drop_facets(); }
-    void drop_facets() { if (cache->pinned) cache->pinned.reset(); if (cache->rows) cache->rows.reset(); if (cache->stream) cache->stream.reset(); }
+    void drop_facets() { cache->resident = false; if (cache->pinned) cache->pinned.reset(); if (cache->rows) cache->rows.reset(); if (cache->stream) cache->stream.reset(); }
     void set_grad(A g) { grad = std::move(g); grad_present = true; }
     A& emit() { layout = Layout::Dense; drop_facets(); return data; }   // the buffer a kernel writes the value into (allocation is kept from step to step); marks it present
     void drop_data() { layout = Layout::Absent; }

@@ -2,6 +2,7 @@
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/dense/dense_fused.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/ai/gate_meta.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/routes.hpp"
+#include "logds/AGREE/computation_graph/operands/structures/layout.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -81,6 +82,9 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
     const auto t0 = clk::now();
     const std::uint64_t epoch = step_epoch();
     auto cache_of = [&](std::size_t k) -> OperandCache* { return caches && k < caches->size() ? (*caches)[k] : nullptr; };
+    // an operand that holds NO dense array (OperandCache::resident: a Coo / Csf / RowSparse / Stream value, read through its pinned Coo): its numel is the shape's, it can only be used through its view
+    auto resident = [&](std::size_t k) { OperandCache* c = cache_of(k); return c && c->resident && c->pinned; };
+    auto numel_of = [&](std::size_t k) { return resident(k) ? cache_of(k)->pinned->numel() : ops[k].size(); };
     // the einsums sharing an operand run one after the other (the routes may re-sort a shared COO view in place); locks taken in address order
     std::vector<OperandCache*> locked;
     for (std::size_t k = 0; k < ops.size(); ++k) if (OperandCache* c = cache_of(k)) if (std::find(locked.begin(), locked.end(), c) == locked.end()) locked.push_back(c);
@@ -91,14 +95,14 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
     // pass 1 (Highway count): which flagged operands are sparse enough to be worth a COO view
     std::vector<IntShape> shapes; std::vector<double> rho(ops.size(), 1.0); std::vector<bool> cand(ops.size(), false);
     std::size_t ncand = 0; std::uint32_t cmask = 0;
-    if (replayed) for (std::size_t k = 0; k < ops.size() && k < 32; ++k) if ((replay_mask >> k) & 1u) { cand[k] = true; ++ncand; cmask |= 1u << k; }   // the node's decision names the candidates: no count, no estimate, no gate
+    if (replayed) for (std::size_t k = 0; k < ops.size() && k < 32; ++k) if (((replay_mask >> k) & 1u) || resident(k)) { cand[k] = true; ++ncand; cmask |= 1u << k; }   // the node's decision names the candidates: no count, no estimate, no gate
     if (!replayed) {
     for (std::size_t k = 0; k < ops.size(); ++k) {
         const NdVec& x = ops[k];
         shapes.push_back(x.shape());
         const bool may = k >= 32 || ((mask >> k) & 1u);
-        const std::size_t n = x.size();
-        if (!may || n == 0 || n < P.min_numel) continue;
+        const std::size_t n = numel_of(k);
+        if (!resident(k) && (!may || n == 0 || n < P.min_numel)) continue;
         std::size_t nz;
         if (OperandCache* c = cache_of(k); c && c->pinned && c->pinned->numel() == n) { nz = c->pinned->nnz(); std::lock_guard<std::mutex> lk(g_smu); g_stats.pinned_hits++; }   // bound sparse input: its nnz is known
         else if (c && c->stats_epoch == epoch && c->n == n) { nz = c->nz; std::lock_guard<std::mutex> lk(g_smu); g_stats.count_hits++; }
@@ -118,15 +122,15 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
         // conversion of the sparse operand (the legacy join estimate knows neither, so it declined sparse plans that are 10x faster than the dense GEMM)
         double ratio = P.gate_ratio;
         if (ops.size() == 2 && ncand == 1 && P.spmm_over_gemm > 0) for (std::size_t k = 0; k < ops.size(); ++k) if (cand[k]) {
-            const double sp = P.spmm_over_gemm * rho[k] * c.dense_ns + P.convert_ns_per_elem * static_cast<double>(ops[k].size());
+            const double sp = P.spmm_over_gemm * rho[k] * c.dense_ns + (resident(k) ? 0.0 : P.convert_ns_per_elem * static_cast<double>(ops[k].size()));
             if (sp < sparse_ns) { sparse_ns = sp; ratio = std::max(ratio, 1.0); }   // a calibrated estimate (not the join model's guess): no extra margin in favour of the sparse plan
         }
         std::lock_guard<std::mutex> lk(g_smu);
         bool meta_decided = false;   // the learned gate said Routes: the hand-set ratio below must not overrule it (it charged the conversion even to bound operands)
         if (P.meta_gate && gate_meta::tree_loaded()) {   // the learned gate decides every query, tiny ones included (its grid covers them); min_dense_work_ns is only the fallback of the hand gate
             gate_meta::Inputs in; in.rho = 0; in.rho_max = 0; in.rho_min = 1; int nf = 0;
-            for (std::size_t k = 0; k < ops.size(); ++k) if (cand[k]) { in.rho += rho[k]; in.rho_max = std::max(in.rho_max, rho[k]); in.rho_min = std::min(in.rho_min, rho[k]); in.numel_flag += static_cast<double>(ops[k].size()); ++nf; }
-            in.rho /= std::max(nf, 1); in.dense_ns = std::min(c.dense_ns, 1e299); in.sparse_ns = std::min(c.sparse_ns, 1e299); in.fact_ns = std::min(c.factorised_ns, 1e299); in.out_elems = c.out_elems; in.nops = static_cast<double>(ops.size()); in.bwd = coo::routes::current_default_phase() == 1 ? 1.0 : 0.0; for (std::size_t k = 0; k < ops.size(); ++k) if (cand[k]) if (OperandCache* c2 = cache_of(k); c2 && c2->pinned && c2->pinned->numel() == ops[k].size()) in.bound = 1.0;
+            for (std::size_t k = 0; k < ops.size(); ++k) if (cand[k]) { in.rho += rho[k]; in.rho_max = std::max(in.rho_max, rho[k]); in.rho_min = std::min(in.rho_min, rho[k]); in.numel_flag += static_cast<double>(numel_of(k)); ++nf; }
+            in.rho /= std::max(nf, 1); in.dense_ns = std::min(c.dense_ns, 1e299); in.sparse_ns = std::min(c.sparse_ns, 1e299); in.fact_ns = std::min(c.factorised_ns, 1e299); in.out_elems = c.out_elems; in.nops = static_cast<double>(ops.size()); in.bwd = coo::routes::current_default_phase() == 1 ? 1.0 : 0.0; for (std::size_t k = 0; k < ops.size(); ++k) if (cand[k]) if (OperandCache* c2 = cache_of(k); c2 && c2->pinned && c2->pinned->numel() == numel_of(k)) in.bound = 1.0;
             { std::vector<std::vector<std::int64_t>> sh; for (const auto& s2 : shapes) sh.emplace_back(s2.begin(), s2.end()); dense_fused::StarShape ss; in.star = dense_fused::parse_star(std::string(equation), sh, ss); }
             double gmargin = 0; const gate_meta::C d = gate_meta::decide(in, &gmargin);
             static const bool dbg = std::getenv("LOGDS_DEBUG_GATE") != nullptr;   // read once, never on the decision path afterwards
@@ -148,11 +152,12 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
     for (std::size_t k = 0; k < ops.size(); ++k) {
         const NdVec& x = ops[k];
         coo::Dims dims(x.shape().begin(), x.shape().end());
-        args[k].dense = x.values().data(); args[k].dense_dims = dims;
-        if (!cand[k] || keep_dense) continue;
-        const float* v = x.values().data();
+        const bool res = resident(k);
+        args[k].dense = res ? nullptr : x.values().data(); args[k].dense_dims = dims;
+        if (!cand[k] || (keep_dense && !res)) continue;
+        const float* v = res ? nullptr : x.values().data();   // a resident operand has no dense twin: a route that wants dense operands builds the image itself (kernel_support.cpp)
         const coo::Coo* view = nullptr;
-        if (OperandCache* c = cache_of(k); c && c->pinned && c->pinned->numel() == x.size()) view = c->pinned.get();   // bound sparse input: used as it is
+        if (OperandCache* c = cache_of(k); c && c->pinned && c->pinned->numel() == numel_of(k)) view = c->pinned.get();   // bound / resident sparse value: used as it is
         else if (OperandCache* c = cache_of(k); c && c->coo && c->coo_epoch == epoch && c->coo->numel() == x.size()) { view = c->coo.get(); std::lock_guard<std::mutex> lk(g_smu); g_stats.view_hits++; }
         else {
             const std::size_t nz = static_cast<std::size_t>(rho[k] * static_cast<double>(x.size()) + 0.5);   // (a replayed decision has no count: from_dense counts itself)
@@ -225,13 +230,33 @@ bool dense_fused_run(std::string_view equation, const std::vector<NdVec>& ops, N
 }
 }  // namespace
 NdVec einsum_engine_run(std::string_view equation, const std::vector<NdVec>& operands, std::uint32_t mask, const std::vector<OperandCache*>* caches) {
+    // operands that hold no dense array (resident sparse values): only the Auto engine can read them through their views; when it declines (its cost model picked a dense route, the query is
+    // too small, ...) or another engine runs, they are densified HERE, once (counted in layout_stats().densified) - the cost-based densification
+    std::vector<NdVec> dense_copy; const std::vector<NdVec>* ops = &operands;
+    auto densify_resident = [&]() {
+        if (ops != &operands) return;
+        dense_copy = operands;
+        for (std::size_t k = 0; k < operands.size(); ++k) {
+            OperandCache* c = caches && k < caches->size() ? (*caches)[k] : nullptr;
+            if (!(c && c->resident && c->pinned)) continue;
+            NdVec d = NdVec::uninitialised(operands[k].shape());
+            c->pinned->to_dense(d.values().data());
+            layout_stats().densified.fetch_add(1, std::memory_order_relaxed); layout_stats().densified_elems.fetch_add(c->pinned->numel(), std::memory_order_relaxed);
+            dense_copy[k] = std::move(d);
+        }
+        ops = &dense_copy;
+    };
+    bool any_resident = false;
+    if (caches) for (OperandCache* c : *caches) any_resident = any_resident || (c && c->resident && c->pinned);
     if (einsum_engine() == EinsumEngine::Auto) {
         { std::lock_guard<std::mutex> lk(g_smu); g_stats.calls++; }
         NdVec out; std::uint32_t lm = mask;
         if (einsum_auto_nd(equation, operands, mask, out, &lm, caches)) return out;
-        if (lm == 0 && dense_fused_run(equation, operands, out, caches)) return out;   // the operands are dense: fused star kernels (backends/dense_fused.hpp) before the library path
-        return NdVec::einsum(equation, operands, lm);   // declined: the legacy engine, without re-scanning the operands the gate already judged
+        if (any_resident) densify_resident();
+        if (lm == 0 && dense_fused_run(equation, *ops, out, caches)) return out;   // the operands are dense: fused star kernels (backends/dense_fused.hpp) before the library path
+        return NdVec::einsum(equation, *ops, lm);   // declined: the legacy engine, without re-scanning the operands the gate already judged
     }
-    return NdVec::einsum(equation, operands, mask);
+    if (any_resident) densify_resident();
+    return NdVec::einsum(equation, *ops, mask);
 }
 }  // namespace logds::AGREE

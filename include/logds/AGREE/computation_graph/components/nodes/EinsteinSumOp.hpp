@@ -51,7 +51,10 @@ public:
         return spec.infer_shape(s);
     }
 
-    bool blocks_layout() const override { return true; }   // decides its operand routes and its output layout at run time (the auto dispatcher), never a priori
+    bool blocks_layout() const override { return true; }
+    // reads a sparse operand without densifying it: the engine gets the Coo view and its cost model decides (it densifies, counted, only when a dense route is cheaper)
+    bool accepts_coo() const override { return true; }
+   // decides its operand routes and its output layout at run time (the auto dispatcher), never a priori
 
     const TensorPtr& forward() override {
         [[maybe_unused]] auto& b = this->b();
@@ -60,7 +63,13 @@ public:
         [[maybe_unused]] auto sp = [this](const A& v) { return this->safe_softplus(v); };
         [[maybe_unused]] auto& out_t = *this->output_;
         std::vector<A> operands;
-        for (std::size_t i = 0; i < this->inputs_.size(); ++i) operands.push_back(x(i));
+        for (std::size_t i = 0; i < this->inputs_.size(); ++i) {
+            if constexpr (std::is_same_v<A, NdVec>) {   // a sparse-resident operand (Coo / Csf / RowSparse / Stream): shape only, the engine reads it through its pinned Coo (OperandCache::resident)
+                Tensor<A>& t = *this->inputs_[i];
+                if (!b.inplace() && t.is_sparse_layout() && LayoutOps<A>::as_coo(t)) { operands.push_back(A(LayoutOps<A>::shape_of(t), FloatBuf{})); layout_stats().sparse_fwd.fetch_add(1, std::memory_order_relaxed); continue; }
+            }
+            operands.push_back(x(i));
+        }
         std::vector<OperandCache*> caches;
         for (std::size_t i = 0; i < this->inputs_.size(); ++i) caches.push_back(this->inputs_[i]->cache.get());
         { const coo::routes::DecisionScope ds(&slot(0)); out_t.set_data(scoped_einsum(equation_, operands, sparse_mask_, &caches)); }   // the node remembers how its forward einsum was decided

@@ -155,3 +155,32 @@ TEST_CASE("Layout inference: an Einsum blocks the requirement; the sink applies 
         CHECK(same(sb->to_vector(t->tensor("o").value_of_data()), sb->to_vector(t2->tensor("o").value_of_data())));
     }
 }
+
+TEST_CASE("Einsum reads a resident Coo operand: the engine's cost model decides sparse route or densification", "[layout][einsum]") {
+    for (double density : {0.02, 0.3, 0.9}) for (std::int64_t n : {24, 96}) {
+        INFO("density=" << density << " n=" << n);
+        std::mt19937 g(77); std::uniform_real_distribution<float> u(0.f, 1.f), w(-1.f, 1.f);
+        const std::size_t nn = static_cast<std::size_t>(n * n);
+        std::vector<float> x(nn, 0.f), w1(nn), w2(nn), upv(nn); std::vector<std::uint64_t> keys; std::vector<float> vals;
+        for (std::size_t i = 0; i < nn; ++i) if (u(g) < density) { x[i] = w(g); keys.push_back(i); vals.push_back(x[i]); }
+        for (auto& v : w1) v = w(g); for (auto& v : w2) v = w(g); for (auto& v : upv) v = w(g);
+        auto c = std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(coo::Dims{n, n}, keys, vals));
+        auto run = [&](bool sparse) {
+            TapeBuilder<A> bd(sb); const IntShape sh{n, n};
+            bd.register_input("X", Shape{n, n}); bd.register_parameter("W1", sb->from_vector(w1, sh)); bd.register_parameter("W2", sb->from_vector(w2, sh));
+            OpOptions o; o.params = OpParams{{"equation", std::string("ij,jk->ik")}};
+            auto t = bd.add_operation("HadamardProduct", "h", {"X", "W1"}).add_operation("EinsteinSum", "e", {"h", "W2"}, o).add_operation("ReLU", "o", {"e"}).build();
+            t->set_verbose(false); layout_stats().reset();
+            if (sparse) t->forward({}, {{"X", c}}); else t->forward({{"X", sb->from_vector(x, sh)}});
+            auto out = sb->to_vector(t->tensor("o").value_of_data());
+            const auto fs = layout_stats().sparse_fwd.load(), dens = layout_stats().densified.load();
+            t->backward_with_external_grad("o", sb->from_vector(upv, sh));
+            return std::make_tuple(out, sb->to_vector(t->tensor("W1").grad), sb->to_vector(t->tensor("W2").grad), fs, dens);
+        };
+        auto [od, a1, a2, fsd, dd] = run(false);
+        auto [os, b1, b2, fss, ds] = run(true);
+        CHECK(fsd == 0); CHECK(dd == 0);
+        CHECK(same(os, od, 1e-4)); CHECK(same(b1, a1, 1e-4)); CHECK(same(b2, a2, 1e-4));
+        CHECK(fss >= 1);   // h was computed on the Coo and the einsum read it as a resident operand
+    }
+}
