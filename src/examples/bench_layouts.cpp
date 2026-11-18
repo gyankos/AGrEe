@@ -20,10 +20,10 @@ template <class F> std::pair<double, double> timeit(F f, double min_time, int& r
     return {ts[ts.size() / 2], ts.front()};
 }
 int main(int argc, char** argv) {
-    std::size_t n = 2048; double density = 0.01, min_time = 0.5; std::string mode = "sparse", csv;
+    std::size_t n = 2048; double density = 0.01, min_time = 0.5; std::string mode = "sparse", csv; bool prof = false;
     for (int i = 1; i + 1 < argc; i += 2) {
         const std::string k = argv[i], v = argv[i + 1];
-        if (k == "--n") n = std::stoul(v); else if (k == "--density") density = std::stod(v); else if (k == "--mode") mode = v; else if (k == "--min-time") min_time = std::stod(v); else if (k == "--csv") csv = v;
+        if (k == "--n") n = std::stoul(v); else if (k == "--density") density = std::stod(v); else if (k == "--mode") mode = v; else if (k == "--min-time") min_time = std::stod(v); else if (k == "--csv") csv = v; else if (k == "--profile") prof = v == "1";
     }
     auto b = std::make_shared<StdBackend>();
     std::mt19937 g(7); std::uniform_real_distribution<float> u(0.f, 1.f), w(-1.f, 1.f);
@@ -42,6 +42,7 @@ int main(int argc, char** argv) {
     const bool sparse = mode == "sparse";
     auto fwd = [&] { if (sparse) tape->forward({}, {{"X", c}}); else tape->forward({{"X", xd}}); };
     auto fb = [&] { fwd(); tape->backward_with_external_grad("o", upd); };
+    if (prof) { tape->profile(true); fb(); tape->profile(true); for (int i = 0; i < 5; ++i) fb(); std::cerr << tape->profile_report(); }
     int r1 = 0, r2 = 0; layout_stats().reset();
     const auto f = timeit(fwd, min_time, r1);
     const auto s_f = layout_stats().sparse_fwd.load() / static_cast<std::uint64_t>(r1 + 2), d_f = layout_stats().densified.load() / static_cast<std::uint64_t>(r1 + 2);
