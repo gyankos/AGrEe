@@ -10,10 +10,10 @@ logds/AGREE/
   data_gen/        every script that makes data: workloads (gen_workloads, gen_current_dataset), experiment tensors (gen_experiments, make_exp3_cases),
                    route tables (gen_structural_dataset, make_table2, merge_table_*), parity fixtures (make_gbm_parity), raw archive
   models/          the learned components, as the C++ side runs them
-    expert_stack/    trees/cart (expert_stack), trees/gbm (gbm_censored, gbm_verifier, export_*), rankers/ (ReHLine, sorf), teacher/ (dual-head meta-expert)
-    student/         student_stack (ListNet MLP over the candidates), student_distill (distilled from the boosted experts)
+    expert_stack/    trees/cart (cart_experts: the forest model + its text format), trees/gbm (gbm_censored, gbm_verifier, export_*), rankers/ (ReHLine, sorf), teacher/ (dual-head meta-expert)
+    student/         student_net (ListNet MLP over the candidates), student_distill (distilled from the boosted experts)
     gateway/         (the small-query gateway is fitted in train_models/gateway)
-    others/          tiny_models, small_models, mlp_stack, fit_route_learner (model-selection studies)
+    others/          tiny_models, small_models, mlp_net, fit_route_learner (model-selection studies)
   train_models/    how the models are fitted (same folders as models/): agree_pipeline (all stages, checkpointed), cost_model/, gateway/, expert_stack/...
   oracles/         the oracle (best route) definitions
   experiments/
@@ -33,7 +33,7 @@ The orchestration (timing on isolated cores, one process per case) stays in `scr
 | experiment | launcher | data generation | training | reports |
 |---|---|---|---|---|
 | 1a | `scripts/exp3/run_exp1.sh` | `data_gen.gen_experiments` | - | `experiments.exp1a.reports.*` |
-| 1b / 1c | `scripts/run_1bc.sh` (+ `train_splits.sh`, `run_ablation_cpp.sh`) | `data_gen.gen_current_dataset`, `exp3/run_table.sh` | `models.expert_stack.trees.cart.expert_stack`, `models.student.student_stack`, `train_models.gateway.fit_gateway` | `experiments.exp1bc.reports.*` |
+| 1b / 1c | `scripts/run_1bc.sh` (+ `train_splits.sh`, `run_ablation_cpp.sh`) | `data_gen.gen_current_dataset`, `exp3/run_table.sh` | `train_models.expert_stack.trees.cart.fit_expert_stack`, `train_models.student.fit_student_stack`, `train_models.gateway.fit_gateway` | `experiments.exp1bc.reports.*` |
 | 3 (1d) | `scripts/exp3/run_table.sh`, `run_python.sh`, `make_models.sh`, then `experiments.exp3.run_experiment3 e2e` | `data_gen.make_exp3_cases` | `scripts/exp3/make_models.sh` | `experiments.exp3.reports.*` |
 
-Some modules still mix a model definition with its fitting (`expert_stack`, `student_stack`, `fit_route_learner`); splitting them into `models/` and `train_models/` is the next step.
+Split so far (model definition in `models/`, data + fitting + CLI in `train_models/`, verified byte-equal against the old scripts): CART experts (`cart_experts` / `fit_expert_stack`), student (`student_net` / `fit_student_stack`), pooled MLP (`mlp_net` / `fit_mlp_stack`). Still mixed: `fit_route_learner`, `student_distill`, `gbm_censored`/`gbm_verifier`, `teacher/core`+`meta`, the rankers, `tiny_models`/`small_models`.

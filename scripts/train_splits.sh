@@ -10,8 +10,8 @@ for S in $SPLITS; do
   taskset -c "$CORE" "$TR" split "$T" "$OUT/abl_train_$S.csv" "$OUT/abl_test_$S.csv" --test-frac 0.25 --seed "$S" --by base > "$OUT/split_$S.log" 2>&1
   taskset -c "$CORE" "$TR" fit "$OUT/abl_train_$S.csv" "$OUT/abl_models_$S.txt" > "$OUT/fit_$S.log" 2>&1
   taskset -c "$CORE" "$TR" estimate "$OUT/abl_test_$S.csv" --models "$OUT/abl_models_$S.txt" --write "$OUT/abl_test_est_$S.csv" > "$OUT/est_$S.log" 2>&1
-  taskset -c "$CORE" "$PY" -m logds.AGREE.models.expert_stack.trees.cart.expert_stack "$T" "$OUT/abl_test_$S.csv" "$OUT/abl_test_est_$S.csv" --seed "$S" --export "$OUT/experts_$S.txt" > "$OUT/experts_$S.log" 2>&1
-  taskset -c "$CORE" "$PY" -m logds.AGREE.models.student.student_stack "$T" "$OUT/abl_test_$S.csv" "$OUT/abl_test_est_$S.csv" --seed "$S" --export-student "$OUT/student_$S.txt" > "$OUT/student_$S.log" 2>&1
+  taskset -c "$CORE" "$PY" -m logds.AGREE.train_models.expert_stack.trees.cart.fit_expert_stack "$T" "$OUT/abl_test_$S.csv" "$OUT/abl_test_est_$S.csv" --seed "$S" --export "$OUT/experts_$S.txt" > "$OUT/experts_$S.log" 2>&1
+  taskset -c "$CORE" "$PY" -m logds.AGREE.train_models.student.fit_student_stack "$T" "$OUT/abl_test_$S.csv" "$OUT/abl_test_est_$S.csv" --seed "$S" --export-student "$OUT/student_$S.txt" > "$OUT/student_$S.log" 2>&1
   taskset -c "$CORE" "$PY" -m logds.AGREE.train_models.gateway.fit_gateway "$T" "$OUT/gateway_$S" --train "$OUT/abl_train_$S.csv" --test "$OUT/abl_test_$S.csv" > "$OUT/gateway_$S.log" 2>&1   # the small-query gateway (header numbers only, tens of ns): gateway_$S.txt, trained on the TRAIN split only
   [ -s "$OUT/gateway_$S.txt" ] || { echo "split $S: gateway_$S.txt was not written (see gateway_$S.log)" >&2; exit 1; }
   echo "split $S done"

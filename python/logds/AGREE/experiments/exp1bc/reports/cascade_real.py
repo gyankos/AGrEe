@@ -1,11 +1,11 @@
-"""ForeSum cascade on the REAL table with the experts REPLACED: same student (tiny MLP over all candidates, ListNet, as python/logds/AGREE/models/student/student_stack.py), same top-K shortlist, same split and metric (ablation.py).
+"""ForeSum cascade on the REAL table with the experts REPLACED: same student (tiny MLP over all candidates, ListNet, as train_models/student/fit_student_stack.py), same top-K shortlist, same split and metric (ablation.py).
 Verification stage (what the experts do in L3): the shortlist is ranked by
    experts   the project's forest experts: score = expm1(mean + 1.0 sd), candidate must have pok >= 0.5   (python/logds/AGREE/models/expert_stack/trees/cart/expert_stack.py, executed unmodified -> the reference)
    teacher   the new teacher's median X, candidate must have p >= p_min
    gbm       boosted censored-quantile experts (gbm_verifier.py: ONE LightGBM over all candidate rows, route as a categorical feature): score = exp(q_tau), default the
              median, candidate must have pok >= 0.5; the same rule as `experts` (only the model changes).  Hyperparameters from tune_gbm_cv.py (--gbm-params best.json),
              tuned by grouped CV inside the training split only.
-Student targets: measured times (as in student_stack) or the TEACHER's predicted times (offline distillation, measured-candidate mask kept).
+Student targets: measured times (as in fit_student_stack) or the TEACHER's predicted times (offline distillation, measured-candidate mask kept).
 usage (repo root, core 1): python -m logds.AGREE.experiments.exp1bc.reports.cascade_real [--topk 1,3,5] [--teacher N0|N5n] [--gbm-params best.json] [--gbm-tau 0.5] [--no-gbm] [--out FILE.csv]"""
 import argparse, contextlib, io, os, sys
 from dataclasses import replace
@@ -37,13 +37,14 @@ def measured_logT(obs):
 
 
 def cart_frame(tables, test_csv, test_est, seed):
-    """expert_stack.py (the CART forest experts) executed unmodified on concat(tables), evaluated on test_csv -> its test frame with mean / sd / pok and score = expm1(mean + 1.0 sd) / 1000 where pok >= 0.5"""
-    tbl = pd.concat([pd.read_csv(p, low_memory=False) for p in tables], ignore_index=True); tmp = f'/tmp/_cascade_table_{os.getpid()}.csv'; tbl.to_csv(tmp, index=False); here = os.path.dirname(__import__('importlib.util').util.find_spec('logds.AGREE.models.expert_stack.trees.cart.expert_stack').origin)
-    old = sys.argv; sys.argv = ['expert_stack.py', tmp, test_csv, test_est, '--seed', str(seed), '--phase', 'all']; ns = {'__name__': 'expert_stack_exec', '__file__': os.path.join(here, 'expert_stack.py')}
+    """the CART forest experts (train_models.expert_stack.trees.cart.fit_expert_stack) fitted on concat(tables), evaluated on test_csv -> its test frame with mean / sd / pok and score = expm1(mean + 1.0 sd) / 1000 where pok >= 0.5"""
+    from logds.AGREE.train_models.expert_stack.trees.cart import fit_expert_stack as FX
+    from logds.AGREE.models.expert_stack.trees.cart import cart_experts as C
+    tbl = pd.concat([pd.read_csv(p, low_memory=False) for p in tables], ignore_index=True); tmp = f'/tmp/_cascade_table_{os.getpid()}.csv'; tbl.to_csv(tmp, index=False)
     try:
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()): exec(compile(open(os.path.join(here, 'expert_stack.py')).read(), 'expert_stack.py', 'exec'), ns)
-    finally: sys.argv = old; os.unlink(tmp)
-    t3 = ns['test']; t3 = t3[t3['mean'].notna()].copy(); t3['score'] = (np.expm1(t3['mean'] + 1.0 * t3['sd']) * 1e-3).where(t3.pok >= 0.5); return t3
+        with contextlib.redirect_stderr(io.StringIO()): ns = FX.run([tmp, test_csv, test_est, '--seed', str(seed), '--phase', 'all'], quiet=True)
+    finally: os.unlink(tmp)
+    return C.score_frame(ns['test'], 1.0)
 
 
 def verify(frame, sc, gs, cid, K):
@@ -86,7 +87,7 @@ def main(argv=None):
     import torch; torch.set_num_threads(1)
     E, sf = a.exp, a.suffix; trc, tec, tes = f'{E}/abl_train_{sf}.csv', f'{E}/abl_test_{sf}.csv', f'{E}/abl_test_est_{sf}.csv'
     tre = f'{E}/modelsAll{sf}/est.csv'; rs = load_real([trc, tec], tec, tes, train_est=tre if os.path.exists(tre) else None); tr, te = rs.train, rs.test; cands = rs.cands   # train est: only a teacher with use_est would read it (this one does not)
-    # reference experts: expert_stack.py executed unmodified on the same table (its own `test` frame carries mean / sd / pok per (sample, cand))
+    # reference experts: fit_expert_stack executed on the same table (its own `test` frame carries mean / sd / pok per (sample, cand))
     t3 = cart_frame([trc, tec], tec, tes, a.seed); print('experts: pick over ALL candidates', flush=True)
     # boosted verifier (trained on the training split only)
     gb = None

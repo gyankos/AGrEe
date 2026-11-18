@@ -5,9 +5,9 @@ Deployed role (routes.cpp experts.topk = 1; DISCREPANCIES.md "topk default 3 -> 
 failures that IS the student's top-1, so the experts can only add value through a VETO (cascade_real.veto): keep the student's top-1 unless a route of its top-K has
 Q75_alt < Q25_top1 - m (and pok >= 0.5); then take the qualifying route with the lowest median.
    GBM   Q25 / Q50 / Q75 of ln ms (gbm_verifier.fit_predict, route categorical; its quantiles carry the training noise)
-   CART  expert_stack.py unmodified (cascade_real.cart_frame); no noise quantiles, so Q25/Q75 ~ mean -/+ 0.674 sd of the trees (cascade_real.cart_quantiles): tree disagreement
+   CART  fit_expert_stack unmodified (cascade_real.cart_frame); no noise quantiles, so Q25/Q75 ~ mean -/+ 0.674 sd of the trees (cascade_real.cart_quantiles): tree disagreement
 Folds: StratifiedGroupKFold on the base case (all variants of a base case in one fold), stratified by tensor family; folds.csv reports family / route shares.
-Per fold, everything is trained on the fold's training part only (student = cascade_real.train_student = student_stack.py's ListNet MLP, seed 7) and scored on its validation
+Per fold, everything is trained on the fold's training part only (student = cascade_real.train_student = fit_student_stack's ListNet MLP, seed 7) and scored on its validation
 part with ablation.py's metric (RealSet.score: failing picks counted separately; picks are always among the sample's measured candidates).
 Fold est_ms = the table's own est_ms (fitted on all cases): it only fills the ablation prefix; no row that reads it (L0/L1) is reported, and neither model uses it.
 Rows: student top1 (the bar) | CART top1+ok (deployed) | CART veto (K, m: best of a grid on the same folds) | GBM veto | GBM top3 | CART top3 | GBM all | CART all;

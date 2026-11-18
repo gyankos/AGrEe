@@ -21,7 +21,7 @@ import argparse, hashlib, json, os, shlex, subprocess, sys, time
 
 from logds.AGREE.experiments.commons.paths import PKG_DIR, repo_root
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = repo_root()
-SCRIPT_DIR = {'gen_experiments': 'data_gen', 'tensor_table': 'data_gen', 'gen_structural_dataset': 'data_gen', 'expert_stack': 'models/expert_stack/trees/cart', 'train_eval': 'train_models/expert_stack/teacher', 'core': 'models/expert_stack/teacher', 'student_stack': 'models/student', 'fit_gateway': 'train_models/gateway'}   # script -> its folder in the package: the steps run `python -m logds.AGREE.<folder>.<script>`; the sources are the inputs of the checkpoints
+SCRIPT_DIR = {'gen_experiments': 'data_gen', 'tensor_table': 'data_gen', 'gen_structural_dataset': 'data_gen', 'fit_expert_stack': 'train_models/expert_stack/trees/cart', 'train_eval': 'train_models/expert_stack/teacher', 'core': 'models/expert_stack/teacher', 'fit_student_stack': 'train_models/student', 'fit_gateway': 'train_models/gateway'}   # script -> its folder in the package: the steps run `python -m logds.AGREE.<folder>.<script>`; the sources are the inputs of the checkpoints
 def script_module(name): return 'logds.AGREE.' + SCRIPT_DIR[name].replace('/', '.') + '.' + name
 def script_file(name): return os.path.join(PKG_DIR, SCRIPT_DIR[name], name + '.py')
 
@@ -126,7 +126,7 @@ class Pipeline:
         self.step('d2_estimates', [tr, 'estimate', tab, '--models', mod, '--write', est], [tr, tab, mod], [est], core=c, stdout=os.path.join(d, 'est.log'))
         ex = os.path.join(d, 'experts.txt')
         if self.a.expert in ('cart', 'both', 'dualhead'):      # the CART forest is what the C++ decision path reads, so it is always trained
-            self.step('d3a_experts_cart', [py, '-m', script_module('expert_stack'), tab, tab, est, '--seed', seed, '--all', '--export', ex], [tab, est, script_file('expert_stack')], [ex], core=c, stdout=os.path.join(d, 'experts.log'))
+            self.step('d3a_experts_cart', [py, '-m', script_module('fit_expert_stack'), tab, tab, est, '--seed', seed, '--all', '--export', ex], [tab, est, script_file('fit_expert_stack')], [ex], core=c, stdout=os.path.join(d, 'experts.log'))
         if self.a.expert in ('dualhead', 'both'):
             o = os.path.join(d, 'dualhead')
             self.step('d3b_experts_dualhead', [py, '-m', script_module('train_eval'), 'train', '--table', tab, '--out', o, '--model', self.a.dh_model, '--beta', str(self.a.dh_beta), '--epochs', str(self.a.dh_epochs), '--seed', seed],
@@ -134,7 +134,7 @@ class Pipeline:
         students = {}
         for ph in ('fwd', 'bwd'):
             students[ph] = os.path.join(d, f'student_{ph}.txt')
-            self.step(f'd4_student_{ph}', [py, '-m', script_module('student_stack'), tab, tab, est, '--seed', seed, '--all', '--phase', ph, '--export-student', students[ph]], [tab, est, ex], [students[ph]], core=c, stdout=os.path.join(d, f'student_{ph}.log'))
+            self.step(f'd4_student_{ph}', [py, '-m', script_module('fit_student_stack'), tab, tab, est, '--seed', seed, '--all', '--phase', ph, '--export-student', students[ph]], [tab, est, ex], [students[ph]], core=c, stdout=os.path.join(d, f'student_{ph}.log'))
         gw, gwb = os.path.join(d, 'gateway'), os.path.join(d, 'gateway_bwd')
         self.step('d5_gateway_fwd', [py, '-m', script_module('fit_gateway'), tab, gw, '--phase', 'fwd'], [tab], [gw + '.txt'], core=c, stdout=os.path.join(d, 'gateway.log'))
         self.step('d5_gateway_bwd', [py, '-m', script_module('fit_gateway'), tab, gwb, '--phase', 'bwd'], [tab], [gwb + '.txt'], core=c, stdout=os.path.join(d, 'gateway_bwd.log'))

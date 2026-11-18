@@ -9,9 +9,9 @@ HERE=$(cd "$(dirname "$0")" && pwd); S=$(cd "$HERE/.." && pwd); PY=${PYTHON:-pyt
 run() { local out=$1; shift; [ -s "$out" ] && { echo "have $(basename "$out")"; return; }; echo "make $(basename "$out")"; taskset -c "$C" "$@"; [ -s "$out" ] || { echo "FAILED: $out" >&2; exit 1; }; }
 run "$OUT/models.txt"        "$TR" fit "$TAB" "$OUT/models.txt" > "$OUT/fit.log" 2>&1
 run "$OUT/est.csv"           "$TR" estimate "$TAB" --models "$OUT/models.txt" --write "$OUT/est.csv" > "$OUT/est.log" 2>&1
-run "$OUT/experts.txt"       "$PY" -m logds.AGREE.models.expert_stack.trees.cart.expert_stack "$TAB" "$TAB" "$OUT/est.csv" --seed 7 --all --export "$OUT/experts.txt" > "$OUT/experts.log" 2>&1
+run "$OUT/experts.txt"       "$PY" -m logds.AGREE.train_models.expert_stack.trees.cart.fit_expert_stack "$TAB" "$TAB" "$OUT/est.csv" --seed 7 --all --export "$OUT/experts.txt" > "$OUT/experts.log" 2>&1
 for ph in fwd bwd; do
-  run "$OUT/student_$ph.txt" "$PY" -m logds.AGREE.models.student.student_stack "$TAB" "$TAB" "$OUT/est.csv" --seed 7 --all --phase $ph --export-student "$OUT/student_$ph.txt" > "$OUT/student_$ph.log" 2>&1
+  run "$OUT/student_$ph.txt" "$PY" -m logds.AGREE.train_models.student.fit_student_stack "$TAB" "$TAB" "$OUT/est.csv" --seed 7 --all --phase $ph --export-student "$OUT/student_$ph.txt" > "$OUT/student_$ph.log" 2>&1
 done
 run "$OUT/gateway.txt"       "$PY" -m logds.AGREE.train_models.gateway.fit_gateway "$TAB" "$OUT/gateway" --phase fwd > "$OUT/gateway.log" 2>&1
 run "$OUT/gateway_bwd.txt"   "$PY" -m logds.AGREE.train_models.gateway.fit_gateway "$TAB" "$OUT/gateway_bwd" --phase bwd > "$OUT/gateway_bwd.log" 2>&1

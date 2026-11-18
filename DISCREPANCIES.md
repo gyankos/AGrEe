@@ -703,7 +703,7 @@ route tree trained WITHOUT the case (3 base-case splits, seeds 7/8/9) and the si
 
 ## Expert stack: pooled periodic-embedding residual MLP vs forests (held-out base cases, seeds 7/8/9)
 
-`python/logds/AGREE/models/others/mlp_stack.py`: one pooled network (periodic sin/cos embedding, expert embedding, 2 residual blocks, time head + ok head), 5-seed ensemble gives the sd, same score and same evaluation as the forest experts.
+`python/logds/AGREE/train_models/others/fit_mlp_stack.py (model: models/others/mlp_net.py)`: one pooled network (periodic sin/cos embedding, expert embedding, 2 residual blocks, time head + ok head), 5-seed ensemble gives the sd, same score and same evaluation as the forest experts.
 
 | split | forests: mean ratio / within5 / failing / ran ms | MLP: mean ratio / within5 / failing / ran ms |
 |---|---|---|
@@ -715,7 +715,7 @@ Accuracy is better; the cost is the decision time, which has NOT been measured i
 
 ## Tiny student (x -> scores over all 114 routes, ListNet on measured times), held-out base cases
 
-`python/logds/AGREE/models/student/student_stack.py`: 2 hidden layers of 32 (~5.7k multiply-adds, one pass for all candidates), softmax-over-routes target built from the measured log-times (tau 0.3), no ok head; the forest experts can verify the top-K.
+`python/logds/AGREE/train_models/student/fit_student_stack.py (model: models/student/student_net.py)`: 2 hidden layers of 32 (~5.7k multiply-adds, one pass for all candidates), softmax-over-routes target built from the measured log-times (tau 0.3), no ok head; the forest experts can verify the top-K.
 
 | split | forests (all cands) ratio / within5 | student top-1 | student top-3 + forest check | top-5 + forest check |
 |---|---|---|---|---|
@@ -727,7 +727,7 @@ Failing picks are unchanged (2/1/0). Verification by the forest lowers quality h
 
 ### Student in C++ (routes.student, experts.topk; LOGDS_STUDENT=<file>)
 
-`experts.hpp::Student` ranks every route in one pass (~5.7k multiply-adds); the forest ok-models verify the top `experts.topk` (3) and the first that passes wins; none passing, or any measured candidate present, falls back to the full forest search. Parity on split 7: 526 of 542 samples pick the same route as python/logds/AGREE/models/student/student_stack.py; the 16 others are picks of routes that the benchmark table never measured (Python only sees measured candidates). Decision time (autotime, split 7, core 0, mean `choose`): tree 79 us, forest experts 147 us, student cascade 85 us; total auto time 796 / 755 / 750 ms. The student itself costs ~1 us; the remaining ~70 us is shared infrastructure (probes, candidate construction, cost models, ~12 us case features), not the model. `data/route_tree/student.txt` is trained on all cases.
+`experts.hpp::Student` ranks every route in one pass (~5.7k multiply-adds); the forest ok-models verify the top `experts.topk` (3) and the first that passes wins; none passing, or any measured candidate present, falls back to the full forest search. Parity on split 7: 526 of 542 samples pick the same route as python/logds/AGREE/train_models/student/fit_student_stack.py (model: models/student/student_net.py); the 16 others are picks of routes that the benchmark table never measured (Python only sees measured candidates). Decision time (autotime, split 7, core 0, mean `choose`): tree 79 us, forest experts 147 us, student cascade 85 us; total auto time 796 / 755 / 750 ms. The student itself costs ~1 us; the remaining ~70 us is shared infrastructure (probes, candidate construction, cost models, ~12 us case features), not the model. `data/route_tree/student.txt` is trained on all cases.
 
 ### Where the ~80 us of a decision goes (LOGDS_STAGE_TIMES=1, split 7, core 0, student path)
 
