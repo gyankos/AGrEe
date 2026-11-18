@@ -2,6 +2,7 @@
 #pragma once
 #include "logds/AGREE/computation_graph/components/nodes/ew_fused.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/op_node.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/sparse_ew.hpp"
 
 namespace logds::AGREE {
 
@@ -29,12 +30,33 @@ public:
         return s[0];
     }
 
+    // two inputs, one with a Coo (the sparse factor S) and the other with a dense buffer (D): Y = S * D keeps S's pattern (0 * d = 0 for finite d)
+    bool accepts_coo() const override { return this->inputs_.size() == 2; }
+    bool can_emit_coo() const override { return this->inputs_.size() == 2; }
+    int sparse_factor() const {
+        if constexpr (std::is_same_v<A, NdVec>) {
+            if (this->inputs_.size() != 2) return -1;
+            for (int k = 0; k < 2; ++k) if (this->coo_in(static_cast<std::size_t>(k)) && this->inputs_[static_cast<std::size_t>(1 - k)]->has_data()) return k;
+        }
+        return -1;
+    }
+
     const TensorPtr& forward() override {
         [[maybe_unused]] auto& b = this->b();
         [[maybe_unused]] auto x = [this](std::size_t i) -> const A& { return this->data_of(i); };
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto sp = [this](const A& v) { return this->safe_softplus(v); };
         [[maybe_unused]] auto& out_t = *this->output_;
+        if constexpr (std::is_same_v<A, NdVec>) {
+            if (this->emit_coo_) if (const int k = sparse_factor(); k >= 0) {
+                auto& D = *this->inputs_[static_cast<std::size_t>(1 - k)];
+                if (sparse_ew::dense_finite(D)) {
+                    LayoutOps<A>::set_coo(out_t, sparse_ew::mul_dense_forward(*this->coo_in(static_cast<std::size_t>(k)), D.data));
+                    layout_stats().sparse_fwd.fetch_add(1, std::memory_order_relaxed);
+                    return this->output_;
+                }
+            }
+        }
         if (b.inplace()) {  // JIT mode: one block-wise pass into the persistent output (see ops/ew_fused.hpp)
             std::vector<const A*> ins;
             for (std::size_t i = 0; i < this->inputs_.size(); ++i) ins.push_back(&x(i));
@@ -57,6 +79,19 @@ public:
         [[maybe_unused]] auto acc = [this](Tensor<A>& t, const A& g) { this->accumulate_grad(t, g); };
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto spd = [this](const A& v) { return this->safe_softplus_derivative(v); };
+        if constexpr (std::is_same_v<A, NdVec>) {
+            if (const int k = sparse_factor(); k >= 0) {   // 2 inputs: the gradient of each is upstream times the other one
+                const std::size_t ks = static_cast<std::size_t>(k), ds = 1 - ks;
+                if (in[ks]->requires_grad) acc(*in[ks], b.mul(up, val(ds)));   // dense in general (the sparse factor's producer decides whether it can be confined)
+                if (in[ds]->requires_grad) {
+                    if (sparse_ew::finite(up)) {   // up * S is zero outside S's pattern (exact for finite up)
+                        A g = b.zeros_like(up); sparse_ew::mul_dense_backward(*this->coo_in(ks), up, g); acc(*in[ds], g);
+                        layout_stats().sparse_bwd.fetch_add(1, std::memory_order_relaxed);
+                    } else acc(*in[ds], b.mul(up, val(ks)));
+                }
+                return;
+            }
+        }
         if (b.inplace() && ew::prod_backward(b, in, up, this->clip_.contribution)) return;  // one pass per input, no temporaries
         for (std::size_t idx = 0; idx < in.size(); ++idx) {
             if (!in[idx]->requires_grad) continue;

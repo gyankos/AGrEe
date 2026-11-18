@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <cstdint>
 
 namespace logds::AGREE {
@@ -12,5 +13,18 @@ enum class Layout : std::uint8_t { Absent = 0, Dense = 1, Coo = 2, Csf = 3, RowS
 
 constexpr std::uint32_t layout_bit(Layout l) { return 1u << static_cast<unsigned>(l); }
 constexpr std::uint32_t kDenseOnly = layout_bit(Layout::Dense);
+
+// Counters of the layout machinery (relaxed atomics, read by tests and by the benchmarks to see where a graph pays a conversion).
+struct LayoutStats {
+    std::atomic<std::uint64_t> densified{0};         // Coo -> dense conversions forced by a consumer that cannot read a Coo
+    std::atomic<std::uint64_t> densified_elems{0};   // elements written by them
+    std::atomic<std::uint64_t> sparse_fwd{0};        // forward kernels that read / wrote a Coo
+    std::atomic<std::uint64_t> sparse_bwd{0};        // backward kernels that were confined to the pattern
+    void reset() { densified = 0; densified_elems = 0; sparse_fwd = 0; sparse_bwd = 0; }
+};
+inline LayoutStats& layout_stats() { static LayoutStats s; return s; }
+
+// What a backend can do with the non-dense layouts of its tensor type (specialised for NdVec in backends/std/layout_std.hpp; the others stay dense-only).
+template <class A> struct LayoutOps;
 
 }  // namespace logds::AGREE

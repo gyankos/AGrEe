@@ -46,6 +46,14 @@ public:
     virtual bool forward_fused_bias([[maybe_unused]] A& pre, [[maybe_unused]] const A& bias) { return false; }
     virtual void backward(const A& upstream_grad) = 0;
 
+    // Layouts (structures/layout.hpp). An operator that can READ a Coo input says so with accepts_coo(); one that can also WRITE a Coo output (zero-preserving: absent stays 0) says
+    // so with can_emit_coo(). The tape decides at run time, once per graph, which outputs are emitted as Coo (set_emit_coo): only when every consumer accepts a Coo (so nothing
+    // is converted back) and the node is not a sink. An operator with no sparse kernel needs no code at all: its inputs are densified on demand by value_of() (counted).
+    virtual bool accepts_coo() const { return false; }
+    virtual bool can_emit_coo() const { return false; }
+    void set_emit_coo(bool on) { emit_coo_ = on; }
+    bool emit_coo() const { return emit_coo_; }
+
     const OpParams& effective_params() const { return params_; }  // user values merged with defaults
     // properties the node has accumulated at run time (the einsum's cached routing decisions ...): (key, text) pairs added to the node of the .dot graph. Text is built here, on dump, never on the decision path.
     virtual void decision_notes([[maybe_unused]] std::vector<std::pair<std::string, std::string>>& out) const {}
@@ -65,6 +73,12 @@ public:
 
 protected:
     const Backend<A>& b() const { return *b_; }
+    // the Coo that represents input i (Coo-resident, bound sparse input), or nullptr; always nullptr for the dense-only tensor types and in the in-place (JIT) mode
+    const coo::Coo* coo_in(std::size_t i) const {
+        if constexpr (LayoutOps<A>::kSparse) { if (!b_->inplace()) return LayoutOps<A>::facet(*inputs_[i]); }
+        return nullptr;
+    }
+    bool emit_coo_ = false;
 
     // KEPT (intentional stabiliser): every contribution is clipped to [-c, c] (c = 2 by default, GradClip) before accumulation.
     // DISCREPANCY[D22]: Python does `tensor.grad += ...` in place, which raises when the contribution is
