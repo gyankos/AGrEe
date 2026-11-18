@@ -279,14 +279,14 @@ TEST_CASE("persistent buffers: outputs and gradients keep their allocation acros
     tape->transform({{"X", x}});
     tape->backward_with_external_grad("out", up);
     auto out_tensor = [&] { return tape->state()->op_of[tape->state()->node_by_name.at("out")]->output(); };
-    const float* out_ptr = out_tensor()->data->values().data();
-    const float* w_ptr = tape->tensor("W0").grad->values().data();
+    const float* out_ptr = out_tensor()->data.values().data();
+    const float* w_ptr = tape->tensor("W0").grad.values().data();
     for (int i = 0; i < 3; ++i) {
         tape->transform({{"X", x}});
         tape->backward_with_external_grad("out", up);
     }
-    CHECK(tape->tensor("W0").grad->values().data() == w_ptr);
-    CHECK(out_tensor()->data->values().data() == out_ptr);
+    CHECK(tape->tensor("W0").grad.values().data() == w_ptr);
+    CHECK(out_tensor()->data.values().data() == out_ptr);
 }
 
 TEST_CASE("fast_exp is accurate and well behaved", "[inplace][act]") {
@@ -616,9 +616,9 @@ void epilogue_equals_separate_passes(const char* name) {
             if (kind == 0) bk.act_sigmoid_into(ref, z);
             if (kind == 1) bk.act_tanh_into(ref, z);
             if (kind == 2) bk.act_gelu_into(ref, z, tref);
-            CHECK(same(bk, *out, *ref));
+            CHECK(same(bk, out, ref));
             if (kind == 2) {
-                CHECK(same(bk, *t, *tref));
+                CHECK(same(bk, t, tref));
                 CHECK(same(bk, pre, z));  // gelu keeps the pre-activation (its backward needs it)
             }
         }
@@ -683,7 +683,7 @@ void epilogue_chain_tracks_plain_tape(const char* name, const GradClip& clip) {
             REQUIRE(va.size() == vc.size());
             for (std::size_t i = 0; i < va.size(); ++i) CHECK(std::abs(va[i] - vc[i]) <= 1e-5f + 1e-5f * std::abs(vc[i]));
         };
-        close(*oj, *op);
+        close(oj, op);
         for (const char* p : {"W", "b", "W2", "b2", "W3", "b3"}) close(tj->tensor(p).grad, tp->tensor(p).grad);
     }
 }

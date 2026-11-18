@@ -54,7 +54,7 @@ static Run run_op(const std::string& op, const std::vector<IntShape>& shapes, co
     const A& o = tape->tensor("out").data;
     r.out = flat(o);
     tape->backward_with_external_grad("out", vec(std::vector<float>(r.out.size(), up), b->shape(o)));
-    for (auto& n : names) r.grads.push_back(tape->tensor(n).grad ? flat(tape->tensor(n).grad) : std::vector<float>{});
+    for (auto& n : names) r.grads.push_back(tape->tensor(n).has_grad() ? flat(tape->tensor(n).grad) : std::vector<float>{});
     return r;
 }
 static std::unique_ptr<LossFunction<A>> loss(const std::string& name) { return LossRegistry<A>::instance().create(name, LossParams{}); }
