@@ -1,5 +1,5 @@
-// bench_workloads.cpp - the remaining workloads of the sweep (batched, chain3, star, triangle, outer2; manifest2.csv written by scripts/gen_workloads.py) on the SAME files as
-// scripts/scale_python2.py. Same CSV schema as bench_scale (the mkl / gemm columns are n/a: these equations are not a single matrix product).
+// bench_workloads.cpp - the remaining workloads of the sweep (batched, chain3, star, triangle, outer2; manifest2.csv written by python/logds/AGREE/data_gen/gen_workloads.py) on the SAME files as
+// python/logds/AGREE/experiments/exp1bc/scale_python2.py. Same CSV schema as bench_scale (the mkl / gemm columns are n/a: these equations are not a single matrix product).
 // Routes: auto, auto without MKL, every strategy forced (sparse_join, dense_full). The error is checked against the sampled double reference stored with the case.
 // Usage: bench_workloads <cases_dir> [--csv out.csv] [--reps N] [--only substring]
 #include <algorithm>
@@ -7,18 +7,19 @@
 #include <cmath>
 #include <fstream>
 #include <iostream>
-#include "logds/AGREE/backends/row_sparse.hpp"
-#include "logds/AGREE/backends/batched.hpp"
-#include "logds/AGREE/backends/star.hpp"
-#include "logds/AGREE/backends/spgemm.hpp"
-#include "logds/AGREE/backends/outer.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/row_sparse.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/batched/batched.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/star/star.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/spgemm/spgemm.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/outer/outer.hpp"
 #include <map>
 
-#include "logds/AGREE/backends/npy_io.hpp"
-#include "logds/AGREE/backends/sparse_coo.hpp"
-#include "logds/AGREE/backends/sparse_dispatch.hpp"
-#include "logds/AGREE/backends/scratch.hpp"
-#include "logds/AGREE/memory_budget.hpp"
+#include "logds/AGREE/computation_graph/operands/data/npy_io.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/sparse_coo_kernels.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/sparse_dispatch.hpp"
+#include "logds/AGREE/hw/scratch.hpp"
+#include "logds/AGREE/hw/memory_budget.hpp"
 
 using namespace logds::AGREE;
 using clk = std::chrono::steady_clock;

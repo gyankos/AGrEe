@@ -3,10 +3,11 @@
 #include <cstdio>
 #include <random>
 #include <vector>
-#include "logds/AGREE/backends/csf.hpp"
-#include "logds/AGREE/backends/nd_vec.hpp"
-#include "logds/AGREE/backends/sparse_coo.hpp"
-#include "logds/AGREE/backends/sparse_dispatch.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/csf.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/sparse_coo_kernels.hpp"
+#include "logds/AGREE/computation_graph/operands/backends/std/nd_vec_tensor.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/sparse_dispatch.hpp"
 using namespace logds::AGREE;
 int main(int argc, char** argv) {
     const int n = argc > 1 ? std::atoi(argv[1]) : 100, R = 16; const std::size_t nnz = argc > 2 ? std::stoul(argv[2]) : 50000;

@@ -2,7 +2,7 @@
 // Runs on the std backend because the intermediate tensor is rank 3 (the NumCpp backend is 2-D only).
 #include <iostream>
 
-#include "logds/AGREE/config.hpp"
+#include "logds/AGREE/grad_engine/config.hpp"
 
 using namespace logds::AGREE;
 
@@ -67,7 +67,7 @@ int main() {
         std::vector<float> ref(2, 0.f);
         const auto xv = b->to_vector(X_raw);
         for (const char* w : {"W1", "W2", "W3"}) {
-            const auto wv = b->to_vector(*tape->tensor(w).data);
+            const auto wv = b->to_vector(tape->tensor(w).data);
             for (int i = 0; i < 3; ++i)
                 for (int j = 0; j < 2; ++j) {
                     double z = 0;

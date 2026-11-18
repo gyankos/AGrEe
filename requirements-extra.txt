@@ -1,4 +1,4 @@
 # Optional: the GBM verifier work and the tests.   pip install -r requirements.txt -r requirements-extra.txt
-lightgbm>=4.0       # scripts/metaexpert/gbm_censored.py, gbm_verifier.py, tune_gbm_cv.py (custom objective needs LightGBM >= 4: params['objective'] = callable)
-optuna>=3.0         # scripts/metaexpert/tune_gbm_cv.py
-pytest>=7.0         # scripts/metaexpert/tests, scripts/metaexpert/test_*.py
+lightgbm>=4.0       # python/logds/AGREE/models/expert_stack/trees/gbm/gbm_censored.py, gbm_verifier.py, tune_gbm_cv.py (custom objective needs LightGBM >= 4: params['objective'] = callable)
+optuna>=3.0         # python/logds/AGREE/train_models/expert_stack/trees/gbm/tune_gbm_cv.py
+pytest>=7.0         # python/logds/AGREE/tests (python -m pytest)

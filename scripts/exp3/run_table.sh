@@ -2,7 +2,7 @@
 # [WORKLOAD=thin|all|exp3|dir] run_table.sh <workload_dir> <build_dir> <out_dir> [cores=3] [sessions=3] [reps=5]
 #
 # WHICH TENSORS (the workload is generated into <workload_dir> when it has no manifest2.csv yet; deterministic, so the same on every machine):
-#   thin (default)  experiments 2 (1b / 1c): scripts/gen_current_dataset.py = scripts/gen_workloads.py --max-nnz 2600 --seed 20261103 --R 16, the 507 cases of data/workloads/current_cases.txt (the ORIGINAL
+#   thin (default)  experiments 2 (1b / 1c): python/logds/AGREE/data_gen/gen_current_dataset.py = python/logds/AGREE/data_gen/gen_workloads.py --max-nnz 2600 --seed 20261103 --R 16, the 507 cases of data/workloads/current_cases.txt (the ORIGINAL
 #                   configuration of the branch start, verified byte-identical: sha256 against data/route_tree/1c_config_A/wl_thin.sha256). Needs numpy.
 #   all             the same generator without the thinning: the full 1385-case grid.
 #   exp3            experiment 3 (1d): the exact tensors of the 36 experiment-3 cases (gen_experiments.py --suite einsum, then make_exp3_cases.py). Needs numpy, torch, pyyaml (as gen_experiments.py).
@@ -36,12 +36,12 @@ PYEOF
 REPO=$(cd "$HERE/../.." && pwd); WORKLOAD=${WORKLOAD:-thin}
 if [ ! -f "$WL/manifest2.csv" ]; then
   case "$WORKLOAD" in
-    thin) echo "== 0. generating the thin workload (experiments 2) into $WL"; "$PY" "$REPO/scripts/gen_current_dataset.py" "$WL" --workers "${GEN_WORKERS:-4}"
+    thin) echo "== 0. generating the thin workload (experiments 2) into $WL"; "$PY" -m logds.AGREE.data_gen.gen_current_dataset "$WL" --workers "${GEN_WORKERS:-4}"
           (cd "$WL" && sha256sum -c --quiet "$REPO/data/route_tree/1c_config_A/wl_thin.sha256") || { echo "the generated workload differs from the reference (wl_thin.sha256)" >&2; exit 2; } ;;
-    all)  echo "== 0. generating the full grid into $WL"; "$PY" "$REPO/scripts/gen_current_dataset.py" "$WL" --workers "${GEN_WORKERS:-4}" --all ;;
+    all)  echo "== 0. generating the full grid into $WL"; "$PY" -m logds.AGREE.data_gen.gen_current_dataset "$WL" --workers "${GEN_WORKERS:-4}" --all ;;
     exp3) EXPD=${EXP_DIR:-$OUT/experiments}; echo "== 0. generating the experiment-3 tensors into $EXPD, cases into $WL"
-          [ -f "$EXPD/einsum.yaml" ] || "$PY" "$REPO/scripts/gen_experiments.py" --out "$EXPD" --suite einsum
-          "$PY" "$HERE/make_exp3_cases.py" --exp "$EXPD" --out "$WL" ;;
+          [ -f "$EXPD/einsum.yaml" ] || "$PY" -m logds.AGREE.data_gen.gen_experiments --out "$EXPD" --suite einsum
+          "$PY" -m logds.AGREE.data_gen.make_exp3_cases --exp "$EXPD" --out "$WL" ;;
     dir)  echo "no $WL/manifest2.csv" >&2; exit 2 ;;
     *)    echo "WORKLOAD must be thin, all, exp3 or dir" >&2; exit 2 ;;
   esac
@@ -56,7 +56,7 @@ SH=(); [ "${SHIELD:-0}" = 1 ] && SH=(--shield)
 EXTRA=(--mem-gb "${MEM_GB:-6}" --case-timeout "${CASE_TIMEOUT:-600}"); [ "${COVER:-1}" = 0 ] && EXTRA+=(--cover-scales "")
 
 select_cpus() {   # $1 = number of cores -> "primary_list siblings_list" on stdout, the ranking on stderr
-  if [ -n "${CPUS:-}" ]; then echo "$CPUS $("$PY" "$HERE/bench_cores.py" siblings "$CPUS")"; else "$PY" "$HERE/bench_cores.py" select "$1"; fi
+  if [ -n "${CPUS:-}" ]; then echo "$CPUS $("$PY" -m logds.AGREE.experiments.commons.bench_cores siblings "$CPUS")"; else "$PY" -m logds.AGREE.experiments.commons.bench_cores select "$1"; fi
 }
 echo "== 1. cores"; read -r PRIMARY SIBLINGS < <(select_cpus "$CORES" 2> >(tee "$OUT/check/cores.log" >&2)); echo "primary: $PRIMARY   with SMT siblings: $SIBLINGS"
 GOVSAVE=()
@@ -70,7 +70,7 @@ if [ "${GOVERNOR:-0}" = 1 ]; then
 fi
 echo "== 2/3. cross-talk check on $CORES core(s)"
 if [ "$CORES" -gt 1 ]; then
-  "$PY" "$HERE/run_exp3.py" table-check --cases-dir "$WL" --build-dir "$BUILD" --out "$OUT/check" --cpus "$PRIMARY" --reps "$REPS" "${SH[@]}" > "$OUT/check/check.log" 2>&1 \
+  "$PY" -m logds.AGREE.experiments.exp3.run_experiment3 table-check --cases-dir "$WL" --build-dir "$BUILD" --out "$OUT/check" --cpus "$PRIMARY" --reps "$REPS" "${SH[@]}" > "$OUT/check/check.log" 2>&1 \
     || { echo "the cross-talk check failed; its output ($OUT/check/check.log):" >&2; tail -25 "$OUT/check/check.log" >&2; exit 1; }
   tail -4 "$OUT/check/check.log"
   GM=$(sed -n 's/.*geometric mean \([0-9.]*\).*/\1/p' "$OUT/check/check.log" | tail -1)
@@ -79,7 +79,7 @@ if [ "$CORES" -gt 1 ]; then
   fi
 fi
 echo "== 4. table: $SESSIONS sessions x $REPS repetitions on cores $PRIMARY"
-"$PY" "$HERE/run_exp3.py" table --cases-dir "$WL" --build-dir "$BUILD" --out "$OUT/run" --cpus "$PRIMARY" --sessions "$SESSIONS" --reps "$REPS" "${SH[@]}" "${EXTRA[@]}"
+"$PY" -m logds.AGREE.experiments.exp3.run_experiment3 table --cases-dir "$WL" --build-dir "$BUILD" --out "$OUT/run" --cpus "$PRIMARY" --sessions "$SESSIONS" --reps "$REPS" "${SH[@]}" "${EXTRA[@]}"
 echo "== 5. merge"
-"$PY" "$HERE/merge_exp3.py" "$OUT/run"
+"$PY" -m logds.AGREE.experiments.exp3.reports.merge_exp3 "$OUT/run"
 echo "done. Send back: $OUT/run/table_reps.csv.gz $OUT/run/table_cells.csv.gz $OUT/run/meta.json $OUT/run/runlog.csv $OUT/check/*.log"

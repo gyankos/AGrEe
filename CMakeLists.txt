@@ -6,7 +6,7 @@ cmake_minimum_required(VERSION 3.25)  # tested with 3.28; nanobind needs >= 3.15
 # ---------------------------------------------------------------------------------------------------------------------
 option(LOGDS_USE_SUBMODULES "Build lemon / NumCpp / yaml-cpp / indicators from submodules/ when they are checked out" ON)
 option(LOGDS_WITH_TORCH     "Enable Backend<torch::Tensor> (needs libTorch: -DTorch_DIR=.../libtorch/share/cmake/Torch)" OFF)
-option(LOGDS_BUILD_PYTHON   "Build the nanobind module logds.AGREE._core (C++ backends exposed to Python)" OFF)
+option(LOGDS_BUILD_PYTHON   "Build the nanobind module logds.AGREE.pipeline._core (C++ backends exposed to Python)" OFF)
 option(LOGDS_BUILD_EXAMPLES "Build the drivers of src/examples (one add_executable per Python root script)" ON)
 option(LOGDS_BUILD_TESTS    "Build the Catch2 unit tests of tests/ (ctest discovers every TEST_CASE)" ON)
 set(LOGDS_CUDA_ROOT "/usr/local/cuda-13.2" CACHE PATH "Optional CUDA toolkit root used together with LOGDS_WITH_TORCH (e.g. /usr/local/cuda-13.2)")
@@ -134,14 +134,12 @@ message(STATUS "[logds] GEMM provider: MKL via MKL::MKL (${MKL_INTERFACE_FULL}, 
   add_subdirectory("submodules/yaml" EXCLUDE_FROM_ALL)
   target_link_libraries(logds_deps INTERFACE lemon yaml-cpp::yaml-cpp)
   # NumCpp / indicators are used header only (their own CMake projects are not needed; add_subdirectory(NumCpp) works too)
-  target_include_directories(logds_deps INTERFACE "submodules/numcpp/include" "submodules/indicators/include")
-  # magic_enum (header only): enum names for the meta-model (include/logds/AGREE/meta/cart.hpp)
-  find_path(MAGIC_ENUM_INCLUDE_DIR magic_enum/magic_enum.hpp HINTS "submodules/magic_enum/include" "${LOGDS_THIRD_PARTY}/magic_enum/include" /usr/local/include /usr/include REQUIRED)
-  target_include_directories(logds_deps INTERFACE "${MAGIC_ENUM_INCLUDE_DIR}")
 
-# nlohmann/json (single header, third_party/json/include or a system install): reads the LightGBM dump_model() files of the boosted experts (backends/gbm.cpp), at load time only.
-#find_path(NLOHMANN_JSON_INCLUDE_DIR nlohmann/json.hpp HINTS "${LOGDS_THIRD_PARTY}/json/include" /usr/local/include /usr/include REQUIRED)
-#target_include_directories(logds_deps INTERFACE "${NLOHMANN_JSON_INCLUDE_DIR}")
+  target_include_directories(logds_deps INTERFACE "submodules/numcpp/include" "submodules/indicators/include")
+  # magic_enum (header only): enum names for the meta-model (ForeSum/ai/experts/cart.hpp)
+  find_path(MAGIC_ENUM_INCLUDE_DIR magic_enum/magic_enum.hpp HINTS "submodules/magic_enum/include" "${LOGDS_THIRD_PARTY}/magic_enum/include" /usr/local/include /usr/include REQUIRED)
+
+  target_include_directories(logds_deps INTERFACE "${MAGIC_ENUM_INCLUDE_DIR}")
 
 
 # Highway: portable SIMD with RUN-TIME dispatch (SSE2/SSSE3/SSE4/AVX2/AVX-512 on x86, NEON/SVE on ARM). The kernels written with it (csf_simd.cpp) are
@@ -156,6 +154,27 @@ set(HWY_FORCE_STATIC_LIBS ON CACHE BOOL "" FORCE)
 add_subdirectory("submodules/highway" "${CMAKE_CURRENT_BINARY_DIR}/highway" EXCLUDE_FROM_ALL)
 target_link_libraries(logds_deps INTERFACE hwy)
 
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Performance switches: GEMM provider and OpenMP (see nodes/maths/dense_kernels.hpp)
+#   -DLOGDS_BLAS=AUTO|OFF|OPENBLAS|MKL     GEMM of the std / NumCpp backends. AUTO (default) = MKL if found, else OpenBLAS, else the built-in blocked kernel; OFF = built-in only.
+#       LOGDS_BLAS_LIBRARY / LOGDS_BLAS_INCLUDE_DIR   explicit library file / header directory (e.g. pip's scipy-openblas32 or mkl-devel)
+#       LOGDS_BLAS_SYMBOL_PREFIX                      "scipy_" for the scipy-openblas wheels
+#   -DLOGDS_OPENMP=ON|OFF                   parallel element-wise loops (and the built-in GEMM); without it only `omp simd` is honoured
+# ---------------------------------------------------------------------------------------------------------------------
+set(LOGDS_BLAS "AUTO" CACHE STRING "GEMM provider: AUTO (MKL > OpenBLAS > built-in kernel, whichever is installed), OFF, OPENBLAS or MKL")
+set(LOGDS_BLAS_LIBRARY "" CACHE FILEPATH "BLAS library file (optional, otherwise searched)")
+set(LOGDS_BLAS_INCLUDE_DIR "" CACHE PATH "directory with cblas.h / mkl_cblas.h (optional)")
+set(LOGDS_BLAS_SYMBOL_PREFIX "" CACHE STRING "prefix of the exported symbols (scipy-openblas wheels use scipy_)")
+option(LOGDS_OPENMP "Parallelise element-wise loops with OpenMP" OFF)
+if(LOGDS_OPENMP)
+  find_package(OpenMP REQUIRED COMPONENTS CXX)
+  target_link_libraries(logds_deps INTERFACE OpenMP::OpenMP_CXX)
+  message(STATUS "[logds] OpenMP enabled")
+elseif(NOT MSVC)
+  target_compile_options(logds_deps INTERFACE -fopenmp-simd)
+  target_compile_definitions(logds_deps INTERFACE LOGDS_OMP_SIMD_OK)   # simd_pragma.hpp: "#pragma omp simd" is honoured
+endif()
 # ---- Intel oneMKL: located through its official CMake config (MKLConfig.cmake), which both installs provide:
 #        apt (oneAPI):   sudo apt install intel-oneapi-mkl-devel   (repo setup: Intel oneAPI apt guide), then  source /opt/intel/oneapi/setvars.sh   (sets MKLROOT)  or pass -DCMAKE_PREFIX_PATH=/opt/intel/oneapi/mkl/latest
 #        pip (no root):  scripts/bootstrap_deps.sh --with-mkl   (wheels mkl + mkl-devel; pass -DCMAKE_PREFIX_PATH=<third_party/mkl_env>)
@@ -174,26 +193,31 @@ list(FILTER LOGDS_SOURCES EXCLUDE REGEX "/src/(examples|python)/")
 if(NOT LOGDS_WITH_TORCH)
   list(FILTER LOGDS_SOURCES EXCLUDE REGEX "torch_backend\\.cpp$")
 endif()
-# The algorithms register themselves (algorithm.hpp: AutoRegisterAlgorithm). algorithms/wiring.hpp, which includes every header of that folder that registers one, is generated by scanning the folder; the
-# scan also stops the build when a kernel is declared but never registered. The generated file is committed, so a checkout without Python still builds.
+# The algorithms register themselves (algorithm.hpp: AutoRegisterAlgorithm): the header of each algorithm holds its traits and kernels, the .cpp of the same name under
+# src/.../ForeSum/routes/algorithms/ holds the registration lines. Those .cpp files form the OBJECT library logds_routes, whose objects are added to the link line of every
+# consumer of logds_agree (INTERFACE_SOURCES), so that no static-library link drops a registration. The configure step stops when a kernel is declared but never registered.
 find_package(Python3 COMPONENTS Interpreter)
-file(GLOB LOGDS_ALGORITHM_HEADERS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/logds/AGREE/backends/algorithms/*.hpp")
-list(FILTER LOGDS_ALGORITHM_HEADERS EXCLUDE REGEX "wiring\\.hpp$")
+set(LOGDS_ROUTES_HDR "${CMAKE_CURRENT_SOURCE_DIR}/include/logds/AGREE/computation_graph/components/nodes/ForeSum/routes/algorithms")
+set(LOGDS_ROUTES_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/computation_graph/components/nodes/ForeSum/routes/algorithms")
 if(Python3_Interpreter_FOUND)
-  add_custom_command(OUTPUT "${CMAKE_CURRENT_SOURCE_DIR}/include/logds/AGREE/backends/algorithms/wiring.hpp"
-    COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_algorithm_wiring.py" "${CMAKE_CURRENT_SOURCE_DIR}/include/logds/AGREE/backends/algorithms"
-    DEPENDS ${LOGDS_ALGORITHM_HEADERS} "${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_algorithm_wiring.py"
-    COMMENT "Generating the algorithm registrator (algorithms/wiring.hpp)")
-  add_custom_target(RunAlgorithmWiring DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/logds/AGREE/backends/algorithms/wiring.hpp")
+  execute_process(COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/python/logds/AGREE/data_gen/check_algorithm_registration.py" "${LOGDS_ROUTES_HDR}" "${LOGDS_ROUTES_SRC}"
+                  RESULT_VARIABLE _reg_rc ERROR_VARIABLE _reg_err)
+  if(NOT _reg_rc EQUAL 0)
+    message(FATAL_ERROR "route registration check failed:\n${_reg_err}")
+  endif()
 endif()
+file(GLOB LOGDS_ROUTE_SOURCES CONFIGURE_DEPENDS "${LOGDS_ROUTES_SRC}/*.cpp")
+list(REMOVE_ITEM LOGDS_SOURCES ${LOGDS_ROUTE_SOURCES})
+add_library(logds_routes OBJECT ${LOGDS_ROUTE_SOURCES})
+target_include_directories(logds_routes PUBLIC include PRIVATE src)
+target_link_libraries(logds_routes PUBLIC logds_deps)
+logds_apply_cxx_standard(logds_routes)
 add_library(logds_agree STATIC ${LOGDS_SOURCES})
 target_compile_definitions(logds_agree PRIVATE LOGDS_PROJECT_DIR="${CMAKE_CURRENT_SOURCE_DIR}")   # machine::config_path(): <project>/config/machine.conf
-if(Python3_Interpreter_FOUND)
-  add_dependencies(logds_agree RunAlgorithmWiring)
-endif()
+target_sources(logds_agree INTERFACE $<TARGET_OBJECTS:logds_routes>)   # the registrations travel with the library into every executable / module that links it
 # 512-bit vectors for the transcendental kernels (GCC's default for AVX-512 targets is 256-bit); harmless where AVX-512 is absent.
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-  set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/src/backends/simd_kernels.cpp" PROPERTIES COMPILE_OPTIONS "-mprefer-vector-width=512")
+  set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/src/computation_graph/components/nodes/maths/simd_kernels.cpp" PROPERTIES COMPILE_OPTIONS "-mprefer-vector-width=512")
 endif()
 target_include_directories(logds_agree PUBLIC include)
 target_include_directories(logds_agree PRIVATE src)   # Highway re-includes csf_simd.cpp once per target (HWY_TARGET_INCLUDE is relative to src/)
@@ -210,6 +234,9 @@ if(LOGDS_WITH_TORCH)
   target_compile_definitions(logds_agree PUBLIC MINI_WITH_TORCH)
   target_link_libraries(logds_agree PUBLIC "${TORCH_LIBRARIES}")
 endif()
+# the registration objects are compiled with the library's own usage requirements (MKL / torch definitions and include directories)
+target_compile_definitions(logds_routes PUBLIC $<TARGET_PROPERTY:logds_agree,INTERFACE_COMPILE_DEFINITIONS>)
+target_include_directories(logds_routes PUBLIC $<TARGET_PROPERTY:logds_agree,INTERFACE_INCLUDE_DIRECTORIES>)
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Drivers: each *.py file of the Python root folder is its own add_executable; tests are drivers too.
@@ -250,14 +277,17 @@ if(LOGDS_BUILD_TESTS)
   if(LOGDS_WITH_TORCH)
     target_sources(logds_tests PRIVATE tests/test_torch_backend.cpp tests/test_coo_torch.cpp)   # Backend<torch::Tensor> against the std backend (+ JIT on torch tensors)
   endif()
-  target_compile_definitions(logds_tests PRIVATE LOGDS_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+  target_compile_definitions(logds_tests PRIVATE LOGDS_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/python/logds/AGREE/parities")   # the parity fixtures live with the Python package that writes them
   logds_apply_cxx_standard(logds_tests)
   catch_discover_tests(logds_tests WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 endif()
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Python module (nanobind): logds.AGREE._core. Build the wheel layout in <build>/python/logds/AGREE and use
-#   PYTHONPATH=<build>/python python -c "from logds import AGREE"
+# Python module (nanobind): logds.AGREE.pipeline._core, the C++ front-end of the package in python/logds/AGREE.
+#   pip install -e .   (pyproject.toml: scikit-build-core runs this file with -DLOGDS_BUILD_PYTHON=ON and installs the module to logds/AGREE/pipeline)
+#   by hand:           cmake -S . -B build -DLOGDS_BUILD_PYTHON=ON && cmake --build build --target logds_core
+#                      -> the module is built into <build>/python/logds/AGREE/pipeline and the package sources are copied next to it:
+#                         PYTHONPATH=<build>/python python -c "from logds import AGREE"
 # ---------------------------------------------------------------------------------------------------------------------
 if(LOGDS_BUILD_PYTHON)
   if(CMAKE_VERSION VERSION_LESS 3.18)
@@ -276,12 +306,10 @@ if(LOGDS_BUILD_PYTHON)
   endif()
   # NOMINSIZE: nanobind defaults to -Os, but the whole tape / operators / JIT kernels are header templates instantiated in this TU -> keep -O3
   nanobind_add_module(logds_core NB_STATIC NOMINSIZE src/python/bindings.cpp)
-  set_target_properties(logds_core PROPERTIES OUTPUT_NAME "_core" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/python/logds/AGREE")
+  set_target_properties(logds_core PROPERTIES OUTPUT_NAME "_core" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/python/logds/AGREE/pipeline")
   target_link_libraries(logds_core PRIVATE logds_agree)
   target_compile_features(logds_core PRIVATE cxx_std_23)
   add_custom_command(TARGET logds_core POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/python/logds/AGREE/__init__.py" "${CMAKE_CURRENT_BINARY_DIR}/python/logds/AGREE/__init__.py"
-    COMMAND ${CMAKE_COMMAND} -E touch "${CMAKE_CURRENT_BINARY_DIR}/python/logds/__init__.py")
-  install(TARGETS logds_core LIBRARY DESTINATION logds/AGREE)
-  install(FILES python/logds/AGREE/__init__.py DESTINATION logds/AGREE)
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/python/logds" "${CMAKE_CURRENT_BINARY_DIR}/python/logds")   # the package next to the module (manual builds)
+  install(TARGETS logds_core LIBRARY DESTINATION logds/AGREE/pipeline)
 endif()

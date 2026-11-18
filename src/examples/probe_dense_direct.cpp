@@ -5,8 +5,8 @@
 #include <cstdlib>
 #include <random>
 #include <vector>
-#include "logds/AGREE/backends/kernels.hpp"
-#include "logds/AGREE/backends/nd_vec.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/maths/dense_kernels.hpp"
+#include "logds/AGREE/computation_graph/operands/backends/std/nd_vec_tensor.hpp"
 using namespace logds::AGREE;
 using clk = std::chrono::steady_clock;
 template <class F> static double med_ms(F&& f, int reps = 5) { f(); std::vector<double> t; for (int i = 0; i < reps; ++i) { auto a = clk::now(); f(); t.push_back(std::chrono::duration<double, std::milli>(clk::now() - a).count()); } std::sort(t.begin(), t.end()); return t[t.size() / 2]; }

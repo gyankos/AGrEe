@@ -1,7 +1,8 @@
 #include <cstdio>
 #include <vector>
-#include "logds/AGREE/backends/sparse_coo.hpp"
-#include "logds/AGREE/backends/npy_io.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/sparse_coo_kernels.hpp"
+#include "logds/AGREE/computation_graph/operands/data/npy_io.hpp"
 using namespace logds::AGREE;
 int main(int argc, char** argv) {
     std::string pre = argv[1];   // /tmp/lg_cases/chain3_r2_n3162_d0.01

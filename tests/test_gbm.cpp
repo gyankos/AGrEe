@@ -1,10 +1,10 @@
-// Boosted experts: the C++ evaluation of LightGBM dump_model() files reproduces the Python predictions (fixture tests/data/gbm_parity.{json,csv} written by scripts/metaexpert/make_gbm_parity.py:
+// Boosted experts: the C++ evaluation of LightGBM dump_model() files reproduces the Python predictions (fixture tests/data/gbm_parity.{json,csv} written by python/logds/AGREE/data_gen/make_gbm_parity.py:
 // categorical route column, NaNs, a constant column, unseen / negative / NaN categories) and rejects malformed files with an enum.
 #include <catch2/catch_test_macros.hpp>
 #include <fstream>
-#include "logds/AGREE/backends/gbm.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/ai/experts/gbm.hpp"
 #ifndef LOGDS_TEST_DATA
-#define LOGDS_TEST_DATA "tests/data"
+#define LOGDS_TEST_DATA "python/logds/AGREE/parities"
 #endif
 using namespace logds::AGREE::coo::routes::experts;
 TEST_CASE("gbm: C++ predictions equal LightGBM's (quantiles sorted, P(ok))", "[gbm]") {

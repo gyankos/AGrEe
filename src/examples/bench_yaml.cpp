@@ -1,5 +1,5 @@
 // bench_yaml.cpp - THE C++ entry point of the benchmarks: the model (graph, parameters, operations) comes from a YAML file and every tensor from a .npy file,
-// so the Python twin (python/examples/bench_yaml.py) reads exactly the same bytes. One process runs one case (cases are listed with --list).
+// so the Python twin (python/logds/AGREE/experiments/commons/bench_yaml.py) reads exactly the same bytes. One process runs one case (cases are listed with --list).
 //
 //   bench_yaml --config experiments/jit.yaml --list
 //   bench_yaml --config experiments/jit_memory.yaml --case L4_H128_B128 --impl std --engine auto --variant jit --csv out.csv [--min-time 0.3] [--dump dir]
@@ -8,7 +8,7 @@
 // Model file  : STRUCTURE only - inputs[{name, shape}], parameters[{name, shape, requires_grad}], operations[{type, name, inputs, params}], output: node,
 //               external_grad: ones | <name>
 // Tensors     : a directory with <name>.npy for every input / parameter (and external gradient): a separate argument, `--tensors DIR` overrides the case's
-// Reference   : a directory with out.npy and grad_<parameter>.npy (float64 truth from scripts/gen_experiments.py): `--reference DIR` overrides the case's; `--reference none` skips the check
+// Reference   : a directory with out.npy and grad_<parameter>.npy (float64 truth from python/logds/AGREE/data_gen/gen_experiments.py): `--reference DIR` overrides the case's; `--reference none` skips the check
 // CSV (shared with the Python runner, so rows merge with cat):
 //   suite,case,attrs,impl,variant,engine,phase,threads,reps,median_ms,min_ms,err_out,err_grad,extra
 #include <algorithm>
@@ -22,14 +22,14 @@
 #include <sstream>
 #include <yaml-cpp/yaml.h>
 
-#include "logds/AGREE/config.hpp"
-#include "logds/AGREE/backends/npy_io.hpp"
-#include "logds/AGREE/npy.hpp"
-#include "logds/AGREE/yaml_util.hpp"
-#include "logds/AGREE/backends/einsum_engine.hpp"
-#include "logds/AGREE/backends/learned_prior.hpp"
-#include "logds/AGREE/backends/routes.hpp"
-#include "logds/AGREE/backends/run_params.hpp"
+#include "logds/AGREE/grad_engine/config.hpp"
+#include "logds/AGREE/computation_graph/operands/data/npy_io.hpp"
+#include "logds/AGREE/utilities/npy.hpp"
+#include "logds/AGREE/utilities/yaml_util.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/einsum_engine.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/ai/learned_prior.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/routes.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/run_params.hpp"
 
 using namespace logds::AGREE;
 namespace fs = std::filesystem;
@@ -151,7 +151,7 @@ int run_case(const Args& A, const YAML::Node& cfg, const YAML::Node& cs, const f
     Tp ext = bk->zeros({1, 1}); double t_ffwd_ms = 0, t_ffb_ms = 0;
     {   // all-ones gradient of the output's shape, or a file
         const auto t_f0 = clk::now(); tape->forward(inputs, sparse); t_ffwd_ms = std::chrono::duration<double, std::milli>(clk::now() - t_f0).count();   // cold: the first forward (the route decisions are made here)
-        const auto shp = bk->shape(*tape->tensor(out_node).data);
+        const auto shp = bk->shape(tape->tensor(out_node).data);
         const fs::path egf = tdir / "_external_grad.npy";
         if (fs::exists(egf)) ext = to_tp(load_tensor(egf)); else ext = bk->from_vector(std::vector<float>(element_count(shp), 1.f), shp);
     }
@@ -159,20 +159,20 @@ int run_case(const Args& A, const YAML::Node& cfg, const YAML::Node& cs, const f
     double err_out = std::nan(""), err_grad = std::nan("");
     { const auto t_g0 = clk::now(); tape->forward(inputs, sparse); tape->backward_with_external_grad(out_node, ext); t_ffb_ms = std::chrono::duration<double, std::milli>(clk::now() - t_g0).count(); }   // cold: the first forward + backward
     if (!rdir.empty() && fs::exists(rdir / "out.npy")) {
-        err_out = rel_err(bk->to_vector(*tape->tensor(out_node).data), npy::read((rdir / "out.npy").string()));
+        err_out = rel_err(bk->to_vector(tape->tensor(out_node).data), npy::read((rdir / "out.npy").string()));
         err_grad = 0;
         for (const auto& p : params) {
-            tape->tensor(p).materialize_compact(*bk); const auto g = tape->tensor(p).grad; if (!g) { err_grad = std::numeric_limits<double>::infinity(); continue; }
+            tape->tensor(p).materialize_compact(*bk); auto& tp = tape->tensor(p); if (!tp.has_grad()) { err_grad = std::numeric_limits<double>::infinity(); continue; } const auto& g = tp.grad;
             auto refg = npy::read((rdir / ("grad_" + p + ".npy")).string());
             if (A.grad_pattern && pmask.count(p)) { const auto& pm = pmask.at(p); for (std::size_t i = 0; i < refg.data.size() && i < pm.size(); ++i) if (pm[i] == 0.f) refg.data[i] = 0.f; }   // the gradient of a fixed-mask parameter lives on its stored cells
-            err_grad = std::max(err_grad, rel_err(bk->to_vector(*g), refg));
+            err_grad = std::max(err_grad, rel_err(bk->to_vector(g), refg));
         }
     }
     if (!A.dump.empty()) {
         fs::create_directories(A.dump);
-        const auto o = bk->to_vector(*tape->tensor(out_node).data); const auto sh = bk->shape(*tape->tensor(out_node).data);
+        const auto o = bk->to_vector(tape->tensor(out_node).data); const auto sh = bk->shape(tape->tensor(out_node).data);
         npy::write((fs::path(A.dump) / (case_name + "_out.npy")).string(), std::vector<std::int64_t>(sh.begin(), sh.end()), o.data());
-        for (auto& p : params) { tape->tensor(p).materialize_compact(*bk); const auto g = bk->to_vector(*tape->tensor(p).grad); const auto s2 = bk->shape(*tape->tensor(p).grad);
+        for (auto& p : params) { tape->tensor(p).materialize_compact(*bk); const auto g = bk->to_vector(tape->tensor(p).grad); const auto s2 = bk->shape(tape->tensor(p).grad);
             npy::write((fs::path(A.dump) / (case_name + "_grad_" + p + ".npy")).string(), std::vector<std::int64_t>(s2.begin(), s2.end()), g.data()); }
     }
     if (A.profile) { tape->profile(true); for (int i = 0; i < 20; ++i) { tape->forward(inputs, sparse); tape->backward_with_external_grad(out_node, ext); } std::cerr << tape->profile_report(); tape->profile(false); }

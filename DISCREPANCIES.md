@@ -93,7 +93,7 @@ Not fused (honest list): reductions and normalisations (by decision: their backw
 operator such as Hadamard(Sigmoid(z), y) (explicitly excluded by the user), and any pointwise kernel on the NumCpp / torch backends (chain, affine and
 merge fusion are backend independent).
 
-## Merge pass: n-ary operators of one family collapsed into one (`jit/FusedMergedOp.hpp`, tests `tests/test_merge.cpp`)
+## Merge pass: n-ary operators of one family collapsed into one (`computation_graph/components/nodes/JitFusedMergedOp.hpp`, tests `tests/test_merge.cpp`)
 | family | members | forward | backward |
 |---|---|---|---|
 | Sum | CellWiseSum | bit-identical | bit-identical (clip2(clip5(clip2(g))) == clip2(g)) |
@@ -120,7 +120,7 @@ columns; labels private to one operand are aggregated before any join (projectio
 gradients are not kept: 67% fewer kept elements in the 3-matrix test; the backward recomputes partial contractions, a time-for-space trade as in gradient
 checkpointing) and, when the dimensions are skewed, speed (the planner may re-associate, which the nested graph cannot: about 40x fewer multiply-adds in the m=512, a=4, b=96, c=4 test).
 
-## Performance layer: GEMM dispatch, OpenMP, in-place buffers (`backends/kernels.hpp`, `Backend` "in-place layer")
+## Performance layer: GEMM dispatch, OpenMP, in-place buffers (`computation_graph/components/nodes/maths/dense_kernels.hpp`, `Backend` "in-place layer")
 * **Numerics.** The std / NumCpp matmul used a textbook triple loop with a sequential float accumulator; OpenBLAS / MKL / the blocked kernel sum in a different
   order, so results differ from the old ones by a few ulps (same order of magnitude as the backend-to-backend differences already tolerated). Plain tape vs JIT tape
   stay equal because every path calls the same `sgemm` with the same transpose flags (`Backend::matmul_t`, also inside `FusedPointwiseOp`); tests that used absolute
@@ -163,7 +163,7 @@ a `Backend<nb::object>` calling back into Python for every primitive, and would 
   backward must stay the chain of original operators to keep the clipping contract; forward-only fusion saves ~2 ms of ~60 ms), a bias+activation epilogue
   for the torch backend (ATen exposes no fused op and eager mode has no fusion; TorchScript/inductor are the tools for that), CUDA (no device here).
 
-## Zero-copy tensors (`backends/float_buf.hpp`)
+## Zero-copy tensors (`computation_graph/operands/intermediate/float_buf.hpp`)
 * **PROPOSAL[P11]**: std (`NdVec`) and NumCpp (`NcArray`) tensors now hold a `FloatBuf`, a shared copy-on-write handle with `torch::Tensor`-like
   semantics. Copying a tensor, `reshape`/`squeeze`/`expand_dims`, and the tape's inputs/outputs share the storage; the first mutable access to a
   shared or foreign buffer makes a private copy, so a caller's array can never be corrupted. Kernels that overwrite everything (`gemm` with beta = 0,
@@ -173,7 +173,7 @@ a `Backend<nb::object>` calling back into Python for every primitive, and would 
   are visible to the caller. Outputs returned to NumPy are still copied (`to_vector`).
 * Verified: all suites pass (OpenBLAS cfg at 1 and 2 threads, second CPU cfg, torch cfg); new test `[zerocopy]`. CUDA remains untested.
 
-## Einstein sums: CSF multiway join, factorised plans, cost model (`backends/einsum_exec.cpp`, `backends/csf.*`, `jit/einsum_path.hpp`)
+## Einstein sums: CSF multiway join, factorised plans, cost model (`backends/einsum_exec.cpp`, `computation_graph/operands/intermediate/csf.*`, `computation_graph/components/nodes/ForeSum/equation/einsum_path.hpp`)
 - DISCREPANCY vs Python: none in results; Python's `einsum` is a single dense `np.einsum`/`torch.einsum` call. The C++ port evaluates the same
   equation along an optimised plan; outputs agree with the reference loop nest bit for bit (single-component multiway join) or to float rounding
   (GEMM, re-associated or factorised plans), and with `torch::einsum` / torch autograd within 5e-5 relative (tests `[einsum]`).
@@ -184,7 +184,7 @@ a `Backend<nb::object>` calling back into Python for every primitive, and would 
   factorised strategy; Insum (indirect einsum, GPU) = gather/scatter formulation of the inner loop, relevant to a future CUDA backend; SySTeC
   (symmetry) is not implemented. Not implemented: sparse intermediates between graph nodes, symmetric-operand savings, non-sum reductions.
 
-## Sparse COO einsum (`backends/sparse_coo.*`)
+## Sparse COO einsum (`computation_graph/operands/intermediate/sparse_coo.*`)
 - DISCREPANCY vs Python: none in results (Python has no sparse einsum; `torch.einsum` rejects sparse COO/CSR operands - measured). New, additive API.
 - PROPOSAL: gradients of a sparse operand are the dense gradient restricted to the stored pattern (the stored values are the parameters, every other cell a
   constant 0); verified against dense autograd masked to the pattern and against `torch.sparse.mm`'s gradient. Pattern growth is a separate dense-gradient mode, not implemented.
@@ -195,7 +195,7 @@ a `Backend<nb::object>` calling back into Python for every primitive, and would 
   CSF construction has one scalar loop (duplicate segment sum); single-thread numbers only (> 2 threads not measurable here); CUDA not built or tested.
 - Not done: specialised kernels / SIMD for the join (roadmap step 5 stays open), symmetric-operand savings, sparse intermediates between graph nodes of the tape (only inside one einsum).
 
-## Dispatcher, free loop order, precision modes, persistence (`backends/sparse_dispatch.*`, `csf.*`, `profile.*`)
+## Dispatcher, free loop order, precision modes, persistence (`computation_graph/components/nodes/ForeSum/sparse_dispatch.*`, `csf.*`, `profile.*`)
 - DISCREPANCY vs Python: none in results. Strategies agree within the rounding bound of (operands + 1) roundings, not bitwise; free-order joins sum duplicate leaves in an unspecified order.
 - PROPOSAL (implemented): precision modes fast/balanced/exact for the join accumulation (default fast = the reference's float order; balanced/exact differ from the reference loop nest by
   design and the bit-equality test applies to fast only). Not implemented: bf16/fp16 storage, deterministic plan pinning.
@@ -203,7 +203,7 @@ a `Backend<nb::object>` calling back into Python for every primitive, and would 
 - Measured limits: uniform, block, power-law and 2:4 sparsity only; one host (Sapphire Rapids container, 2 cores, 1 thread measured, +-30% jitter); the cost model still mispredicts sparse
   time by a geo-mean 0.78x (rms-log 2.1x) because conversion and iteration costs are not separately identifiable; PyTorch comparison at rank >= 7 is impossible (dense or dense-result).
   On the dense-representable rank-5 case PyTorch is faster for sparse-result-size problems (dense einsum 6.5 ms, sparse.mm 9.9 ms vs our dense-target join 7.9 ms, our COO-result join 66 ms).
-- Streaming (`einsum_auto_stream`): additive API, results identical to `einsum_auto` (tests `[stream]`: join, dense, tiled dense, pairwise plan, partial sums). Torch rows of `scripts/torch_highdim.py` are
+- Streaming (`einsum_auto_stream`): additive API, results identical to `einsum_auto` (tests `[stream]`: join, dense, tiled dense, pairwise plan, partial sums). Torch rows of `python/logds/AGREE/experiments/benchmarks/torch_highdim.py` are
   measured in subprocesses under an address-space limit: rank 7 / 9 and the 50^6 case fail with a real `DefaultCPUAllocator` error (`oom`) for dense einsum and `sparse.mm`; `torch.einsum` on sparse
   operands fails (`reshape is not implemented for sparse tensors`); `sparse.mm` needs a dense right operand. On the dense-representable cases PyTorch from DENSE input is faster (rank 5: 3.8 ms vs our dense-target
   join 7.4 ms; 2:4 sparsity, 50% density: 2.4 ms vs 27 ms), PyTorch from SPARSE input (`sparse.mm`) is 7.0 / 24.8 ms against our 7.4 / 27 ms.
@@ -229,7 +229,7 @@ NOT done: carrying the format through the tape. Plan, by operator class, so the 
 **5. MKL sparse BLAS (optional, `-DLOGDS_MKL_ROOT=<prefix>`).** `coo::mkl::spmm` for two-operand equations that matricise to S[M,K] * D[K,N] -> dense C (S in identity level order; CSR indices cached per pattern hash, values read LIVE from the Coo, no optimize step needed), used by `einsum_auto_dense` when `AutoOptions::mkl` (default true) and nnz*N >= 4096. Measured on 8 shapes (`bench_data/mkl_spmm.csv`, 1 thread): MKL 0.015-0.62 ms vs our join 0.108-1.66 ms: 3.7-8.6x faster than the join even after the group kernel (and 1.1-6x faster than the previous `auto`); err_u against a double reference 1.4-2.5 for both (equal accuracy). Not covered: sparse x sparse (mkl_sparse_spmm), batch labels, transposed layouts, threads (MKL runs with its own thread setting; the numbers are 1 thread), CUDA. The cost model has no MKL constants yet (the route is taken by rule where applicable); calibrating them per machine belongs with the cost-model refit below. Tests `[mkl]`. Kernel gap after the group kernel: our join is still 2-8x behind MKL on these shapes (at N=4: 3.4 ns vs 0.4 ns per non-zero). FMA gave only ~10%, so the multiply-add is not the bottleneck; where the rest goes (per-row iterate/dispatch, output zero-fill, row write-back) has NOT been profiled yet - that profile (callgrind on bench_overhead --profile) is the next kernel step.
 
 ## Python comparison of the SpMM / sparse x sparse cases (PyTorch 2.15 CPU, SciPy 1.18, NumPy; 1 thread)
-`scripts/python_spmm.py` (data: `bench_data/python_spmm.csv`), `scripts/python_spmm_ss.py`. Same shapes and densities as `bench_mkl`, but each side draws its own random matrix (same nnz to within sampling, not the same entries). Warm medians, ms.
+`python/logds/AGREE/experiments/benchmarks/python_spmm.py` (data: `bench_data/python_spmm.csv`), `python/logds/AGREE/experiments/benchmarks/python_spmm_ss.py`. Same shapes and densities as `bench_mkl`, but each side draws its own random matrix (same nnz to within sampling, not the same entries). Warm medians, ms.
 | M x K x N, density | our join | our auto (MKL route) | torch CSR mm | torch dense mm | scipy CSR @ dense |
 |---|---|---|---|---|---|
 | 4096x256x32, 0.01 | 0.108 | 0.022 | 0.067 | 0.505 | 0.077 |
@@ -258,7 +258,7 @@ Consequences: (1) crossover SpMM↔GEMM is at density ≈ β_G/β_M, not where t
 cheapest route is the one with the smallest α, whatever its β; (3) conversion (scatter/zero) is a *multiplicative* cost on nnz and numel, so it
 can outweigh the GEMM itself at low density — the mirror removes it.
 
-Fit (`scripts/fit_matprod.py`, weighted NNLS on 1/t, forced-route timings of the ttm family, 1 thread, ±30% jitter):
+Fit (`python/logds/AGREE/train_models/cost_model/fit_matprod.py`, weighted NNLS on 1/t, forced-route timings of the ttm family, 1 thread, ±30% jitter):
 
 | fit on ranks | held-out | route picked = fastest | regret geo / worst |
 |---|---|---|---|
@@ -293,7 +293,7 @@ Next: cache parse_eq/matricise per equation, drop the nnz·N<4096 skip in favour
   (LOGDS_STATS_MIN overrides, huge = off). Effect on the high-dimensional suite: none measurable (A/B on hd9_ttm 30-31 ms vs 30-34 ms, strategies unchanged). A BENEFIT is not demonstrated: it needs skewed / correlated data where independence is wrong.
 * calibrate(): measures the statistics cost against from_keys (stats_min_nnz = smallest size with cost <= 10%: 200000 here, 0.59 ns/nnz vs 21 ns/nnz load), adds very large dense images (up to 5e7 cells) and fits the beyond-cache conversion surcharge
   (`zero_far` 0.285 ns/cell beyond `llc_cells` = 2.5e5 cells on this machine). New persisted parameters: zero_far, llc_cells, stats_min_nnz (+ gemm_ridge_n, gemm_kn_ns, gemm_mn_ns, mkl_row_ns, mkl_cell_ns from before). Held-out routing 261/278, regret geo 1.020.
-* NOT fixed by this: chain3 / batched still pick dense on ~1e8-cell images. The dense estimate moved from 138 to 162 ms (measured 225-243 ms) but the join estimate is unchanged (311 ms vs measured 5.8 ms): the planner prices a fused 3-way loop, the executor runs pairwise. That needs the sparse-aware contraction planner (extend jit/einsum_path.hpp).
+* NOT fixed by this: chain3 / batched still pick dense on ~1e8-cell images. The dense estimate moved from 138 to 162 ms (measured 225-243 ms) but the join estimate is unchanged (311 ms vs measured 5.8 ms): the planner prices a fused 3-way loop, the executor runs pairwise. That needs the sparse-aware contraction planner (extend computation_graph/components/nodes/ForeSum/equation/einsum_path.hpp).
 
 ## Planner fixes: data-driven join estimate, header-only plan key, extraction model (2026-11-04)
 
@@ -366,7 +366,7 @@ probe, SIMD merge, linear merge, leapfrog) with branch-and-bound pruning on chea
 
 **Method.** Benchmarks that run all routes of all cases in one process are not reliable on this VM: a fresh 330 MB output costs 2-5x more after other routes have left large mirrors behind
 (`batched_r6_n22_d0.0001`: 350 ms in a 117-case sweep, 144 ms in its own process). All figures below come from ONE PROCESS PER CASE on core 0 with nothing else running, for the C++ side
-(`/tmp/sweep1.sh`) and for Python (`/tmp/pysweep.sh` -> `scripts/scale_python2.py --only`). The stored `py_new.csv` was off by -60%..+140% against the clean re-run (e.g. `torch.bmm`
+(`/tmp/sweep1.sh`) and for Python (`/tmp/pysweep.sh` -> `python/logds/AGREE/experiments/exp1bc/scale_python2.py --only`). The stored `py_new.csv` was off by -60%..+140% against the clean re-run (e.g. `torch.bmm`
 `r3_n215_d0.5`: 3.08 ms stored, 7.9 ms clean), so every ratio built on it was withdrawn.
 
 **Batched matrix products.** `mkl::matricise_batched` folds shared-and-kept labels into a block-diagonal CSR (row = b*M+m, col = b*K+k) over contiguous dense blocks; `mkl::spmm(..., batch, beta)`;
@@ -428,7 +428,7 @@ RowSparse beats COO-auto in 128/141 cases and dense-auto in 54/141; the oracle o
 
 ## A2: Gustavson sparse x sparse product, skew and the estimator tiers (2026-11-04)
 
-**New family `spgemm`** (`scripts/gen_spgemm.py`, Python baseline branch in `scripts/scale_python2.py`): `C = A @ B`, both sparse, `n in {100..10000}`, density `{1e-3,1e-2,1e-1}`, skew alpha `{0, 0.8, 1.3}` (index probability ~ (i+1)^-alpha on the contracted label, hub columns of A meet hub rows of B), 34 cases. Skew raises the flops of the same nnz by 10-100x (n1000_d1e-3: 1e3 -> 8.8e4).
+**New family `spgemm`** (`python/logds/AGREE/data_gen/gen_spgemm.py`, Python baseline branch in `python/logds/AGREE/experiments/exp1bc/scale_python2.py`): `C = A @ B`, both sparse, `n in {100..10000}`, density `{1e-3,1e-2,1e-1}`, skew alpha `{0, 0.8, 1.3}` (index probability ~ (i+1)^-alpha on the contracted label, hub columns of A meet hub rows of B), 34 cases. Skew raises the flops of the same nnz by 10-100x (n1000_d1e-3: 1e3 -> 8.8e4).
 
 **What the existing auto does here (sparse delivery):** the multiway join is 5-85x slower than SciPy's CSR@CSR (n3162_d0.01_s0: 2988 ms vs 37.5 ms), sum over the 34 cases 13726 ms vs best Python 681 ms. The join is the wrong kernel for a plain sparse x sparse product with accumulation.
 
@@ -442,7 +442,7 @@ RowSparse beats COO-auto in 128/141 cases and dense-auto in 54/141; the oracle o
 
 Best of the two phases beats the best Python in 19 of 34 cases (median ratio 0.72). It loses where d=0.1 (torch dense GEMM wins at n<=1000: 17.7 ms vs 34-127 ms) and at the heaviest skew (n3162_d0.01_s1.3: 442 vs 318 ms, n3162_d0.001_s1.3: 62 vs 37 ms). Precision: max 1.7 u over all cases, same as auto and SciPy.
 
-**Estimator tiers (the point of the family).** `scripts/fit_spgemm.py`: forward selection over structural terms, NNLS on relative error, leave-one-n-out CV.
+**Estimator tiers (the point of the family).** `python/logds/AGREE/train_models/cost_model/fit_spgemm.py`: forward selection over structural terms, NNLS on relative error, leave-one-n-out CV.
 - *stats tier* (exact flops from the row-length walk `sum_k colcount_A(k) * rowcount_B(k)`, expected output `N(1-exp(-f_row/N))`, non-empty rows): two-phase terms `{flops, rows, 1, rowscan, outlogs}`, **LOFO rms log error 0.23, worst 2.0x**.
 - *header tier* (uniform `nnzA*nnzB/K`): **rms log 1.32, worst 79x** - skew breaks the header estimate by up to two orders of magnitude, as predicted; the stats tier removes it at O(nnz(A)) once per pattern pair (cached).
 
@@ -478,7 +478,7 @@ Results (sweep `/tmp/wl_batched_G.csv`, one process per case, core 0, err_u max 
 - Dense by value, best of ours (old routes U new) vs best Python: 93/117 faster (old routes alone 89); total 791 ms vs 1360 ms. New routes win 38 cases, all at d<=1e-2; by density: d1e-4 236->108 ms, d1e-3 406->200, d1e-2 471->286, d0.1 173->113, d0.5 74->84 (0/20 beaten there: torch_dense batched GEMM wins; a cblas batched-GEMM route is missing).
 - RowSparse delivery: 411 ms total, 0.02-6 ms where Python takes 7-1000 ms (not like-for-like with Python's dense output).
 - Losses: 24 cases, 10 at d=0.5, most under 3 ms (timer noise region); worst 3.9x at 0.01 ms.
-- Time equations (scripts/fit_batched.py, forward selection + NNLS, leave-one-rank-out CV mean |rel err|): own RowSparse 1.80*live*N+0.162*nnz*N+0.0007 (29%); MKL RowSparse 0.47*live*N+0.135*nnz*N+0.002 (37%); own dense 1.76*live*N+0.134*tot*N+0.154*nnz*N (37%); MKL dense 0.173*tot*N+0.74*live*N+0.137*nnz*N (41%); units ms per 1e6. Errors are dominated by sub-ms cases; the fit is adequate for the route choice, not for absolute prediction.
+- Time equations (python/logds/AGREE/train_models/cost_model/fit_batched.py, forward selection + NNLS, leave-one-rank-out CV mean |rel err|): own RowSparse 1.80*live*N+0.162*nnz*N+0.0007 (29%); MKL RowSparse 0.47*live*N+0.135*nnz*N+0.002 (37%); own dense 1.76*live*N+0.134*tot*N+0.154*nnz*N (37%); MKL dense 0.173*tot*N+0.74*live*N+0.137*nnz*N (41%); units ms per 1e6. Errors are dominated by sub-ms cases; the fit is adequate for the route choice, not for absolute prediction.
 - Open: not yet wired into auto (needs per-slice live-row count at ingest; delivery-format selector); batched GEMM for d>=0.1.
 
 ## Star (sbx,sby,sbz->s): factorised reduce-then-intersect - 74 cases
@@ -504,7 +504,7 @@ Sweep `/tmp/wl_star_G.csv` (one process per case, core 0), best of ours vs best 
 
 ## Route registry and the C++ retuning loop (auto restructuring)
 
-Design (include/logds/AGREE/backends/routes.hpp, tune.hpp; src/backends/routes*.cpp, tune.cpp; CLI src/examples/tune_routes.cpp):
+Design (include/logds/AGREE/computation_graph/components/nodes/ForeSum/routes/routes.hpp, tune.hpp; src/backends/routes*.cpp, tune.cpp; CLI src/examples/tune_routes.cpp):
 - A `Route` = probe (applicability + FEATURES from headers / cached ingest statistics, never a speculative run) + predictor (`Model`: sum of coefficient x product-of-features terms, data not code) + run (the kernel,
   delivering its native `Output`: dense buffer, COO or RowSparse). Built-in routes: batched.{own,mkl}.{rowsparse,dense}, star.{keys,mirror,bitmap}, outer.emit, rows.chain, spgemm.twophase, and one
   `legacy.<family>.{dense,coo}` route per family that runs the general planner (AutoOptions::routes = false) so planner and specialised kernels are ranked by the same kind of model.
@@ -609,8 +609,8 @@ Running time depends on the pair (route, delivered format), not on the route alo
 ## Sparse-tensor experiments: C++ (legacy / auto engine) against PyTorch (2026-11-05)
 
 Workloads as `src/examples/bench_engine.cpp` (spmm, chain3, star, batched; 36 points x fwd / fwd+bwd), one thread, core 0, 3 repetitions of each side (medians; spread in the CSV).
-PyTorch side: `python/examples/bench_sparse_pytorch.py` (dense `torch.einsum`, hand rewrites, `torch.sparse` mm/bmm/sum, with the conversion of the dense input INSIDE the timing for the `_conv`
-variants, because the tape receives X dense). Join: `python/examples/compare_sparse.py`. "Best Python" counts the variants that start from a dense X; `--all-variants` adds those fed a
+PyTorch side: `python/logds/AGREE/experiments/benchmarks/bench_sparse_pytorch.py` (dense `torch.einsum`, hand rewrites, `torch.sparse` mm/bmm/sum, with the conversion of the dense input INSIDE the timing for the `_conv`
+variants, because the tape receives X dense). Join: `python/logds/AGREE/experiments/benchmarks/compare_sparse.py`. "Best Python" counts the variants that start from a dense X; `--all-variants` adds those fed a
 pre-converted sparse tensor (unfair to a tape that receives X dense, but the right comparison once COO inputs can be handed to the tape).
 
 | | python best | legacy | auto |
@@ -680,7 +680,7 @@ delivery) against the picked route + the decision cost, threshold = the size fro
 - NOT in C++: the L3 expert stack (and its risk-aware variant) is a Python prototype; its decision time in the policy tables was assumed (0.05-1 ms). The shipped decision above the tier is the C++ route tree (L2, measured 0.06-0.10 ms).
 
 ### Against Python, measured fresh on the same files (2026-11-09; core 0, 1 thread, same session)
-Python: `scripts/scale_python2.py` (PyTorch 2.15 CPU, SciPy, warm medians, results checked against the reference; variants with err > 5e-3 relative are dropped: torch_csr is wrong in 24 cases); C++: `tune_routes autotime` = cold `einsum_auto_dense` with the
+Python: `python/logds/AGREE/experiments/exp1bc/scale_python2.py` (PyTorch 2.15 CPU, SciPy, warm medians, results checked against the reference; variants with err > 5e-3 relative are dropped: torch_csr is wrong in 24 cases); C++: `tune_routes autotime` = cold `einsum_auto_dense` with the
 route tree trained WITHOUT the case (3 base-case splits, seeds 7/8/9) and the size tier 1e7 from config/machine.conf, i.e. the SHIPPED decision (the C++ route tree), not the L3 stack. Raw: data/route_tree/python_thin.csv, auto_final_{7,8,9}.csv.
 "fair" = the best Python variant charged with the conversion of its inputs; "pre-built" = sparse tensors built outside the timing. Dense result on both sides.
 | set | n | C++ ms | Python fair ms | C++ faster in | geomean speedup (fair) | vs pre-built (sum / geomean) |
@@ -699,11 +699,11 @@ route tree trained WITHOUT the case (3 base-case splits, seeds 7/8/9) and the si
 
 ## Expert stack (L3) in C++ — parity with Python
 
-`scripts/expert_stack.py` trains the portable experts (one time forest + one ok forest per algorithm and fwd/bwd, score `expm1(mean + λ·sd)`, p(ok) < 0.5 excluded) and exports them; `src/backends/experts.cpp` evaluates them without any library (`LOGDS_EXPERTS=<file>` or `routes::load_experts`). Checked with `tune_routes experts-dump` against the Python dump on split seed 7 (182 held-out cases): 15,808 shared (sample, candidate) pairs, max |Δ log-mean| 5e-5 (float rounding), |Δ sd| 5e-6, |Δ p(ok)| 5e-7; the argmin pick is identical on all 542 samples. Held-out quality (seed 7): mean ratio ×1.109, 2 failing picks. `data/route_tree/experts.txt` is trained on all cases (its own evaluation means nothing). Opt-in for now. The two MKL batched tests decline in a build without MKL; the full suite (144) passes in the MKL build.
+`python/logds/AGREE/models/expert_stack/trees/cart/expert_stack.py` trains the portable experts (one time forest + one ok forest per algorithm and fwd/bwd, score `expm1(mean + λ·sd)`, p(ok) < 0.5 excluded) and exports them; `src/backends/experts.cpp` evaluates them without any library (`LOGDS_EXPERTS=<file>` or `routes::load_experts`). Checked with `tune_routes experts-dump` against the Python dump on split seed 7 (182 held-out cases): 15,808 shared (sample, candidate) pairs, max |Δ log-mean| 5e-5 (float rounding), |Δ sd| 5e-6, |Δ p(ok)| 5e-7; the argmin pick is identical on all 542 samples. Held-out quality (seed 7): mean ratio ×1.109, 2 failing picks. `data/route_tree/experts.txt` is trained on all cases (its own evaluation means nothing). Opt-in for now. The two MKL batched tests decline in a build without MKL; the full suite (144) passes in the MKL build.
 
 ## Expert stack: pooled periodic-embedding residual MLP vs forests (held-out base cases, seeds 7/8/9)
 
-`scripts/mlp_stack.py`: one pooled network (periodic sin/cos embedding, expert embedding, 2 residual blocks, time head + ok head), 5-seed ensemble gives the sd, same score and same evaluation as the forest experts.
+`python/logds/AGREE/train_models/others/fit_mlp_stack.py (model: models/others/mlp_net.py)`: one pooled network (periodic sin/cos embedding, expert embedding, 2 residual blocks, time head + ok head), 5-seed ensemble gives the sd, same score and same evaluation as the forest experts.
 
 | split | forests: mean ratio / within5 / failing / ran ms | MLP: mean ratio / within5 / failing / ran ms |
 |---|---|---|
@@ -715,7 +715,7 @@ Accuracy is better; the cost is the decision time, which has NOT been measured i
 
 ## Tiny student (x -> scores over all 114 routes, ListNet on measured times), held-out base cases
 
-`scripts/student_stack.py`: 2 hidden layers of 32 (~5.7k multiply-adds, one pass for all candidates), softmax-over-routes target built from the measured log-times (tau 0.3), no ok head; the forest experts can verify the top-K.
+`python/logds/AGREE/train_models/student/fit_student_stack.py (model: models/student/student_net.py)`: 2 hidden layers of 32 (~5.7k multiply-adds, one pass for all candidates), softmax-over-routes target built from the measured log-times (tau 0.3), no ok head; the forest experts can verify the top-K.
 
 | split | forests (all cands) ratio / within5 | student top-1 | student top-3 + forest check | top-5 + forest check |
 |---|---|---|---|---|
@@ -727,7 +727,7 @@ Failing picks are unchanged (2/1/0). Verification by the forest lowers quality h
 
 ### Student in C++ (routes.student, experts.topk; LOGDS_STUDENT=<file>)
 
-`experts.hpp::Student` ranks every route in one pass (~5.7k multiply-adds); the forest ok-models verify the top `experts.topk` (3) and the first that passes wins; none passing, or any measured candidate present, falls back to the full forest search. Parity on split 7: 526 of 542 samples pick the same route as scripts/student_stack.py; the 16 others are picks of routes that the benchmark table never measured (Python only sees measured candidates). Decision time (autotime, split 7, core 0, mean `choose`): tree 79 us, forest experts 147 us, student cascade 85 us; total auto time 796 / 755 / 750 ms. The student itself costs ~1 us; the remaining ~70 us is shared infrastructure (probes, candidate construction, cost models, ~12 us case features), not the model. `data/route_tree/student.txt` is trained on all cases.
+`experts.hpp::Student` ranks every route in one pass (~5.7k multiply-adds); the forest ok-models verify the top `experts.topk` (3) and the first that passes wins; none passing, or any measured candidate present, falls back to the full forest search. Parity on split 7: 526 of 542 samples pick the same route as python/logds/AGREE/train_models/student/fit_student_stack.py (model: models/student/student_net.py); the 16 others are picks of routes that the benchmark table never measured (Python only sees measured candidates). Decision time (autotime, split 7, core 0, mean `choose`): tree 79 us, forest experts 147 us, student cascade 85 us; total auto time 796 / 755 / 750 ms. The student itself costs ~1 us; the remaining ~70 us is shared infrastructure (probes, candidate construction, cost models, ~12 us case features), not the model. `data/route_tree/student.txt` is trained on all cases.
 
 ### Where the ~80 us of a decision goes (LOGDS_STAGE_TIMES=1, split 7, core 0, student path)
 
@@ -754,7 +754,7 @@ Experts are keyed by `(expert-family id << 1) | bwd` (53 bits), the student's ro
 
 **Corrections.** (1) The old "best route" included `stream.auto`, a streamed delivery that `auto` can never select; it is excluded now. (2) The chain3 "wrong picks, `rows.chain` where the best is 5-10x faster" was wrong: the pick was the best route; the loss was the size tier / decision cost (below). (3) The old Python figures were one-shot, "pre-built" (dense / CSR operands free) and, for triangle, star and outer2, without any conversion.
 
-**Method (`scripts/scale_python3.py`, `scripts/cmp_python_cpp.py`).** Every Python route starts from the same sparse COO keys/values the C++ call receives; conversion (COO -> dense by zeros+scatter, scipy CSR, torch CSR/COO) is inside the time; conversions and kernels are medians of 3-300 repetitions; 1 thread, core 0. `torch.einsum(eq, dense operands)` is timed too. Two comparisons: BEST = best measured C++ route (delivered format, no `stream.*`) vs the best Python implementation incl. conversion; AUTO = the whole `einsum_auto_dense` call (decision + kernel + delivery, held-out picks of splits 7/8/9) vs `torch.einsum` on the densified operands, i.e. what a Python user writes. "Slower" = more than 2 us AND 5 %. Data: `data/route_tree/cpp_vs_python_end_to_end.csv`.
+**Method (`python/logds/AGREE/experiments/exp1bc/scale_python3.py`, `python/logds/AGREE/experiments/exp1bc/reports/cmp_python_cpp.py`).** Every Python route starts from the same sparse COO keys/values the C++ call receives; conversion (COO -> dense by zeros+scatter, scipy CSR, torch CSR/COO) is inside the time; conversions and kernels are medians of 3-300 repetitions; 1 thread, core 0. `torch.einsum(eq, dense operands)` is timed too. Two comparisons: BEST = best measured C++ route (delivered format, no `stream.*`) vs the best Python implementation incl. conversion; AUTO = the whole `einsum_auto_dense` call (decision + kernel + delivery, held-out picks of splits 7/8/9) vs `torch.einsum` on the densified operands, i.e. what a Python user writes. "Slower" = more than 2 us AND 5 %. Data: `data/route_tree/cpp_vs_python_end_to_end.csv`.
 
 | family | BEST: C++ slower than best Python, conversion charged (pre-built, old view) | AUTO slower than torch.einsum + densification | AUTO slower than einsum kernel alone (free dense) | sum AUTO vs sum torch.einsum+dens |
 |---|---|---|---|---|
@@ -772,7 +772,7 @@ Densification is 63 % of the best Python time for chain3 (median 5.8 us); chargi
 
 ### 1b/1c: best C++ vs best Python, and the ForeSum ablation vs torch.einsum (ForeSum = the predictive-based Einstein-sum query optimizer, formerly "auto"; API symbols keep their names)
 
-Scripts: `scripts/analyze_1bc.py` (tables, instance rows, dimension ranking), `scripts/run_ablation_cpp.sh` (C++ side: baseline / cost model / L3 / student alone, each with and without the size tier, one core, held-out cases of splits 7/8/9 with models trained on the train split only), `scripts/scale_python3.py` (Python, conversions charged), `scripts/analyze_1a.py` (pipeline without the einsum node), `scripts/bench_common.py`. Outputs in `data/route_tree/1bc/` (`1b_instances.csv`, `1c_instances.csv`, `dims.csv`, `1bc_summary.md`). Times in ms, one row per instance.
+Scripts: `python/logds/AGREE/experiments/exp1bc/reports/analyze_1bc.py` (tables, instance rows, dimension ranking), `scripts/run_ablation_cpp.sh` (C++ side: baseline / cost model / L3 / student alone, each with and without the size tier, one core, held-out cases of splits 7/8/9 with models trained on the train split only), `python/logds/AGREE/experiments/exp1bc/scale_python3.py` (Python, conversions charged), `python/logds/AGREE/experiments/exp1a/reports/analyze_1a.py` (pipeline without the einsum node), `python/logds/AGREE/experiments/commons/bench_common.py`. Outputs in `data/route_tree/1bc/` (`1b_instances.csv`, `1c_instances.csv`, `dims.csv`, `1bc_summary.md`). Times in ms, one row per instance.
 
 Held-out, 302 common cases (decision + kernel + delivery vs torch.einsum on densified operands), geomean speed-up vs torch.einsum / faster in %: baseline (default planner, no decision) 3.59x / 90 %; cost model 3.39x / 89 %; **ForeSum (L3) 3.31x / 89 %**; student alone 3.58x / 91 % (on 302 cases; 20 held-out cases were not timed in this first version: the table could not score the student's single top-1 route and `autotime` skipped the case - NOT a failed run, see the corrected section below); best of baseline/cost/L3 3.99x / 91 %. **With the size tier on, ForeSum does NOT beat our own baseline** (batched: 7.1 ms vs 3.5 ms summed; chain3 2.4 vs 2.9 ms; star 2.2 vs 2.3 ms). Regret vs the best C++ route (geomean time/best): baseline 4.17, cost 4.41, ForeSum 4.52, best-of-three 3.76, torch.einsum 14.98. With the tier off (decision quality alone) ForeSum is far better than the cost model (geomean time/best 8.3 vs 16.4; chain3 17 vs 119) but both lose to the baseline, because the decision costs 20-40 us on queries that take 2-10 us. The gap between ForeSum and the oracle is therefore decision overhead + a few mis-picks (batched), not the ranking model. Run-to-run variation of the 100-200 ms outer2 cases is a few percent (ForeSum 696.8 ms in an earlier run of split 7, 763 ms here).
 
@@ -793,7 +793,7 @@ Result, held-out, on the 272 cases scorable in both A and B (the test sets diffe
 ## 1b/1c redone on the new kernels (configuration C, 2026-11-11; data in `data/route_tree/1c_config_C`)
 
 What changed since configuration B: the new `outer.dense` kernel (write-once, Highway broadcast), destination reuse for forward dense results, lock-free route lookup and cached decision parameters.
-* **Table `table_thin_v4`** = `table_thin_v3` + 183 `outer.dense` rows (`outer_dense_rows.csv`, `scripts/merge_table_rows.py`). The other routes were not re-measured: a drift sample (14 cases over batched, chain3 (4 of 5), star, triangle (4 of 5)) ran before the measurement job was cut short; the incomplete cases (`chain3_r6_n9_d0.0001`, `triangle_r5_n14_d0.001`) were dropped, and a full re-measurement of all 188 outer2 routes was abandoned after 8 cases in two hours (the slow `plan.ndvec.*` routes time out). Rows of the 81 `skipped_mem` states of `outer.dense` are absent.
+* **Table `table_thin_v4`** = `table_thin_v3` + 183 `outer.dense` rows (`outer_dense_rows.csv`, `python/logds/AGREE/data_gen/merge_table_rows.py`). The other routes were not re-measured: a drift sample (14 cases over batched, chain3 (4 of 5), star, triangle (4 of 5)) ran before the measurement job was cut short; the incomplete cases (`chain3_r6_n9_d0.0001`, `triangle_r5_n14_d0.001`) were dropped, and a full re-measurement of all 188 outer2 routes was abandoned after 8 cases in two hours (the slow `plan.ndvec.*` routes time out). Rows of the 81 `skipped_mem` states of `outer.dense` are absent.
 * `outer.dense` is the fastest measured route on 146 of 183 outer2 cases (37 of the 41 cases above 5 ms; those cases are 98.7% of the family's best-route time).
 * Cost models, experts and student were retrained on the new table for splits 7/8/9 (`train_splits.sh`), then the five variants (± size tier) were timed on the held-out cases (`run_ablation_cpp.sh`, core 0, 15 reps).
 * Held-out (396 cases) vs `torch.einsum`, faster-or-comparable: baseline 77%, cost model 81%, **ForeSum L3 99%**, student alone 99%, student + ok check 98%. Sum of times over the held-out outer2 cases: baseline 1734 ms, L3 504 ms, student 585 ms, student + ok 805 ms. Geomean time / best C++ route: baseline 4.85, L3 2.09.
@@ -819,7 +819,7 @@ What changed since configuration B: the new `outer.dense` kernel (write-once, Hi
 
 ### Hand-over between the gateway and ForeSum (threshold refit, 2026-11-11; `data/route_tree/1c_config_C/gateway_threshold`)
 
-The held-out cases of the three splits were timed with the gateway everywhere (`routes.min_dflops=1e30`) and with ForeSum everywhere (`min_dflops=0`), 624 (split, case) pairs, `scripts/model_selection/fit_gateway_threshold.py`.
+The held-out cases of the three splits were timed with the gateway everywhere (`routes.min_dflops=1e30`) and with ForeSum everywhere (`min_dflops=0`), 624 (split, case) pairs, `python/logds/AGREE/train_models/gateway/fit_gateway_threshold.py`.
 * The gateway is faster than ForeSum on 95% (batched), 98% (triangle), 80% (star), 79% (outer2) and 75% (chain3) of the cases, but the large cases dominate the summed time and there ForeSum wins (outer2 757 vs 614 ms, chain3 40 vs 17 ms): the gateway was trained up to 1e7 dflops and extrapolates beyond.
 * Per-class thresholds fitted leave-one-split-out on the SUMMED time overfit those few large cases (they fitted 1e8-2.7e8 or "never ForeSum"): 756 ms against 660 ms for ForeSum everywhere. Not used.
 * A single scalar cap (gateway below it, ForeSum above), whole set: total ms / geomean time per case: ForeSum everywhere 660.2 / 22.2 us; cap 1e6 656.3 / 9.6 us; **1e7 651.4 / 8.75 us (the machine default `routes.min_dflops`, kept)**; 3e7 650.3 / 8.4 us; 1e8 650.6 / 8.3 us; gateway everywhere 821.0 / 8.6 us. Caps between 1e7 and 1e8 differ by less than the noise and lie outside the gateway's training range, so the default stays at 1e7 and `routes.by_class` stays off. The gain of the whole step is in the typical case (geomean -60%), not in the total.
@@ -839,7 +839,7 @@ The default planner alone is slower than the best fair Python (0.82x, 33/72): th
 Gated MLP + prototype-memory einsum block (`bh,kh->bk`, `bk,kh->bh`, P = K x H at 2% density), 34 points (17 cases x {fwd, fwd_bwd}), core 0, one process per case and repetition, 3 repetitions. The first run lost clearly to Python (ForeSum+gateway 0.41x against the best Python variant, legacy 0.35x; sum 2628 ms against 1760 ms). Two faults in `einsum_exec.cpp` (the dense pairwise path used by the legacy engine and by every dense route), both measured, neither a decision problem:
 1. **Summed-run dot kernel (commit 4c76e16, "no-permute dense pair kernel").** A contraction whose operands end in the same *contracted* run (`bh,kh->bk`) ran a per-cell dot product instead of a GEMM: 1.4-2.2x slower fwd_bwd at H >= 32 than the previous commit. Found by a same-session A/B of binaries built from the Nov-7 tree, 35e58c9, 4c76e16, 95a83b9 and 84e73b4 (interleaved, 3 repetitions). Now restricted to elementwise runs, pure batched dots and work <= 4096.
 2. **Physical transposition of the large operand.** `bh,kh->bk` permuted the whole K x H matrix P (2M cells, ~10 ns/cell) to [H, K] on every call; gdb stack sampling put 7 of 8 samples in `permute_fast`. An operand already laid out as [batch, K, M] / [batch, N, K] is now passed to the GEMM with its transpose flag (direct and cached-plan paths). L4_H128_B8 forward 26 ms -> 1.7 ms (Python 1.7), L4_H512_B128 forward 181 -> 34 ms (Python 55).
-Result after both fixes (legacy / cold / ForeSum+gateway; `scripts/analyze_exp2.py`): sums 938 / 813 / 842 ms against Python fair 1885 and best incl. pre-built 1731. Geomean speed-up vs fair Python 2.20x / 2.28x / **2.29x** (faster on 27 / 28 / 28 of 34); vs the best variant including the pre-built sparse operands (which are not charged the conversion, so unfair to us) 1.93x / 2.00x / **2.01x** (faster on 25 / 26 / 26). Remaining losses to the best variant (8 of 34, all against `eager_sparse_pre` unless stated): L4_H512_B128 fwd_bwd 0.51x, L4_H128_B32 fwd_bwd 0.59x, L4_H256_B128 fwd_bwd 0.62x, L4_H128_B8 fwd_bwd 0.65x (the backward of the memory block), L2_H64_B64 fwd_bwd 0.88x, L4_H128_B32 fwd 0.93x, L4_H256_B128 fwd 0.97x (script), L1_H64_B64 fwd_bwd 0.99x.
+Result after both fixes (legacy / cold / ForeSum+gateway; `python/logds/AGREE/experiments/exp2/reports/analyze_exp2.py`): sums 938 / 813 / 842 ms against Python fair 1885 and best incl. pre-built 1731. Geomean speed-up vs fair Python 2.20x / 2.28x / **2.29x** (faster on 27 / 28 / 28 of 34); vs the best variant including the pre-built sparse operands (which are not charged the conversion, so unfair to us) 1.93x / 2.00x / **2.01x** (faster on 25 / 26 / 26). Remaining losses to the best variant (8 of 34, all against `eager_sparse_pre` unless stated): L4_H512_B128 fwd_bwd 0.51x, L4_H128_B32 fwd_bwd 0.59x, L4_H256_B128 fwd_bwd 0.62x, L4_H128_B8 fwd_bwd 0.65x (the backward of the memory block), L2_H64_B64 fwd_bwd 0.88x, L4_H128_B32 fwd 0.93x, L4_H256_B128 fwd 0.97x (script), L1_H64_B64 fwd_bwd 0.99x.
 Honest consequences: (a) the earlier "C++ loses at small batch and large K" finding was these two faults, not a decision weakness; (b) the regression existed since 4c76e16, so every legacy / cold number measured with later binaries on dense-contraction-heavy workloads (experiment 3's batched / chain3 rows, the legacy column) is to be re-measured; (c) the gateway/ForeSum decision made no difference here (cold 2.00x vs ForeSum+gateway 2.01x): the gain is the kernel. Tests: 146 cases pass.
 
 ### Experiment 3 re-measured after the two dense-path fixes (2026-11-11)

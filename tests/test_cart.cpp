@@ -1,7 +1,7 @@
 // Regret CART over enumerated features: learns a synthetic rule, round-trips through text, and respects the regret (not accuracy) objective.
 #include <catch2/catch_test_macros.hpp>
 #include <random>
-#include "logds/AGREE/meta/cart.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/ai/experts/cart.hpp"
 using namespace logds::AGREE::meta;
 namespace {
 enum class F { Density, Rows, Cols, Flops };            // first enumerator = cell 0
@@ -45,7 +45,7 @@ TEST_CASE("cart: unknown names fail loudly", "[cart]") {
 }
 
 // ---- the route tree: named features, routes as classes ----
-#include "logds/AGREE/meta/route_tree.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/ai/experts/route_tree.hpp"
 TEST_CASE("route tree: learns a rule over named features, ranks classes per leaf, never prefers an unavailable class, round-trips", "[cart][routetree]") {
     std::mt19937 g(7); std::uniform_real_distribution<double> u(0, 1);
     RouteTree t; t.features = {"nnz", "cells", "noise"}; t.classes = {"a.small", "b.large", "c.rare"};

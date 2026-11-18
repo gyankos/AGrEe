@@ -4,9 +4,9 @@
 # EXPERIMENT 1 (1a): the JIT gated-MLP pipeline WITHOUT the einsum node (suite jit_gated_mlp: batch / width / depth sweeps, forward and forward+backward, 17 cases x 2 phases):
 # the C++ backends (std, numcpp) against the PyTorch variants (eager, script). The pipeline has NO einsum node, so the ForeSum engines and their gates are never called and all engines are
 # the same code (the reference run shows them equal within noise): the default is the baseline engine only (ENGINES=legacy,cold,auto,auto_bound to run them anyway, as a noise estimate). Then
-#   scripts/analyze_1a.py        the comparison table C++ vs Python (geomean speed-up, % of wins), the most correlated dimensions, one row per instance
-#   scripts/compare_exp1.py      the same tables next to the reference run (data/results_3exp/all.csv, our VM), the machine factor, the scalability sweeps (+ plot) and the compliance checks
-#   scripts/plot_exp1.py         the final figure (sweeps, time vs FLOPs, speed-up, cold time), axis scales chosen by auto_scale; exp1_fig_<phase>.png/pdf + the log-log exponents
+#   python/logds/AGREE/experiments/exp1a/reports/analyze_1a.py        the comparison table C++ vs Python (geomean speed-up, % of wins), the most correlated dimensions, one row per instance
+#   python/logds/AGREE/experiments/exp1a/reports/compare_exp1.py      the same tables next to the reference run (data/results_3exp/all.csv, our VM), the machine factor, the scalability sweeps (+ plot) and the compliance checks
+#   python/logds/AGREE/experiments/exp1a/reports/plot_exp1.py         the final figure (sweeps, time vs FLOPs, speed-up, cold time), axis scales chosen by auto_scale; exp1_fig_<phase>.png/pdf + the log-log exponents
 # One timing core (the fastest physical core; CPU=n forces one), every (case, engine, repetition) in its own process pinned to it (scripts/run_experiments.sh), nothing built here (<build_dir> has bench_yaml).
 # Environment:  PYTHON_BIN=python3 (needs torch, numpy, pyyaml, matplotlib for the plot)  REPS=3  IMPLS=std,numcpp  ENGINES=legacy  MKL_ROOT=<prefix with lib/ if the build uses MKL>
 #               REF=data/results_3exp/all.csv   SHIELD=1 / GOVERNOR=1 as in run_table.sh   QUICK=1 (smoke test)  PY_VARIANTS=eager,script,compile (compile = torch.compile, Inductor; needs a C++ compiler on PATH; script_fused needs the NNC / LLVM CPU fuser, which the pip CPU wheels lack (torch._C._llvm_enabled() is False, error "LLVM Backend not found"): it is skipped with 'variant script_fused unavailable' and the reference run has no such rows either)
@@ -30,20 +30,20 @@ if [ "${SHIELD:-0}" = 1 ] || [ "${GOVERNOR:-0}" = 1 ]; then
   if [ "$(id -u)" != 0 ]; then sudo -v && { P=$$; while kill -0 "$P" 2>/dev/null; do sudo -n true 2>/dev/null; sleep 45; done & SUDO_KEEP=$!; }; fi
 fi
 GOVSAVE=(); restore_governor() { for e in "${GOVSAVE[@]}"; do echo "${e#*:}" | sudo tee "/sys/devices/system/cpu/cpu${e%%:*}/cpufreq/scaling_governor" >/dev/null 2>&1 || true; done; }
-if [ -n "${CPU:-}" ]; then PRIMARY=$CPU; SIBLINGS=$("$PY" "$HERE/bench_cores.py" siblings "$CPU"); else read -r PRIMARY SIBLINGS < <("$PY" "$HERE/bench_cores.py" select 1 2> >(tee "$OUT/cores.log" >&2)); fi
+if [ -n "${CPU:-}" ]; then PRIMARY=$CPU; SIBLINGS=$("$PY" -m logds.AGREE.experiments.commons.bench_cores siblings "$CPU"); else read -r PRIMARY SIBLINGS < <("$PY" -m logds.AGREE.experiments.commons.bench_cores select 1 2> >(tee "$OUT/cores.log" >&2)); fi
 echo "timing core: $PRIMARY   with SMT siblings: $SIBLINGS"
-cleanup() { restore_governor; [ "${SHIELD:-0}" = 1 ] && "$PY" "$HERE/bench_cores.py" release; true; }; trap cleanup EXIT
+cleanup() { restore_governor; [ "${SHIELD:-0}" = 1 ] && "$PY" -m logds.AGREE.experiments.commons.bench_cores release; true; }; trap cleanup EXIT
 if [ "${GOVERNOR:-0}" = 1 ]; then IFS=, read -ra A <<< "$SIBLINGS"
   for c in "${A[@]}"; do g=/sys/devices/system/cpu/cpu$c/cpufreq/scaling_governor; [ -f "$g" ] || continue; GOVSAVE+=("$c:$(cat "$g")"); echo performance | sudo tee "$g" >/dev/null || echo "cannot set the governor of cpu$c" >&2; done; fi
-SHIELDED=; if [ "${SHIELD:-0}" = 1 ]; then "$PY" "$HERE/bench_cores.py" shield-only "$SIBLINGS"; SHIELDED=--shielded; fi
+SHIELDED=; if [ "${SHIELD:-0}" = 1 ]; then "$PY" -m logds.AGREE.experiments.commons.bench_cores shield-only "$SIBLINGS"; SHIELDED=--shielded; fi
 QK=; [ "${QUICK:-0}" = 1 ] && QK=--quick
-echo "== 1. the experiment-1 inputs (scripts/gen_experiments.py --suite jit)"
-"$PYB" "$REPO/scripts/gen_experiments.py" --out "$OUT/experiments" --suite jit $QK 2>&1 | tail -1
+echo "== 1. the experiment-1 inputs (python/logds/AGREE/data_gen/gen_experiments.py --suite jit)"
+"$PYB" -m logds.AGREE.data_gen.gen_experiments --out "$OUT/experiments" --suite jit $QK 2>&1 | tail -1
 echo "== 2. measuring (C++ backends $IMPLS x engines $ENGINES, PyTorch variants; $REPS repetitions, one process each, on cpu $PRIMARY)"
-"$PY" "$HERE/bench_cores.py" run $SHIELDED "$PRIMARY" -- bash "$REPO/scripts/run_experiments.sh" --no-build --no-gen --build-dir "$BUILD" --exp-dir "$OUT/experiments" --out "$OUT" \
+"$PY" -m logds.AGREE.experiments.commons.bench_cores run $SHIELDED "$PRIMARY" -- bash "$REPO/scripts/run_experiments.sh" --no-build --no-gen --build-dir "$BUILD" --exp-dir "$OUT/experiments" --out "$OUT" \
     --suites jit --impls "$IMPLS" --engines "$ENGINES" --reps "$REPS" --py-variants "${PY_VARIANTS:-eager,script}" --python "$PYB" --mkl-root "${MKL_ROOT:-/nonexistent}" --run-core "$PRIMARY" $QK
 echo "== 3. analysis"
-"$PYB" "$REPO/scripts/analyze_1a.py" "$OUT/all.csv" --out "$OUT/analysis" > /dev/null
-"$PYB" "$REPO/scripts/compare_exp1.py" "$OUT/all.csv" --ref "$REF" --out "$OUT/analysis"
-"$PYB" "$REPO/scripts/make_manifest.py" "$OUT/experiments" --out "$OUT/experiments/manifest_sizes.csv" > /dev/null && "$PYB" "$REPO/scripts/plot_exp1.py" "$OUT/all.csv" --manifest "$OUT/experiments/manifest_sizes.csv" --out "$OUT/analysis" || echo "(figure skipped: matplotlib missing?)"
+"$PYB" -m logds.AGREE.experiments.exp1a.reports.analyze_1a "$OUT/all.csv" --out "$OUT/analysis" > /dev/null
+"$PYB" -m logds.AGREE.experiments.exp1a.reports.compare_exp1 "$OUT/all.csv" --ref "$REF" --out "$OUT/analysis"
+"$PYB" -m logds.AGREE.data_gen.make_manifest "$OUT/experiments" --out "$OUT/experiments/manifest_sizes.csv" > /dev/null && "$PYB" -m logds.AGREE.experiments.exp1a.reports.plot_exp1 "$OUT/all.csv" --manifest "$OUT/experiments/manifest_sizes.csv" --out "$OUT/analysis" || echo "(figure skipped: matplotlib missing?)"
 echo "done: $OUT/analysis (send it back with $OUT/all.csv, cores.log, python_env.txt, build_info.txt)"

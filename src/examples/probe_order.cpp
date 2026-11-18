@@ -1,7 +1,7 @@
 // probe_order.cpp - which pairwise contraction order does EinsumPlanner pick for the chain3 equation, and what flops does it count
 #include <cstdio>
 #include <map>
-#include "logds/AGREE/jit/einsum_path.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/equation/einsum_path.hpp"
 using namespace logds::AGREE;
 int main() {
     struct C { int rank; double n, R; };
@@ -17,7 +17,7 @@ int main() {
 }
 // (appended) per-call cost of planning + estimating, which NdVec::einsum pays on every call
 #include <chrono>
-#include "logds/AGREE/backends/nd_vec.hpp"
+#include "logds/AGREE/computation_graph/operands/backends/std/nd_vec_tensor.hpp"
 struct Timer { Timer() {
     using clk = std::chrono::steady_clock;
     std::vector<std::string> in{"abcde", "ey", "yz"}; const std::string out = "abcdz";

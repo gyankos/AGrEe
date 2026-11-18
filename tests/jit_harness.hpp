@@ -8,7 +8,7 @@
 #include <filesystem>
 #include <iostream>
 
-#include "logds/AGREE/config.hpp"
+#include "logds/AGREE/grad_engine/config.hpp"
 
 // libTorch defines its own glog-style CHECK macro: include the library first, drop it, then let Catch2 define CHECK
 #ifdef CHECK
@@ -53,7 +53,7 @@ static Result run(Builder& builder, bool optimize, const A& x, const std::vector
         ext.emplace(n, b->from_vector(std::vector<float>(r.out[n].size(), 1.f), b->shape(v)));
     }
     tape->backward_with_multiple_external_grads(ext);
-    for (auto& p : params) r.grad[p] = tape->tensor(p).grad ? b->to_vector(*tape->tensor(p).grad) : std::vector<float>{};
+    for (auto& p : params) r.grad[p] = tape->tensor(p).has_grad() ? b->to_vector(tape->tensor(p).grad) : std::vector<float>{};
     r.log = tape->jit_report();
     return r;
 }

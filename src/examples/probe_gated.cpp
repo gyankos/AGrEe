@@ -14,8 +14,8 @@
 #include <sstream>
 #include <vector>
 
-#include "logds/AGREE/backends/kernels.hpp"
-#include "logds/AGREE/backends/simd_kernels.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/maths/dense_kernels.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/maths/simd_kernels.hpp"
 
 using namespace logds::AGREE;
 using clk = std::chrono::steady_clock;

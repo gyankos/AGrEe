@@ -1,0 +1,23 @@
+// config.hpp - umbrella for the YAML layer + run_from_config<B>, wired with the IoC container.
+#pragma once
+#include "logds/AGREE/grad_engine/trainer.hpp"
+
+namespace logds::AGREE {
+
+template <class B>
+void run_from_config(std::shared_ptr<ModelConfig> cfg, std::ostream& os = std::cout) {
+    using A = typename B::tensor_type;
+    auto non_owning = []<class T>(T& ref) { return std::shared_ptr<T>(&ref, [](T*) {}); };
+    ioc::Container c;
+    c.instance<ModelConfig>(cfg);
+    c.singleton<Backend<A>>(std::function<std::shared_ptr<Backend<A>>(ioc::Container&)>([](ioc::Container&) { return std::make_shared<B>(); }));
+    c.instance<OpRegistry<A>>(non_owning(OpRegistry<A>::instance()));
+    c.instance<OptimizerRegistry<A>>(non_owning(OptimizerRegistry<A>::instance()));
+    c.instance<LossRegistry<A>>(non_owning(LossRegistry<A>::instance()));
+    c.singleton<TapeBuilder<A>>();
+    c.singleton<GraphLoader<A>>();
+    c.singleton<Trainer<A>>();
+    c.resolve<Trainer<A>>()->run(os);
+}
+
+}  // namespace logds::AGREE

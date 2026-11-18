@@ -4,8 +4,8 @@
 #include <chrono>
 #include <iostream>
 
-#include "logds/AGREE/config.hpp"
-#include "logds/AGREE/numpy_random.hpp"
+#include "logds/AGREE/grad_engine/config.hpp"
+#include "logds/AGREE/utilities/numpy_random.hpp"
 
 using namespace logds::AGREE;
 
@@ -56,9 +56,9 @@ int test_multiclausola_convergence() {
             const A& c1 = outputs.at("Clause_1_Impl");
             const A& c2 = outputs.at("Clause_2_And");
             const A& c3 = outputs.at("Clause_3_Or");
-            std::map<std::string, A> pack{{"Clause_1_Impl", semantic->backward(c1, std::nullopt, *b)},
-                                          {"Clause_2_And", semantic->backward(c2, std::nullopt, *b)},
-                                          {"Clause_3_Or", hinge->backward(c3, std::nullopt, *b)}};
+            std::map<std::string, A> pack{{"Clause_1_Impl", semantic->backward(c1, nullptr, *b)},
+                                          {"Clause_2_And", semantic->backward(c2, nullptr, *b)},
+                                          {"Clause_3_Or", hinge->backward(c3, nullptr, *b)}};
             tape->backward_with_multiple_external_grads(pack);
             norma_gradiente = optimizer->clip_grad_and_step(0.25);
             if (Progress::bar_visible() || epoch % 20 == 0 || epoch + 1 == epochs)

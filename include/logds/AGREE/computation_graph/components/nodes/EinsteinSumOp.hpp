@@ -1,0 +1,132 @@
+// EinsteinSumOp.hpp - EinsteinSum: N-ary tensor contraction (einsum) on an arbitrary equation such as "ij,jk->ik".
+#pragma once
+#include "logds/AGREE/computation_graph/components/nodes/op_node.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/equation/einsum_equation.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/equation/einsum_path.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/einsum_engine.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/routes.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/grad_pattern.hpp"
+
+namespace logds::AGREE {
+
+/**
+ * N-ary tensor contraction (einsum) on an arbitrary equation such as "ij,jk->ik".
+ * DISCREPANCY[D3] (three independent problems in the Python version):
+ * 1. Backend/NumPyBackend define no `einsum`, so forward() raised AttributeError. Every backend now has one.
+ * 2. static_shape_inference returned (shapes[0][0], shapes[-1][-1]) whatever the equation said; the output
+ * shape is now derived from the equation (symbolic dims such as "B" are propagated).
+ * 3. backward() was wrong for everything but one case: a unary op passed the upstream gradient through
+ * unchanged, and for n >= 2 it computed dot(up, other.T) for EVERY operand (correct only for operand 0 of a
+ * matmul). The gradient of operand i is now the einsum of the upstream gradient with the other operands,
+ * built by rewriting the equation: d/dX_i einsum(S_1,..,S_n->O) = einsum(O,S_j(j!=i)->S_i).
+ */
+template <class A>
+class EinsteinSumOp final : public OpCRTP<EinsteinSumOp<A>, A> {
+public:
+    static constexpr std::string_view kName = "EinsteinSum";
+    static inline const OpParams kDefaults{
+        {"equation", ""},
+        {"engine", "default"},   // auto | legacy | default (the process-wide setting, einsum_engine.hpp)
+        {"grad_pattern", "off"}, // on: the gradient of an operand whose sparse pattern is known (bound sparse input, or the non-zeros of the step's COO view) is computed ONLY at the stored cells
+                                 // (SDDMM, cost nnz*N instead of rows*cols*N); the other cells get gradient 0 = training with a fixed mask. Only PARAMETERS are restricted (an activation's gradient must stay
+                                 // complete or everything upstream is wrong). off (default): the full dense gradient.
+    };
+    static constexpr std::array<std::string_view, 1> kRequired{"equation"};
+    using Base = OpCRTP<EinsteinSumOp<A>, A>;
+    using typename Base::BackendPtr;
+    using typename Base::TensorPtr;
+
+    EinsteinSumOp(std::string name, std::vector<TensorPtr> inputs, BackendPtr backend, const OpParams& p = {})
+        : Base(std::move(name), std::move(inputs), std::move(backend), p),
+          equation_(this->params_.get_string("equation", "")),
+          spec_(EinsumSpec::parse(this->params_.get_string("equation", ""), this->inputs_.size())) {
+        EinsumEngine e;
+        if (parse_einsum_engine(this->params_.get_string("engine", "default"), e)) engine_ = static_cast<int>(e);
+        grad_pattern_ = this->params_.get_string("grad_pattern", "off") == "on";
+    }
+
+    static Shape static_shape_inference([[maybe_unused]] const std::vector<Shape>& s, [[maybe_unused]] const OpParams& P) {
+        const auto spec = EinsumSpec::parse(P.get_string("equation", ""), s.size());
+        return spec.infer_shape(s);
+    }
+
+    const TensorPtr& forward() override {
+        [[maybe_unused]] auto& b = this->b();
+        [[maybe_unused]] auto x = [this](std::size_t i) -> const A& { return this->data_of(i); };
+        [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
+        [[maybe_unused]] auto sp = [this](const A& v) { return this->safe_softplus(v); };
+        [[maybe_unused]] auto& out_t = *this->output_;
+        std::vector<A> operands;
+        for (std::size_t i = 0; i < this->inputs_.size(); ++i) operands.push_back(x(i));
+        std::vector<OperandCache*> caches;
+        for (std::size_t i = 0; i < this->inputs_.size(); ++i) caches.push_back(this->inputs_[i]->cache.get());
+        { const coo::routes::DecisionScope ds(&slot(0)); out_t.set_data(scoped_einsum(equation_, operands, sparse_mask_, &caches)); }   // the node remembers how its forward einsum was decided
+        return this->output_;
+    }
+
+    void backward([[maybe_unused]] const A& up) override {
+        [[maybe_unused]] auto& b = this->b();
+        [[maybe_unused]] auto& in = this->inputs_;
+        [[maybe_unused]] auto val = [&](std::size_t i) -> const A& { return value_of(*in[i], "input"); };
+        [[maybe_unused]] auto yv = [this]() -> const A& { return value_of(*this->output_, "output"); };
+        [[maybe_unused]] auto acc = [this](Tensor<A>& t, const A& g) { this->accumulate_grad(t, g); };
+        [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
+        [[maybe_unused]] auto spd = [this](const A& v) { return this->safe_softplus_derivative(v); };
+        const coo::routes::PhaseScope bwd_phase(1);   // every einsum below is a gradient einsum: the registry sees it as a backward case
+        for (std::size_t i = 0; i < in.size(); ++i) {
+            if (!in[i]->requires_grad) continue;
+            const auto plan = spec_.grad_plan(i);
+            std::vector<A> operands{up};
+            std::vector<OperandCache*> caches{nullptr};   // the upstream gradient is never cached
+            for (std::size_t j = 0; j < in.size(); ++j)
+                if (j != i) { operands.push_back(val(j)); caches.push_back(in[j]->cache.get()); }
+            const IntShape target_shape = b.shape(val(i));
+            for (char label : plan.ones_labels) {  // summed-out index: gradient is the upstream value broadcast along it
+                operands.push_back(b.adds(b.zeros({target_shape[spec_.inputs[i].find(label)]}), 1.0));
+                caches.push_back(nullptr);
+            }
+            if (grad_pattern_ && this->b().has_einsum_pattern()) {
+                if (this->b().inplace() && this->b().has_einsum_pattern_values()) {   // compact: nnz floats, no dense buffer (see Tensor::cg)
+                    if (auto sp = grad_pattern_sp(*in[i], b.shape(val(i)))) { this->accumulate_grad_compact(*in[i], sp, this->b().einsum_pattern_values(plan.equation, operands, *sp)); continue; }
+                }
+                if (const coo::Coo* pat = grad_pattern_of(*in[i], b.shape(val(i)))) { acc(*in[i], this->b().einsum_pattern(plan.equation, operands, *pat)); continue; }
+            }
+            { const coo::routes::DecisionScope ds(&slot(1 + i)); acc(*in[i], scoped_einsum(plan.equation, operands, einsum_grad_mask(sparse_mask_, i, in.size()), &caches)); }   // ... and each gradient einsum (one slot per input)
+        }
+    }
+
+    // bit k = operand k may be sparse (set by the JIT's sparsity analysis); only decides which operands the einsum engine measures
+    void set_sparse_candidates(std::uint32_t m) { sparse_mask_ = m; }
+    const std::string& equation() const { return equation_; }
+    bool grad_pattern() const { return grad_pattern_; }
+    // the routing decisions this node cached (routes::DecisionSlot), for the .dot graph: "route.fwd=<route>[ (replays/decisions)]", "route.bwd<i>=..."; the route text is built here, at the dump
+    void decision_notes(std::vector<std::pair<std::string, std::string>>& out) const override {
+        for (std::size_t j = 0; j < slots_.size(); ++j) {
+            const coo::routes::DecisionSlot& d = slots_[j]; if (d.decisions == 0) continue;
+            std::string v = d.verdict == coo::routes::Verdict::Routed ? coo::routes::route_name(d.route) : coo::routes::verdict_name(d.verdict);
+            v += " (" + std::to_string(d.replays) + " replays / " + std::to_string(d.decisions) + " decisions)";
+            out.emplace_back(j == 0 ? "route.fwd" : "route.bwd" + std::to_string(j - 1), std::move(v));
+        }
+    }
+    const std::vector<coo::routes::DecisionSlot>& decision_slots() const { return slots_; }
+
+private:
+    coo::routes::DecisionSlot& slot(std::size_t j) const { if (slots_.size() <= j) slots_.resize(std::max<std::size_t>(j + 1, this->inputs_.size() + 1)); return slots_[j]; }
+    mutable std::vector<coo::routes::DecisionSlot> slots_;   // [0] the forward einsum, [1 + i] the gradient of input i
+    bool grad_pattern_ = false;
+    // the node's engine (param `engine`) applies to the forward einsum and to every gradient einsum of the backward pass
+    A scoped_einsum(const std::string& eq, const std::vector<A>& operands, std::uint32_t mask, const std::vector<OperandCache*>* caches) const {
+        if (engine_ < 0) return this->b().einsum_ctx(eq, operands, mask, *caches);
+        EinsumEngineScope scope(static_cast<EinsumEngine>(engine_));
+        return this->b().einsum_ctx(eq, operands, mask, *caches);
+    }
+    int engine_ = -1;   // -1: process default
+    std::uint32_t sparse_mask_ = ~0u;
+    std::string equation_;
+    EinsumSpec spec_;
+};
+
+inline const AutoRegisterOp<EinsteinSumOp> auto_register_einsteinsum{};
+
+}  // namespace logds::AGREE

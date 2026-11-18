@@ -17,8 +17,9 @@
 #include <algorithm>
 #include <map>
 #include <random>
-#include "logds/AGREE/backends/nd_vec.hpp"
-#include "logds/AGREE/backends/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/operands/backends/std/nd_vec_tensor.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/sparse_coo_kernels.hpp"
 
 using namespace logds::AGREE;
 using coo::Coo;

@@ -7,7 +7,7 @@
 #   student       the student alone: top-1, no ok verification                                  (experts.topk=1, experts.min_ok=0)
 #   studentok     the student's top-1 verified by the ok forest, else the full forest search     (experts.topk=1)
 # each also with the size tier switched off (suffix _notier: routes.min_dflops=0) = the quality of the decision alone.
-#   gateway       studentok above the size tier; below it the piecewise-linear gateway (gateway_S.txt in split_dir, scripts/model_selection/fit_gateway.py) instead of the default planner   (LOGDS_GATEWAY)
+#   gateway       studentok above the size tier; below it the piecewise-linear gateway (gateway_S.txt in split_dir, python/logds/AGREE/train_models/gateway/fit_gateway.py) instead of the default planner   (LOGDS_GATEWAY)
 #   gwall         the gateway for EVERY case (routes.min_dflops=1e30 AND routes.by_class=0: the per-class size thresholds otherwise override min_dflops): with studentok_notier (ForeSum everywhere) the per-class hand-over point between the two is fitted from it
 #   run_ablation_cpp.sh <cases_dir> <split_dir> <out_dir> [core=0] [splits="7 8 9"]     ONLY="baseline studentok gateway" restricts the variants
 # split_dir holds, per split S: abl_test_S.csv (held-out table), abl_models_S.txt, experts_S.txt, student_S.txt.   Output: out_dir/ab_<variant>_<S>.csv

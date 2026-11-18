@@ -1,8 +1,8 @@
-// bindings.cpp - nanobind module `logds.AGREE._core`: the C++ engine (TapeBuilder, GradientTape, losses, optimisers, JIT)
+// bindings.cpp - nanobind module `logds.AGREE.pipeline._core`: the C++ engine (TapeBuilder, GradientTape, losses, optimisers, JIT)
 // exposed to Python with the C++ backends only ("std", "numcpp" and, if compiled in, "torch").
 //
 // One set of classes is generated per compiled-in backend by bind_backend<B>() (names <Class>_<backend>); the Python
-// package (python/logds/AGREE/__init__.py) offers the user-facing factories TapeBuilder("std"), make_loss(...).
+// package (python/logds/AGREE/pipeline/__init__.py) offers the user-facing factories TapeBuilder("std"), make_loss(...).
 // Tensors cross the boundary as float32 NumPy arrays (copied: the C++ side owns its storage). Because the whole engine is
 // templated on the tensor type, nothing of the C++ code had to change to be exported.
 #include <nanobind/nanobind.h>
@@ -16,8 +16,8 @@
 #include <nanobind/stl/variant.h>
 #include <nanobind/stl/vector.h>
 
-#include "logds/AGREE/backends/kernels.hpp"
-#include "logds/AGREE/config.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/maths/dense_kernels.hpp"
+#include "logds/AGREE/grad_engine/config.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -99,9 +99,9 @@ void bind_backend(nb::module_& m) {
         .def_prop_ro("type_name", [](const PyLoss& l) { return std::string(l.fn->type_name()); })
         .def_prop_ro("needs_target", [](const PyLoss& l) { return l.fn->needs_target(); })
         .def("backward", [=](const PyLoss& l, nb::object pred, nb::object target) {
-            std::optional<A> t;
-            if (!target.is_none()) t = to_A(target);
-            return to_np(l.fn->backward(to_A(pred), t, *cb));
+            A t{}; const bool has = !target.is_none();
+            if (has) t = to_A(target);
+            return to_np(l.fn->backward(to_A(pred), has ? &t : nullptr, *cb));
         }, "pred"_a, "target"_a = nb::none());
     m.def(("make_loss_" + sfx).c_str(), [](const std::string& name, nb::kwargs kw) {
         std::unique_ptr<LossFunction<A>> l = LossRegistry<A>::instance().create(name, to_bag(kw));
@@ -121,9 +121,8 @@ void bind_backend(nb::module_& m) {
         .def("transform", [=](Tape& t, const nb::dict& in) { return to_dict(t.transform(to_map(in))); }, "inputs"_a)
         .def("check_compliance_before_forward", [=](Tape& t, const nb::dict& in) { t.check_compliance_before_forward(to_map(in)); }, "inputs"_a)
         .def("add_loss", [=](Tape& t, const std::string& node, const PyLoss& l, nb::object target) {
-            std::optional<A> tg;
-            if (!target.is_none()) tg = to_A(target);
-            t.add_loss(node, l.fn, tg);
+            if (target.is_none()) t.add_loss(node, l.fn);
+            else t.add_loss(node, l.fn, to_A(target));
         }, "node"_a, "loss"_a, "target"_a = nb::none())
         .def("backward", &Tape::backward)
         .def("backward_with_external_grad", [=](Tape& t, const std::string& node, nb::object g) { t.backward_with_external_grad(node, to_A(g)); }, "node"_a, "grad"_a)
@@ -131,14 +130,14 @@ void bind_backend(nb::module_& m) {
         .def("create_optimizer", [](Tape& t, const std::string& name, nb::kwargs kw) { return t.create_optimizer(name, to_optimizer_params(kw)); }, "name"_a, "kwargs"_a)
         .def("tensor_data", [=](Tape& t, const std::string& n) -> nb::object {
             auto& x = t.tensor(n);
-            return x.data ? nb::cast(to_np(*x.data)) : nb::none();
+            return x.data ? nb::cast(to_np(x.data)) : nb::none();
         }, "name"_a)
         .def("tensor_grad", [=](Tape& t, const std::string& n) -> nb::object {
             t.materialize_grads();  // lazily reset gradients become real zeros before they are read
             auto& x = t.tensor(n);
-            return x.grad ? nb::cast(to_np(*x.grad)) : nb::none();
+            return x.grad ? nb::cast(to_np(x.grad)) : nb::none();
         }, "name"_a)
-        .def("set_tensor_data", [=](Tape& t, const std::string& n, nb::object a) { t.tensor(n).data = to_A(a); }, "name"_a, "value"_a)
+        .def("set_tensor_data", [=](Tape& t, const std::string& n, nb::object a) { t.tensor(n).set_data(to_A(a)); }, "name"_a, "value"_a)
         .def("set_verbose", &Tape::set_verbose, "verbose"_a)
         .def("zero_graph_grads", &Tape::zero_graph_grads)
         .def("jit_report", [](const Tape& t) { return t.jit_report(); })

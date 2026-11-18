@@ -186,7 +186,7 @@ void jit_inplace_trains_like_plain(const char* name, const GradClip& clip, doubl
         REQUIRE(a.size() == c.size());
         for (std::size_t i = 0; i < a.size(); ++i) CHECK(std::abs(a[i] - c[i]) <= tol * (1.0 + std::abs(a[i])));
         for (const char* p : {"W0", "b0", "Wu", "bu", "Wv", "bv", "Wo", "bo"}) {
-            const auto ga = plain.bk->to_vector(*tp->tensor(p).grad), gc = fast.bk->to_vector(*tf->tensor(p).grad);
+            const auto ga = plain.bk->to_vector(tp->tensor(p).grad), gc = fast.bk->to_vector(tf->tensor(p).grad);
             REQUIRE(ga.size() == gc.size());
             for (std::size_t i = 0; i < ga.size(); ++i) CHECK(std::abs(ga[i] - gc[i]) <= tol * (1.0 + std::abs(ga[i])));
         }
@@ -279,14 +279,14 @@ TEST_CASE("persistent buffers: outputs and gradients keep their allocation acros
     tape->transform({{"X", x}});
     tape->backward_with_external_grad("out", up);
     auto out_tensor = [&] { return tape->state()->op_of[tape->state()->node_by_name.at("out")]->output(); };
-    const float* out_ptr = out_tensor()->data->values().data();
-    const float* w_ptr = tape->tensor("W0").grad->values().data();
+    const float* out_ptr = out_tensor()->data.values().data();
+    const float* w_ptr = tape->tensor("W0").grad.values().data();
     for (int i = 0; i < 3; ++i) {
         tape->transform({{"X", x}});
         tape->backward_with_external_grad("out", up);
     }
-    CHECK(tape->tensor("W0").grad->values().data() == w_ptr);
-    CHECK(out_tensor()->data->values().data() == out_ptr);
+    CHECK(tape->tensor("W0").grad.values().data() == w_ptr);
+    CHECK(out_tensor()->data.values().data() == out_ptr);
 }
 
 TEST_CASE("fast_exp is accurate and well behaved", "[inplace][act]") {
@@ -323,7 +323,7 @@ void layered_equals_sequential(const char* name, const GradClip& clip) {
             for (std::size_t i = 0; i < a.size(); ++i) CHECK(std::abs(a[i] - c[i]) <= 2e-6 * (1.0 + std::abs(a[i])));
         };
         close(s.bk->to_vector(os.at("out")), l.bk->to_vector(ol.at("out")));
-        for (const char* p : {"W0", "b0", "Wu", "bu", "Wv", "bv", "Wo", "bo"}) close(s.bk->to_vector(*ts->tensor(p).grad), l.bk->to_vector(*tl->tensor(p).grad));
+        for (const char* p : {"W0", "b0", "Wu", "bu", "Wv", "bv", "Wo", "bo"}) close(s.bk->to_vector(ts->tensor(p).grad), l.bk->to_vector(tl->tensor(p).grad));
     }
     const auto& L = ts->state()->layers();
     CHECK(L.nodes.size() > 1);
@@ -363,7 +363,7 @@ void optimizer_inplace_matches(const char* name, const char* opt_name) {
         op->step();
         of->step();
         for (const char* p : {"W0", "Wu", "Wo", "bo"}) {
-            const auto a = plain.bk->to_vector(*tp->tensor(p).data), c = fast.bk->to_vector(*tf->tensor(p).data);
+            const auto a = plain.bk->to_vector(tp->tensor(p).data), c = fast.bk->to_vector(tf->tensor(p).data);
             REQUIRE(a.size() == c.size());
             for (std::size_t i = 0; i < a.size(); ++i) CHECK(std::abs(a[i] - c[i]) <= 1e-5 * (1.0 + std::abs(a[i])));
         }
@@ -396,10 +396,10 @@ void losses_inplace_match(const char* name) {
         auto run = [&](bool inplace) {
             bk.set_inplace(inplace);
             const Tp pred = bk.from_vector(pv, {6, 4});
-            std::optional<Tp> target = bk.from_vector(tv, {6, 4});
-            auto g = bk.to_vector(loss->backward(pred, target, bk));
+            Tp target = bk.from_vector(tv, {6, 4});
+            auto g = bk.to_vector(loss->backward(pred, &target, bk));
             CHECK(bk.to_vector(pred) == pv);
-            CHECK(bk.to_vector(*target) == tv);
+            CHECK(bk.to_vector(target) == tv);
             return g;
         };
         const auto a = run(false), c = run(true);
@@ -444,7 +444,7 @@ void conv1d_inplace_matches(const char* name, const GradClip& clip) {
         tf->backward_with_external_grad("out", bf->from_vector(std::vector<float>(12, 1.f), {4, 3}));
         const auto a = bp->to_vector(op.at("out")), c = bf->to_vector(of.at("out"));
         for (std::size_t i = 0; i < a.size(); ++i) CHECK(std::abs(a[i] - c[i]) <= 1e-5 * (1.0 + std::abs(a[i])));
-        const auto ga = bp->to_vector(*tp->tensor("K").grad), gc = bf->to_vector(*tf->tensor("K").grad);
+        const auto ga = bp->to_vector(tp->tensor("K").grad), gc = bf->to_vector(tf->tensor("K").grad);
         for (std::size_t i = 0; i < ga.size(); ++i) CHECK(std::abs(ga[i] - gc[i]) <= 1e-5 * (1.0 + std::abs(ga[i])));
     }
 }
@@ -533,7 +533,7 @@ void nary_blockwise_is_exact(const char* name, const GradClip& clip, int k, bool
         CHECK(bp->to_vector(op.at("out")) == bf->to_vector(of.at("out")));
         for (int i = 1; i < k; ++i) {
             const std::string n = "P" + std::to_string(i);
-            CHECK(bp->to_vector(*tp->tensor(n).grad) == bf->to_vector(*tf->tensor(n).grad));
+            CHECK(bp->to_vector(tp->tensor(n).grad) == bf->to_vector(tf->tensor(n).grad));
         }
     }
 }
@@ -575,14 +575,14 @@ void stale_gradients_never_leak(const char* name, const GradClip& clip) {
         const auto x = make(*bk, {8, 4}, seed);
         tape->transform({{"X", x}});
         tape->backward_with_external_grad("out", bk->from_vector(std::vector<float>(24, 1.f), {8, 3}));
-        return bk->to_vector(*tape->tensor("W").grad);
+        return bk->to_vector(tape->tensor("W").grad);
     };
     step(*&t1, b1, 11);  // pollute the buffers of tape 1 with a different input
     step(*&t1, b1, 12);
     const auto g1 = step(*&t1, b1, 13);
     const auto g2 = step(*&t2, b2, 13);  // tape 2 sees only seed 13
     CHECK(g1 == g2);
-    const auto gu = b1->to_vector(*t1->tensor("U").grad);
+    const auto gu = b1->to_vector(t1->tensor("U").grad);
     for (float v : gu) CHECK(v == 0.f);
 }
 
@@ -608,17 +608,17 @@ void epilogue_equals_separate_passes(const char* name) {
         for (int kind = 0; kind < 3; ++kind) {
             INFO("kind " << kind << " shape " << repr(sh));
             auto pre = pre0;
-            std::optional<T<Bk>> out, t;
+            T<Bk> out, t;
             if (!bk.act_bias_into(kind, out, pre, bias, &t)) continue;  // no kernel on this backend: the chain falls back
             auto z = pre0;
             bk.add_(z, bias);
-            std::optional<T<Bk>> ref, tref;
+            T<Bk> ref, tref;
             if (kind == 0) bk.act_sigmoid_into(ref, z);
             if (kind == 1) bk.act_tanh_into(ref, z);
             if (kind == 2) bk.act_gelu_into(ref, z, tref);
-            CHECK(same(bk, *out, *ref));
+            CHECK(same(bk, out, ref));
             if (kind == 2) {
-                CHECK(same(bk, *t, *tref));
+                CHECK(same(bk, t, tref));
                 CHECK(same(bk, pre, z));  // gelu keeps the pre-activation (its backward needs it)
             }
         }
@@ -667,7 +667,7 @@ void epilogue_chain_tracks_plain_tape(const char* name, const GradClip& clip) {
     for (int batch : {8, 8, 5, 8, 3, 8}) {
         const auto xj = make(*bj, {batch, 4}, ++seed), xp = make(*bp, {batch, 4}, seed);
         std::string where = "jit";
-        std::optional<T<Bk>> oj, op;
+        T<Bk> oj, op;
         try {
             oj = tj->transform({{"X", xj}}).at("out");
             where = "plain";
@@ -683,8 +683,8 @@ void epilogue_chain_tracks_plain_tape(const char* name, const GradClip& clip) {
             REQUIRE(va.size() == vc.size());
             for (std::size_t i = 0; i < va.size(); ++i) CHECK(std::abs(va[i] - vc[i]) <= 1e-5f + 1e-5f * std::abs(vc[i]));
         };
-        close(*oj, *op);
-        for (const char* p : {"W", "b", "W2", "b2", "W3", "b3"}) close(*tj->tensor(p).grad, *tp->tensor(p).grad);
+        close(oj, op);
+        for (const char* p : {"W", "b", "W2", "b2", "W3", "b3"}) close(tj->tensor(p).grad, tp->tensor(p).grad);
     }
 }
 }  // namespace
@@ -738,7 +738,7 @@ void unary_kernels_track_plain_tape(const char* name, const GradClip& clip) {
             for (std::size_t i = 0; i < va.size(); ++i) CHECK(std::abs(va[i] - vc[i]) <= 1e-5f + 1e-5f * std::abs(vc[i]));
         };
         close(oj, op, "out");
-        for (const char* p : {"W", "b"}) close(*tj->tensor(p).grad, *tp->tensor(p).grad, p);
+        for (const char* p : {"W", "b"}) close(tj->tensor(p).grad, tp->tensor(p).grad, p);
     }
 }
 }  // namespace
@@ -794,7 +794,7 @@ void sum_prod_tracks_plain_tape(const char* name, const GradClip& clip, bool exp
             for (std::size_t i = 0; i < va.size(); ++i) CHECK(std::abs(va[i] - vc[i]) <= 1e-5f + 1e-5f * std::abs(vc[i]));
         };
         close(oj, op);
-        for (const char* p : {"W", "b", "W2", "b2"}) close(*tj->tensor(p).grad, *tp->tensor(p).grad);
+        for (const char* p : {"W", "b", "W2", "b2"}) close(tj->tensor(p).grad, tp->tensor(p).grad);
     }
 }
 }  // namespace

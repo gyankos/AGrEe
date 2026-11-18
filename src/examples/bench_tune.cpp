@@ -13,9 +13,10 @@
 #include <string>
 #include <vector>
 
-#include "logds/AGREE/backends/csf.hpp"
-#include "logds/AGREE/backends/sparse_coo.hpp"
-#include "logds/AGREE/shape.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/csf.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/sparse_coo_kernels.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/operands/structures/shape.hpp"
 
 using namespace logds::AGREE;
 using clk = std::chrono::steady_clock;

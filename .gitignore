@@ -1,3 +1,4 @@
+
 data_exp/
 experiments/
 results/
@@ -12,6 +13,13 @@ __pycache__/
 *.so
  __pycache__/
 *.pyc
+/experiments/
+/results/
 config/machine.conf
 __pycache__/
 *.pyc
+
+build/
+*.egg-info/
+dist/
+_skbuild/

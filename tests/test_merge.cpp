@@ -285,8 +285,8 @@ TEST_CASE("what the merge buys: intermediate tensors that are no longer kept ali
             for (const char* nm : {"e1", "e2", "e3"}) {
                 try {
                     auto& tn = t->tensor(nm);
-                    if (tn.data) elems += element_count(b->shape(*tn.data));
-                    if (tn.grad) elems += element_count(b->shape(*tn.grad));
+                    if (tn.has_data()) elems += element_count(b->shape(tn.data));
+                    if (tn.has_grad()) elems += element_count(b->shape(tn.grad));
                 } catch (const std::exception&) {}  // absorbed by the merge
             }
             return elems;

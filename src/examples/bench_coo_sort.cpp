@@ -10,7 +10,7 @@
 #include <random>
 #include <string>
 
-#include "logds/AGREE/backends/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
 
 using namespace logds::AGREE;
 using clk = std::chrono::steady_clock;

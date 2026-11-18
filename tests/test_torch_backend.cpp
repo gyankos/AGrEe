@@ -3,7 +3,7 @@
 #ifdef MINI_WITH_TORCH
 #include <cmath>
 
-#include "logds/AGREE/config.hpp"
+#include "logds/AGREE/grad_engine/config.hpp"
 
 // libTorch defines its own glog-style CHECK macro: include the library first, drop it, then let Catch2 define CHECK
 #ifdef CHECK
@@ -145,7 +145,7 @@ GraphRun<B> run_graph(const B& backend, bool optimize, const GradClip& clip) {
         ext.emplace(n, bp->from_vector(std::vector<float>(r.out[n].size(), 1.f), bp->shape(v)));
     }
     tape->backward_with_multiple_external_grads(ext);
-    for (const char* p : {"Wa", "Ba", "Wb", "Bb", "Wc", "Bc"}) r.grad[p] = tape->tensor(p).grad ? bp->to_vector(*tape->tensor(p).grad) : std::vector<float>{};
+    for (const char* p : {"Wa", "Ba", "Wb", "Bb", "Wc", "Bc"}) r.grad[p] = tape->tensor(p).grad ? bp->to_vector(tape->tensor(p).grad) : std::vector<float>{};
     r.log = tape->jit_report();
     return r;
 }

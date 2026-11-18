@@ -10,7 +10,7 @@
 //   finish   output ordering / densify
 //   total    convert + join + finish  (what one einsum call costs when the operands already ARE COO)
 // Baselines on the same data: dense_own = NdVec::einsum in dense mode (GEMM plans), densify = COO->dense scatter + dense_own (what a pipeline without
-// sparse support must do). torch.einsum on sparse COO / CSR inputs is `unsupported` in PyTorch (measured in python/examples/bench_coo.py).
+// sparse support must do). torch.einsum on sparse COO / CSR inputs is `unsupported` in PyTorch (measured in python/logds/AGREE/experiments/benchmarks/bench_coo.py).
 // check_err = max |result - dense reference| / max(1, max|reference|) over the whole output; the run aborts when it exceeds 1e-3 (float sums of up to 3e6 terms in different orders differ by ~1e-4; the unit tests check 1e-5 on small shapes and against a double-precision brute force).
 #include <algorithm>
 #include <chrono>
@@ -21,10 +21,11 @@
 #include <random>
 #include <string>
 
-#include "logds/AGREE/backends/nd_vec.hpp"
-#include "logds/AGREE/backends/sparse_coo.hpp"
-#include "logds/AGREE/backends/sparse_dispatch.hpp"
-#include "logds/AGREE/memory_budget.hpp"
+#include "logds/AGREE/computation_graph/operands/backends/std/nd_vec_tensor.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/sparse_coo_kernels.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/sparse_dispatch.hpp"
+#include "logds/AGREE/hw/memory_budget.hpp"
 #ifdef _OPENMP
 #include <omp.h>
 #endif

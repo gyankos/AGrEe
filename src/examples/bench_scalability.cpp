@@ -1,4 +1,4 @@
-// bench_scalability.cpp - C++ twin of python/examples/bench_scalability.py (same network, same shapes, one process, no Python).
+// bench_scalability.cpp - C++ twin of python/logds/AGREE/experiments/benchmarks/bench_scalability.py (same network, same shapes, one process, no Python).
 //
 // It separates three costs that the Python benchmark mixes together:
 //   * the tape itself (graph walk, allocation, dispatch)           -> compare plain / jit columns
@@ -21,8 +21,8 @@
 #include <execinfo.h>
 #include <sys/resource.h>
 
-#include "logds/AGREE/config.hpp"
-#include "logds/AGREE/backends/kernels.hpp"
+#include "logds/AGREE/grad_engine/config.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/maths/dense_kernels.hpp"
 
 #ifdef MINI_WITH_TORCH
 #ifdef CHECK

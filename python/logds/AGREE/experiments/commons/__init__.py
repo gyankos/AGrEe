@@ -1,0 +1,1 @@
+"""Helpers shared by the experiments: result conventions (bench_common), the YAML model interpreter and Python runner (yaml_model, bench_yaml), core selection / isolation (bench_cores), the ablation protocol (ablation), summaries."""

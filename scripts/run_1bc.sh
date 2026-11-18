@@ -23,14 +23,14 @@ export TUNE_ROUTES="$BUILD/tune_routes"; export MKL_LIB=${MKL_LIB:-$(dirname "$(
 has() { [[ " $PH " == *" $1 "* ]]; }
 if has table;  then WORKLOAD=thin "$HERE/exp3/run_table.sh" "$WLD" "$BUILD" "$TAB" "$CORES" "$SESSIONS" "$REPS"; fi
 if has python; then
-  PYTHON_BIN=${PYTHON_BIN:?set PYTHON_BIN to a python with torch, scipy} WORKLOAD=thin "$HERE/exp3/run_python.sh" "$WLD" "$PYD" "$CORES" "$SESSIONS"; "$PYA" "$HERE/exp3/merge_python.py" "$PYD"
+  PYTHON_BIN=${PYTHON_BIN:?set PYTHON_BIN to a python with torch, scipy} WORKLOAD=thin "$HERE/exp3/run_python.sh" "$WLD" "$PYD" "$CORES" "$SESSIONS"; "$PYA" -m logds.AGREE.experiments.exp3.reports.merge_python "$PYD"
 fi
 if has prep;  then zcat "$TAB/run/table_cells.csv.gz" > "$W/table.csv"; echo "table.csv: $(($(wc -l < "$W/table.csv") - 1)) rows"; fi
 if has train; then PYTHON=$PYA "$HERE/train_splits.sh" "$W/table.csv" "$SPD" "$SPLITS" 1; fi
 if has ablate; then "$HERE/run_ablation_cpp.sh" "$WLD" "$SPD" "$ABD" "$TC" "$SPLITS"; fi
 if has analyze; then
   R="$RPT"; mkdir -p "$R"
-  "$PYA" "$HERE/analyze_1bc.py" --table "$W/table.csv" --py3 "$PYD/python_thin_cells.csv.gz" --manifest "$WLD/manifest2.csv" --ablation "$ABD" --out "$R" > "$R/analyze.log"
-  "$PYA" "$HERE/diagnose_1c.py" --table "$W/table.csv" --py3 "$PYD/python_thin_cells.csv.gz" --ablation "$ABD" --out "$R" > /dev/null
-  "$PYA" "$HERE/plot_1bc.py" "$R"; echo "report: $R/1bc_summary.md  $R/diagnosis.md  $R/1b_oracles.png  $R/1c_regret.png"
+  "$PYA" -m logds.AGREE.experiments.exp1bc.reports.analyze_1bc --table "$W/table.csv" --py3 "$PYD/python_thin_cells.csv.gz" --manifest "$WLD/manifest2.csv" --ablation "$ABD" --out "$R" > "$R/analyze.log"
+  "$PYA" -m logds.AGREE.experiments.exp1bc.reports.diagnose_1c --table "$W/table.csv" --py3 "$PYD/python_thin_cells.csv.gz" --ablation "$ABD" --out "$R" > /dev/null
+  "$PYA" -m logds.AGREE.experiments.exp1bc.reports.plot_1bc "$R"; echo "report: $R/1bc_summary.md  $R/diagnosis.md  $R/1b_oracles.png  $R/1c_regret.png"
 fi

@@ -5,10 +5,11 @@
 #include <fstream>
 #include <string>
 #include <vector>
-#include "logds/AGREE/backends/nd_vec.hpp"
-#include "logds/AGREE/backends/npy_io.hpp"
-#include "logds/AGREE/backends/sparse_coo.hpp"
-#include "logds/AGREE/backends/sparse_dispatch.hpp"
+#include "logds/AGREE/computation_graph/operands/backends/std/nd_vec_tensor.hpp"
+#include "logds/AGREE/computation_graph/operands/data/npy_io.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/sparse_coo_kernels.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/sparse_dispatch.hpp"
 using namespace logds::AGREE;
 using clk = std::chrono::steady_clock;
 template <class F> static double best_us(F&& f, int reps = 300) { double b = 1e30; for (int i = 0; i < reps; ++i) { auto t = clk::now(); f(); b = std::min(b, std::chrono::duration<double, std::micro>(clk::now() - t).count()); } return b; }

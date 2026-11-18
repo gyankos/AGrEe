@@ -7,8 +7,8 @@
 #include <random>
 #include <string>
 #include <vector>
-#include "logds/AGREE/backends/nd_vec.hpp"
-#include "logds/AGREE/backends/npy_io.hpp"
+#include "logds/AGREE/computation_graph/operands/backends/std/nd_vec_tensor.hpp"
+#include "logds/AGREE/computation_graph/operands/data/npy_io.hpp"
 using namespace logds::AGREE;
 using clk = std::chrono::steady_clock;
 int main(int argc, char** argv) {

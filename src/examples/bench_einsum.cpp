@@ -19,8 +19,8 @@
 #include <sstream>
 #include <string>
 
-#include "logds/AGREE/backends/kernels.hpp"
-#include "logds/AGREE/config.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/maths/dense_kernels.hpp"
+#include "logds/AGREE/grad_engine/config.hpp"
 
 #ifdef MINI_WITH_TORCH
 #ifdef CHECK
@@ -206,7 +206,7 @@ void run_logds(const Cell& c, const Opts& o, const std::string& engine, const st
             if (has_grad && ref_grad)
                 for (auto& [pn, g] : *ref_grad) {
                     const auto& tn = tape->tensor(pn);
-                    err = std::max(err, tn.grad ? rel_err(bk->to_vector(*tn.grad), g) : 1e30);
+                    err = std::max(err, tn.has_grad() ? rel_err(bk->to_vector(tn.grad), g) : 1e30);
                 }
         }
         fwd();
