@@ -303,7 +303,7 @@ bool NumCppBackend::act_bias_into(int kind, A& out, A& pre, const A& bias, A* t)
         case 2: {
             if (!t) return false;
             if (!((*t).size() == pre.size() && (*t).shape() == pre.shape())) *t = A::uninitialised(pre.numRows(), pre.numCols());
-            float* const pt = t.data_for_overwrite();
+            float* const pt = (*t).data_for_overwrite();
             float* const pz = pre.data();  // z = pre + bias is written back (the backward needs it)
             simd::rows_parallel(rows, cols, [&](std::size_t r, std::size_t m) { simd::gelu_bias_range(pz + r * cols, bias.data(), po + r * cols, pt + r * cols, m, cols); });
             return true;
