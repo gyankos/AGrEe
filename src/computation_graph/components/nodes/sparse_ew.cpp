@@ -48,8 +48,16 @@ void apply(const ValueFn& f, const float* in, float* out, std::size_t n) {
 }
 }  // namespace
 
-bool map_forward(Tensor<NdVec>& X, Tensor<NdVec>& out, const ValueFn& f) {
+bool map_forward(Tensor<NdVec>& X, Tensor<NdVec>& out, bool force_coo, const ValueFn& f) {
     using L = LayoutOps<NdVec>;
+    if (force_coo) {
+        const coo::Coo* c = L::as_coo(X);
+        if (!c) return false;
+        auto y = std::make_shared<coo::Coo>(*c);
+        apply(f, c->val.data(), y->val.data(), y->nnz());
+        L::set_coo(out, std::move(y), Layout::Coo);
+        return true;
+    }
     if (X.layout == Layout::RowSparse && X.cache->rows) {
         const auto& r = *X.cache->rows;
         auto y = std::make_shared<coo::RowSparse>();

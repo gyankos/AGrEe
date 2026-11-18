@@ -137,17 +137,20 @@ public:
     // Layout negotiation, once per graph (at the first forward; the graph is final by then): the output of an operator that can write a Coo is emitted as Coo only when EVERY
     // consumer can read one (so no conversion back is needed) and the node is not a sink (the sinks are what the caller reads: always dense). Which layout a value really has is
     // still decided at run time by the operators (a dense input simply gives a dense output); this only says where a Coo is welcome.
+    // Allow Stream deliveries between operators (forward / inference graphs: a stream feeds one consumer and is not kept for the backward pass). Call before the first forward.
+    void set_stream_delivery(bool on) { stream_delivery_ = on; layouts_negotiated_ = false; }
     void negotiate_layouts() {
         if (layouts_negotiated_) return;
         layouts_negotiated_ = true;
         if constexpr (LayoutOps<A>::kSparse) {
             for (auto node : g_->topological_order()) {
                 auto& op = g_->op_of[node];
-                bool ok = op->can_emit_coo();
+                std::uint32_t m = op->deliver_mask();
                 const auto arcs = g_->out_arcs(node);
-                ok = ok && !arcs.empty();
-                for (auto a : arcs) ok = ok && g_->op_of[g_->graph.target(a)]->accepts_coo();
-                op->set_emit_coo(ok);
+                if (arcs.empty()) m = 0;   // a sink delivers dense (the user reads it)
+                for (auto a : arcs) m &= g_->op_of[g_->graph.target(a)]->accepts_mask();
+                if (!stream_delivery_ || arcs.size() != 1) m &= ~layout_bit(Layout::Stream);   // a stream is re-run on each read: only for a single consumer, and only when asked for
+                op->set_emit_mask(m);
             }
         }
     }
@@ -423,6 +426,7 @@ private:
     }
     bool verbose_ = true;
     bool keep_compact_ = false;
+    bool stream_delivery_ = false;
     bool layouts_negotiated_ = false;
     bool layer_parallel_ = false;
     bool profile_ = false;

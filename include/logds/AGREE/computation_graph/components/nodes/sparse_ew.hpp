@@ -17,10 +17,10 @@ std::shared_ptr<coo::Coo> mul_dense_forward(const coo::Coo& s, const NdVec& d); 
 void mul_dense_backward(const coo::Coo& s, const NdVec& up, NdVec& g);                // g (zero-filled) [cell] = up[cell] * v      (the gradient of the DENSE factor)
 // Zero-preserving element-wise map f (f(0) = 0, the absent cells stay 0) applied to the STORED values of X in whatever sparse layout it holds, delivering the SAME layout:
 //   Coo / Csf (and a dense tensor with a sparse twin) -> Coo / Csf with the pattern copied; RowSparse -> RowSparse with the same rows; Stream -> Stream (a MapCursor: the values are mapped
-//   batch by batch when the consumer pulls). `f` is the operator's own dense formula applied to a 1-D array of the stored values, so it is bit-identical to the dense kernel.
+//   batch by batch when the consumer pulls); force_coo delivers a Coo whatever the input layout. `f` is the operator's own dense formula applied to a 1-D array of the stored values, so it is bit-identical to the dense kernel.
 // Returns false (nothing touched) when X holds no sparse representation.
 using ValueFn = std::function<NdVec(const NdVec&)>;
-bool map_forward(Tensor<NdVec>& X, Tensor<NdVec>& out, const ValueFn& f);
+bool map_forward(Tensor<NdVec>& X, Tensor<NdVec>& out, bool force_coo, const ValueFn& f);   // force_coo: read X as a Coo (RowSparse / Stream are converted, counted) and deliver a Coo
 // N-ary merge of sparse operands of the SAME shape, folded left to right with the operator's own dense formula `f(acc, next)` applied to 1-D arrays of the aligned values
 // (so each cell is computed by exactly the dense kernel's arithmetic, an absent operand cell being the literal 0 it stands for):
 //   intersect = true : product-like operators (a cell absent in any operand is 0 * x = 0). Exact only if every stored value of every operand is finite (0 * inf = NaN in the dense

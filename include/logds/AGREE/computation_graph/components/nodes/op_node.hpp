@@ -60,7 +60,15 @@ public:
     virtual A combine([[maybe_unused]] const A& a, [[maybe_unused]] const A& c) const { throw std::logic_error("combine: not a merge operator"); }
     virtual bool accepts_coo() const { return zero_preserving() || merge_kind() != 0; }
     virtual bool can_emit_coo() const { return zero_preserving() || merge_kind() != 0; }
-    void set_emit_coo(bool on) { emit_coo_ = on; }
+    // Layout masks (layout_bit): the sparse layouts the operator READS without a conversion, and the ones it CAN DELIVER. The tape negotiates once per graph the layouts a node may emit:
+    // deliver_mask() AND the accepts_mask() of every consumer (Stream only for a single consumer and when the tape allows it: a stream is re-run on each read). Dense is always accepted and
+    // always possible. emit_coo() stays "some sparse layout is allowed".
+    virtual std::uint32_t accepts_mask() const { return accepts_coo() ? kAnySparse : 0u; }
+    virtual std::uint32_t deliver_mask() const { return can_emit_coo() ? kAnySparse : 0u; }
+    void set_emit_mask(std::uint32_t m) { emit_mask_ = m; emit_coo_ = (m & kAnySparse) != 0; }
+    void set_emit_coo(bool on) { set_emit_mask(on ? deliver_mask() : 0u); }
+    std::uint32_t emit_mask() const { return emit_mask_; }
+    bool emit_allows(Layout l) const { return (emit_mask_ & layout_bit(l)) != 0; }
     bool emit_coo() const { return emit_coo_; }
 
     const OpParams& effective_params() const { return params_; }  // user values merged with defaults
@@ -88,6 +96,7 @@ protected:
         return nullptr;
     }
     bool emit_coo_ = false;
+    std::uint32_t emit_mask_ = 0;
     // forward of a merge operator whose operands are ALL sparse (any layout): true when it delivered a Coo output
     bool sparse_merge_forward() {
         if constexpr (LayoutOps<A>::kSparse) {
@@ -104,7 +113,11 @@ protected:
     bool sparse_map_forward() {
         if constexpr (LayoutOps<A>::kSparse) {
             if (!emit_coo_ || b_->inplace() || !zero_preserving()) return false;
-            if (!sparse_ew::map_forward(*inputs_[0], *output_, [this](const A& v) { return map_values(v); })) return false;
+            Tensor<A>& X = *inputs_[0];
+            const Layout l = X.layout == Layout::Dense ? Layout::Coo : X.layout;   // a dense tensor with a sparse twin reads as its Coo
+            bool as_coo = false;
+            if (!emit_allows(l)) { if (!emit_allows(Layout::Coo)) return false; as_coo = true; }   // the consumers cannot read the input's layout: deliver a Coo (a counted conversion)
+            if (!sparse_ew::map_forward(X, *output_, as_coo, [this](const A& v) { return map_values(v); })) return false;
             layout_stats().sparse_fwd.fetch_add(1, std::memory_order_relaxed);
             return true;
         }

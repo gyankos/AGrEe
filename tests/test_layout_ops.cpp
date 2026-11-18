@@ -63,7 +63,7 @@ TEST_CASE("map_forward: every sparse layout equals the dense map", "[layout][ops
             auto check = [&](Layout l, const std::vector<float>& image, auto&& bind) {
                 Tensor<A> X(std::nullopt, "x", false, Shape{R, C}), O(std::nullopt, "o", false, Shape{R, C});
                 bind(X);
-                REQUIRE(sparse_ew::map_forward(X, O, f));
+                REQUIRE(sparse_ew::map_forward(X, O, false, f));
                 CHECK(O.layout == l);
                 LayoutOps<A>::densify(O);
                 const auto ref = sb->to_vector(f(sb->from_vector(image, IntShape{R, C})));
