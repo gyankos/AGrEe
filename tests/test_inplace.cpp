@@ -396,10 +396,10 @@ void losses_inplace_match(const char* name) {
         auto run = [&](bool inplace) {
             bk.set_inplace(inplace);
             const Tp pred = bk.from_vector(pv, {6, 4});
-            std::optional<Tp> target = bk.from_vector(tv, {6, 4});
-            auto g = bk.to_vector(loss->backward(pred, target, bk));
+            Tp target = bk.from_vector(tv, {6, 4});
+            auto g = bk.to_vector(loss->backward(pred, &target, bk));
             CHECK(bk.to_vector(pred) == pv);
-            CHECK(bk.to_vector(*target) == tv);
+            CHECK(bk.to_vector(target) == tv);
             return g;
         };
         const auto a = run(false), c = run(true);

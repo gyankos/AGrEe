@@ -104,7 +104,7 @@ int main() {
         auto t = bd.build(true);
         t->set_verbose(false);
         bool threw = false;
-        try { t->add_loss("Atom_A", LossFn<A>([](const A& p, const A&, const Backend<A>&) { return p; })); } catch (const std::exception& e) { threw = true; std::cout << "  absorbed-node request rejected: " << e.what() << "\n"; }
+        try { t->add_loss("Atom_A", LossFn<A>([](const A& p, const A*, const Backend<A>&) { return p; })); } catch (const std::exception& e) { threw = true; std::cout << "  absorbed-node request rejected: " << e.what() << "\n"; }
         failures += !threw;
         if (!threw) std::cout << "  absorbed node accepted a loss: FAIL\n";
     }

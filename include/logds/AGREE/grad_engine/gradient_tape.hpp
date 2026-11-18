@@ -193,14 +193,10 @@ public:
     }
 
     // Attaches a loss (gradient function) and its target to a node; `target` is empty for target-less losses.
-    void add_loss(const std::string& node_name, LossFn<A> loss_backward_fn, std::optional<A> target = std::nullopt) {
-        require_live_node(node_name);
-        if (!g_->node_by_name.contains(node_name)) throw std::invalid_argument(std::format("Il nodo '{}' non esiste.", node_name));
-        registered_losses_.insert_or_assign(node_name, std::make_pair(std::move(loss_backward_fn), std::move(target)));
-    }
-    void add_loss(const std::string& node_name, std::shared_ptr<const LossFunction<A>> loss, std::optional<A> target = std::nullopt) {
-        add_loss(node_name, [loss](const A& p, const std::optional<A>& t, const Backend<A>& be) { return loss->backward(p, t, be); }, std::move(target));
-    }
+    void add_loss(const std::string& node_name, LossFn<A> loss_backward_fn) { add_loss_impl(node_name, std::move(loss_backward_fn), nullptr); }
+    void add_loss(const std::string& node_name, LossFn<A> loss_backward_fn, const A& target) { add_loss_impl(node_name, std::move(loss_backward_fn), &target); }
+    void add_loss(const std::string& node_name, std::shared_ptr<const LossFunction<A>> loss) { add_loss(node_name, loss_fn(std::move(loss))); }
+    void add_loss(const std::string& node_name, std::shared_ptr<const LossFunction<A>> loss, const A& target) { add_loss(node_name, loss_fn(std::move(loss)), target); }
 
     // DISCREPANCY[D23] (graph backward, fan-out): Python distributed gradients with
     //     inter_node_grads[pred] += pred_op.output.grad
@@ -345,11 +341,11 @@ private:
             const A& out = value_of(*op->output(), "output del nodo");
             if (b.inplace()) {
                 // JIT / in-place mode: the accumulated output gradient is completed and clipped in its own buffer (no zeros_like, no copies)
-                std::optional<A> loss_term;
+                A loss_term;
                 std::vector<const A*> terms;
                 if (auto l = registered_losses_.find(name); l != registered_losses_.end()) {
-                    loss_term = l->second.first(out, l->second.second, b);
-                    terms.push_back(&*loss_term);
+                    loss_term = l->second.fn(out, l->second.has_target ? &l->second.target : nullptr, b);
+                    terms.push_back(&loss_term);
                 }
                 if (external) if (auto e = external->find(name); e != external->end()) terms.push_back(&e->second);
                 bool fits = true;
@@ -362,7 +358,7 @@ private:
             }
             A current = b.zeros_like(out);
             if (auto l = registered_losses_.find(name); l != registered_losses_.end())
-                current = b.add(current, l->second.first(out, l->second.second, b));
+                current = b.add(current, l->second.fn(out, l->second.has_target ? &l->second.target : nullptr, b));
             if (external) if (auto e = external->find(name); e != external->end()) current = b.add(current, e->second);
             if (op->output()->has_grad()) current = b.add(current, op->output()->grad);  // total accumulated by the consumers (D23)
             if (!std::isinf(g_->grad_clip.node)) current = b.clip(current, -g_->grad_clip.node, g_->grad_clip.node);
@@ -395,7 +391,17 @@ private:
     std::shared_ptr<GraphState<A>> g_;
     BackendPtr b_;
     std::shared_ptr<const OptimizerRegistry<A>> opt_registry_;
-    std::map<std::string, std::pair<LossFn<A>, std::optional<A>>> registered_losses_;
+    struct RegisteredLoss { LossFn<A> fn; A target{}; bool has_target = false; };   // the target is owned here (a copy of the tensor passed to add_loss)
+    std::map<std::string, RegisteredLoss> registered_losses_;
+    static LossFn<A> loss_fn(std::shared_ptr<const LossFunction<A>> loss) {
+        return [loss](const A& p, const A* t, const Backend<A>& be) { return loss->backward(p, t, be); };
+    }
+    void add_loss_impl(const std::string& node_name, LossFn<A> fn, const A* target) {
+        require_live_node(node_name);
+        if (!g_->node_by_name.contains(node_name)) throw std::invalid_argument(std::format("Il nodo '{}' non esiste.", node_name));
+        RegisteredLoss r{std::move(fn), target ? *target : A{}, target != nullptr};
+        registered_losses_.insert_or_assign(node_name, std::move(r));
+    }
     bool verbose_ = true;
     bool keep_compact_ = false;
     bool layer_parallel_ = false;

@@ -37,14 +37,16 @@ public:
         struct Bound {
             std::shared_ptr<const LossFunction<A>> fn;
             std::string node;
-            std::optional<A> target;
+            A target{};
+            bool has_target = false;
         };
         std::vector<Bound> losses;
         for (auto& l : cfg_->losses) {
             std::shared_ptr<const LossFunction<A>> fn = losses_->create(l.type, l.params);
             if (!fn) throw std::invalid_argument(std::format("Loss '{}' non riconosciuta", l.type));
             if (fn->needs_target() && !l.target) throw std::invalid_argument(std::format("La loss '{}' sul nodo '{}' richiede 'target'", l.type, l.node));
-            losses.push_back({fn, l.node, l.target ? std::optional<A>(loader_->matrix(*l.target)) : std::nullopt});
+            if (l.target) losses.push_back({fn, l.node, loader_->matrix(*l.target), true});
+            else losses.push_back({fn, l.node, A{}, false});
         }
         tape->check_compliance_before_forward(feed);
         tape->set_verbose(false);
@@ -57,7 +59,7 @@ public:
         Progress bar("training", T.steps > start ? T.steps - start : 0);
         for (std::size_t step = start; step < T.steps; ++step) {
             tape->forward(feed);
-            for (auto& l : losses) tape->add_loss(l.node, l.fn, l.target);
+            for (auto& l : losses) { if (l.has_target) tape->add_loss(l.node, l.fn, l.target); else tape->add_loss(l.node, l.fn); }
             tape->backward();
             const double raw_norm = opt->clip_grad_and_step(T.max_norm);
             if (T.log_every && (step % T.log_every == 0 || step + 1 == T.steps)) {

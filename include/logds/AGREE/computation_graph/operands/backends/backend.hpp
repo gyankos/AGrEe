@@ -5,8 +5,6 @@
 // Masks are float tensors holding 0.0 / 1.0 (Python used bool arrays; the arithmetic is identical).
 #pragma once
 #include "logds/AGREE/computation_graph/operands/operand_cache.hpp"
-#include "logds/AGREE/computation_graph/operands/structures/slot.hpp"
-#include "logds/AGREE/computation_graph/operands/structures/slot.hpp"
 #include <limits>
 #include <cmath>
 #include <format>
@@ -321,6 +319,6 @@ private:
 };
 
 template <class A>
-using LossFn = std::function<A(const A& pred, const std::optional<A>& target, const Backend<A>& backend)>;
+using LossFn = std::function<A(const A& pred, const A* target, const Backend<A>& backend)>;   // target: nullptr = none
 
 }  // namespace logds::AGREE

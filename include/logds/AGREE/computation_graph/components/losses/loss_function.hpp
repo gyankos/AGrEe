@@ -19,7 +19,7 @@ public:
     virtual std::string_view type_name() const = 0;
     virtual bool needs_target() const = 0;
     virtual const LossParams& effective_params() const = 0;
-    virtual A backward(const A& pred, const std::optional<A>& target, const Backend<A>& b) const = 0;
+    virtual A backward(const A& pred, const A* target, const Backend<A>& b) const = 0;
 };
 
 // CRTP: Derived supplies kName, kNeedsTarget, kDefaults and
@@ -31,10 +31,10 @@ public:
     std::string_view type_name() const final { return Derived::kName; }
     bool needs_target() const final { return Derived::kNeedsTarget; }
     const LossParams& effective_params() const final { return params_; }
-    A backward(const A& pred, const std::optional<A>& target, const Backend<A>& b) const final {
+    A backward(const A& pred, const A* target, const Backend<A>& b) const final {
         if (Derived::kNeedsTarget && !target)
             throw std::invalid_argument(std::format("La loss '{}' richiede un target", Derived::kName));
-        return Derived::apply(pred, target ? &*target : nullptr, params_, b);
+        return Derived::apply(pred, target, params_, b);
     }
 
 private:

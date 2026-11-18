@@ -99,9 +99,9 @@ void bind_backend(nb::module_& m) {
         .def_prop_ro("type_name", [](const PyLoss& l) { return std::string(l.fn->type_name()); })
         .def_prop_ro("needs_target", [](const PyLoss& l) { return l.fn->needs_target(); })
         .def("backward", [=](const PyLoss& l, nb::object pred, nb::object target) {
-            std::optional<A> t;
-            if (!target.is_none()) t = to_A(target);
-            return to_np(l.fn->backward(to_A(pred), t, *cb));
+            A t{}; const bool has = !target.is_none();
+            if (has) t = to_A(target);
+            return to_np(l.fn->backward(to_A(pred), has ? &t : nullptr, *cb));
         }, "pred"_a, "target"_a = nb::none());
     m.def(("make_loss_" + sfx).c_str(), [](const std::string& name, nb::kwargs kw) {
         std::unique_ptr<LossFunction<A>> l = LossRegistry<A>::instance().create(name, to_bag(kw));
@@ -121,9 +121,8 @@ void bind_backend(nb::module_& m) {
         .def("transform", [=](Tape& t, const nb::dict& in) { return to_dict(t.transform(to_map(in))); }, "inputs"_a)
         .def("check_compliance_before_forward", [=](Tape& t, const nb::dict& in) { t.check_compliance_before_forward(to_map(in)); }, "inputs"_a)
         .def("add_loss", [=](Tape& t, const std::string& node, const PyLoss& l, nb::object target) {
-            std::optional<A> tg;
-            if (!target.is_none()) tg = to_A(target);
-            t.add_loss(node, l.fn, tg);
+            if (target.is_none()) t.add_loss(node, l.fn);
+            else t.add_loss(node, l.fn, to_A(target));
         }, "node"_a, "loss"_a, "target"_a = nb::none())
         .def("backward", &Tape::backward)
         .def("backward_with_external_grad", [=](Tape& t, const std::string& node, nb::object g) { t.backward_with_external_grad(node, to_A(g)); }, "node"_a, "grad"_a)
