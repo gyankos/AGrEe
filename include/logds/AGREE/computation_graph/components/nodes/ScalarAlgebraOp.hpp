@@ -1,5 +1,6 @@
 // ScalarAlgebraOp.hpp - ScalarAlgebra: Element-wise algebra against a fixed scalar: ADD, MUL, SUB (lhs=true: x - s, lhs=false: s - x).
 #pragma once
+#include <cmath>
 #include "logds/AGREE/computation_graph/components/nodes/op_node.hpp"
 
 namespace logds::AGREE {
@@ -34,12 +35,24 @@ public:
         return detail::unary_shape(s, kName);
     }
 
+    bool zero_preserving() const override {
+        if (mode_ == "MUL") return std::isfinite(scalar_);   // 0 * inf / 0 * NaN is NaN in the dense product
+        return scalar_ == 0.0 && (mode_ == "ADD" || lhs_);   // x + 0, x - 0 (0 - x is -x: zero too, but the sign of NaN is not worth a special case)
+    }
+    A map_values(const A& v) const override {
+        auto& b = this->b();
+        if (mode_ == "ADD") return b.adds(v, scalar_);
+        if (mode_ == "MUL") return b.muls(v, scalar_);
+        return lhs_ ? b.subs(v, scalar_) : b.rsubs(scalar_, v);
+    }
+
     const TensorPtr& forward() override {
         [[maybe_unused]] auto& b = this->b();
         [[maybe_unused]] auto x = [this](std::size_t i) -> const A& { return this->data_of(i); };
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto sp = [this](const A& v) { return this->safe_softplus(v); };
         [[maybe_unused]] auto& out_t = *this->output_;
+        if (this->sparse_map_forward()) return this->output_;
         if (mode_ == "ADD") out_t.set_data(b.adds(x(0), scalar_));
         else if (mode_ == "MUL") out_t.set_data(b.muls(x(0), scalar_));
         else out_t.set_data(lhs_ ? b.subs(x(0), scalar_) : b.rsubs(scalar_, x(0)));

@@ -24,13 +24,19 @@ public:
         return detail::unary_shape(s, kName);
     }
 
+    bool zero_preserving() const override { return true; }
+    A map_values(const A& v) const override { auto& b = this->b(); return b.mul(v, this->safe_sigmoid(v)); }
+
     const TensorPtr& forward() override {
         [[maybe_unused]] auto& b = this->b();
         [[maybe_unused]] auto x = [this](std::size_t i) -> const A& { return this->data_of(i); };
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto sp = [this](const A& v) { return this->safe_softplus(v); };
         [[maybe_unused]] auto& out_t = *this->output_;
+        if (this->sparse_map_forward()) { stale_ = true; return this->output_; }
+        stale_ = false;
         if (b.inplace() && b.supports_unary()) { b.unary_into(unary_kind::silu, out_t.emit(), x(0), 0.0, &sig_out_); return this->output_; }
+        stale_ = false;
         sig_out_ = sig(x(0));
         out_t.set_data(b.mul(x(0), sig_out_));
         return this->output_;
@@ -45,6 +51,7 @@ public:
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto spd = [this](const A& v) { return this->safe_softplus_derivative(v); };
         if (!in[0]->requires_grad) return;
+        if (stale_) { sig_out_ = sig(val(0)); stale_ = false; }   // the forward was sparse: the cached sigmoid was not computed
         if (this->unary_backward_fast(unary_kind::silu, *in[0], up, nullptr, &sig_out_, 0.0)) return;
         // d/dx [x s(x)] = s (1 + x (1 - s))
         A local = b.mul(sig_out_, b.adds(b.mul(val(0), b.rsubs(1.0, sig_out_)), 1.0));
@@ -53,6 +60,7 @@ public:
 
 private:
     A sig_out_;
+    bool stale_ = false;
 };
 
 inline const AutoRegisterOp<SiLUOp> auto_register_silu{};

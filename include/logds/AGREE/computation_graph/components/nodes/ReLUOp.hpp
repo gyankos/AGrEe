@@ -30,6 +30,9 @@ public:
     bool accepts_coo() const override { return true; }
     bool can_emit_coo() const override { return true; }
 
+    bool zero_preserving() const override { return true; }
+    A map_values(const A& v) const override { auto& b = this->b(); return b.where(b.gts(v, 0.0), v, 0.0); }
+
     const TensorPtr& forward() override {
         [[maybe_unused]] auto& b = this->b();
         [[maybe_unused]] auto x = [this](std::size_t i) -> const A& { return this->data_of(i); };
@@ -43,6 +46,7 @@ public:
                 return this->output_;
             }
         }
+        if (this->sparse_map_forward()) return this->output_;   // RowSparse / Stream / Csf inputs (the Coo case above is the specialised kernel)
         if (b.inplace() && b.supports_unary()) { b.unary_into(unary_kind::relu, out_t.emit(), x(0), 0.0, nullptr); return this->output_; }  // JIT: one pass, persistent output
         out_t.set_data(b.where(b.gts(x(0), 0.0), x(0), 0.0));
         return this->output_;

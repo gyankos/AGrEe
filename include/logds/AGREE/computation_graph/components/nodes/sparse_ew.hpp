@@ -5,6 +5,7 @@
 //   * backward scatters (gradient confined to the pattern) are exact only when the upstream gradient is finite, for the same reason; the caller checks finite().
 // Values the operator maps to 0 stay stored (explicit zeros): compaction is not done here (it costs a pass; the cost model of a consumer decides whether it pays).
 #pragma once
+#include <functional>
 #include <memory>
 #include "logds/AGREE/computation_graph/operands/tensor.hpp"
 
@@ -14,6 +15,12 @@ std::shared_ptr<coo::Coo> relu_forward(const coo::Coo& x);                      
 void relu_backward(const coo::Coo& x, const NdVec& up, NdVec& g);                     // g (zero-filled, shape of up) [cell] = up[cell] where the stored value > 0
 std::shared_ptr<coo::Coo> mul_dense_forward(const coo::Coo& s, const NdVec& d);      // y = copy of s's pattern, values v * d[cell]
 void mul_dense_backward(const coo::Coo& s, const NdVec& up, NdVec& g);                // g (zero-filled) [cell] = up[cell] * v      (the gradient of the DENSE factor)
+// Zero-preserving element-wise map f (f(0) = 0, the absent cells stay 0) applied to the STORED values of X in whatever sparse layout it holds, delivering the SAME layout:
+//   Coo / Csf (and a dense tensor with a sparse twin) -> Coo / Csf with the pattern copied; RowSparse -> RowSparse with the same rows; Stream -> Stream (a MapCursor: the values are mapped
+//   batch by batch when the consumer pulls). `f` is the operator's own dense formula applied to a 1-D array of the stored values, so it is bit-identical to the dense kernel.
+// Returns false (nothing touched) when X holds no sparse representation.
+using ValueFn = std::function<NdVec(const NdVec&)>;
+bool map_forward(Tensor<NdVec>& X, Tensor<NdVec>& out, const ValueFn& f);
 bool finite(const NdVec& x);                                                          // every element finite (one Highway pass)
 bool dense_finite(Tensor<NdVec>& t);                                                  // same, cached in the tensor's OperandCache for the step
 

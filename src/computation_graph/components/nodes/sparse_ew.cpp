@@ -1,5 +1,7 @@
 #include "logds/AGREE/computation_graph/components/nodes/sparse_ew.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/csf_kernels.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/stream_source.hpp"
+#include <cstring>
 
 namespace logds::AGREE::sparse_ew {
 namespace {
@@ -33,6 +35,42 @@ std::shared_ptr<coo::Coo> mul_dense_forward(const coo::Coo& s, const NdVec& d) {
 void mul_dense_backward(const coo::Coo& s, const NdVec& up, NdVec& g) {
     const Cells cell(s); const float* u = up.values().data(); float* o = g.values().data(); const float* v = s.val.data();
     for (std::size_t i = 0, n = s.nnz(); i < n; ++i) { const auto k = cell(i); o[k] = u[k] * v[i]; }
+}
+
+namespace {
+// f over n floats: the 1-D array goes through the backend formula, the result is copied out (the copy is memory-bound, the formula is the backend's vectorised kernel)
+void apply(const ValueFn& f, const float* in, float* out, std::size_t n) {
+    if (!n) return;
+    NdVec v = NdVec::uninitialised({static_cast<std::int64_t>(n)});
+    std::memcpy(v.values().data(), in, n * sizeof(float));
+    const NdVec r = f(v);
+    std::memcpy(out, r.values().data(), n * sizeof(float));
+}
+}  // namespace
+
+bool map_forward(Tensor<NdVec>& X, Tensor<NdVec>& out, const ValueFn& f) {
+    using L = LayoutOps<NdVec>;
+    if (X.layout == Layout::RowSparse && X.cache->rows) {
+        const auto& r = *X.cache->rows;
+        auto y = std::make_shared<coo::RowSparse>();
+        y->dims = r.dims; y->nprefix = r.nprefix; y->tail = r.tail; y->row = r.row;
+        y->data = FloatBuf::uninitialised(r.data.size());
+        apply(f, r.data.data(), y->data.data(), r.data.size());
+        L::set_rows(out, std::move(y));
+        return true;
+    }
+    if (X.layout == Layout::Stream && X.cache->stream) {
+        auto fn = f;
+        L::set_stream(out, stream_map(X.cache->stream, [fn](const std::uint64_t*, const float* in, float* o, std::size_t n) { apply(fn, in, o, n); }));
+        return true;
+    }
+    if (const coo::Coo* c = L::facet(X)) {
+        auto y = std::make_shared<coo::Coo>(*c);   // same pattern and order, no mirror
+        apply(f, c->val.data(), y->val.data(), y->nnz());
+        L::set_coo(out, std::move(y), X.layout == Layout::Csf ? Layout::Csf : Layout::Coo);
+        return true;
+    }
+    return false;
 }
 
 bool finite(const NdVec& x) { return csf::all_finite(x.values().data(), x.size()); }

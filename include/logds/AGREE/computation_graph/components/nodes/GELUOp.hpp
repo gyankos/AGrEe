@@ -27,12 +27,17 @@ public:
         return detail::unary_shape(s, kName);
     }
 
+    bool zero_preserving() const override { return true; }
+    A map_values(const A& v) const override { A t; return this->b().act_gelu(v, t); }
+
     const TensorPtr& forward() override {
         [[maybe_unused]] auto& b = this->b();
         [[maybe_unused]] auto x = [this](std::size_t i) -> const A& { return this->data_of(i); };
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto sp = [this](const A& v) { return this->safe_softplus(v); };
         [[maybe_unused]] auto& out_t = *this->output_;
+        if (this->sparse_map_forward()) { stale_ = true; return this->output_; }
+        stale_ = false;
         const A& xv = x(0);
         if (b.inplace()) {  // JIT: persistent output and tanh buffers, no allocation
             b.act_gelu_into(out_t.emit(), xv, tanh_out_);
@@ -59,6 +64,7 @@ public:
         [[maybe_unused]] auto spd = [this](const A& v) { return this->safe_softplus_derivative(v); };
         if (!in[0]->requires_grad) return;
         const A& xv = val(0);
+        if (stale_) { A t; (void)b.act_gelu(xv, t); tanh_out_ = std::move(t); stale_ = false; }   // the forward was sparse: the cached tanh was not computed
         if (b.inplace()) {  // JIT: grad += clip(up * gelu'(x)) in one pass, no temporary
             bool ow = false;
             if (b.shape(up) == b.shape(xv))
@@ -72,6 +78,7 @@ public:
 
 private:
     A tanh_out_;
+    bool stale_ = false;
 };
 
 inline const AutoRegisterOp<GELUOp> auto_register_gelu{};

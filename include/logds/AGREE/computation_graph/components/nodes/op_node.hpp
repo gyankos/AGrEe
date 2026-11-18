@@ -14,6 +14,7 @@
 #include "logds/AGREE/utilities/params.hpp"
 #include "logds/AGREE/design_patterns/registry.hpp"
 #include "logds/AGREE/computation_graph/operands/tensor.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/sparse_ew.hpp"
 
 namespace logds::AGREE {
 
@@ -49,8 +50,12 @@ public:
     // Layouts (structures/layout.hpp). An operator that can READ a Coo input says so with accepts_coo(); one that can also WRITE a Coo output (zero-preserving: absent stays 0) says
     // so with can_emit_coo(). The tape decides at run time, once per graph, which outputs are emitted as Coo (set_emit_coo): only when every consumer accepts a Coo (so nothing
     // is converted back) and the node is not a sink. An operator with no sparse kernel needs no code at all: its inputs are densified on demand by value_of() (counted).
-    virtual bool accepts_coo() const { return false; }
-    virtual bool can_emit_coo() const { return false; }
+    // An operator that is an element-wise ZERO-PRESERVING map (f(0) = 0, scalar parameters finite) says so with zero_preserving() and gives its dense formula in map_values(): the
+    // sparse forward in every layout (Coo / Csf / RowSparse / Stream, sparse_ew::map_forward) then comes for free, the layout of the input is the layout of the output.
+    virtual bool zero_preserving() const { return false; }
+    virtual A map_values([[maybe_unused]] const A& v) const { throw std::logic_error("map_values: not a zero-preserving map"); }
+    virtual bool accepts_coo() const { return zero_preserving(); }
+    virtual bool can_emit_coo() const { return zero_preserving(); }
     void set_emit_coo(bool on) { emit_coo_ = on; }
     bool emit_coo() const { return emit_coo_; }
 
@@ -79,6 +84,16 @@ protected:
         return nullptr;
     }
     bool emit_coo_ = false;
+    // forward of a zero-preserving map on a sparse input (any layout): true when it delivered the output (not in the JIT in-place mode, not when the output is not to be emitted sparse)
+    bool sparse_map_forward() {
+        if constexpr (LayoutOps<A>::kSparse) {
+            if (!emit_coo_ || b_->inplace() || !zero_preserving()) return false;
+            if (!sparse_ew::map_forward(*inputs_[0], *output_, [this](const A& v) { return map_values(v); })) return false;
+            layout_stats().sparse_fwd.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+        return false;
+    }
 
     // KEPT (intentional stabiliser): every contribution is clipped to [-c, c] (c = 2 by default, GradClip) before accumulation.
     // DISCREPANCY[D22]: Python does `tensor.grad += ...` in place, which raises when the contribution is
