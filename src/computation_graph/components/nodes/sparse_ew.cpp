@@ -194,6 +194,47 @@ std::shared_ptr<coo::Coo> with_values(const coo::Coo& pat, const NdVec& v) {
     if (y->nnz()) std::memcpy(y->val.data(), v.values().data(), y->nnz() * sizeof(float));
     return y;
 }
+namespace {
+std::vector<std::uint64_t> strides_of(const coo::Dims& d) { std::vector<std::uint64_t> s(d.size(), 1); for (std::size_t i = d.size(); i-- > 1;) s[i - 1] = s[i] * static_cast<std::uint64_t>(d[i]); return s; }
+}
+std::shared_ptr<coo::Coo> reshape_coo(const coo::Coo& c, const coo::Dims& nd) {
+    if (!is_identity(c) || coo::numel_of(nd) != c.numel()) return nullptr;
+    auto y = std::make_shared<coo::Coo>(coo::Coo::uninitialised(nd, c.nnz()));
+    if (c.nnz()) { std::memcpy(y->key.data(), c.key.data(), c.nnz() * sizeof(std::uint64_t)); std::memcpy(y->val.data(), c.val.data(), c.nnz() * sizeof(float)); }
+    return y;
+}
+std::shared_ptr<coo::Coo> permute_coo(const coo::Coo& c, const std::vector<int>& perm) {
+    const std::size_t r = c.dims.size();
+    if (!is_identity(c) || perm.size() != r) return nullptr;
+    coo::Dims nd(r); for (std::size_t k = 0; k < r; ++k) nd[k] = c.dims[static_cast<std::size_t>(perm[k])];
+    const auto si = strides_of(c.dims), so = strides_of(nd);
+    std::vector<std::uint64_t> osc(r);   // the output stride of input axis a
+    for (std::size_t k = 0; k < r; ++k) osc[static_cast<std::size_t>(perm[k])] = so[k];
+    const std::size_t n = c.nnz();
+    std::vector<std::uint64_t> keys(n); std::vector<float> vals(c.val.begin(), c.val.end());
+    for (std::size_t i = 0; i < n; ++i) { std::uint64_t k = c.key[i], o = 0; for (std::size_t a = 0; a < r; ++a) { o += (k / si[a]) * osc[a]; k %= si[a]; } keys[i] = o; }
+    return std::make_shared<coo::Coo>(coo::Coo::from_keys(nd, keys, vals));
+}
+std::shared_ptr<coo::Coo> slice_coo(const coo::Coo& c, int dim, std::int64_t start, std::int64_t end) {
+    if (!is_identity(c) || dim < 0 || static_cast<std::size_t>(dim) >= c.dims.size()) return nullptr;
+    const auto si = strides_of(c.dims); const std::uint64_t sd = si[static_cast<std::size_t>(dim)], ext = static_cast<std::uint64_t>(c.dims[static_cast<std::size_t>(dim)]);
+    coo::Dims nd = c.dims; nd[static_cast<std::size_t>(dim)] = end - start;
+    const std::uint64_t nsd = static_cast<std::uint64_t>(end - start);
+    std::vector<std::uint64_t> keys; std::vector<float> vals;
+    for (std::size_t i = 0; i < c.nnz(); ++i) {
+        const std::uint64_t k = c.key[i], hi = k / (sd * ext), co = (k / sd) % ext, lo = k % sd;
+        if (co < static_cast<std::uint64_t>(start) || co >= static_cast<std::uint64_t>(end)) continue;
+        keys.push_back((hi * nsd + (co - static_cast<std::uint64_t>(start))) * sd + lo); vals.push_back(c.val[i]);
+    }
+    return std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(nd, keys, vals));   // the map is monotone: the order is kept
+}
+std::shared_ptr<coo::Coo> unslice_coo(const coo::Coo& c, const coo::Dims& full, int dim, std::int64_t start) {
+    if (!is_identity(c) || dim < 0 || static_cast<std::size_t>(dim) >= c.dims.size() || full.size() != c.dims.size()) return nullptr;
+    const auto si = strides_of(c.dims); const std::uint64_t sd = si[static_cast<std::size_t>(dim)], ext = static_cast<std::uint64_t>(c.dims[static_cast<std::size_t>(dim)]), fext = static_cast<std::uint64_t>(full[static_cast<std::size_t>(dim)]);
+    std::vector<std::uint64_t> keys(c.nnz()); std::vector<float> vals(c.val.begin(), c.val.end());
+    for (std::size_t i = 0; i < c.nnz(); ++i) { const std::uint64_t k = c.key[i], hi = k / (sd * ext), co = (k / sd) % ext, lo = k % sd; keys[i] = (hi * fext + co + static_cast<std::uint64_t>(start)) * sd + lo; }
+    return std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(full, keys, vals));
+}
 void densify_grad(Tensor<NdVec>& t) {
     if (!t.has_grad_coo()) return;
     const std::shared_ptr<coo::Coo> hold = t.cache->gcoo;   // keeps the Coo alive past drop_grad_coo

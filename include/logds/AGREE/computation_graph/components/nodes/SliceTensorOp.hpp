@@ -54,12 +54,27 @@ public:
         return out;
     }
 
+    bool index_map() const override { return true; }
+    // normalised [start, end) of the sliced axis for an input with extent n (the same clamping as the dense backward)
+    void bounds(std::int64_t n, std::int64_t& start, std::int64_t& end) const {
+        start = start_; end = end_; if (start < 0) start += n; if (end < 0) end += n;
+        start = std::clamp<std::int64_t>(start, 0, n); end = std::clamp<std::int64_t>(end, start, n);
+    }
+    std::shared_ptr<coo::Coo> map_coo(const coo::Coo& c) const override {
+        const int d = normalize_axis(static_cast<int>(dim_), static_cast<int>(c.dims.size())); std::int64_t s, e; bounds(c.dims[static_cast<std::size_t>(d)], s, e);
+        return sparse_ew::slice_coo(c, d, s, e);
+    }
+    std::shared_ptr<coo::Coo> unmap_coo(const coo::Coo& up, const coo::Dims& in_dims) const override {
+        const int d = normalize_axis(static_cast<int>(dim_), static_cast<int>(in_dims.size())); std::int64_t s, e; bounds(in_dims[static_cast<std::size_t>(d)], s, e);
+        return sparse_ew::unslice_coo(up, in_dims, d, s);
+    }
     const TensorPtr& forward() override {
         [[maybe_unused]] auto& b = this->b();
         [[maybe_unused]] auto x = [this](std::size_t i) -> const A& { return this->data_of(i); };
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto sp = [this](const A& v) { return this->safe_softplus(v); };
         [[maybe_unused]] auto& out_t = *this->output_;
+        if (this->sparse_index_forward()) return this->output_;
         out_t.set_data(b.slice(x(0), static_cast<int>(dim_), start_, end_));
         return this->output_;
     }

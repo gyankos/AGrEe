@@ -105,9 +105,22 @@ public:
             A d(IntShape(up.dims.begin(), up.dims.end()), 0.f); sparse_ew::scatter_add(d, up); backward(d);
         }
     }
-    virtual bool backward_accepts_coo() const { return zero_preserving(); }
+    // PURE INDEX MAP (reshape, squeeze, permute, slice): output cell = input cell moved to another key (or dropped), exact for ANY stored values. map_coo is the forward on a Coo input
+    // (nullptr: not applicable, the dense path runs), unmap_coo the backward: the upstream Coo moved back into the input's extents.
+    virtual bool index_map() const { return false; }
+    virtual std::shared_ptr<coo::Coo> map_coo([[maybe_unused]] const coo::Coo& c) const { return nullptr; }
+    virtual std::shared_ptr<coo::Coo> unmap_coo([[maybe_unused]] const coo::Coo& up, [[maybe_unused]] const coo::Dims& in_dims) const { return nullptr; }
+    virtual bool backward_accepts_coo() const { return zero_preserving() || index_map(); }
     virtual void backward_coo(const coo::Coo& upstream) {
         if constexpr (LayoutOps<A>::kSparse) {
+            if (index_map()) {
+                auto& X = *inputs_[0];
+                if (!X.requires_grad) return;
+                const IntShape xs = LayoutOps<A>::shape_of(X);
+                if (auto g = unmap_coo(upstream, coo::Dims(xs.begin(), xs.end()))) { accumulate_grad_coo(X, std::move(g)); layout_stats().sparse_bwd.fetch_add(1, std::memory_order_relaxed); return; }
+                A d(IntShape(upstream.dims.begin(), upstream.dims.end()), 0.f); sparse_ew::scatter_add(d, upstream); backward(d);
+                return;
+            }
             if (!zero_preserving()) throw std::logic_error("backward_coo: not implemented");
             auto& X = *inputs_[0];
             if (!X.requires_grad) return;
@@ -137,8 +150,8 @@ public:
     // (f(0, 0) = 0: sum, min, max, ...); combine(a, b) is its dense formula for two operands (n-ary operators are folded left to right). sparse_ew::merge_forward does the rest.
     virtual int merge_kind() const { return 0; }
     virtual A combine([[maybe_unused]] const A& a, [[maybe_unused]] const A& c) const { throw std::logic_error("combine: not a merge operator"); }
-    virtual bool accepts_coo() const { return zero_preserving() || merge_kind() != 0; }
-    virtual bool can_emit_coo() const { return zero_preserving() || merge_kind() != 0; }
+    virtual bool accepts_coo() const { return zero_preserving() || merge_kind() != 0 || index_map(); }
+    virtual bool can_emit_coo() const { return zero_preserving() || merge_kind() != 0 || index_map(); }
     // Layout masks (layout_bit): the sparse layouts the operator READS without a conversion, and the ones it CAN DELIVER. The tape negotiates once per graph the layouts a node may emit:
     // deliver_mask() AND the accepts_mask() of every consumer (Stream only for a single consumer and when the tape allows it: a stream is re-run on each read). Dense is always accepted and
     // always possible. emit_coo() stays "some sparse layout is allowed".
@@ -147,8 +160,8 @@ public:
     // = true: nothing is propagated through it and nothing downstream of it is fixed a priori (the sink applies its format on arrival).
     virtual bool blocks_layout() const { return false; }
     virtual std::uint32_t input_mask_for(std::uint32_t out) const { (void)out; return ~0u; }
-    virtual std::uint32_t accepts_mask() const { return accepts_coo() ? kAnySparse : 0u; }
-    virtual std::uint32_t deliver_mask() const { return can_emit_coo() ? kAnySparse : 0u; }
+    virtual std::uint32_t accepts_mask() const { return index_map() ? layout_bit(Layout::Coo) : accepts_coo() ? kAnySparse : 0u; }
+    virtual std::uint32_t deliver_mask() const { return index_map() ? layout_bit(Layout::Coo) : can_emit_coo() ? kAnySparse : 0u; }
     void set_emit_mask(std::uint32_t m) { emit_mask_ = m; emit_coo_ = (m & kAnySparse) != 0; }
     void set_emit_coo(bool on) { set_emit_mask(on ? deliver_mask() : 0u); }
     std::uint32_t emit_mask() const { return emit_mask_; }
@@ -188,6 +201,21 @@ protected:
             if (!k || !emit_coo_ || b_->inplace()) return false;
             std::vector<Tensor<A>*> ins; for (auto& t : inputs_) ins.push_back(t.get());
             if (!sparse_ew::merge_forward(ins, *output_, k == 1, [this](const A& a, const A& c) { return combine(a, c); })) return false;
+            layout_stats().sparse_fwd.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+        return false;
+    }
+    // forward of an index map on a sparse input: true when it delivered a Coo output (the input is read as a Coo: a counted conversion when it is in another layout)
+    bool sparse_index_forward() {
+        if constexpr (LayoutOps<A>::kSparse) {
+            if (!emit_coo_ || b_->inplace() || !index_map() || !emit_allows(Layout::Coo)) return false;
+            Tensor<A>& X = *inputs_[0];
+            const coo::Coo* c = LayoutOps<A>::facet(X);   // only a tensor that IS sparse (Coo-resident, or a dense one with a sparse twin): a plain dense input is never converted
+            if (!c) return false;
+            auto y = map_coo(*c);
+            if (!y) return false;
+            LayoutOps<A>::set_coo(*output_, std::move(y), Layout::Coo);
             layout_stats().sparse_fwd.fetch_add(1, std::memory_order_relaxed);
             return true;
         }

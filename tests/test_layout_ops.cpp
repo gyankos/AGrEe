@@ -226,3 +226,58 @@ TEST_CASE("merge_forward: mixed layouts (Coo, Csf, RowSparse, Stream) equal the 
         CHECK(same(sb->to_vector(O.data), ref));
     }
 }
+
+namespace {
+enum class IdxKind { Reshape, ReshapeInfer, Squeeze, Permute, PermuteRank3, Slice, SliceNegative, SliceFirstAxis };
+struct IdxCase { IdxKind kind; const char* op; OpParams params; IntShape in, out; };
+}
+
+TEST_CASE("index-map operators: Coo forward and backward equal the dense execution (any values)", "[layout][ops]") {
+    const std::vector<IdxCase> cases = {
+        {IdxKind::Reshape, "Reshape", OpParams{{"new_shape", std::vector<std::int64_t>{22, 18}}}, {18, 22}, {22, 18}},
+        {IdxKind::ReshapeInfer, "Reshape", OpParams{{"new_shape", std::vector<std::int64_t>{-1}}}, {18, 22}, {396}},
+        {IdxKind::Squeeze, "Squeeze", OpParams{{"axis", 1}}, {18, 1, 22}, {18, 22}},
+        {IdxKind::Permute, "Permute", OpParams{{"permutation", std::vector<std::int64_t>{1, 0}}}, {18, 22}, {22, 18}},
+        {IdxKind::PermuteRank3, "Permute", OpParams{{"permutation", std::vector<std::int64_t>{2, 0, 1}}}, {6, 7, 9}, {9, 6, 7}},
+        {IdxKind::Slice, "Slice", OpParams{{"dim", 1}, {"start", 3}, {"end", 15}}, {18, 22}, {18, 12}},
+        {IdxKind::SliceNegative, "Slice", OpParams{{"dim", 1}, {"start", -8}, {"end", -1}}, {18, 22}, {18, 7}},
+        {IdxKind::SliceFirstAxis, "Slice", OpParams{{"dim", 0}, {"start", 2}, {"end", 11}}, {18, 22}, {9, 22}},
+    };
+    EinsumEngineScope eng(EinsumEngine::Auto);
+    auto numel = [](const IntShape& s) { std::size_t n = 1; for (auto d : s) n *= static_cast<std::size_t>(d); return n; };
+    for (const IdxCase& ic : cases) for (int variant = 0; variant < 3; ++variant) {
+        INFO("kind=" << magic_enum::enum_name(ic.kind) << " variant=" << variant);
+        const std::size_t n = numel(ic.in), m = numel(ic.out);
+        const coo::Dims dims(ic.in.begin(), ic.in.end());
+        Pattern pt = make_pattern(n, variant == 1 ? 0.5 : 0.15, variant == 2, 11 + variant);
+        std::mt19937 g(77); std::uniform_real_distribution<float> w(-1.f, 1.f);
+        std::vector<float> w1(n), w2(m), upv(m);
+        for (auto& v : w1) v = w(g); for (auto& v : w2) v = w(g); for (auto& v : upv) v = w(g);
+        auto c = std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(dims, pt.keys, pt.vals));
+        std::uint64_t last_bwd = 0;
+        auto run = [&](bool sparse) {
+            TapeBuilder<A> bd(sb);
+            Shape sin; for (auto d : ic.in) sin.emplace_back(Dim(static_cast<std::int64_t>(d)));
+            bd.register_input("X", sin);
+            bd.register_parameter("W1", sb->from_vector(w1, ic.in)); bd.register_parameter("W2", sb->from_vector(w2, ic.out));
+            OpOptions o; o.params = ic.params;
+            auto t = bd.add_operation("HadamardProduct", "g", {"X", "W1"}).add_operation(ic.op, "u", {"g"}, o).add_operation("HadamardProduct", "h", {"u", "W2"})
+                       .add_operation("ReLU", "o", {"h"}).build();
+            t->set_verbose(false);
+            layout_stats().reset();
+            if (sparse) t->forward({}, {{"X", c}}); else t->forward({{"X", sb->from_vector(pt.dense, ic.in)}});
+            auto out = sb->to_vector(t->tensor("o").value_of_data());
+            const auto fs = layout_stats().sparse_fwd.load(), fd = layout_stats().densified.load();
+            t->backward_with_external_grad("o", sb->from_vector(upv, ic.out));
+            last_bwd = layout_stats().sparse_bwd.load();
+            auto gr = [&](const char* nm) { return t->tensor(nm).has_grad() ? sb->to_vector(t->tensor(nm).grad) : std::vector<float>{}; };
+            return std::make_tuple(out, gr("W1"), gr("W2"), fs, fd);
+        };
+        auto [od, a1, a2, fsd, fdd] = run(false);
+        auto [os, b1, b2, fss, fds] = run(true);
+        CHECK(fsd == 0);
+        CHECK(same(os, od)); CHECK(same(b1, a1)); CHECK(same(b2, a2));
+        CHECK(fss >= 3);        // g, u, h stay on the Coo (the index map included)
+        CHECK(last_bwd >= 4);   // sink ReLU, h, the index map and g ran on Coo gradients
+    }
+}

@@ -43,6 +43,11 @@ std::shared_ptr<coo::Coo> mul_coo_intersect(const coo::Coo& up, const coo::Coo& 
 bool x_finite(Tensor<NdVec>& X);                                                                // the value of X is finite everywhere (dense: cached pass; sparse: the stored values; the absent zeros are finite)
 std::shared_ptr<NdVec> gather_at(const coo::Coo& pattern, Tensor<NdVec>& X);                    // x at the cells of `pattern` as a 1-D array (absent = 0); nullptr for a non-identity order
 std::shared_ptr<coo::Coo> with_values(const coo::Coo& pattern, const NdVec& v);                  // the pattern of `pattern` carrying the values v (same order and keys)
+// Index maps (reshape / squeeze / permute / slice): exact key remappings, valid for ANY stored values (nothing is multiplied). They need the identity order (null otherwise).
+std::shared_ptr<coo::Coo> reshape_coo(const coo::Coo& c, const coo::Dims& new_dims);              // same keys, new extents (row-major: the cell index does not change)
+std::shared_ptr<coo::Coo> permute_coo(const coo::Coo& c, const std::vector<int>& perm);           // out axis k = in axis perm[k]
+std::shared_ptr<coo::Coo> slice_coo(const coo::Coo& c, int dim, std::int64_t start, std::int64_t end);                    // the entries with start <= coord[dim] < end, coord shifted by start
+std::shared_ptr<coo::Coo> unslice_coo(const coo::Coo& c, const coo::Dims& full, int dim, std::int64_t start);              // the inverse (the gradient of a slice): coord[dim] shifted by +start into `full`
 void densify_grad(Tensor<NdVec>& t);                                                           // a Coo gradient -> the dense gradient (counted in layout_stats().densified)
 bool finite(const NdVec& x);                                                          // every element finite (one Highway pass)
 bool dense_finite(Tensor<NdVec>& t);                                                  // same, cached in the tensor's OperandCache for the step
