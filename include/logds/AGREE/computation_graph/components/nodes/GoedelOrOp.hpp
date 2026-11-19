@@ -25,6 +25,9 @@ public:
     }
 
     int merge_kind() const override { return 2; }
+    bool backward_accepts_coo() const override { return std::is_same_v<A, NdVec> && this->inputs_.size() == 2; }
+    void backward_coo([[maybe_unused]] const coo::Coo& up) override { this->binary_backward_coo(up); }
+    A map_grad2(std::size_t i, const A& x0, const A& x1, const A& up) const override { auto& b = this->b(); A m = b.ge(x0, x1); return b.mul(up, i == 0 ? m : b.rsubs(1.0, m)); }
     A combine(const A& a, const A& c) const override { auto& b = this->b(); return b.where(b.ge(a, c), a, c); }
 
     const TensorPtr& forward() override {

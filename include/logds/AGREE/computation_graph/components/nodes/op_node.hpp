@@ -74,6 +74,24 @@ public:
             A d(IntShape(up.dims.begin(), up.dims.end()), 0.f); sparse_ew::scatter_add(d, up); backward(d);   // the dense backward
         }
     }
+    // Coo backward of a two-input cell-wise operator whose input gradients are up * d_i(x0, x1) (Goedel, Product-OR, ...): map_grad2(i, x0, x1, up) is the dense formula for input i on 1-D arrays
+    // (the operands and the upstream gathered at the cells of the upstream's pattern). Exact when both operands are finite everywhere (absent upstream -> 0 * finite = 0); otherwise the dense backward.
+    virtual A map_grad2([[maybe_unused]] std::size_t i, [[maybe_unused]] const A& x0, [[maybe_unused]] const A& x1, [[maybe_unused]] const A& up) const { throw std::logic_error("map_grad2: not implemented"); }
+    void binary_backward_coo(const coo::Coo& up) {
+        if constexpr (std::is_same_v<A, NdVec>) {
+            if (inputs_.size() == 2 && sparse_ew::x_finite(*inputs_[0]) && sparse_ew::x_finite(*inputs_[1])) {
+                auto x0 = sparse_ew::gather_at(up, *inputs_[0]); auto x1 = sparse_ew::gather_at(up, *inputs_[1]);
+                if (x0 && x1) {
+                    A uv = A::uninitialised({static_cast<std::int64_t>(up.nnz())});
+                    if (up.nnz()) std::memcpy(uv.values().data(), up.val.data(), up.nnz() * sizeof(float));
+                    for (std::size_t i = 0; i < 2; ++i) if (inputs_[i]->requires_grad) accumulate_grad_coo(*inputs_[i], sparse_ew::with_values(up, map_grad2(i, *x0, *x1, uv)));
+                    layout_stats().sparse_bwd.fetch_add(1, std::memory_order_relaxed);
+                    return;
+                }
+            }
+            A d(IntShape(up.dims.begin(), up.dims.end()), 0.f); sparse_ew::scatter_add(d, up); backward(d);
+        }
+    }
     // Shared Coo backward of out = sum of the inputs (cell-wise sum): every input receives the upstream pattern as it is (shapes must match; otherwise the dense backward).
     void sum_backward_coo(const coo::Coo& up) {
         if constexpr (LayoutOps<A>::kSparse) {

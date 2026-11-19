@@ -8,6 +8,10 @@ These were set by the project owner and apply to all future development.
 * Nowhere else may a string be built, compared, hashed or looked up: no `route.rfind("legacy.")` (use `Route::legacy` / `route_is_legacy`), no `base_route()`/`route_key()` round trips, no string maps keyed by route (use `std::map<RouteKey,..>` or sorted vectors), no `std::string` basis/status (use enums, e.g. `Basis`), no `std::string* why` error out-parameters (use enums, e.g. `experts::LoadError`).
 * Per-route properties that the decision needs (legacy flag, expert family id, native format, ...) are computed once at registration and stored in `Route`.
 
+## Enums, never string comparisons (everywhere, tests included)
+* A closed set of alternatives (operator kind, merge kind, layout, mode, status, test case kind) is an `enum class`; code branches on the enumerator (`switch`, `==`), never on `std::string` / `const char*` equality (no `name == "HadamardProduct"`, no `mode == "ADD"` in a hot or decision path). Strings are parsed ONCE at the edge (YAML, registry, CSV) into the enum.
+* When the text of an enumerator is needed (dump, log, test message, file format) use `magic_enum::enum_name(value)` (constexpr, already a project dependency, see CMakeLists.txt) and `magic_enum::enum_cast<E>(text)` at the edge; do not hand-write name tables.
+
 ## Model objects
 * The experts and the student live in ONE singleton, `experts::DecisionModel`, which owns them (`unique_ptr`). They are set up once at initialisation (`init`, or LOGDS_EXPERTS / LOGDS_STUDENT at registry start), strictly before any query: loading is never part of a decision and never part of a timing. Auto nodes only read (plain pointer loads, no locks, no reference counts). A model may be replaced between experiments only (nobody runs); the old one is simply destroyed.
 * Tables that are read many times and written once are flat vectors filled in bulk, sorted once, searched by binary search (or direct index), never node-based maps keyed by strings.

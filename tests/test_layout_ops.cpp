@@ -2,6 +2,7 @@
 //  (1) kernel level: sparse_ew::map_forward on Coo, Csf, RowSparse and Stream (several small batches; also a reordered Coo) equals the dense map of the dense image.
 //  (2) graph level: X (bound Coo) -> g = X*W1 -> u = OP(g) -> h = u*W2 -> o = ReLU(h) for each operator: outputs and parameter gradients equal the dense run, and
 //      the operator really ran on the Coo (sparse_fwd == 3) with exactly one densification (the sink's input).
+#include <magic_enum/magic_enum.hpp>
 #include <algorithm>
 #include <cmath>
 #include <random>
@@ -140,21 +141,25 @@ TEST_CASE("zero-preserving operators: Coo-through graph equals the dense executi
 }
 
 namespace {
-struct BinCase { const char* op; OpParams params; bool intersect; };
+enum class BinKind { Hadamard, ProductAnd, GoedelAnd, GoedelOr, ProductOr, CellWiseSum, AlternativeFuzzy };
+// registry name (the text is only used at the edge, to build the graph); the logic below branches on the enum
+struct BinCase { BinKind kind; const char* op; OpParams params; bool intersect; };
+constexpr bool has_coo_backward(BinKind k) { return k != BinKind::AlternativeFuzzy; }
 }
 
 TEST_CASE("merge operators: two sparse operands equal the dense execution", "[layout][ops]") {
     const std::vector<BinCase> ops = {
-        {"HadamardProduct", {}, true}, {"ProductAnd", {}, true}, {"GoedelAnd", {}, false}, {"GoedelOr", {}, false}, {"ProductOr", {}, false}, {"CellWiseSum", {}, false},
-        {"AlternativeFuzzy", OpParams{}, true},
-        {"AlternativeFuzzy", OpParams{{"t_norm", std::string("Goedel")}, {"op_type", std::string("OR")}}, false},
-        {"AlternativeFuzzy", OpParams{{"t_norm", std::string("Product")}, {"op_type", std::string("OR")}}, false},
+        {BinKind::Hadamard, "HadamardProduct", {}, true}, {BinKind::ProductAnd, "ProductAnd", {}, true}, {BinKind::GoedelAnd, "GoedelAnd", {}, false}, {BinKind::GoedelOr, "GoedelOr", {}, false},
+        {BinKind::ProductOr, "ProductOr", {}, false}, {BinKind::CellWiseSum, "CellWiseSum", {}, false},
+        {BinKind::AlternativeFuzzy, "AlternativeFuzzy", OpParams{}, true},
+        {BinKind::AlternativeFuzzy, "AlternativeFuzzy", OpParams{{"t_norm", std::string("Goedel")}, {"op_type", std::string("OR")}}, false},
+        {BinKind::AlternativeFuzzy, "AlternativeFuzzy", OpParams{{"t_norm", std::string("Product")}, {"op_type", std::string("OR")}}, false},
     };
     const std::int64_t R = 15, C = 19; const std::size_t n = R * C;
     const coo::Dims dims{R, C};
     const float inf = std::numeric_limits<float>::infinity(), nan = std::numeric_limits<float>::quiet_NaN();
     for (const BinCase& oc : ops) for (int variant = 0; variant < 6; ++variant) {
-        INFO("op=" << oc.op << " variant=" << variant);
+        INFO("op=" << magic_enum::enum_name(oc.kind) << " (" << oc.op << ") variant=" << variant);
         const double d1 = variant == 4 ? 0.0 : 0.2, d2 = variant == 3 ? 0.9 : 0.25;
         Pattern p1 = make_pattern(n, d1, variant == 2, 21 + variant), p2 = make_pattern(n, d2, variant == 2, 57 + variant);
         if (variant == 1 && !p1.vals.empty()) { p1.vals[0] = nan; p1.dense[p1.keys[0]] = nan; }
@@ -190,8 +195,7 @@ TEST_CASE("merge operators: two sparse operands equal the dense execution", "[la
         const bool bad = variant == 1 || variant == 5;   // NaN / inf stored: an intersection falls back to dense (0 * NaN is NaN in the dense product)
         if (!(oc.intersect && bad)) CHECK(fss >= 4);   // a, b, u, r on the Coo
         else CHECK(fss == 2);
-        const std::string name = oc.op;
-        if (!bad && (name == "HadamardProduct" || name == "ProductAnd" || name == "CellWiseSum") && variant != 4) CHECK(last_bwd >= 4);   // sink o, r, u and a/b ran on Coo gradients
+        if (!bad && has_coo_backward(oc.kind) && variant != 4) CHECK(last_bwd >= 4);   // sink o, r, u and a/b ran on Coo gradients
     }
 }
 
