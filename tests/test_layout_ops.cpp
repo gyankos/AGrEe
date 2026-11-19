@@ -164,6 +164,7 @@ TEST_CASE("merge operators: two sparse operands equal the dense execution", "[la
         for (auto& v : w1) v = w(g); for (auto& v : w2) v = w(g); for (auto& v : w3) v = w(g); for (auto& v : upv) v = w(g);
         auto c1 = std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(dims, p1.keys, p1.vals));
         auto c2 = std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(dims, p2.keys, p2.vals));
+        std::uint64_t last_bwd = 0;
         auto run = [&](bool sparse) {
             TapeBuilder<A> bd(sb); const IntShape sh{R, C};
             bd.register_input("X1", Shape{R, C}); bd.register_input("X2", Shape{R, C});
@@ -178,6 +179,7 @@ TEST_CASE("merge operators: two sparse operands equal the dense execution", "[la
             auto out = sb->to_vector(t->tensor("o").value_of_data());
             const auto fs = layout_stats().sparse_fwd.load();
             t->backward_with_external_grad("o", sb->from_vector(upv, sh));
+            last_bwd = layout_stats().sparse_bwd.load();
             auto gr = [&](const char* nm) { return t->tensor(nm).has_grad() ? sb->to_vector(t->tensor(nm).grad) : std::vector<float>{}; };
             return std::make_tuple(out, gr("W1"), gr("W2"), gr("W3"), fs);
         };
@@ -188,6 +190,8 @@ TEST_CASE("merge operators: two sparse operands equal the dense execution", "[la
         const bool bad = variant == 1 || variant == 5;   // NaN / inf stored: an intersection falls back to dense (0 * NaN is NaN in the dense product)
         if (!(oc.intersect && bad)) CHECK(fss >= 4);   // a, b, u, r on the Coo
         else CHECK(fss == 2);
+        const std::string name = oc.op;
+        if (!bad && (name == "HadamardProduct" || name == "ProductAnd" || name == "CellWiseSum") && variant != 4) CHECK(last_bwd >= 4);   // sink o, r, u and a/b ran on Coo gradients
     }
 }
 

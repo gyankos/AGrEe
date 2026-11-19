@@ -34,6 +34,8 @@ public:
     }
 
     int merge_kind() const override { return 2; }
+    bool backward_accepts_coo() const override { return std::is_same_v<A, NdVec>; }
+    void backward_coo([[maybe_unused]] const coo::Coo& up) override { this->sum_backward_coo(up); }
     A combine(const A& a, const A& c) const override { return this->b().add(a, c); }
 
     const TensorPtr& forward() override {
