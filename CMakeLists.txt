@@ -330,6 +330,9 @@ if(LOGDS_BUILD_TESTS)
   target_compile_definitions(logds_tests PRIVATE LOGDS_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/python/logds/AGREE/parities")   # the parity fixtures live with the Python package that writes them
   logds_apply_cxx_standard(logds_tests)
   catch_discover_tests(logds_tests WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+  # the whole suite again with the Auto einsum engine as the process default (the default is Legacy): the layout machinery (resident operands, native / stream deliveries) is the Auto engine's
+  add_test(NAME logds_tests_einsum_auto COMMAND logds_tests WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+  set_tests_properties(logds_tests_einsum_auto PROPERTIES ENVIRONMENT "LOGDS_EINSUM=auto")
 endif()
 
 # ---------------------------------------------------------------------------------------------------------------------
