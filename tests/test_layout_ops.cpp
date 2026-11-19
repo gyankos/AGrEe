@@ -141,10 +141,9 @@ TEST_CASE("zero-preserving operators: Coo-through graph equals the dense executi
 }
 
 namespace {
-enum class BinKind { Hadamard, ProductAnd, GoedelAnd, GoedelOr, ProductOr, CellWiseSum, AlternativeFuzzy };
+enum class BinKind { Hadamard, ProductAnd, GoedelAnd, GoedelOr, ProductOr, CellWiseSum, AlternativeFuzzy, LogicalAnd, LogicalOr };
 // registry name (the text is only used at the edge, to build the graph); the logic below branches on the enum
 struct BinCase { BinKind kind; const char* op; OpParams params; bool intersect; };
-constexpr bool has_coo_backward(BinKind k) { return k != BinKind::AlternativeFuzzy; }
 }
 
 TEST_CASE("merge operators: two sparse operands equal the dense execution", "[layout][ops]") {
@@ -154,6 +153,7 @@ TEST_CASE("merge operators: two sparse operands equal the dense execution", "[la
         {BinKind::AlternativeFuzzy, "AlternativeFuzzy", OpParams{}, true},
         {BinKind::AlternativeFuzzy, "AlternativeFuzzy", OpParams{{"t_norm", std::string("Goedel")}, {"op_type", std::string("OR")}}, false},
         {BinKind::AlternativeFuzzy, "AlternativeFuzzy", OpParams{{"t_norm", std::string("Product")}, {"op_type", std::string("OR")}}, false},
+        {BinKind::LogicalAnd, "Logical", OpParams{{"mode", std::string("and")}}, true}, {BinKind::LogicalOr, "Logical", OpParams{{"mode", std::string("or")}}, false},
     };
     const std::int64_t R = 15, C = 19; const std::size_t n = R * C;
     const coo::Dims dims{R, C};
@@ -195,7 +195,7 @@ TEST_CASE("merge operators: two sparse operands equal the dense execution", "[la
         const bool bad = variant == 1 || variant == 5;   // NaN / inf stored: an intersection falls back to dense (0 * NaN is NaN in the dense product)
         if (!(oc.intersect && bad)) CHECK(fss >= 4);   // a, b, u, r on the Coo
         else CHECK(fss == 2);
-        if (!bad && has_coo_backward(oc.kind) && variant != 4) CHECK(last_bwd >= 4);   // sink o, r, u and a/b ran on Coo gradients
+        if (!bad && variant != 4) CHECK(last_bwd >= 4);   // sink o, r, u and a/b ran on Coo gradients
     }
 }
 
