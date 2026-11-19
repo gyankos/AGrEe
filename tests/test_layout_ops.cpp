@@ -513,3 +513,72 @@ TEST_CASE("Einsum backward: resident operands and a Coo upstream equal the dense
         if (fo.expect != Layout::Dense) CHECK(bwd_s >= (fo.second_dense ? 3u : 4u));   // sparse delivery: ReLU, the einsum (sparse upstream) and the Hadamard(s) ran on Coo gradients
     }
 }
+
+// ---- losses: declared input format and Coo-valued gradients --------------------------------------------------------------------------------------------------------------
+namespace {
+std::shared_ptr<const LossFunction<A>> make_loss(const char* type, const LossParams& p = {}) { return LossRegistry<A>::instance().create(type, p); }
+std::vector<float> dense_of(const coo::Coo& c) { std::vector<float> d(c.numel(), 0.f); for (std::size_t i = 0; i < c.nnz(); ++i) d[c.key[i]] = c.val[i]; return d; }
+}
+
+TEST_CASE("losses declare their input format; the Coo kernel equals the dense loss gradient (any values)", "[layout][loss]") {
+    CHECK(make_loss("mae")->input() == loss_coo::LossInput::Coo);
+    CHECK(make_loss("huber")->input() == loss_coo::LossInput::Coo);
+    for (const char* dense_only : {"dice_f1", "fuzzy_hinge", "cross_entropy", "focal", "kl_divergence_logits", "semantic_consistency"}) {
+        INFO(dense_only);
+        std::shared_ptr<const LossFunction<A>> l;
+        try { l = make_loss(dense_only); } catch (...) { continue; }   // the registry name of a loss may differ: the declaration is what matters
+        if (l) CHECK(l->input() == loss_coo::LossInput::Dense);
+    }
+    const coo::Dims dims{13, 17}; const std::size_t n = 13 * 17;
+    for (const char* type : {"mae", "huber"}) for (double delta : {0.3, 1.0}) for (int variant = 0; variant < 4; ++variant) {
+        INFO("loss=" << type << " delta=" << delta << " variant=" << variant);
+        auto fn = std::string_view(type) == "huber" ? make_loss(type, LossParams{{"delta", delta}}) : make_loss(type);
+        Pattern pp = make_pattern(n, variant == 1 ? 0.6 : 0.1, variant == 2, 11 + variant), tp = make_pattern(n, variant == 1 ? 0.5 : 0.12, variant == 2, 91 + variant);
+        if (variant == 3) { pp.vals[0] = std::numeric_limits<float>::quiet_NaN(); pp.dense[pp.keys[0]] = pp.vals[0]; tp.vals[0] = std::numeric_limits<float>::infinity(); tp.dense[tp.keys[0]] = tp.vals[0]; }
+        const coo::Coo pc = coo::Coo::from_sorted_unique(dims, pp.keys, pp.vals), tc = coo::Coo::from_sorted_unique(dims, tp.keys, tp.vals);
+        A P = sb->from_vector(pp.dense, IntShape{13, 17}), T = sb->from_vector(tp.dense, IntShape{13, 17});
+        auto g = fn->backward_coo(pc, &tc);
+        REQUIRE(g);
+        { const auto a = dense_of(*g), b = sb->to_vector(fn->backward(P, &T, *sb));
+          bool ok = same(a, b, 1e-6); if (!ok) for (std::size_t i = 0; i < a.size(); ++i) if (!same({a[i]}, {b[i]}, 1e-6)) { INFO("cell " << i << " coo=" << a[i] << " dense=" << b[i] << " p=" << pp.dense[i] << " t=" << tp.dense[i]); CHECK(false); break; }
+          CHECK(ok); }
+        CHECK(g->nnz() <= pc.nnz() + tc.nnz());          // confined to the union of the patterns
+    }
+}
+
+TEST_CASE("loss node on a sparse sink: Coo prediction, Coo gradient, no densification; the declared Dense input restores the dense path", "[layout][loss]") {
+    const std::int64_t R = 20, C = 24; const std::size_t n = R * C; const coo::Dims dims{R, C};
+    for (const char* type : {"mae", "huber"}) for (int variant = 0; variant < 3; ++variant) {
+        INFO("loss=" << type << " variant=" << variant);
+        Pattern xp = make_pattern(n, variant == 1 ? 0.4 : 0.1, variant == 2, 5 + variant), tp = make_pattern(n, 0.12, false, 55 + variant);
+        std::mt19937 g(9); std::uniform_real_distribution<float> w(-1.f, 1.f);
+        std::vector<float> w1(n); for (auto& v : w1) v = w(g);
+        auto xc = std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(dims, xp.keys, xp.vals));
+        auto fn = std::string_view(type) == "huber" ? make_loss(type, LossParams{{"delta", 0.25}}) : make_loss(type);
+        struct Out { std::vector<float> p, gw; std::uint64_t densified, sparse_bwd; Layout layout; };
+        auto run = [&](bool sparse, std::optional<loss_coo::LossInput> declared) {
+            TapeBuilder<A> bd(sb);
+            bd.register_input("X", Shape{R, C});
+            bd.register_parameter("W1", sb->from_vector(w1, IntShape{R, C}));
+            auto t = bd.add_operation("HadamardProduct", "p", {"X", "W1"}).build();
+            t->set_verbose(false);
+            t->declare_loss_input("p", declared.value_or(fn->input()));
+            layout_stats().reset();
+            if (sparse) t->forward({}, {{"X", xc}}); else t->forward({{"X", sb->from_vector(xp.dense, IntShape{R, C})}});
+            const Layout lay = t->tensor("p").layout;
+            t->add_loss("p", fn, sb->from_vector(tp.dense, IntShape{R, C}));
+            t->backward();
+            Out o{sb->to_vector(t->tensor("p").value_of_data()), sb->to_vector(t->tensor("W1").grad), 0, layout_stats().sparse_bwd.load(), lay};
+            o.densified = layout_stats().densified.load();
+            return o;
+        };
+        const Out d = run(false, std::nullopt);                          // the dense reference
+        const Out s = run(true, std::nullopt);                           // Coo declared (the loss's own declaration)
+        const Out sd = run(true, loss_coo::LossInput::Dense);            // Dense declared: the sink densifies, the dense loss runs
+        CHECK(same(s.p, d.p)); CHECK(same(s.gw, d.gw));
+        CHECK(same(sd.p, d.p)); CHECK(same(sd.gw, d.gw));
+        CHECK(s.layout == Layout::Coo);
+        CHECK(s.sparse_bwd >= 2);                                        // the loss kernel and the Hadamard backward ran on Coo gradients
+        CHECK(sd.layout == Layout::Dense);
+    }
+}

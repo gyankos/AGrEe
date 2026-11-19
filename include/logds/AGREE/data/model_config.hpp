@@ -1,5 +1,6 @@
 // model_config.hpp - plain-data description of an experiment, loaded from YAML (non-template, see src/model_config.cpp).
 #pragma once
+#include "logds/AGREE/computation_graph/components/losses/loss_coo.hpp"
 #include <map>
 #include <memory>
 #include <optional>
@@ -35,6 +36,7 @@ struct LossSpec {
     std::string node, type;
     std::optional<std::string> target;  // absent for target-free losses (semantic_consistency, fuzzy_hinge)
     LossParams params;
+    std::optional<loss_coo::LossInput> input;   // declared input format (YAML `input: dense|coo`, parsed once here); absent = the loss's own declaration
 };
 struct OptimizerSpec {
     std::string name = "AdamW";

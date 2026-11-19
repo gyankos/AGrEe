@@ -268,8 +268,14 @@ public:
     // Attaches a loss (gradient function) and its target to a node; `target` is empty for target-less losses.
     void add_loss(const std::string& node_name, LossFn<A> loss_backward_fn) { add_loss_impl(node_name, std::move(loss_backward_fn), nullptr); }
     void add_loss(const std::string& node_name, LossFn<A> loss_backward_fn, const A& target) { add_loss_impl(node_name, std::move(loss_backward_fn), &target); }
-    void add_loss(const std::string& node_name, std::shared_ptr<const LossFunction<A>> loss) { add_loss(node_name, loss_fn(std::move(loss))); }
-    void add_loss(const std::string& node_name, std::shared_ptr<const LossFunction<A>> loss, const A& target) { add_loss(node_name, loss_fn(std::move(loss)), target); }
+    void add_loss(const std::string& node_name, std::shared_ptr<const LossFunction<A>> loss) { add_loss_impl(node_name, loss_fn(loss), nullptr, loss); }
+    void add_loss(const std::string& node_name, std::shared_ptr<const LossFunction<A>> loss, const A& target) { add_loss_impl(node_name, loss_fn(loss), &target, loss); }
+    // The input format a loss on this node reads (default: the loss's own declaration, LossFunction::input(); YAML `input:` overrides it). Coo lets a sink deliver a Coo prediction and the loss
+    // emit a Coo gradient (no dense prediction, no dense gradient, no dense target scan beyond the one conversion); Dense is the usual path. Call before the first forward (it sets the sink layouts).
+    void declare_loss_input(const std::string& node_name, loss_coo::LossInput in) {
+        loss_inputs_[node_name] = in;
+        if (in == loss_coo::LossInput::Coo) { auto& m = sink_layouts_[node_name]; m |= layout_bit(Layout::Coo); layouts_negotiated_ = false; }
+    }
 
     // DISCREPANCY[D23] (graph backward, fan-out): Python distributed gradients with
     //     inter_node_grads[pred] += pred_op.output.grad
@@ -406,16 +412,50 @@ private:
         materialize_grads();  // tensors that received no contribution hold zeros (lazy reset), so optimisers and users read real values
     }
 
+    // A loss with a Coo kernel on a sparse prediction: the gradient is computed on the union of the prediction's and the target's cells and joins the node's gradient as a Coo (or, when it
+    // already has a dense one, is scattered into it): no dense prediction, no dense loss gradient. Returns true when the loss term is in the node's gradient (the dense loss then must not run).
+    // The target is read as a Coo once per step (a dense target: one Highway compaction pass). Exact for any values (loss_coo.hpp). Not applicable (false): not a Coo-declared loss, an operand not in
+    // the identity order, a target of another shape.
+    bool coo_loss_gradient([[maybe_unused]] const std::string& name, [[maybe_unused]] Tensor<A>& O) {
+        if constexpr (LayoutOps<A>::kSparse) {
+            auto l = registered_losses_.find(name);
+            if (l == registered_losses_.end() || !l->second.obj) return false;
+            auto& R = l->second;
+            const auto decl = loss_inputs_.find(name);
+            if ((decl != loss_inputs_.end() ? decl->second : R.obj->input()) != loss_coo::LossInput::Coo) return false;
+            if (R.obj->needs_target() && !R.has_target) return false;
+            const coo::Coo* pred = O.layout == Layout::Coo ? LayoutOps<A>::facet(O) : LayoutOps<A>::as_coo(O);
+            if (!pred) return false;
+            if (R.has_target && !R.target_coo) {
+                const auto sh = R.target.shape(); coo::Dims dims(sh.begin(), sh.end());
+                if (dims != pred->dims) return false;
+                R.target_coo = std::make_shared<coo::Coo>(coo::Coo::from_dense(R.target.values().data(), dims));
+                layout_stats().converted.fetch_add(1, std::memory_order_relaxed);
+            }
+            auto g = R.obj->backward_coo(*pred, R.has_target ? R.target_coo.get() : nullptr);
+            if (!g) return false;
+            if (O.has_grad()) { O.ensure_zero_grad(*b_); sparse_ew::scatter_add(O.grad, *g); }
+            else if (O.has_grad_coo()) {
+                if (auto sum = sparse_ew::coo_add(*O.cache->gcoo, *g)) O.cache->gcoo = std::move(sum);
+                else { sparse_ew::densify_grad(O); sparse_ew::scatter_add(O.grad, *g); }
+            } else { O.cache->gcoo = std::move(g); O.grad_layout = Layout::Coo; }
+            layout_stats().sparse_bwd.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+        return false;
+    }
     void backward_node(Digraph::Node node, const std::map<std::string, A>* external) {
         auto& b = *b_;
         {
             auto& op = g_->op_of[node];
             const std::string& name = g_->name_of[node];
+            bool loss_in_grad = false;   // the registered loss's gradient was already folded into the output's gradient by the Coo loss kernel
             if constexpr (LayoutOps<A>::kSparse) {
                 // the node's accumulated gradient is a Coo (delivered by confined backward kernels): an operator with a Coo kernel reads it as it is; otherwise it is densified (counted) and the usual path runs
                 Tensor<A>& O = *op->output();
+                if (!b.inplace() && O.is_sparse_layout() && !(external && external->count(name))) loss_in_grad = coo_loss_gradient(name, O);
                 if (!b.inplace() && O.has_grad_coo()) {
-                    const bool extra = registered_losses_.count(name) || (external && external->count(name));
+                    const bool extra = (!loss_in_grad && registered_losses_.count(name)) || (external && external->count(name));
                     if (!extra && op->backward_accepts_coo()) {
                         auto g = std::make_shared<coo::Coo>(*O.cache->gcoo);
                         if (!std::isinf(g_->grad_clip.node)) sparse_ew::clip_values(*g, g_->grad_clip.node);
@@ -444,7 +484,7 @@ private:
                 }
             }
             A current = b.zeros_like(out);
-            if (auto l = registered_losses_.find(name); l != registered_losses_.end())
+            if (auto l = registered_losses_.find(name); l != registered_losses_.end() && !loss_in_grad)
                 current = b.add(current, l->second.fn(out, l->second.has_target ? &l->second.target : nullptr, b));
             if (external) if (auto e = external->find(name); e != external->end()) current = b.add(current, e->second);
             if (op->output()->has_grad()) current = b.add(current, op->output()->grad);  // total accumulated by the consumers (D23)
@@ -478,15 +518,16 @@ private:
     std::shared_ptr<GraphState<A>> g_;
     BackendPtr b_;
     std::shared_ptr<const OptimizerRegistry<A>> opt_registry_;
-    struct RegisteredLoss { LossFn<A> fn; A target{}; bool has_target = false; };   // the target is owned here (a copy of the tensor passed to add_loss)
+    struct RegisteredLoss { LossFn<A> fn; A target{}; bool has_target = false; std::shared_ptr<const LossFunction<A>> obj; std::shared_ptr<coo::Coo> target_coo; };
+    std::map<std::string, loss_coo::LossInput> loss_inputs_;   // the target is owned here (a copy of the tensor passed to add_loss)
     std::map<std::string, RegisteredLoss> registered_losses_;
     static LossFn<A> loss_fn(std::shared_ptr<const LossFunction<A>> loss) {
         return [loss](const A& p, const A* t, const Backend<A>& be) { return loss->backward(p, t, be); };
     }
-    void add_loss_impl(const std::string& node_name, LossFn<A> fn, const A* target) {
+    void add_loss_impl(const std::string& node_name, LossFn<A> fn, const A* target, std::shared_ptr<const LossFunction<A>> obj = nullptr) {
         require_live_node(node_name);
         if (!g_->node_by_name.contains(node_name)) throw std::invalid_argument(std::format("Il nodo '{}' non esiste.", node_name));
-        RegisteredLoss r{std::move(fn), target ? *target : A{}, target != nullptr};
+        RegisteredLoss r{std::move(fn), target ? *target : A{}, target != nullptr, std::move(obj), nullptr};
         registered_losses_.insert_or_assign(node_name, std::move(r));
     }
     bool verbose_ = true;

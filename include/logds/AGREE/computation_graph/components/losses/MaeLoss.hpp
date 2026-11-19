@@ -18,6 +18,11 @@ public:
     static inline const LossParams kDefaults{};
     using LossCRTP<MaeLoss<A>, A>::LossCRTP;
 
+    static constexpr loss_coo::LossInput kInput = loss_coo::LossInput::Coo;   // g(0, 0) = 0: the gradient lives on the union of the prediction's and the target's cells
+    static std::shared_ptr<coo::Coo> apply_coo(const coo::Coo& pred, const coo::Coo* target, const LossParams&) {
+        const float n = static_cast<float>(pred.numel());
+        return loss_coo::union_map(pred, *target, [n](float p, float t) { return (static_cast<float>(p > t) - static_cast<float>(t > p)) / n; });
+    }
     static A apply([[maybe_unused]] const A& pred, [[maybe_unused]] const A* target, [[maybe_unused]] const LossParams& P, const Backend<A>& b) {
         return b.divs(b.sub(b.gt(pred, *target), b.gt(*target, pred)), static_cast<double>(b.size(pred)));  // sign, 0 at equality
     }
