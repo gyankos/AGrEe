@@ -16,6 +16,7 @@
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/dense/dense_simd.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/sparse_dispatch.hpp"
 namespace logds::AGREE {
+static bool debug_plan() { static const bool on = std::getenv("LOGDS_DEBUG_PLAN") != nullptr; return on; }   // read once
 namespace {
 std::atomic<int> g_default{-1};                       // -1: not read yet
 thread_local int t_override = -1;
@@ -190,9 +191,10 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
                 }
             if (!delivered && delivery && (delivery->allowed & kAnySparse) && ri_planner_first) {
                 // the registry ranked the planner first: run it WITHOUT asking the registry again, and feed its measured time back
-                const auto t0 = clk::now(); coo::AutoOptions o; o.routes = false;
-                out = coo::einsum_auto_dense(equation, args, nullptr, o);
+                const auto t0 = clk::now(); coo::AutoOptions o; o.routes = false; coo::PlanInfo pinfo;
+                out = coo::einsum_auto_dense(equation, args, debug_plan() ? &pinfo : nullptr, o);
                 coo::routes::record(ri_qkey, ri_route, ms_since(t0));
+                if (debug_plan()) std::fprintf(stderr, "planner: %.*s strategy=%s est_sparse=%.3gms est_dense=%.3gms ran=%.3gms (registry predicted %.3gms) why=%s\n", static_cast<int>(equation.size()), equation.data(), coo::strategy_name(pinfo.strategy), pinfo.est_sparse_ns * 1e-6, pinfo.est_dense_ns * 1e-6, ms_since(t0), 0.0, pinfo.why.c_str());
                 delivered = true;
             }
             if (!delivered) out = coo::einsum_auto_dense(equation, args);
