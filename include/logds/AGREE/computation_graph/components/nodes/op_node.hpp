@@ -62,8 +62,8 @@ public:
             for (std::size_t i = 0; i < 2 && ok; ++i) {   // check both gates (and build both gradients) BEFORE delivering anything: a failed gate must leave the dense backward a clean slate
                 auto& Xi = *this->inputs_[i]; auto& Xj = *this->inputs_[1 - i];
                 if (!Xi.requires_grad) continue;
-                if (Xj.layout == Layout::Dense && !this->coo_in(1 - i)) { if (sparse_ew::dense_finite(Xj)) g[i] = sparse_ew::mul_dense_forward(up, Xj.data); }
-                else if (const coo::Coo* cj = this->coo_in(1 - i)) { if (sparse_ew::finite_vals(*cj)) g[i] = sparse_ew::mul_coo_intersect(up, *cj); }
+                if (Xj.layout == Layout::Dense && !this->coo_bwd(1 - i)) { if (sparse_ew::dense_finite(Xj)) g[i] = sparse_ew::mul_dense_forward(up, Xj.data); }
+                else if (const coo::Coo* cj = this->coo_bwd(1 - i)) { if (sparse_ew::finite_vals(*cj)) g[i] = sparse_ew::mul_coo_intersect(up, *cj); }
                 ok = g[i] != nullptr;
             }
             if (ok) {
@@ -190,6 +190,16 @@ protected:
     // the Coo that represents input i (Coo-resident, bound sparse input), or nullptr; always nullptr for the dense-only tensor types and in the in-place (JIT) mode
     const coo::Coo* coo_in(std::size_t i) const {
         if constexpr (LayoutOps<A>::kSparse) { if (!b_->inplace()) return LayoutOps<A>::facet(*inputs_[i]); }
+        return nullptr;
+    }
+    // the same for the BACKWARD kernels: an input held as RowSparse / Stream is read as a Coo (one counted conversion, cached as the Coo facet) so the confined gradient kernels apply to every sparse layout;
+    // the forward kernels keep coo_in (they handle each layout natively and must not consume a stream)
+    const coo::Coo* coo_bwd(std::size_t i) const {
+        if constexpr (LayoutOps<A>::kSparse) {
+            if (b_->inplace()) return nullptr;
+            Tensor<A>& t = *inputs_[i];
+            return t.is_sparse_layout() ? LayoutOps<A>::as_coo(t) : LayoutOps<A>::facet(t);
+        }
         return nullptr;
     }
     bool emit_coo_ = false;

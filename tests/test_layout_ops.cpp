@@ -3,7 +3,9 @@
 //  (2) graph level: X (bound Coo) -> g = X*W1 -> u = OP(g) -> h = u*W2 -> o = ReLU(h) for each operator: outputs and parameter gradients equal the dense run, and
 //      the operator really ran on the Coo (sparse_fwd == 3) with exactly one densification (the sink's input).
 #include <magic_enum/magic_enum.hpp>
+#include "mock_learner.hpp"
 #include <algorithm>
+#include <optional>
 #include <cmath>
 #include <random>
 
@@ -452,40 +454,62 @@ TEST_CASE("Linear and Conv1D: a Coo input is multiplied without densifying it (f
     }
 }
 
-TEST_CASE("Einsum backward: resident operands and a Coo upstream equal the dense execution", "[layout][ops][einsum]") {
-    const std::int64_t N = 300, M = 320, K = 280; const coo::Dims d1{N, M}, d2{M, K};
+// The delivery of the forward einsum is the registry's run-time decision. A mock learner (mock_learner.hpp, a configuration loaded at test time) makes the routes of one native format the cheapest ones in the
+// forward pass, so each delivered layout is exercised deterministically: Coo, RowSparse, Dense. In the backward pass the registry keeps its own models.
+TEST_CASE("Einsum backward: resident operands and a Coo upstream equal the dense execution, for every forced delivery", "[layout][ops][einsum]") {
+    using namespace logds::AGREE::testing;
+    namespace rt = logds::AGREE::coo::routes;
     EinsumEngineScope eng(EinsumEngine::Auto);
-    for (int variant = 0; variant < 4; ++variant) {
-        INFO("variant=" << variant);
-        const double dens = variant == 3 ? 0.3 : 0.004;
-        Pattern p1 = make_pattern(N * M, dens, variant == 2, 61 + variant), p2 = make_pattern(M * K, dens, false, 67 + variant);
+    struct Force { rt::Format fmt; Layout expect; const char* eq; IntShape s1, s2, so; bool second_dense; };   // second_dense: the second operand is the dense parameter itself (the batched routes read sparse S x dense D)
+    const std::vector<Force> forces = {
+        {rt::Format::Coo, Layout::Coo, "ij,jk->ik", {60, 64}, {64, 56}, {60, 56}, false},
+        {rt::Format::Dense, Layout::Dense, "ij,jk->ik", {60, 64}, {64, 56}, {60, 56}, false},
+        {rt::Format::RowSparse, Layout::RowSparse, "bij,bjk->bik", {4, 30, 32}, {4, 32, 28}, {4, 30, 28}, true},   // the batched routes are the row-sparse ones
+    };
+    auto numel = [](const IntShape& s) { std::size_t n = 1; for (auto d : s) n *= static_cast<std::size_t>(d); return n; };
+    auto shape_of = [](const IntShape& s) { Shape sh; for (auto d : s) sh.emplace_back(Dim(static_cast<std::int64_t>(d))); return sh; };
+    // the gradient einsums are forced too (a second mock, backward phase): the Coo upstream is read by a route of each native format
+    struct BwdForce { const char* name; std::optional<rt::Format> fmt; };
+    for (const Force& fo : forces) for (const BwdForce& bf : {BwdForce{"registry", std::nullopt}, BwdForce{"coo", rt::Format::Coo}, BwdForce{"dense", rt::Format::Dense}}) for (int variant = 0; variant < 3; ++variant) {
+        INFO("forced=" << rt::format_name(fo.fmt) << " eq=" << fo.eq << " backward=" << bf.name << " variant=" << variant);
+        MockLearner mock = bf.fmt ? MockLearner(MockLearner::native(fo.fmt), MockLearner::native(*bf.fmt)) : MockLearner(MockLearner::native(fo.fmt), MockLearner::Phase::Forward);
+        REQUIRE(mock.loaded());
+        REQUIRE(mock.selected() > 0);
+        const std::size_t n1 = numel(fo.s1), n2 = numel(fo.s2), no = numel(fo.so);
+        const coo::Dims d1(fo.s1.begin(), fo.s1.end()), d2(fo.s2.begin(), fo.s2.end());
+        Pattern p1 = make_pattern(n1, 0.02, variant == 2, 61 + variant), p2 = make_pattern(n2, 0.02, false, 67 + variant);
         std::mt19937 g(8); std::uniform_real_distribution<float> w(-1.f, 1.f);
-        std::vector<float> w1(N * M), w2(M * K), upv(N * K);
+        std::vector<float> w1(n1), w2(n2), upv(no);
         for (auto& v : w1) v = w(g); for (auto& v : w2) v = w(g); for (auto& v : upv) v = w(g);
         auto c1 = std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(d1, p1.keys, p1.vals));
         auto c2 = std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(d2, p2.keys, p2.vals));
-        std::uint64_t bwd_s = 0, dens_s = 0;
+        std::uint64_t bwd_s = 0; Layout u_layout = Layout::Absent;
         auto run = [&](bool sparse) {
             TapeBuilder<A> bd(sb);
-            bd.register_input("X1", Shape{N, M}); bd.register_input("X2", Shape{M, K});
-            bd.register_parameter("W1", sb->from_vector(w1, IntShape{N, M})); bd.register_parameter("W2", sb->from_vector(w2, IntShape{M, K}));
-            OpOptions o; o.params = OpParams{{"equation", std::string("ij,jk->ik")}};
-            auto t = bd.add_operation("HadamardProduct", "a", {"X1", "W1"}).add_operation("HadamardProduct", "b", {"X2", "W2"}).add_operation("EinsteinSum", "u", {"a", "b"}, o)
+            bd.register_input("X1", shape_of(fo.s1));
+            if (!fo.second_dense) bd.register_input("X2", shape_of(fo.s2));
+            bd.register_parameter("W1", sb->from_vector(w1, fo.s1)); bd.register_parameter("W2", sb->from_vector(w2, fo.s2));
+            OpOptions o; o.params = OpParams{{"equation", std::string(fo.eq)}};
+            auto bd1 = bd.add_operation("HadamardProduct", "a", {"X1", "W1"});
+            auto t = (fo.second_dense ? bd1.add_operation("EinsteinSum", "u", {"a", "W2"}, o)
+                                      : bd1.add_operation("HadamardProduct", "b", {"X2", "W2"}).add_operation("EinsteinSum", "u", {"a", "b"}, o))
                        .add_operation("ReLU", "o", {"u"}).build();
             t->set_verbose(false);
             layout_stats().reset();
-            if (sparse) t->forward({}, {{"X1", c1}, {"X2", c2}});
-            else t->forward({{"X1", sb->from_vector(p1.dense, IntShape{N, M})}, {"X2", sb->from_vector(p2.dense, IntShape{M, K})}});
+            if (sparse) { if (fo.second_dense) t->forward({}, {{"X1", c1}}); else t->forward({}, {{"X1", c1}, {"X2", c2}}); }
+            else { if (fo.second_dense) t->forward({{"X1", sb->from_vector(p1.dense, fo.s1)}}); else t->forward({{"X1", sb->from_vector(p1.dense, fo.s1)}, {"X2", sb->from_vector(p2.dense, fo.s2)}}); }
+            if (sparse) u_layout = t->tensor("u").layout;
             auto out = sb->to_vector(t->tensor("o").value_of_data());
-            t->backward_with_external_grad("o", sb->from_vector(upv, IntShape{N, K}));
-            bwd_s = layout_stats().sparse_bwd.load(); dens_s = layout_stats().densified.load();
+            t->backward_with_external_grad("o", sb->from_vector(upv, fo.so));
+            bwd_s = layout_stats().sparse_bwd.load();
             auto gr = [&](const char* nm) { return t->tensor(nm).has_grad() ? sb->to_vector(t->tensor(nm).grad) : std::vector<float>{}; };
             return std::make_tuple(out, gr("W1"), gr("W2"));
         };
         auto [od, a1, a2] = run(false);
         auto [os, b1, b2] = run(true);
-        INFO("bwd=" << bwd_s << " densified=" << dens_s);
         CHECK(same(os, od, 1e-4)); CHECK(same(b1, a1, 1e-4)); CHECK(same(b2, a2, 1e-4));
-        // whether the engine delivers a Coo (and so whether the einsum reads a Coo upstream) is its cost model's run-time decision and depends on what it has learned so far: parity only
+        INFO("u delivered as " << magic_enum::enum_name(u_layout) << ", sparse backward kernels " << bwd_s);
+        CHECK(u_layout == fo.expect);                       // the mock forced the registry's pick, and the node delivered exactly that format
+        if (fo.expect != Layout::Dense) CHECK(bwd_s >= (fo.second_dense ? 3u : 4u));   // sparse delivery: ReLU, the einsum (sparse upstream) and the Hadamard(s) ran on Coo gradients
     }
 }

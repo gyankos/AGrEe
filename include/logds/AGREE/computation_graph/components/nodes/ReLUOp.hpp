@@ -74,7 +74,7 @@ public:
         auto& X = *in[0];
         if constexpr (std::is_same_v<A, NdVec>) {
             // f'(0) = 0: the gradient is confined to the pattern of X (exact when the upstream gradient is finite: 0 * inf would be NaN in the dense product)
-            if (const coo::Coo* c = this->coo_in(0)) {
+            if (const coo::Coo* c = this->coo_bwd(0)) {
                 if (!X.requires_grad) return;
                 if (sparse_ew::finite(up)) {
                     if (auto gc = sparse_ew::relu_grad_from_dense(*c, up)) { this->accumulate_grad_coo(X, std::move(gc)); layout_stats().sparse_bwd.fetch_add(1, std::memory_order_relaxed); return; }   // a Coo gradient: no dense buffer

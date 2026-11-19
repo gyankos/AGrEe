@@ -92,7 +92,7 @@ public:
                 if (in[ks]->requires_grad) acc(*in[ks], b.mul(up, val(ds)));   // dense in general (the sparse factor's producer decides whether it can be confined)
                 if (in[ds]->requires_grad) {
                     if (sparse_ew::finite(up)) {   // up * S is zero outside S's pattern (exact for finite up)
-                        A g = b.zeros_like(up); sparse_ew::mul_dense_backward(*this->coo_in(ks), up, g); acc(*in[ds], g);
+                        A g = b.zeros_like(up); sparse_ew::mul_dense_backward(*this->coo_bwd(ks), up, g); acc(*in[ds], g);
                         layout_stats().sparse_bwd.fetch_add(1, std::memory_order_relaxed);
                     } else acc(*in[ds], b.mul(up, val(ks)));
                 }
