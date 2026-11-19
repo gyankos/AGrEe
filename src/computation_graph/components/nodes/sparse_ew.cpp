@@ -1,4 +1,6 @@
 #include "logds/AGREE/computation_graph/components/nodes/sparse_ew.hpp"
+#include <limits>
+#include <algorithm>
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/csf_kernels.hpp"
 #include "logds/AGREE/computation_graph/operands/intermediate/stream_source.hpp"
 #include <cstring>
@@ -196,6 +198,42 @@ std::shared_ptr<coo::Coo> with_values(const coo::Coo& pat, const NdVec& v) {
 }
 namespace {
 std::vector<std::uint64_t> strides_of(const coo::Dims& d) { std::vector<std::uint64_t> s(d.size(), 1); for (std::size_t i = d.size(); i-- > 1;) s[i - 1] = s[i] * static_cast<std::uint64_t>(d[i]); return s; }
+}
+std::shared_ptr<NdVec> reduce_coo(const coo::Coo& c, const std::vector<bool>& drop, ReduceKind kind) {
+    const std::size_t r = c.dims.size();
+    if (!is_identity(c) || drop.size() != r) return nullptr;
+    if ((kind == ReduceKind::Prod || kind == ReduceKind::Max || kind == ReduceKind::Min) && !finite_vals(c)) return nullptr;
+    const auto si = strides_of(c.dims);
+    IntShape od; std::vector<std::uint64_t> ostride(r, 0); std::uint64_t fibre = 1;
+    for (std::size_t a = 0; a < r; ++a) if (!drop[a]) od.push_back(c.dims[a]); else fibre *= static_cast<std::uint64_t>(c.dims[a]);
+    { std::uint64_t st = 1; for (std::size_t a = r; a-- > 0;) if (!drop[a]) { ostride[a] = st; st *= static_cast<std::uint64_t>(c.dims[a]); } }
+    std::size_t m = 1; for (auto d : od) m *= static_cast<std::size_t>(d);
+    const float init = kind == ReduceKind::Prod ? 1.f : kind == ReduceKind::Max ? -std::numeric_limits<float>::infinity() : kind == ReduceKind::Min ? std::numeric_limits<float>::infinity() : 0.f;
+    auto out = std::make_shared<NdVec>(od, 0.f); float* o = out->values().data();
+    std::vector<float> acc(m, init); std::vector<std::uint64_t> cnt(m, 0);
+    for (std::size_t i = 0; i < c.nnz(); ++i) {
+        std::uint64_t k = c.key[i], idx = 0;
+        for (std::size_t a = 0; a < r; ++a) { const std::uint64_t q = k / si[a]; k %= si[a]; idx += q * ostride[a]; }
+        const float v = c.val[i]; ++cnt[idx];
+        switch (kind) {
+            case ReduceKind::Sum: acc[idx] += v; break;
+            case ReduceKind::Prod: acc[idx] *= v; break;
+            case ReduceKind::Max: acc[idx] = std::max(acc[idx], v); break;
+            case ReduceKind::Min: acc[idx] = std::min(acc[idx], v); break;
+            case ReduceKind::CountGt: if (v > 0.5f) acc[idx] += 1.f; break;
+            case ReduceKind::AnyGt: if (v > 0.5f) acc[idx] = 1.f; break;
+        }
+    }
+    for (std::size_t j = 0; j < m; ++j) {
+        const bool full = cnt[j] == fibre;
+        switch (kind) {
+            case ReduceKind::Prod: o[j] = full ? acc[j] : 0.f; break;                                  // an absent cell is a zero factor
+            case ReduceKind::Max: o[j] = full ? acc[j] : std::max(acc[j], 0.f); break;                 // the implicit zero joins when the fibre is not full (empty: -inf -> 0)
+            case ReduceKind::Min: o[j] = full ? acc[j] : std::min(acc[j], 0.f); break;
+            default: o[j] = acc[j];
+        }
+    }
+    return out;
 }
 std::shared_ptr<coo::Coo> reshape_coo(const coo::Coo& c, const coo::Dims& nd) {
     if (!is_identity(c) || coo::numel_of(nd) != c.numel()) return nullptr;

@@ -43,6 +43,11 @@ std::shared_ptr<coo::Coo> mul_coo_intersect(const coo::Coo& up, const coo::Coo& 
 bool x_finite(Tensor<NdVec>& X);                                                                // the value of X is finite everywhere (dense: cached pass; sparse: the stored values; the absent zeros are finite)
 std::shared_ptr<NdVec> gather_at(const coo::Coo& pattern, Tensor<NdVec>& X);                    // x at the cells of `pattern` as a 1-D array (absent = 0); nullptr for a non-identity order
 std::shared_ptr<coo::Coo> with_values(const coo::Coo& pattern, const NdVec& v);                  // the pattern of `pattern` carrying the values v (same order and keys)
+// Reduction of a Coo over the axes with drop[a] = true into a DENSE tensor of the retained axes (original order), without densifying the input. Absent cells are zeros: Sum is exact for any
+// values; Prod / Max / Min need finite stored values (nullptr otherwise: the dense path runs) and include the implicit zero when the fibre is not full; CountGt / AnyGt count / test the cells > 0.5
+// (a NaN is not > 0.5, as in the dense predicate). Identity order required (nullptr otherwise).
+enum class ReduceKind : std::uint8_t { Sum, Prod, Max, Min, CountGt, AnyGt };
+std::shared_ptr<NdVec> reduce_coo(const coo::Coo& c, const std::vector<bool>& drop, ReduceKind kind);
 // Index maps (reshape / squeeze / permute / slice): exact key remappings, valid for ANY stored values (nothing is multiplied). They need the identity order (null otherwise).
 std::shared_ptr<coo::Coo> reshape_coo(const coo::Coo& c, const coo::Dims& new_dims);              // same keys, new extents (row-major: the cell index does not change)
 std::shared_ptr<coo::Coo> permute_coo(const coo::Coo& c, const std::vector<int>& perm);           // out axis k = in axis perm[k]

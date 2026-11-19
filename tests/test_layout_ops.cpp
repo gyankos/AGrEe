@@ -281,3 +281,57 @@ TEST_CASE("index-map operators: Coo forward and backward equal the dense executi
         CHECK(last_bwd >= 4);   // sink ReLU, h, the index map and g ran on Coo gradients
     }
 }
+
+namespace {
+enum class AggKind { Sum, Product, Max, Min, QuantCount, QuantExist };
+struct AggCase { AggKind kind; const char* op; OpParams params; IntShape in, out; };
+}
+
+TEST_CASE("aggregations: a Coo input is reduced without densifying and equals the dense execution", "[layout][ops]") {
+    const std::vector<AggCase> cases = {
+        {AggKind::Sum, "Aggregate", OpParams{{"mode", std::string("SUM")}, {"retained_axes", std::vector<std::int64_t>{0}}}, {18, 22}, {18}},
+        {AggKind::Sum, "Aggregate", OpParams{{"mode", std::string("SUM")}, {"retained_axes", std::vector<std::int64_t>{1}}}, {18, 22}, {22}},
+        {AggKind::Sum, "Aggregate", OpParams{{"mode", std::string("SUM")}, {"retained_axes", std::vector<std::int64_t>{0, 2}}}, {6, 7, 9}, {6, 9}},
+        {AggKind::Product, "Aggregate", OpParams{{"mode", std::string("PRODUCT")}, {"retained_axes", std::vector<std::int64_t>{0}}}, {18, 22}, {18}},
+        {AggKind::Max, "Aggregate", OpParams{{"mode", std::string("MAX")}, {"retained_axes", std::vector<std::int64_t>{0}}}, {18, 22}, {18}},
+        {AggKind::Min, "Aggregate", OpParams{{"mode", std::string("MIN")}, {"retained_axes", std::vector<std::int64_t>{1}}}, {18, 22}, {22}},
+        {AggKind::Max, "Aggregate", OpParams{{"mode", std::string("MAX")}, {"retained_axes", std::vector<std::int64_t>{0}}}, {6, 7, 9}, {6}},
+        {AggKind::QuantCount, "LogicalQuantifier", OpParams{{"mode", std::string("AllCount")}, {"reduce_axes", std::vector<std::int64_t>{1}}}, {18, 22}, {18}},
+        {AggKind::QuantExist, "LogicalQuantifier", OpParams{{"mode", std::string("AllExist")}, {"reduce_axes", std::vector<std::int64_t>{0}}}, {18, 22}, {22}},
+        {AggKind::QuantCount, "LogicalQuantifier", OpParams{{"mode", std::string("AllCount")}, {"reduce_axes", std::vector<std::int64_t>{0, 2}}}, {6, 7, 9}, {7}},
+    };
+    EinsumEngineScope eng(EinsumEngine::Auto);
+    auto numel = [](const IntShape& s) { std::size_t n = 1; for (auto d : s) n *= static_cast<std::size_t>(d); return n; };
+    for (const AggCase& ac : cases) for (int variant = 0; variant < 5; ++variant) {
+        INFO("kind=" << magic_enum::enum_name(ac.kind) << " op=" << ac.op << " variant=" << variant);
+        const std::size_t n = numel(ac.in), m = numel(ac.out);
+        const coo::Dims dims(ac.in.begin(), ac.in.end());
+        // variant 3: a full fibre of stored values (a MAX / MIN / PRODUCT fibre without the implicit zero); variant 4: an empty pattern
+        Pattern pt = make_pattern(n, variant == 1 ? 0.5 : variant == 3 ? 0.97 : variant == 4 ? 0.0 : 0.15, variant == 2, 31 + variant);
+        std::mt19937 g(91); std::uniform_real_distribution<float> w(-1.f, 1.f);
+        std::vector<float> w1(n), w2(m), upv(m);
+        for (auto& v : w1) v = w(g); for (auto& v : w2) v = w(g); for (auto& v : upv) v = w(g);
+        auto c = std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(dims, pt.keys, pt.vals));
+        std::uint64_t fs_s = 0;
+        auto run = [&](bool sparse) {
+            TapeBuilder<A> bd(sb);
+            Shape sin; for (auto d : ac.in) sin.emplace_back(Dim(static_cast<std::int64_t>(d)));
+            bd.register_input("X", sin);
+            bd.register_parameter("W1", sb->from_vector(w1, ac.in)); bd.register_parameter("W2", sb->from_vector(w2, ac.out));
+            OpOptions o; o.params = ac.params;
+            auto t = bd.add_operation("HadamardProduct", "g", {"X", "W1"}).add_operation(ac.op, "u", {"g"}, o).add_operation("HadamardProduct", "o", {"u", "W2"}).build();
+            t->set_verbose(false);
+            layout_stats().reset();
+            if (sparse) t->forward({}, {{"X", c}}); else t->forward({{"X", sb->from_vector(pt.dense, ac.in)}});
+            auto out = sb->to_vector(t->tensor("o").value_of_data());
+            fs_s = layout_stats().sparse_fwd.load();
+            t->backward_with_external_grad("o", sb->from_vector(upv, ac.out));
+            auto gr = [&](const char* nm) { return t->tensor(nm).has_grad() ? sb->to_vector(t->tensor(nm).grad) : std::vector<float>{}; };
+            return std::make_tuple(out, gr("W1"), gr("W2"));
+        };
+        auto [od, a1, a2] = run(false);
+        auto [os, b1, b2] = run(true);
+        CHECK(same(os, od, 1e-5)); CHECK(same(b1, a1, 1e-5)); CHECK(same(b2, a2, 1e-5));
+        CHECK(fs_s >= 2);   // g (Coo) and the aggregation (a Coo reduced into the dense result)
+    }
+}

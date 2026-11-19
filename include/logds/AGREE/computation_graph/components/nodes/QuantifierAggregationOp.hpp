@@ -1,5 +1,6 @@
 // QuantifierAggregationOp.hpp - LogicalQuantifier: Quantified logical aggregation over `reduce_axes`: AllCount = number of true cells (x > 0.5), AllExist = 1 if any cell is true.
 #pragma once
+#include <magic_enum/magic_enum.hpp>
 #include "logds/AGREE/computation_graph/components/nodes/op_node.hpp"
 
 namespace logds::AGREE {
@@ -28,13 +29,18 @@ public:
     using typename Base::BackendPtr;
     using typename Base::TensorPtr;
 
+    enum class Mode : std::uint8_t { AllCount, AllExist };
+    // the text is parsed ONCE here (the edge); everything else branches on the enumerator
+    static Mode parse_mode(const std::string& text) {
+        const auto m = magic_enum::enum_cast<Mode>(text, magic_enum::case_insensitive);
+        if (!m) throw std::invalid_argument(std::format("LogicalQuantifier: modalità '{}' non supportata (AllCount|AllExist).", text));
+        return *m;
+    }
+
     QuantifierAggregationOp(std::string name, std::vector<TensorPtr> inputs, BackendPtr backend, const OpParams& p = {})
         : Base(std::move(name), std::move(inputs), std::move(backend), p),
-          mode_(this->params_.get_string("mode", "AllCount")),
-          reduce_(this->params_.get_ints("reduce_axes", {0})) {
-        if (mode_ != "AllCount" && mode_ != "AllExist")
-            throw std::invalid_argument(std::format("LogicalQuantifier: modalità '{}' non supportata (AllCount|AllExist).", mode_));
-    }
+          mode_(parse_mode(this->params_.get_string("mode", "AllCount"))),
+          reduce_(this->params_.get_ints("reduce_axes", {0})) {}
 
     static Shape static_shape_inference([[maybe_unused]] const std::vector<Shape>& s, [[maybe_unused]] const OpParams& P) {
         detail::require_arity(s, 1, "LogicalQuantifier");
@@ -47,18 +53,39 @@ public:
         return out;
     }
 
+    // a Coo input: the count / existence of the stored cells > 0.5 per output cell, straight into the dense result (absent cells are zeros, never > 0.5; a NaN is not > 0.5 either: exact for any values)
+    bool sparse_forward() {
+        if constexpr (LayoutOps<A>::kSparse) {
+            if (this->b().inplace()) return false;
+            const coo::Coo* c = LayoutOps<A>::facet(*this->inputs_[0]);
+            if (!c) return false;
+            const int rank = static_cast<int>(c->dims.size());
+            std::vector<bool> drop(rank, false);
+            for (auto a : reduce_) drop[normalize_axis(static_cast<int>(a), rank)] = true;
+            auto r = sparse_ew::reduce_coo(*c, drop, mode_ == Mode::AllCount ? sparse_ew::ReduceKind::CountGt : sparse_ew::ReduceKind::AnyGt);
+            if (!r) return false;
+            this->output_->set_data(*r);
+            layout_stats().sparse_fwd.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+        return false;
+    }
+    bool accepts_coo() const override { return true; }
+    std::uint32_t accepts_mask() const override { return layout_bit(Layout::Coo); }
+
     const TensorPtr& forward() override {
         [[maybe_unused]] auto& b = this->b();
         [[maybe_unused]] auto x = [this](std::size_t i) -> const A& { return this->data_of(i); };
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto sp = [this](const A& v) { return this->safe_softplus(v); };
         [[maybe_unused]] auto& out_t = *this->output_;
+        if (sparse_forward()) return this->output_;
         A res = b.gts(x(0), 0.5);  // implicit cell predicate: "active / true" values
         const int rank = static_cast<int>(b.shape(res).size());
         std::vector<int> axes;
         for (auto a : reduce_) axes.push_back(normalize_axis(static_cast<int>(a), rank));
         std::sort(axes.begin(), axes.end(), std::greater<>());
-        for (int axis : axes) res = mode_ == "AllCount" ? b.sum(res, axis, false) : b.max(res, axis, false);
+        for (int axis : axes) res = mode_ == Mode::AllCount ? b.sum(res, axis, false) : b.max(res, axis, false);
         out_t.set_data(res);
         return this->output_;
     }
@@ -72,7 +99,9 @@ public:
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto spd = [this](const A& v) { return this->safe_softplus_derivative(v); };
         if (!in[0]->requires_grad) return;
-        const int rank = static_cast<int>(b.shape(val(0)).size());
+        int rank;
+        if constexpr (LayoutOps<A>::kSparse) rank = static_cast<int>(LayoutOps<A>::shape_of(*in[0]).size());   // the shape alone: a Coo input is not densified
+        else rank = static_cast<int>(b.shape(val(0)).size());
         std::vector<int> axes;
         for (auto a : reduce_) axes.push_back(normalize_axis(static_cast<int>(a), rank));
         std::sort(axes.begin(), axes.end());  // ascending: each re-inserted axis lands at its original index
@@ -82,7 +111,7 @@ public:
     }
 
 private:
-    std::string mode_;
+    Mode mode_;
     std::vector<std::int64_t> reduce_;
 };
 
