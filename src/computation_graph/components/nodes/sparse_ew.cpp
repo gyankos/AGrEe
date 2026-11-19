@@ -272,6 +272,25 @@ std::shared_ptr<NdVec> gather_nd_coo(const coo::Coo& src, const NdVec& indices) 
     }
     return out;
 }
+namespace {
+template <bool Transposed>
+std::shared_ptr<NdVec> spmm_impl(const coo::Coo& s, const NdVec& d) {
+    if (!is_identity(s) || s.dims.size() != 2 || d.rank() != 2) return nullptr;
+    const std::int64_t m = s.dims[0], n = s.dims[1];
+    if (d.shape()[0] != (Transposed ? m : n)) return nullptr;
+    const std::size_t k = static_cast<std::size_t>(d.shape()[1]);
+    auto out = std::make_shared<NdVec>(IntShape{Transposed ? n : m, static_cast<std::int64_t>(k)}, 0.f);
+    float* o = out->values().data(); const float* dv = d.values().data();
+    for (std::size_t e = 0; e < s.nnz(); ++e) {
+        const std::uint64_t i = s.key[e] / static_cast<std::uint64_t>(n), j = s.key[e] % static_cast<std::uint64_t>(n); const float v = s.val[e];
+        float* orow = o + (Transposed ? j : i) * k; const float* drow = dv + (Transposed ? i : j) * k;
+        for (std::size_t q = 0; q < k; ++q) orow[q] += v * drow[q];
+    }
+    return out;
+}
+}  // namespace
+std::shared_ptr<NdVec> spmm(const coo::Coo& s, const NdVec& w) { return spmm_impl<false>(s, w); }
+std::shared_ptr<NdVec> spmm_t(const coo::Coo& s, const NdVec& g) { return spmm_impl<true>(s, g); }
 std::shared_ptr<coo::Coo> reshape_coo(const coo::Coo& c, const coo::Dims& nd) {
     if (!is_identity(c) || coo::numel_of(nd) != c.numel()) return nullptr;
     auto y = std::make_shared<coo::Coo>(coo::Coo::uninitialised(nd, c.nnz()));

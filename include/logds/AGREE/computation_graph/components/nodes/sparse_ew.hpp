@@ -48,6 +48,10 @@ std::shared_ptr<coo::Coo> stack_coo(const std::vector<const coo::Coo*>& cs, int 
 // gather_nd from a Coo source (identity order) with a dense index tensor into a DENSE result, without densifying the source: a binary search per index tuple. nullptr when an index is out of range
 // or the order is not the identity (the dense path then runs, and raises its own error).
 std::shared_ptr<NdVec> gather_nd_coo(const coo::Coo& src, const NdVec& indices);
+// Sparse x dense products of a rank-2 Coo S [m, n] (identity order), dense results: spmm = S . W (W [n, k]) -> [m, k]; spmm_t = S^T . G (G [m, k]) -> [n, k]. Absent cells of S skip their rows of W / G:
+// exact when the dense factor is finite (0 * inf is NaN in the dense product), so the caller gates on dense_finite / finite. nullptr: not applicable.
+std::shared_ptr<NdVec> spmm(const coo::Coo& s, const NdVec& w);
+std::shared_ptr<NdVec> spmm_t(const coo::Coo& s, const NdVec& g);
 // Reduction of a Coo over the axes with drop[a] = true into a DENSE tensor of the retained axes (original order), without densifying the input. Absent cells are zeros: Sum is exact for any
 // values; Prod / Max / Min need finite stored values (nullptr otherwise: the dense path runs) and include the implicit zero when the fibre is not full; CountGt / AnyGt count / test the cells > 0.5
 // (a NaN is not > 0.5, as in the dense predicate). Identity order required (nullptr otherwise).

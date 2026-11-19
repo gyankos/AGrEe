@@ -415,3 +415,39 @@ TEST_CASE("GatherNd: a Coo source is gathered without densifying it", "[layout][
         if (variant != 1) CHECK(dens_s == 0);   // the source was never densified (variant 1 stores a NaN... not here: only the Hadamard gate matters)
     }
 }
+
+TEST_CASE("Linear and Conv1D: a Coo input is multiplied without densifying it (forward spmm, dW = X^T . up)", "[layout][ops]") {
+    const std::int64_t Bn = 20, In = 24, Out = 7; const std::size_t n = Bn * In; const coo::Dims dims{Bn, In};
+    EinsumEngineScope eng(EinsumEngine::Auto);
+    for (bool conv : {false, true}) for (bool via_hadamard : {false, true}) for (int variant = 0; variant < 4; ++variant) {
+        INFO("conv=" << conv << " via_hadamard=" << via_hadamard << " variant=" << variant);
+        Pattern pt = make_pattern(n, variant == 1 ? 0.5 : 0.1, variant == 2, 41 + variant);
+        std::mt19937 g(5); std::uniform_real_distribution<float> w(-1.f, 1.f);
+        std::vector<float> w0(n), wl(In * Out), bl(Out), upv(Bn * Out);
+        for (auto& v : w0) v = w(g); for (auto& v : wl) v = w(g); for (auto& v : bl) v = w(g); for (auto& v : upv) v = w(g);
+        if (variant == 3) wl[3] = std::numeric_limits<float>::infinity();   // an infinite weight: 0 * inf is NaN in the dense product, the sparse path must fall back
+        auto c = std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(dims, pt.keys, pt.vals));
+        std::uint64_t fs_s = 0, dens_s = 0, bwd_s = 0;
+        auto run = [&](bool sparse) {
+            TapeBuilder<A> bd(sb);
+            bd.register_input("X", Shape{Bn, In});
+            bd.register_parameter("W0", sb->from_vector(w0, IntShape{Bn, In}));
+            bd.register_parameter("W", sb->from_vector(wl, IntShape{In, Out})); bd.register_parameter("Bi", sb->from_vector(bl, IntShape{1, Out}));
+            auto t = conv ? (via_hadamard ? bd.add_operation("HadamardProduct", "g", {"X", "W0"}).add_operation("Conv1D", "o", {"g", "W"}).build() : bd.add_operation("Conv1D", "o", {"X", "W"}).build())
+                          : (via_hadamard ? bd.add_operation("HadamardProduct", "g", {"X", "W0"}).add_operation("Linear", "o", {"g", "W", "Bi"}).build() : bd.add_operation("Linear", "o", {"X", "W", "Bi"}).build());
+            t->set_verbose(false);
+            layout_stats().reset();
+            if (sparse) t->forward({}, {{"X", c}}); else t->forward({{"X", sb->from_vector(pt.dense, IntShape{Bn, In})}});
+            auto out = sb->to_vector(t->tensor("o").value_of_data());
+            fs_s = layout_stats().sparse_fwd.load(); dens_s = layout_stats().densified.load();
+            t->backward_with_external_grad("o", sb->from_vector(upv, IntShape{Bn, Out}));
+            bwd_s = layout_stats().sparse_bwd.load();
+            auto gr = [&](const char* nm) { return t->tensor(nm).has_grad() ? sb->to_vector(t->tensor(nm).grad) : std::vector<float>{}; };
+            return std::make_tuple(out, gr("W0"), gr("W"), gr("Bi"));
+        };
+        auto [od, a0, a1, a2] = run(false);
+        auto [os, b0, b1, b2] = run(true);
+        CHECK(same(os, od, 1e-5)); CHECK(same(b0, a0, 1e-5)); CHECK(same(b1, a1, 1e-5)); CHECK(same(b2, a2, 1e-5));
+        if (variant != 3) { CHECK(fs_s >= (via_hadamard ? 2u : 1u)); CHECK(bwd_s >= 1); CHECK(dens_s == 0); }
+    }
+}
