@@ -2944,7 +2944,7 @@ TEST_CASE("chainsp: one sparse operand x dense operands equals the dense referen
 TEST_CASE("planner join estimate vs measured time by operand layout", "[.plan_layout]") {
     using namespace logds::AGREE::coo;
     memory::set_budget_for_test(0);
-    const std::int64_t K = 16384, H = 128, B = 128;
+    const std::int64_t K = 16384, H = 128, B = std::getenv("LOGDS_PLAN_B") ? std::atoll(std::getenv("LOGDS_PLAN_B")) : 128;
     for (const char* eq : {"bh,kh->bk", "hb,kh->kb", "bh,kh->kb", "hb,kh->bk"}) {
         const bool xb_first = eq[0] == 'b';
         Dims dp{K, H}, dx = xb_first ? Dims{B, H} : Dims{H, B};
