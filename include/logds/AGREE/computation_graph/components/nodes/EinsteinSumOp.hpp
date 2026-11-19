@@ -102,7 +102,22 @@ public:
         return this->output_;
     }
 
-    void backward([[maybe_unused]] const A& up) override {
+    void backward([[maybe_unused]] const A& up) override { backward_core(up, nullptr); }
+
+    // A Coo upstream gradient is read by the gradient einsums as a resident operand (pinned Coo in a step-local cache, no dense copy); the engine's cost model decides the routes as always.
+    // Not with the legacy engine (it needs dense operands) nor with grad_pattern (it needs the values): the upstream is densified (counted) and the usual backward runs.
+    bool backward_accepts_coo() const override { return std::is_same_v<A, NdVec>; }
+    void backward_coo([[maybe_unused]] const coo::Coo& up) override {
+        if constexpr (std::is_same_v<A, NdVec>) {
+            const bool engine_ok = engine_ != static_cast<int>(EinsumEngine::Legacy) && (engine_ >= 0 || einsum_engine() == EinsumEngine::Auto);
+            if (this->b().inplace() || grad_pattern_ || !engine_ok) { A d(IntShape(up.dims.begin(), up.dims.end()), 0.f); sparse_ew::scatter_add(d, up); backward(d); return; }
+            OperandCache uc; uc.pinned = std::make_shared<coo::Coo>(up); uc.resident = true;
+            backward_core(A(IntShape(up.dims.begin(), up.dims.end()), FloatBuf{}), &uc);
+            layout_stats().sparse_bwd.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+
+    void backward_core([[maybe_unused]] const A& up, [[maybe_unused]] OperandCache* up_cache) {
         [[maybe_unused]] auto& b = this->b();
         [[maybe_unused]] auto& in = this->inputs_;
         [[maybe_unused]] auto val = [&](std::size_t i) -> const A& { return value_of(*in[i], "input"); };
@@ -115,19 +130,27 @@ public:
             if (!in[i]->requires_grad) continue;
             const auto plan = spec_.grad_plan(i);
             std::vector<A> operands{up};
-            std::vector<OperandCache*> caches{nullptr};   // the upstream gradient is never cached
-            for (std::size_t j = 0; j < in.size(); ++j)
-                if (j != i) { operands.push_back(val(j)); caches.push_back(in[j]->cache.get()); }
-            const IntShape target_shape = b.shape(val(i));
+            std::vector<OperandCache*> caches{up_cache};   // the upstream gradient is never cached (a Coo upstream travels in a step-local resident cache)
+            for (std::size_t j = 0; j < in.size(); ++j) {
+                if (j == i) continue;
+                if constexpr (std::is_same_v<A, NdVec>) {   // a sparse-resident operand: shape only, the engine reads its pinned Coo (as in the forward)
+                    Tensor<A>& t = *in[j];
+                    if (!b.inplace() && t.is_sparse_layout() && LayoutOps<A>::as_coo(t)) { operands.push_back(A(LayoutOps<A>::shape_of(t), FloatBuf{})); caches.push_back(t.cache.get()); continue; }
+                }
+                operands.push_back(val(j)); caches.push_back(in[j]->cache.get());
+            }
+            IntShape target_shape;
+            if constexpr (std::is_same_v<A, NdVec>) target_shape = (!b.inplace() && in[i]->is_sparse_layout()) ? LayoutOps<A>::shape_of(*in[i]) : b.shape(val(i));
+            else target_shape = b.shape(val(i));
             for (char label : plan.ones_labels) {  // summed-out index: gradient is the upstream value broadcast along it
                 operands.push_back(b.adds(b.zeros({target_shape[spec_.inputs[i].find(label)]}), 1.0));
                 caches.push_back(nullptr);
             }
             if (grad_pattern_ && this->b().has_einsum_pattern()) {
                 if (this->b().inplace() && this->b().has_einsum_pattern_values()) {   // compact: nnz floats, no dense buffer (see Tensor::cg)
-                    if (auto sp = grad_pattern_sp(*in[i], b.shape(val(i)))) { this->accumulate_grad_compact(*in[i], sp, this->b().einsum_pattern_values(plan.equation, operands, *sp)); continue; }
+                    if (auto sp = grad_pattern_sp(*in[i], target_shape)) { this->accumulate_grad_compact(*in[i], sp, this->b().einsum_pattern_values(plan.equation, operands, *sp)); continue; }
                 }
-                if (const coo::Coo* pat = grad_pattern_of(*in[i], b.shape(val(i)))) { acc(*in[i], this->b().einsum_pattern(plan.equation, operands, *pat)); continue; }
+                if (const coo::Coo* pat = grad_pattern_of(*in[i], target_shape)) { acc(*in[i], this->b().einsum_pattern(plan.equation, operands, *pat)); continue; }
             }
             { const coo::routes::DecisionScope ds(&slot(1 + i)); acc(*in[i], scoped_einsum(plan.equation, operands, einsum_grad_mask(sparse_mask_, i, in.size()), &caches)); }   // ... and each gradient einsum (one slot per input)
         }
