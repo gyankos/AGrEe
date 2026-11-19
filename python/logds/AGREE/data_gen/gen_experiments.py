@@ -40,12 +40,12 @@ def randn(n, seed, scale):
     return (np.random.RandomState(seed).randn(n) * scale).astype(np.float32)
 
 
-def weights(depth, width):
+def weights(depth, width, kin=K_IN):
     """Same names, shapes and scales as bench_scalability.cpp (Params)."""
     L, s = [], 0
     def add(n, sh, scale):
         nonlocal s; s += 1; L.append((n, sh, randn(int(np.prod(sh)), s, scale)))
-    add("Win", (K_IN, width), 1 / np.sqrt(K_IN)); add("bin", (1, width), 0.0)
+    add("Win", (kin, width), 1 / np.sqrt(kin)); add("bin", (1, width), 0.0)
     for l in range(depth):
         for k in ("W", "Wu", "Wv"): add(f"{k}{l}", (width, width), 0.5 / np.sqrt(width))
         for k in ("b", "bu", "bv"): add(f"{k}{l}", (1, width), 0.01)
@@ -92,15 +92,15 @@ def gated_ops(depth, linear, memory=False):
 def lin_plain(name, x, W, b): return [dict(type="Linear", name=name, inputs=[x, W, b])]
 
 
-def model_spec(depth, memory):
+def model_spec(depth, memory, kin=K_IN):
     """Graph with SYMBOLIC shapes only (B = batch, H = width): no tensor, no file; the same model file serves every batch / width."""
-    ps = [dict(name="Win", shape=[K_IN, "H"]), dict(name="bin", shape=[1, "H"])]
+    ps = [dict(name="Win", shape=[kin, "H"]), dict(name="bin", shape=[1, "H"])]
     for l in range(depth):
         ps += [dict(name=f"{k}{l}", shape=["H", "H"]) for k in ("W", "Wu", "Wv")] + [dict(name=f"{k}{l}", shape=[1, "H"]) for k in ("b", "bu", "bv")]
     ps += [dict(name="Wout", shape=["H", K_OUT]), dict(name="bout", shape=[1, K_OUT])]
     if memory: ps.append(dict(name="P", shape=["K", "H"]))
     for p in ps: p.setdefault("requires_grad", True)
-    return dict(inputs=[dict(name="X", shape=["B", K_IN])], parameters=ps, operations=gated_ops(depth, lin_plain, memory), output="out", external_grad="ones")
+    return dict(inputs=[dict(name="X", shape=["B", kin])], parameters=ps, operations=gated_ops(depth, lin_plain, memory), output="out", external_grad="ones")
 
 
 EINSUM_MODELS = {
@@ -160,12 +160,51 @@ def gen_einsum(root, quick):
         yaml.safe_dump(dict(suite="einsum_sparse", defaults=dict(min_time=0.3, threads=1), cases=cases), fh, sort_keys=False, default_flow_style=None, width=200)
 
 
+SX_KIN = 4096
+
+
+def gen_memory_sx(root, quick):
+    """jit_memory with a WIDE SPARSE INPUT X [B, 4096] (density d): the first Linear reads it as a sparse matrix. Same weights / P as jit_memory (linked from tensors/<id>), Win is [4096, H]. X is also written as COO
+    files (X.dims/.keys/.vals.npy): bench_yaml --sparse-inputs binds them as the primary representation; the Python runner adds eager_sparse_x_pre / eager_sparse_x_conv (config defaults.sparse_inputs)."""
+    d_, w_ = 4, 128; cases = []
+    mpath = os.path.join(root, "models", f"jit_memory_sx_L{d_}.yaml"); os.makedirs(os.path.dirname(mpath), exist_ok=True)
+    with open(mpath, "w") as fh: yaml.safe_dump(model_spec(d_, True, SX_KIN), fh, sort_keys=False, default_flow_style=None, width=200)
+    for b in ((32,) if quick else (32, 128)):
+        for dens in ((0.01,) if quick else (0.1, 0.01)):
+            base = os.path.join(root, "tensors", f"L{d_}_H{w_}_B{b}"); cid = f"L{d_}_H{w_}_B{b}_sx{dens:g}"
+            tdir = os.path.join(root, "tensors_sx", cid); os.makedirs(tdir, exist_ok=True)
+            r = np.random.RandomState(7 + b); X = ((r.rand(b, SX_KIN) * 2 - 1) * (r.rand(b, SX_KIN) < dens)).astype(np.float32)
+            np.save(os.path.join(tdir, "X.npy"), X)
+            keys = np.flatnonzero(X.reshape(-1)).astype(np.int64)
+            for suf, val in (("dims", np.array(X.shape, np.int64)), ("keys", keys), ("vals", X.reshape(-1)[keys].astype(np.float32))): np.save(os.path.join(tdir, f"X.{suf}.npy"), val)
+            for n, sh, v in weights(d_, w_, SX_KIN):
+                if n == "Win": np.save(os.path.join(tdir, "Win.npy"), v.reshape(sh).astype(np.float32))
+                else:
+                    link = os.path.join(tdir, n + ".npy")
+                    if os.path.lexists(link): os.remove(link)
+                    os.symlink(os.path.relpath(os.path.join(base, n + ".npy"), tdir), link)
+            link = os.path.join(tdir, "P.npy")
+            if os.path.lexists(link): os.remove(link)
+            os.symlink(os.path.relpath(os.path.join(base, "P.npy"), tdir), link)
+            m = Model(mpath, tdir, dtype=torch.float64)
+            out = m.forward(); out.backward(m.external_grad(out))
+            rd = os.path.join(tdir, "ref"); os.makedirs(rd, exist_ok=True)
+            np.save(os.path.join(rd, "out.npy"), out.detach().numpy())
+            for n, t in m.params.items(): np.save(os.path.join(rd, f"grad_{n}.npy"), t.grad.numpy())
+            cases.append(dict(id=cid, attrs=dict(sweep="sparse_input", depth=d_, width=w_, batch=b, K=mem_k(b), pdensity=MEM_DENSITY, xdensity=dens, kin=SX_KIN), model=os.path.relpath(mpath, root),
+                              tensors=os.path.relpath(tdir, root), reference=os.path.relpath(rd, root)))
+            print("wrote", cid, file=sys.stderr)
+    with open(os.path.join(root, "jit_memory_sx.yaml"), "w") as fh:
+        yaml.safe_dump(dict(suite="jit_gated_mlp_memory_sparse_input", defaults=dict(min_time=0.3, threads=1, sparse_params=["P"], sparse_inputs=["X"]), cases=cases), fh, sort_keys=False, default_flow_style=None, width=200)
+
+
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--out", default="experiments"); ap.add_argument("--quick", action="store_true")
     ap.add_argument("--mem-density", type=float, default=MEM_DENSITY, help="non-zero fraction of the prototype matrix P")
-    ap.add_argument("--suite", default="all", choices=["all", "jit", "memory", "einsum"], help="jit = jit.yaml (36 points); memory = jit_memory.yaml (same points + prototype memory); einsum = einsum.yaml")
+    ap.add_argument("--suite", default="all", choices=["all", "jit", "memory", "einsum", "memory_sx"], help="jit = jit.yaml (36 points); memory = jit_memory.yaml (same points + prototype memory); einsum = einsum.yaml")
     a = ap.parse_args(); root = a.out; os.makedirs(root, exist_ok=True)
     if a.suite == "einsum": gen_einsum(root, a.quick); return
+    if a.suite == "memory_sx": gen_memory_sx(root, a.quick); return
     kinds = ["jit", "jit_memory"] if a.suite == "all" else (["jit"] if a.suite == "jit" else ["jit_memory"])
     seen, cases = {}, {k: [] for k in kinds}
     for sweep, d, w, b in sweeps(a.quick):

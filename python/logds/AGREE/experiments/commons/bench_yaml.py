@@ -130,15 +130,18 @@ def main():
     ref_out = m.forward().detach()
     spn = [x for x in (a.sparse_params or ",".join(d.get("sparse_params", []))).split(",") if x]
     if spn: names.append("eager_sparse_pre")
+    sxn = [x for x in d.get("sparse_inputs", []) if x]   # config defaults.sparse_inputs: inputs that arrive sparse; adds eager_sparse_x_pre (X, P pre-converted) and eager_sparse_x_conv (X converted in every call)
+    if sxn: names += ["eager_sparse_x_pre", "eager_sparse_x_conv"]
     for var in names:
-        if var == "eager_sparse_pre":
+        if var in ("eager_sparse_pre", "eager_sparse_x_pre", "eager_sparse_x_conv"):
             m.use_sparse(spn)
+            if var != "eager_sparse_pre": m.use_sparse_inputs(sxn, convert_each_call=(var == "eager_sparse_x_conv"))
             def f_fwd(): return m.forward()
             def f_fb():
                 for p in plist: p.grad = None
                 m.forward().backward(ext)
             o = m.forward().detach()
-            if not torch.allclose(o, ref_out, rtol=1e-3, atol=1e-3 * float(ref_out.abs().max()) + 1e-6): print(f"MISMATCH {cname} {var} (not timed)", file=sys.stderr); m.sparse = {}; continue
+            if not torch.allclose(o, ref_out, rtol=1e-3, atol=1e-3 * float(ref_out.abs().max()) + 1e-6): print(f"MISMATCH {cname} {var} (not timed)", file=sys.stderr); m.sparse = {}; m.sparse_in = {}; continue
             f_fb()
             eo = eg = float("nan")
             if rdir and os.path.exists(os.path.join(rdir, "out.npy")):
@@ -146,7 +149,7 @@ def main():
             for ph in a.phases.split(","):
                 med, mn, reps = measure(f_fwd if ph == "fwd" else f_fb, min_time)
                 w.writerow([suite, cname, attrs, "pytorch", var, "-", ph, threads, reps, f"{med:.6g}", f"{mn:.6g}", f"{eo:.6g}", f"{eg:.6g}", pe])
-            m.sparse = {}; continue
+            m.sparse = {}; m.sparse_in = {}; continue
         if var in hv:
             f = hv[var]; o = f().detach()
             if not torch.allclose(o, ref_out, rtol=1e-3, atol=1e-3 * float(ref_out.abs().max()) + 1e-6):

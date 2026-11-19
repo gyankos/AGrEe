@@ -100,9 +100,18 @@ class Model:
         """Pre-builds torch sparse copies of the named parameters (values frozen: the benchmark never updates them); forward() then routes the matching einsums through them."""
         self.sparse = {n: self.params[n].detach().to_sparse() for n in names}
 
+    def use_sparse_inputs(self, names, convert_each_call=False):
+        """Inputs read through torch.sparse.mm by the Linear that consumes them: pre-built sparse copies (convert_each_call=False: the best hand-written Python when the data ARRIVES sparse), or the dense input
+        converted inside every forward (True: what a dense-fed pipeline pays; the conversion is charged to the timing)."""
+        self.sparse_in = {n: (None if convert_each_call else self.inputs[n].to_sparse()) for n in names}
+
     def forward(self, keep=False):
-        v = {**self.inputs, **self.params, **self.const}; sp = getattr(self, "sparse", None)
-        for op in self.spec["operations"]: v[op["name"]] = (apply_op_sparse(op, [v[i] for i in op["inputs"]], sp) if sp else apply_op(op, [v[i] for i in op["inputs"]]))
+        v = {**self.inputs, **self.params, **self.const}; sp = getattr(self, "sparse", None); si = getattr(self, "sparse_in", None)
+        for op in self.spec["operations"]:
+            a = [v[i] for i in op["inputs"]]
+            if si and op["type"] == "Linear" and op["inputs"][0] in si:
+                xs = si[op["inputs"][0]]; v[op["name"]] = torch.sparse.mm(xs if xs is not None else a[0].to_sparse(), a[1]) + a[2]; continue
+            v[op["name"]] = (apply_op_sparse(op, a, sp) if sp else apply_op(op, a))
         return v if keep else v[self.output]
 
     def external_grad(self, out):
