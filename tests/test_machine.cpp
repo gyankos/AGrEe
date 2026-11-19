@@ -9,13 +9,16 @@ using namespace logds::AGREE::coo::machine;
 
 TEST_CASE("cache probe: cliffs of a synthetic latency curve", "[machine]") {
     // plateaus at 1 / 4 / 12 / 80 ns; the walk leaves L1 after 32 KiB, L2 after 1 MiB, L3 after 32 MiB (rises spread over two samples)
-    const std::vector<CachePoint> c = {{4096, 1.0},    {8192, 1.0},     {16384, 1.0},    {32768, 1.05},   {49152, 2.5},   {65536, 4.0},    {262144, 4.1},
+    const std::vector<CachePoint> c = {{4096, 1.0},    {8192, 1.0},     {16384, 1.0},    {32768, 1.05},   {49152, 2.6},   {65536, 4.0},    {262144, 4.1},
                                        {524288, 4.2},  {1048576, 4.2},  {1400000, 8.0},  {2000000, 12.0}, {8000000, 12.5}, {32000000, 12.6}, {40000000, 40.0}, {60000000, 80.0}};
     const auto cl = find_cliffs(c);
     REQUIRE(cl.size() == 3);
-    CHECK(cl[0] == 32768);
+    CHECK(cl[0] == 32768);        // levels: 2.5 / 8 / 40 ns
     CHECK(cl[1] == 1048576);
     CHECK(cl[2] == 32000000);
+    // one noisy sample inside a plateau (a hypervisor spike) does not move any level
+    auto noisy = c; noisy[8].ns = 3.5;
+    CHECK(find_cliffs(noisy)[1] == cl[1]);
     CHECK(find_cliffs({{4096, 1.0}, {8192, 1.1}, {16384, 1.2}}).empty());   // a gentle slope is not a cliff
 }
 
