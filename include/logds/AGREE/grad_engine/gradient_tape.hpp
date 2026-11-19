@@ -54,6 +54,8 @@ public:
     void materialize_grads() {
         for_each_graph_tensor([&](Tensor<A>& t) {
             if (t.cg.valid) { if (!keep_compact_) t.materialize_compact(*b_); return; }   // keep_compact_: the nnz-sized gradient stays compact until somebody reads the dense one
+            if (t.kind == TensorKind::Intermediate && !t.has_grad() && !t.has_grad_coo() && t.has_data() && !b_->inplace()) { t.set_grad(b_->zeros_like(t.data)); t.grad_stale = false; return; }
+            if constexpr (LayoutOps<A>::kSparse) { if (t.has_grad_coo()) { sparse_ew::densify_grad(t); return; } }
             t.ensure_zero_grad(*b_);
         });
     }

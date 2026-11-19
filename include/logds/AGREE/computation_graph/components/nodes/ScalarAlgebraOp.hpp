@@ -45,6 +45,8 @@ public:
         if (mode_ == "MUL") return b.muls(v, scalar_);
         return lhs_ ? b.subs(v, scalar_) : b.rsubs(scalar_, v);
     }
+    bool map_grad_reads_x() const override { return false; }
+    A map_grad(const A&, const A& up) const override { auto& b = this->b(); if (mode_ == "ADD") return up; if (mode_ == "MUL") return b.muls(up, scalar_); return b.muls(up, lhs_ ? 1.0 : -1.0); }
 
     const TensorPtr& forward() override {
         [[maybe_unused]] auto& b = this->b();

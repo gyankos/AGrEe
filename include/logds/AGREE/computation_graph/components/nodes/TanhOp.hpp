@@ -26,6 +26,7 @@ public:
 
     bool zero_preserving() const override { return true; }
     A map_values(const A& v) const override { return this->b().act_tanh(v); }
+    A map_grad(const A& x, const A& up) const override { auto& b = this->b(); return b.act_tanh_grad(b.act_tanh(x), up); }
 
     const TensorPtr& forward() override {
         [[maybe_unused]] auto& b = this->b();

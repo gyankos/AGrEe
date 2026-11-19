@@ -112,6 +112,9 @@ struct Tensor {
         }
         if (b.inplace() && grad_present && b.shape(grad) == b.shape(data)) {
             grad_stale = true;
+        } else if (!b.inplace() && kind == TensorKind::Intermediate && LayoutOps<A>::kSparse) {
+            // no dense zero buffer up front: a confined backward kernel may deliver a Coo gradient (cache->gcoo); materialize_grads() writes the zeros for tensors that got nothing
+            drop_grad(); grad_stale = false;
         } else {
             set_grad(b.zeros_like(data));
             grad_stale = false;

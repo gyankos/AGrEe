@@ -40,6 +40,9 @@ void scatter_add(NdVec& dense, const coo::Coo& g);                              
 std::shared_ptr<coo::Coo> relu_grad_from_dense(const coo::Coo& x, const NdVec& up);             // gradient of relu(x) for a DENSE upstream: pattern = the stored cells with x > 0 (up finite: caller)
 std::shared_ptr<coo::Coo> relu_grad_from_coo(const coo::Coo& up, Tensor<NdVec>& X);              // Coo upstream: the cells of up where x > 0 (x read from X's Coo or dense value)
 std::shared_ptr<coo::Coo> mul_coo_intersect(const coo::Coo& up, const coo::Coo& s);             // values up * s on the cells both store (exact when s is finite)
+bool x_finite(Tensor<NdVec>& X);                                                                // the value of X is finite everywhere (dense: cached pass; sparse: the stored values; the absent zeros are finite)
+std::shared_ptr<NdVec> gather_at(const coo::Coo& pattern, Tensor<NdVec>& X);                    // x at the cells of `pattern` as a 1-D array (absent = 0); nullptr for a non-identity order
+std::shared_ptr<coo::Coo> with_values(const coo::Coo& pattern, const NdVec& v);                  // the pattern of `pattern` carrying the values v (same order and keys)
 void densify_grad(Tensor<NdVec>& t);                                                           // a Coo gradient -> the dense gradient (counted in layout_stats().densified)
 bool finite(const NdVec& x);                                                          // every element finite (one Highway pass)
 bool dense_finite(Tensor<NdVec>& t);                                                  // same, cached in the tensor's OperandCache for the step

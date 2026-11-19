@@ -116,6 +116,7 @@ TEST_CASE("zero-preserving operators: Coo-through graph equals the dense executi
         std::vector<float> w1(n), w2(n), upv(n);
         for (auto& v : w1) v = w(g); for (auto& v : w2) v = w(g); for (auto& v : upv) v = w(g);
         auto c = std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(dims, pt.keys, pt.vals));
+        std::uint64_t last_bwd = 0;
         auto run = [&](bool sparse) {
             auto t = make_op_tape(oc, w1, w2, R, C);
             layout_stats().reset();
@@ -123,6 +124,7 @@ TEST_CASE("zero-preserving operators: Coo-through graph equals the dense executi
             auto o = sb->to_vector(t->tensor("o").value_of_data());
             const auto fs = layout_stats().sparse_fwd.load(), fd = layout_stats().densified.load();
             t->backward_with_external_grad("o", sb->from_vector(upv, IntShape{R, C}));
+            last_bwd = layout_stats().sparse_bwd.load();
             auto g1 = t->tensor("W1").has_grad() ? sb->to_vector(t->tensor("W1").grad) : std::vector<float>{};
             auto g2 = t->tensor("W2").has_grad() ? sb->to_vector(t->tensor("W2").grad) : std::vector<float>{};
             return std::make_tuple(o, g1, g2, fs, fd);
@@ -131,7 +133,8 @@ TEST_CASE("zero-preserving operators: Coo-through graph equals the dense executi
         auto [os, g1s, g2s, fss, fds] = run(true);
         CHECK(fsd == 0); CHECK(fdd == 0);
         CHECK(same(os, od)); CHECK(same(g1s, g1d)); CHECK(same(g2s, g2d));
-        if (oc.zero_preserving) CHECK(fss >= 3);   // g, u, h on the Coo
+        if (oc.zero_preserving) { CHECK(fss >= 3);   // g, u, h on the Coo
+            if (variant != 1) CHECK(last_bwd >= 4); }   // backward: sink ReLU, h, u (the operator) and g ran on Coo gradients (variant 1 stores a NaN: the finite gates fall back)
         else CHECK(fss == 0);   // g is not emitted sparse (its consumer cannot read a Coo): the whole graph runs dense
     }
 }

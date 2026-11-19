@@ -48,8 +48,31 @@ public:
     virtual void backward(const A& upstream_grad) = 0;
     // Coo-valued upstream gradient (absent cells = 0): an operator with a kernel for it says so with backward_accepts_coo() and implements backward_coo; the tape otherwise densifies the gradient (counted)
     // and calls backward(). The operator delivers its input gradients through accumulate_grad / accumulate_grad_coo, so a confined gradient stays a Coo down to the next operator that cannot read it.
-    virtual bool backward_accepts_coo() const { return false; }
-    virtual void backward_coo([[maybe_unused]] const coo::Coo& upstream) { throw std::logic_error("backward_coo: not implemented"); }
+    // Zero-preserving element-wise maps get a Coo backward for free: map_grad(x, up) is the operator's dense backward formula for the INPUT gradient applied to 1-D arrays (x and the upstream at the
+    // cells of the upstream's pattern); the result is the input gradient on that pattern. Exact when x is finite everywhere (0 * f'(x) = 0 at the cells where the upstream is absent); an operator whose
+    // gradient does not read x says so with map_grad_reads_x() = false.
+    virtual A map_grad([[maybe_unused]] const A& x, [[maybe_unused]] const A& up) const { throw std::logic_error("map_grad: not a zero-preserving map"); }
+    virtual bool map_grad_reads_x() const { return true; }
+    virtual bool backward_accepts_coo() const { return zero_preserving(); }
+    virtual void backward_coo(const coo::Coo& upstream) {
+        if constexpr (LayoutOps<A>::kSparse) {
+            if (!zero_preserving()) throw std::logic_error("backward_coo: not implemented");
+            auto& X = *inputs_[0];
+            if (!X.requires_grad) return;
+            if (!map_grad_reads_x() || sparse_ew::x_finite(X)) {
+                std::shared_ptr<A> xv = map_grad_reads_x() ? sparse_ew::gather_at(upstream, X) : std::make_shared<A>(A::uninitialised({static_cast<std::int64_t>(upstream.nnz())}));
+                if (xv) {
+                    A uv = A::uninitialised({static_cast<std::int64_t>(upstream.nnz())});
+                    if (upstream.nnz()) std::memcpy(uv.values().data(), upstream.val.data(), upstream.nnz() * sizeof(float));
+                    const A r = map_grad(*xv, uv);
+                    accumulate_grad_coo(X, sparse_ew::with_values(upstream, r));
+                    layout_stats().sparse_bwd.fetch_add(1, std::memory_order_relaxed);
+                    return;
+                }
+            }
+            A d(IntShape(upstream.dims.begin(), upstream.dims.end()), 0.f); sparse_ew::scatter_add(d, upstream); backward(d);   // a gate failed: the dense backward
+        }
+    }
 
     // Layouts (structures/layout.hpp). An operator that can READ a Coo input says so with accepts_coo(); one that can also WRITE a Coo output (zero-preserving: absent stays 0) says
     // so with can_emit_coo(). The tape decides at run time, once per graph, which outputs are emitted as Coo (set_emit_coo): only when every consumer accepts a Coo (so nothing

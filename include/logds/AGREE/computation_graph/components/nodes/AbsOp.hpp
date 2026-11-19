@@ -26,6 +26,7 @@ public:
 
     bool zero_preserving() const override { return true; }
     A map_values(const A& v) const override { auto& b = this->b(); return b.where(b.ges(v, 0.0), v, b.neg(v)); }
+    A map_grad(const A& x, const A& up) const override { auto& b = this->b(); return b.mul(up, b.sign_pm(x)); }
 
     const TensorPtr& forward() override {
         [[maybe_unused]] auto& b = this->b();

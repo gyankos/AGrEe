@@ -31,6 +31,7 @@ public:
 
     bool zero_preserving() const override { return min_val_ <= 0.0 && max_val_ >= 0.0; }
     A map_values(const A& v) const override { return this->b().clip(v, min_val_, max_val_); }
+    A map_grad(const A& x, const A& up) const override { auto& b = this->b(); return b.mul(up, b.logical_and(b.ges(x, min_val_), b.les(x, max_val_))); }
 
     const TensorPtr& forward() override {
         [[maybe_unused]] auto& b = this->b();

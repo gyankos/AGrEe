@@ -29,6 +29,7 @@ public:
 
     bool zero_preserving() const override { return true; }
     A map_values(const A& v) const override { A t; return this->b().act_gelu(v, t); }
+    A map_grad(const A& x, const A& up) const override { auto& b = this->b(); A t; (void)b.act_gelu(x, t); return b.act_gelu_grad(x, t, up); }
 
     const TensorPtr& forward() override {
         [[maybe_unused]] auto& b = this->b();

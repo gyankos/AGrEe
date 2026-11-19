@@ -172,6 +172,28 @@ std::shared_ptr<coo::Coo> mul_coo_intersect(const coo::Coo& up, const coo::Coo& 
     while (i < nu && j < ns) { if (up.key[i] == s.key[j]) { k.push_back(up.key[i]); v.push_back(up.val[i] * s.val[j]); ++i; ++j; } else if (up.key[i] < s.key[j]) ++i; else ++j; }
     return std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(up.dims, k, v));
 }
+bool x_finite(Tensor<NdVec>& X) {
+    if (X.layout == Layout::Dense && !X.cache->resident) return dense_finite(X);
+    const coo::Coo* c = LayoutOps<NdVec>::as_coo(X);
+    return c ? finite_vals(*c) : false;
+}
+std::shared_ptr<NdVec> gather_at(const coo::Coo& pat, Tensor<NdVec>& X) {
+    if (!is_identity(pat)) return nullptr;
+    const std::size_t n = pat.nnz();
+    auto out = std::make_shared<NdVec>(NdVec::uninitialised({static_cast<std::int64_t>(n)}));
+    float* o = out->values().data();
+    if (X.layout == Layout::Dense) { const float* xd = X.data.values().data(); for (std::size_t i = 0; i < n; ++i) o[i] = xd[pat.key[i]]; return out; }
+    const coo::Coo* c = LayoutOps<NdVec>::as_coo(X);
+    if (!c || !is_identity(*c)) return nullptr;
+    std::size_t i = 0, j = 0; const std::size_t nc = c->nnz();
+    while (i < n) { while (j < nc && c->key[j] < pat.key[i]) ++j; o[i] = (j < nc && c->key[j] == pat.key[i]) ? c->val[j] : 0.f; ++i; }
+    return out;
+}
+std::shared_ptr<coo::Coo> with_values(const coo::Coo& pat, const NdVec& v) {
+    auto y = std::make_shared<coo::Coo>(pat);
+    if (y->nnz()) std::memcpy(y->val.data(), v.values().data(), y->nnz() * sizeof(float));
+    return y;
+}
 void densify_grad(Tensor<NdVec>& t) {
     if (!t.has_grad_coo()) return;
     const std::shared_ptr<coo::Coo> hold = t.cache->gcoo;   // keeps the Coo alive past drop_grad_coo
