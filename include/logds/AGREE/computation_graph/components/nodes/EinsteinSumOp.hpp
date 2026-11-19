@@ -55,7 +55,7 @@ public:
     // reads a sparse operand without densifying it: the engine gets the Coo view and its cost model decides (it densifies, counted, only when a dense route is cheaper)
     bool accepts_coo() const override { return true; }
     bool can_emit_coo() const override { return true; }   // delivers whichever native format the registry finds cheapest among the allowed ones (Coo / RowSparse / Dense)
-    std::uint32_t deliver_mask() const override { return layout_bit(Layout::Coo) | layout_bit(Layout::RowSparse); }
+    std::uint32_t deliver_mask() const override { return layout_bit(Layout::Coo) | layout_bit(Layout::RowSparse) | layout_bit(Layout::Stream); }   // Stream only when the tape allows it (a single consumer, forward / inference)
    // decides its operand routes and its output layout at run time (the auto dispatcher), never a priori
 
     const TensorPtr& forward() override {
@@ -76,6 +76,16 @@ public:
         for (std::size_t i = 0; i < this->inputs_.size(); ++i) caches.push_back(this->inputs_[i]->cache.get());
         if constexpr (std::is_same_v<A, NdVec>) {
             // the result in the layout the registry finds cheapest among those the consumers read (negotiated emit mask); dense unless a sparse delivery is allowed and wins
+            // Stream: the single consumer pulls the result in batches (nothing is materialised here); only when some operand is sparse, otherwise a dense route is the right one
+            if (!b.inplace() && this->emit_allows(Layout::Stream) && engine_ != static_cast<int>(EinsumEngine::Legacy) && (engine_ >= 0 || einsum_engine() == EinsumEngine::Auto)) {
+                auto as_shape = [](const auto& d) { Shape sh; for (auto v : d) sh.push_back(Dim(static_cast<std::int64_t>(v))); return sh; };
+                std::vector<Shape> shapes; for (std::size_t i = 0; i < operands.size(); ++i) shapes.push_back(as_shape(caches[i]->resident && caches[i]->pinned ? caches[i]->pinned->dims : operands[i].shape()));
+                const Shape os = spec_.infer_shape(shapes);
+                coo::Dims od; for (const auto& d : os) od.push_back(std::get<std::int64_t>(d));
+                if (auto src = einsum_engine_stream(equation_, operands, &caches, od)) {
+                    LayoutOps<A>::set_stream(out_t, std::move(src)); layout_stats().sparse_fwd.fetch_add(1, std::memory_order_relaxed); return this->output_;
+                }
+            }
             if (!b.inplace() && (this->emit_mask() & kAnySparse) && engine_ != static_cast<int>(EinsumEngine::Legacy) && (engine_ >= 0 || einsum_engine() == EinsumEngine::Auto)) {
                 EinsumDelivery dv; dv.allowed = this->emit_mask();
                 const coo::routes::DecisionScope ds(&slot(0));

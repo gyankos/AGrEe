@@ -157,6 +157,7 @@ TEST_CASE("Layout inference: an Einsum blocks the requirement; the sink applies 
 }
 
 TEST_CASE("Einsum reads a resident Coo operand: the engine's cost model decides sparse route or densification", "[layout][einsum]") {
+    EinsumEngineScope auto_engine(EinsumEngine::Auto);   // the default engine is Legacy: the resident-operand reads and the native / stream deliveries are the Auto engine's
     for (double density : {0.02, 0.3, 0.9}) for (std::int64_t n : {24, 96}) {
         INFO("density=" << density << " n=" << n);
         std::mt19937 g(77); std::uniform_real_distribution<float> u(0.f, 1.f), w(-1.f, 1.f);
@@ -186,6 +187,7 @@ TEST_CASE("Einsum reads a resident Coo operand: the engine's cost model decides 
 }
 
 TEST_CASE("Einsum -> ReLU -> Einsum: results delivered in the registry's native format equal the dense execution", "[layout][einsum]") {
+    EinsumEngineScope auto_engine(EinsumEngine::Auto);   // the default engine is Legacy: the resident-operand reads and the native / stream deliveries are the Auto engine's
     for (double density : {0.01, 0.1, 0.6}) for (std::int64_t n : {32, 128}) {
         INFO("density=" << density << " n=" << n);
         std::mt19937 g(91); std::uniform_real_distribution<float> u(0.f, 1.f), w(-1.f, 1.f);
@@ -208,5 +210,37 @@ TEST_CASE("Einsum -> ReLU -> Einsum: results delivered in the registry's native 
         auto [od, b1, c1] = run(false);
         auto [os, b2, c2] = run(true);
         CHECK(same(os, od, 1e-4)); CHECK(same(b2, b1, 1e-4)); CHECK(same(c2, c1, 1e-4));
+    }
+}
+
+TEST_CASE("Stream delivery: Einsum -> ReLU -> Einsum with streams between the nodes equals the dense execution", "[layout][einsum][stream]") {
+    EinsumEngineScope auto_engine(EinsumEngine::Auto);   // the default engine is Legacy: the resident-operand reads and the native / stream deliveries are the Auto engine's
+    for (double density : {0.02, 0.2}) for (std::int64_t n : {32, 96}) {
+        INFO("density=" << density << " n=" << n);
+        std::mt19937 g(123); std::uniform_real_distribution<float> u(0.f, 1.f), w(-1.f, 1.f);
+        const std::size_t nn = static_cast<std::size_t>(n * n);
+        std::vector<float> a(nn, 0.f), b(nn), c(nn), upv(nn); std::vector<std::uint64_t> keys; std::vector<float> vals;
+        for (std::size_t i = 0; i < nn; ++i) if (u(g) < density) { a[i] = w(g); keys.push_back(i); vals.push_back(a[i]); }
+        for (auto& v : b) v = w(g); for (auto& v : c) v = w(g); for (auto& v : upv) v = w(g);
+        auto coo = std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(coo::Dims{n, n}, keys, vals));
+        auto build = [&] {
+            TapeBuilder<A> bd(sb); const IntShape sh{n, n};
+            bd.register_input("A", Shape{n, n}); bd.register_parameter("B", sb->from_vector(b, sh)); bd.register_parameter("C", sb->from_vector(c, sh));
+            OpOptions o; o.params = OpParams{{"equation", std::string("ij,jk->ik")}};
+            auto t = bd.add_operation("EinsteinSum", "e1", {"A", "B"}, o).add_operation("ReLU", "r", {"e1"}).add_operation("EinsteinSum", "e2", {"r", "C"}, o).build();
+            t->set_verbose(false); return t;
+        };
+        auto td = build(); td->forward({{"A", sb->from_vector(a, IntShape{n, n})}});
+        const auto ref = sb->to_vector(td->tensor("e2").value_of_data());
+        auto ts = build(); ts->set_stream_delivery(true); layout_stats().reset();
+        ts->forward({}, {{"A", coo}});
+        CHECK(ts->tensor("e1").layout == Layout::Stream);   // single consumer, a sparse operand: delivered as a stream
+        CHECK(ts->tensor("r").layout == Layout::Stream);    // the ReLU maps the stream batch by batch
+        CHECK(same(sb->to_vector(ts->tensor("e2").value_of_data()), ref, 1e-4));
+        // training through the streams: the backward pass reads the values (drained / densified once, counted) and the gradients equal the dense ones
+        td->backward_with_external_grad("e2", sb->from_vector(upv, IntShape{n, n}));
+        ts->backward_with_external_grad("e2", sb->from_vector(upv, IntShape{n, n}));
+        CHECK(same(sb->to_vector(ts->tensor("B").grad), sb->to_vector(td->tensor("B").grad), 1e-4));
+        CHECK(same(sb->to_vector(ts->tensor("C").grad), sb->to_vector(td->tensor("C").grad), 1e-4));
     }
 }

@@ -172,7 +172,7 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
         if (slot) { slot->out = coo::routes::Verdict::None; slot->out_route = 0; }
         if (replayed && slot->verdict == coo::routes::Verdict::Planner) { coo::AutoOptions o; o.routes = false; out = coo::einsum_auto_dense(equation, args, nullptr, o); }   // the node's decision was the default planner: no registry decision
         else {
-            bool delivered = false;
+            bool delivered = false, ri_planner_first = false; std::uint64_t ri_qkey = 0; coo::routes::RouteKey ri_route = 0;
             if (delivery && (delivery->allowed & kAnySparse) && !(replayed && slot->verdict == coo::routes::Verdict::Planner))
                 if (const coo::Equation* Ec = coo::compile_equation(equation); Ec && Ec->valid) {
                     // the registry prices every route in its native format (dense GEMM, Coo join, RowSparse chain ...) and the cheapest one wins; a native format the consumers cannot read is converted
@@ -186,8 +186,15 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
                         else if (ro.format == F::Coo) delivery->coo = std::move(ro.coo);
                         else delivery->rows = std::move(ro.rs);
                         delivered = true;
-                    }
+                    } else if (ri.route != 0) { ri_planner_first = true; ri_qkey = ri.qkey; ri_route = ri.route; }
                 }
+            if (!delivered && delivery && (delivery->allowed & kAnySparse) && ri_planner_first) {
+                // the registry ranked the planner first: run it WITHOUT asking the registry again, and feed its measured time back
+                const auto t0 = clk::now(); coo::AutoOptions o; o.routes = false;
+                out = coo::einsum_auto_dense(equation, args, nullptr, o);
+                coo::routes::record(ri_qkey, ri_route, ms_since(t0));
+                delivered = true;
+            }
             if (!delivered) out = coo::einsum_auto_dense(equation, args);
         }
         if (slot && !(replayed && slot->verdict == coo::routes::Verdict::Planner)) {
@@ -276,5 +283,39 @@ NdVec einsum_engine_run(std::string_view equation, const std::vector<NdVec>& ope
     }
     if (any_resident) densify_resident();
     return NdVec::einsum(equation, *ops, mask);
+}
+
+namespace {
+// keeps the operands (shared buffers, pinned views) and the Args that point into them alive as long as a cursor over them exists
+struct StreamHold { std::string eq; std::vector<NdVec> ops; std::vector<std::shared_ptr<coo::Coo>> views; std::vector<coo::Arg> args; };
+class HoldCursor final : public coo::Cursor {
+public:
+    HoldCursor(std::shared_ptr<StreamHold> h, std::unique_ptr<coo::Cursor> in) : h_(std::move(h)), in_(std::move(in)) { dims = in_->dims; sorted = in_->sorted; unique = in_->unique; }
+    bool next(coo::Batch& b) override { const bool r = in_->next(b); cells = in_->cells; peak_batch_cells = in_->peak_batch_cells; sorted = in_->sorted; unique = in_->unique; return r; }
+private:
+    std::shared_ptr<StreamHold> h_; std::unique_ptr<coo::Cursor> in_;
+};
+}  // namespace
+
+std::shared_ptr<StreamSource> einsum_engine_stream(std::string_view equation, const std::vector<NdVec>& operands, const std::vector<OperandCache*>* caches, const coo::Dims& out_dims, std::size_t batch) {
+    if (operands.empty() || operands.size() > 8) return nullptr;
+    auto h = std::make_shared<StreamHold>(); h->eq = std::string(equation); h->ops = operands; h->args.resize(operands.size());
+    bool any_sparse = false;
+    for (std::size_t k = 0; k < operands.size(); ++k) {
+        OperandCache* c = caches && k < caches->size() ? (*caches)[k] : nullptr;
+        const bool res = c && c->resident && c->pinned;
+        coo::Dims dims(operands[k].shape().begin(), operands[k].shape().end());
+        coo::Arg& a = h->args[k];
+        if (c && c->pinned && (res || c->pinned->numel() == h->ops[k].size())) {   // a resident value, or a bound sparse input: its view as it is
+            h->views.push_back(c->pinned); a.sparse = c->pinned.get(); if (!res) a.twin = h->ops[k].values().data(); any_sparse = true;
+        } else if (res) return nullptr;
+        else { a.dense = h->ops[k].values().data(); a.dense_dims = dims; }
+    }
+    if (!any_sparse) return nullptr;   // an all-dense query is a dense route's job: streaming its result would only add an extraction pass
+    auto src = std::make_shared<StreamSource>();
+    src->dims = out_dims; src->sorted = false;
+    coo::StreamOptions so; so.batch_cells = batch;
+    src->open = [h, so] { return std::unique_ptr<coo::Cursor>(new HoldCursor(h, coo::einsum_auto_stream(h->eq, h->args, coo::AutoOptions{}, so))); };
+    return src;
 }
 }  // namespace logds::AGREE
