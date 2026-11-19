@@ -28,6 +28,7 @@ struct OperandCache {
     std::shared_ptr<coo::RowSparse> rows;   // the RowSparse layout of a tensor (Layout::RowSparse)
     std::shared_ptr<StreamSource> stream;   // the Stream layout of a tensor (Layout::Stream): a re-creatable cursor (stream_source.hpp)
     bool resident = false;   // the tensor holds NO dense array: its value is the sparse representation (pinned Coo; Layout Coo / Csf / RowSparse / Stream). The einsum engine then reads the Coo view and densifies only if its cost model picks a dense route
+    std::shared_ptr<coo::Coo> gcoo;     // the GRADIENT of the tensor while Tensor::grad_layout == Coo (sorted unique cells, absent = 0): see tensor.hpp
     std::shared_ptr<coo::Coo> pinned;   // a SPARSE INPUT bound by the caller (GradientTape::forward(dense, sparse)): the primary representation, valid until the tensor is rebound - no scan, no conversion, any epoch
 };
 }  // namespace logds::AGREE

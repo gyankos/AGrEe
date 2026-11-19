@@ -19,6 +19,11 @@ struct Tensor {
     A grad{};
     Layout layout = Layout::Absent;
     bool grad_present = false;
+    // The gradient of an INTERMEDIATE tensor can be held as a Coo (cache->gcoo, absent cells = 0) while grad_layout == Coo: the confined backward kernels deliver it, the accumulation merges it, the producer of the
+    // tensor reads it through backward_coo. grad_present stays false then (the dense buffer is not valid). Parameters and inputs always get dense gradients (what optimisers and users read).
+    Layout grad_layout = Layout::Dense;
+    bool has_grad_coo() const { return grad_layout == Layout::Coo && cache->gcoo != nullptr; }
+    void drop_grad_coo() { grad_layout = Layout::Dense; if (cache->gcoo) cache->gcoo.reset(); }
     bool has_data() const { return layout == Layout::Dense; }          // the dense value is there
     bool has_value() const { return layout != Layout::Absent; }        // a value in ANY layout (a Coo-resident one keeps its Coo in cache->pinned)
     bool is_sparse_layout() const { return layout != Layout::Absent && layout != Layout::Dense; }   // Coo / Csf / RowSparse / Stream: no dense buffer
@@ -28,9 +33,9 @@ struct Tensor {
     void set_grad(A g) { grad = std::move(g); grad_present = true; }
     A& emit() { layout = Layout::Dense; drop_facets(); return data; }   // the buffer a kernel writes the value into (allocation is kept from step to step); marks it present
     void drop_data() { layout = Layout::Absent; }
-    void drop_grad() { grad_present = false; }
+    void drop_grad() { grad_present = false; drop_grad_coo(); }
     void release_data() { data = A{}; layout = Layout::Absent; }
-    void release_grad() { grad = A{}; grad_present = false; }
+    void release_grad() { grad = A{}; grad_present = false; drop_grad_coo(); }
     // COMPACT gradient of a sparse parameter with a fixed mask (JIT / in-place mode): only the nnz values at the stored cells (storage order of `pattern`), no dense buffer. The dense `grad` is
     // built from it only when somebody reads it (materialize_compact: optimisers, clipping, users). While `cg.valid` the dense `grad` is logically zero plus this.
     // `v` is in the storage order the pattern had WHEN IT WAS COMPUTED (reorders / order): a planner may re-store the shared pinned Coo in another loop order afterwards (the forward / transposed SpMM of
@@ -91,7 +96,7 @@ struct Tensor {
     // step. Whoever reads a gradient outside the accumulation paths calls ensure_zero_grad() first; GradientTape sweeps the tensors that received no
     // contribution at the end of backward (materialize_grads), so after a backward pass every gradient holds real values.
     void zero_grad(const Backend<A>& b) {
-        cg.valid = false; cg.pattern.reset();
+        cg.valid = false; cg.pattern.reset(); drop_grad_coo();
         // Inputs and frozen parameters never receive a gradient (accumulate_grad returns early for them): allocating and zero-filling a
         // buffer the size of the tensor every step was pure overhead (8 MB per step for a sparse [8,1024,128] input).
         if (kind != TensorKind::Intermediate && !requires_grad) { drop_grad(); grad_stale = false; return; }

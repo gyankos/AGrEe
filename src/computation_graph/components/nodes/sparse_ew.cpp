@@ -123,6 +123,66 @@ bool merge_forward(const std::vector<Tensor<NdVec>*>& ins, Tensor<NdVec>& out, b
     return true;
 }
 
+bool is_identity(const coo::Coo& c) { const auto o = c.order(); for (std::size_t l = 0; l < o.size(); ++l) if (o[l] != static_cast<int>(l)) return false; return true; }
+bool finite_vals(const coo::Coo& c) { return csf::all_finite(c.val.data(), c.nnz()); }
+void clip_values(coo::Coo& c, double bound) {
+    const float lo = static_cast<float>(-bound), hi = static_cast<float>(bound); float* v = c.val.data();
+    for (std::size_t i = 0, n = c.nnz(); i < n; ++i) v[i] = std::min(std::max(v[i], lo), hi);   // same clamp as the dense clip (NaN stays NaN through min/max ordering as in the backend: not special-cased)
+}
+std::shared_ptr<coo::Coo> coo_add(const coo::Coo& a, const coo::Coo& b) {
+    if (a.dims != b.dims || !is_identity(a) || !is_identity(b)) return nullptr;
+    std::vector<std::uint64_t> k; std::vector<float> v; const std::size_t na = a.nnz(), nb = b.nnz(); k.reserve(na + nb); v.reserve(na + nb);
+    std::size_t i = 0, j = 0;
+    while (i < na && j < nb) {
+        if (a.key[i] == b.key[j]) { k.push_back(a.key[i]); v.push_back(a.val[i] + b.val[j]); ++i; ++j; }
+        else if (a.key[i] < b.key[j]) { k.push_back(a.key[i]); v.push_back(a.val[i] + 0.f); ++i; }
+        else { k.push_back(b.key[j]); v.push_back(0.f + b.val[j]); ++j; }
+    }
+    for (; i < na; ++i) { k.push_back(a.key[i]); v.push_back(a.val[i] + 0.f); }
+    for (; j < nb; ++j) { k.push_back(b.key[j]); v.push_back(0.f + b.val[j]); }
+    return std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(a.dims, k, v));
+}
+void scatter_add(NdVec& dense, const coo::Coo& g) {
+    const Cells cell(g); float* o = dense.values().data(); const float* v = g.val.data();
+    for (std::size_t i = 0, n = g.nnz(); i < n; ++i) o[cell(i)] += v[i];
+}
+std::shared_ptr<coo::Coo> relu_grad_from_dense(const coo::Coo& x, const NdVec& up) {
+    if (!is_identity(x)) return nullptr;
+    std::vector<std::uint64_t> k; std::vector<float> v; const float* u = up.values().data(); const float* xv = x.val.data();
+    for (std::size_t i = 0, n = x.nnz(); i < n; ++i) if (xv[i] > 0.f) { k.push_back(x.key[i]); v.push_back(u[x.key[i]]); }
+    return std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(x.dims, k, v));
+}
+std::shared_ptr<coo::Coo> relu_grad_from_coo(const coo::Coo& up, Tensor<NdVec>& X) {
+    if (!is_identity(up)) return nullptr;
+    std::vector<std::uint64_t> k; std::vector<float> v; const std::size_t nu = up.nnz();
+    if (X.layout == Layout::Dense) {   // a dense value (possibly with a sparse twin): read it at the cells of up
+        const float* xd = X.data.values().data();
+        for (std::size_t i = 0; i < nu; ++i) if (xd[up.key[i]] > 0.f) { k.push_back(up.key[i]); v.push_back(up.val[i]); }
+    } else {
+        const coo::Coo* c = LayoutOps<NdVec>::as_coo(X);
+        if (!c || !is_identity(*c)) return nullptr;
+        std::size_t i = 0, j = 0; const std::size_t nc = c->nnz();
+        while (i < nu && j < nc) { if (up.key[i] == c->key[j]) { if (c->val[j] > 0.f) { k.push_back(up.key[i]); v.push_back(up.val[i]); } ++i; ++j; } else if (up.key[i] < c->key[j]) ++i; else ++j; }   // x absent = 0: not > 0
+    }
+    return std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(up.dims, k, v));
+}
+std::shared_ptr<coo::Coo> mul_coo_intersect(const coo::Coo& up, const coo::Coo& s) {
+    if (up.dims != s.dims || !is_identity(up) || !is_identity(s)) return nullptr;
+    std::vector<std::uint64_t> k; std::vector<float> v; std::size_t i = 0, j = 0; const std::size_t nu = up.nnz(), ns = s.nnz();
+    while (i < nu && j < ns) { if (up.key[i] == s.key[j]) { k.push_back(up.key[i]); v.push_back(up.val[i] * s.val[j]); ++i; ++j; } else if (up.key[i] < s.key[j]) ++i; else ++j; }
+    return std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(up.dims, k, v));
+}
+void densify_grad(Tensor<NdVec>& t) {
+    if (!t.has_grad_coo()) return;
+    const std::shared_ptr<coo::Coo> hold = t.cache->gcoo;   // keeps the Coo alive past drop_grad_coo
+    const coo::Coo& g = *hold;
+    NdVec z(IntShape(g.dims.begin(), g.dims.end()), 0.f);
+    scatter_add(z, g);
+    const std::uint64_t numel = g.numel();
+    t.set_grad(std::move(z)); t.grad_stale = false; t.drop_grad_coo();
+    layout_stats().densified.fetch_add(1, std::memory_order_relaxed); layout_stats().densified_elems.fetch_add(numel, std::memory_order_relaxed);
+}
+
 bool finite(const NdVec& x) { return csf::all_finite(x.values().data(), x.size()); }
 
 bool dense_finite(Tensor<NdVec>& t) {

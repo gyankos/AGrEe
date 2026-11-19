@@ -52,6 +52,17 @@ public:
         return this->output_;
     }
 
+    bool backward_accepts_coo() const override { return std::is_same_v<A, NdVec>; }
+    void backward_coo([[maybe_unused]] const coo::Coo& up) override {
+        if constexpr (std::is_same_v<A, NdVec>) {
+            auto& X = *this->inputs_[0];
+            if (!X.requires_grad) return;
+            // f'(x) is 0 or 1 (always finite): the gradient is up where x > 0, nothing elsewhere, for any values of up
+            if (auto gc = sparse_ew::relu_grad_from_coo(up, X)) { this->accumulate_grad_coo(X, std::move(gc)); layout_stats().sparse_bwd.fetch_add(1, std::memory_order_relaxed); return; }
+            A d(IntShape(up.dims.begin(), up.dims.end()), 0.f); sparse_ew::scatter_add(d, up); backward(d);   // fallback: the dense backward
+        }
+    }
+
     void backward([[maybe_unused]] const A& up) override {
         [[maybe_unused]] auto& b = this->b();
         [[maybe_unused]] auto& in = this->inputs_;
@@ -66,6 +77,7 @@ public:
             if (const coo::Coo* c = this->coo_in(0)) {
                 if (!X.requires_grad) return;
                 if (sparse_ew::finite(up)) {
+                    if (auto gc = sparse_ew::relu_grad_from_dense(*c, up)) { this->accumulate_grad_coo(X, std::move(gc)); layout_stats().sparse_bwd.fetch_add(1, std::memory_order_relaxed); return; }   // a Coo gradient: no dense buffer
                     A g = b.zeros_like(up); sparse_ew::relu_backward(*c, up, g); acc(X, g);
                     layout_stats().sparse_bwd.fetch_add(1, std::memory_order_relaxed);
                     return;

@@ -30,6 +30,17 @@ bool map_forward(Tensor<NdVec>& X, Tensor<NdVec>& out, bool force_coo, const Val
 // no sparse representation, the dims differ, or an operand is stored in a non-identity axis order (the caller then runs the dense kernel).
 using CombineFn = std::function<NdVec(const NdVec&, const NdVec&)>;
 bool merge_forward(const std::vector<Tensor<NdVec>*>& ins, Tensor<NdVec>& out, bool intersect, const CombineFn& f);
+// ---- Coo-valued gradients (the confined backward kernels; absent gradient cells are exactly 0). Every function returns nullptr when an operand is stored in a non-identity axis order (the caller then
+// runs the dense backward). Exactness gates are the callers' (finite factors): see ReLUOp / NAndHadamardProductOp.
+bool is_identity(const coo::Coo& c);                                                            // stored order = original row-major order (keys are the cells)
+bool finite_vals(const coo::Coo& c);                                                            // every stored value finite
+void clip_values(coo::Coo& c, double bound);                                                    // values clipped to [-bound, bound] (the absent zeros are untouched)
+std::shared_ptr<coo::Coo> coo_add(const coo::Coo& a, const coo::Coo& b);                        // union sum
+void scatter_add(NdVec& dense, const coo::Coo& g);                                              // dense[cell] += value
+std::shared_ptr<coo::Coo> relu_grad_from_dense(const coo::Coo& x, const NdVec& up);             // gradient of relu(x) for a DENSE upstream: pattern = the stored cells with x > 0 (up finite: caller)
+std::shared_ptr<coo::Coo> relu_grad_from_coo(const coo::Coo& up, Tensor<NdVec>& X);              // Coo upstream: the cells of up where x > 0 (x read from X's Coo or dense value)
+std::shared_ptr<coo::Coo> mul_coo_intersect(const coo::Coo& up, const coo::Coo& s);             // values up * s on the cells both store (exact when s is finite)
+void densify_grad(Tensor<NdVec>& t);                                                           // a Coo gradient -> the dense gradient (counted in layout_stats().densified)
 bool finite(const NdVec& x);                                                          // every element finite (one Highway pass)
 bool dense_finite(Tensor<NdVec>& t);                                                  // same, cached in the tensor's OperandCache for the step
 

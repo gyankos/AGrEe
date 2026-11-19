@@ -93,6 +93,7 @@ TEST_CASE("Coo layout: sparse-through graph equals the dense execution", "[layou
         const bool w_finite = cs.bad_in_w == 0.f;
         if (w_finite) {
             CHECK(ss == 3);        // h1, r and h2 were computed on the Coo
+            if (cs.bad_in_x == 0.f) CHECK(sbw >= 4);   // backward: sink ReLU, h2 / h1 Hadamard and r ReLU ran on Coo gradients (a stored NaN / inf in X makes the finite gates fall back, still equal)
             CHECK(sd == 1);        // only h2 -> dense (its consumer is the sink)
         } else {
             CHECK(ss < 3);         // a non-finite dense factor: the Hadamard gate refuses and the chain falls back to dense (still the same result)

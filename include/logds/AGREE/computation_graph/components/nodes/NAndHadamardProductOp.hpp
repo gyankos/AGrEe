@@ -75,6 +75,28 @@ public:
         return this->output_;
     }
 
+    bool backward_accepts_coo() const override { return std::is_same_v<A, NdVec> && this->inputs_.size() == 2; }
+    // Coo upstream gradient U of out = x0 * x1: the gradient of x_i is U * x_j, nonzero only on the cells of U (a cell where U is absent gives 0 * x_j = 0 provided x_j is finite there).
+    // x_j dense: a value gather at the cells of U (dense_finite); x_j Coo: an intersection product (every stored value finite). Anything else: the dense backward.
+    void backward_coo([[maybe_unused]] const coo::Coo& up) override {
+        if constexpr (std::is_same_v<A, NdVec>) {
+            std::shared_ptr<coo::Coo> g[2]; bool ok = true;
+            for (std::size_t i = 0; i < 2 && ok; ++i) {   // check both gates (and build both gradients) BEFORE delivering anything: a failed gate must leave the dense backward a clean slate
+                auto& Xi = *this->inputs_[i]; auto& Xj = *this->inputs_[1 - i];
+                if (!Xi.requires_grad) continue;
+                if (Xj.layout == Layout::Dense && !this->coo_in(1 - i)) { if (sparse_ew::dense_finite(Xj)) g[i] = sparse_ew::mul_dense_forward(up, Xj.data); }
+                else if (const coo::Coo* cj = this->coo_in(1 - i)) { if (sparse_ew::finite_vals(*cj)) g[i] = sparse_ew::mul_coo_intersect(up, *cj); }
+                ok = g[i] != nullptr;
+            }
+            if (ok) {
+                for (std::size_t i = 0; i < 2; ++i) if (g[i]) this->accumulate_grad_coo(*this->inputs_[i], std::move(g[i]));
+                layout_stats().sparse_bwd.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
+            A d(IntShape(up.dims.begin(), up.dims.end()), 0.f); sparse_ew::scatter_add(d, up); backward(d);   // the dense backward
+        }
+    }
+
     void backward([[maybe_unused]] const A& up) override {
         [[maybe_unused]] auto& b = this->b();
         [[maybe_unused]] auto& in = this->inputs_;

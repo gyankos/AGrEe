@@ -14,6 +14,7 @@
 
 #include "logds/AGREE/computation_graph/components/nodes/maths/dense_kernels.hpp"
 #include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/sparse_ew.hpp"
 #include "logds/AGREE/computation_graph/graph/graph_state.hpp"
 #include "logds/AGREE/computation_graph/components/losses.hpp"
 #include "logds/AGREE/computation_graph/components/optimizers.hpp"
@@ -408,6 +409,20 @@ private:
         {
             auto& op = g_->op_of[node];
             const std::string& name = g_->name_of[node];
+            if constexpr (LayoutOps<A>::kSparse) {
+                // the node's accumulated gradient is a Coo (delivered by confined backward kernels): an operator with a Coo kernel reads it as it is; otherwise it is densified (counted) and the usual path runs
+                Tensor<A>& O = *op->output();
+                if (!b.inplace() && O.has_grad_coo()) {
+                    const bool extra = registered_losses_.count(name) || (external && external->count(name));
+                    if (!extra && op->backward_accepts_coo()) {
+                        auto g = std::make_shared<coo::Coo>(*O.cache->gcoo);
+                        if (!std::isinf(g_->grad_clip.node)) sparse_ew::clip_values(*g, g_->grad_clip.node);
+                        op->backward_coo(*g);
+                        return;
+                    }
+                    sparse_ew::densify_grad(O);
+                }
+            }
             const A& out = value_of(*op->output(), "output del nodo");
             if (b.inplace()) {
                 // JIT / in-place mode: the accumulated output gradient is completed and clipped in its own buffer (no zeros_like, no copies)

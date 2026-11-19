@@ -46,6 +46,10 @@ public:
     // its own output from pre + bias in one sweep. Returns false (and touches nothing) when it cannot; the chain then adds the bias and calls forward().
     virtual bool forward_fused_bias([[maybe_unused]] A& pre, [[maybe_unused]] const A& bias) { return false; }
     virtual void backward(const A& upstream_grad) = 0;
+    // Coo-valued upstream gradient (absent cells = 0): an operator with a kernel for it says so with backward_accepts_coo() and implements backward_coo; the tape otherwise densifies the gradient (counted)
+    // and calls backward(). The operator delivers its input gradients through accumulate_grad / accumulate_grad_coo, so a confined gradient stays a Coo down to the next operator that cannot read it.
+    virtual bool backward_accepts_coo() const { return false; }
+    virtual void backward_coo([[maybe_unused]] const coo::Coo& upstream) { throw std::logic_error("backward_coo: not implemented"); }
 
     // Layouts (structures/layout.hpp). An operator that can READ a Coo input says so with accepts_coo(); one that can also WRITE a Coo output (zero-preserving: absent stays 0) says
     // so with can_emit_coo(). The tape decides at run time, once per graph, which outputs are emitted as Coo (set_emit_coo): only when every consumer accepts a Coo (so nothing
@@ -133,8 +137,30 @@ protected:
     // DISCREPANCY[D22]: Python does `tensor.grad += ...` in place, which raises when the contribution is
     // not broadcastable onto the gradient buffer; with value semantics a mismatched shape would instead
     // silently *grow* the buffer, so the shape is checked explicitly and the same error is raised.
+    // A Coo gradient contribution (a confined backward kernel): merged into the tensor's gradient without a dense buffer when the tensor is an intermediate and the run is not in-place;
+    // parameters / inputs / in-place mode get it scattered into their dense gradient (what optimisers read). Same clip as accumulate_grad (the absent zeros clip to zero).
+    void accumulate_grad_coo(TensorT& tensor, std::shared_ptr<coo::Coo> g) const {
+        if constexpr (LayoutOps<A>::kSparse) {
+            if (!tensor.requires_grad || !g) return;
+            if (!std::isinf(clip_.contribution)) sparse_ew::clip_values(*g, clip_.contribution);
+            if (b().inplace() || tensor.kind != TensorKind::Intermediate) {
+                tensor.materialize_compact(b());
+                if (tensor.has_grad_coo()) sparse_ew::densify_grad(tensor);
+                if (!tensor.has_grad()) { tensor.set_grad(A(IntShape(g->dims.begin(), g->dims.end()), 0.f)); tensor.grad_stale = false; } else tensor.ensure_zero_grad(b());
+                sparse_ew::scatter_add(tensor.grad, *g);
+                return;
+            }
+            if (tensor.has_grad()) { tensor.ensure_zero_grad(b()); sparse_ew::scatter_add(tensor.grad, *g); return; }   // a dense contribution is already there: scatter into it
+            if (tensor.has_grad_coo()) {
+                if (auto sum = sparse_ew::coo_add(*tensor.cache->gcoo, *g)) { tensor.cache->gcoo = std::move(sum); return; }
+                sparse_ew::densify_grad(tensor); sparse_ew::scatter_add(tensor.grad, *g); return;   // a non-identity order: the dense sum
+            }
+            tensor.cache->gcoo = std::move(g); tensor.grad_layout = Layout::Coo;
+        }
+    }
     void accumulate_grad(TensorT& tensor, const A& grad_value) const {
         if (!tensor.requires_grad) return;
+        if constexpr (LayoutOps<A>::kSparse) { if (tensor.has_grad_coo()) sparse_ew::densify_grad(tensor); }   // a dense contribution joins a Coo gradient: make the dense gradient first
         tensor.materialize_compact(b());   // a dense contribution joins a compact one: make the dense gradient first
         if (!tensor.has_grad()) {
             tensor.set_grad(b().zeros_like(tensor.has_data() ? tensor.data : grad_value));
