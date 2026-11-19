@@ -582,3 +582,90 @@ TEST_CASE("loss node on a sparse sink: Coo prediction, Coo gradient, no densific
         CHECK(sd.layout == Layout::Dense);
     }
 }
+
+// ---- end-to-end guarantees --------------------------------------------------------------------------------------------------------------------------------------------------
+//  Experiment 1: sparse inputs, no einsum, a loss that declares Coo: nothing is ever densified (forward and backward), and the result equals the dense execution.
+//  Experiment 3: with an einsum in the middle (forced by the mock learner): when the einsum delivers Coo the rest of the pipeline (Square, ReLU, the loss) stays sparse down to the loss;
+//  when it delivers Dense the pipeline stays dense from the einsum on (no conversion back to sparse), and both give the dense result.
+namespace {
+struct E2E { std::vector<float> p, gw1, gw2; std::uint64_t densified, converted, sparse_fwd, sparse_bwd; Layout first, einsum, last; };
+}
+TEST_CASE("pipelines: sparse end to end without an einsum (experiment 1) and behind a forced einsum delivery (experiment 3)", "[layout][loss][einsum][e2e]") {
+    using namespace logds::AGREE::testing;
+    namespace rt = logds::AGREE::coo::routes;
+    EinsumEngineScope eng(EinsumEngine::Auto);
+    const IntShape s1{60, 64}, s2{64, 56}, so{60, 56};
+    auto numel = [](const IntShape& s) { std::size_t n = 1; for (auto d : s) n *= static_cast<std::size_t>(d); return n; };
+    auto shape_of = [](const IntShape& s) { Shape sh; for (auto d : s) sh.emplace_back(Dim(static_cast<std::int64_t>(d))); return sh; };
+    const std::size_t n1 = numel(s1), n2 = numel(s2), no = numel(so);
+    const coo::Dims d1(s1.begin(), s1.end()), d2(s2.begin(), s2.end());
+    Pattern p1 = make_pattern(n1, 0.03, false, 71), p2 = make_pattern(n2, 0.03, false, 73), pt = make_pattern(no, 0.02, false, 79);
+    std::mt19937 g(4); std::uniform_real_distribution<float> w(-1.f, 1.f);
+    std::vector<float> w1(n1), w2(n2), w3(n1); for (auto& v : w1) v = w(g); for (auto& v : w2) v = w(g); for (auto& v : w3) v = w(g);
+    auto c1 = std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(d1, p1.keys, p1.vals));
+    auto c2 = std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(d2, p2.keys, p2.vals));
+    auto fn = make_loss("mae");
+
+    // ---- experiment 1: X1 -> a = X1*W1 -> u = Square(a) -> p = ReLU(u * W3)   (no einsum); loss mae on p
+    {
+        auto run = [&](bool sparse) {
+            TapeBuilder<A> bd(sb);
+            bd.register_input("X1", shape_of(s1));
+            bd.register_parameter("W1", sb->from_vector(w1, s1)); bd.register_parameter("W3", sb->from_vector(w3, s1));
+            auto t = bd.add_operation("HadamardProduct", "a", {"X1", "W1"}).add_operation("Square", "u", {"a"}).add_operation("HadamardProduct", "h", {"u", "W3"})
+                       .add_operation("ReLU", "p", {"h"}).build();
+            t->set_verbose(false); t->set_keep_sparse_grads(true); t->declare_loss_input("p", fn->input());
+            layout_stats().reset();
+            if (sparse) t->forward({}, {{"X1", c1}}); else t->forward({{"X1", sb->from_vector(p1.dense, s1)}});
+            const Layout first = t->tensor("a").layout, last = t->tensor("p").layout;
+            t->add_loss("p", fn, sb->from_vector(std::vector<float>(n1, 0.f), s1));
+            t->backward();
+            const auto dn = layout_stats().densified.load(), sf = layout_stats().sparse_fwd.load(), sbk = layout_stats().sparse_bwd.load();   // before the test reads the output (which densifies a sparse one)
+            E2E r{sb->to_vector(t->tensor("p").value_of_data()), sb->to_vector(t->tensor("W1").grad), sb->to_vector(t->tensor("W3").grad), dn, 0, sf, sbk, first, Layout::Absent, last};
+            return r;
+        };
+        const E2E d = run(false), s = run(true);
+        CHECK(same(s.p, d.p, 1e-5)); CHECK(same(s.gw1, d.gw1, 1e-5)); CHECK(same(s.gw2, d.gw2, 1e-5));
+        INFO("densified=" << s.densified << " sparse_fwd=" << s.sparse_fwd << " sparse_bwd=" << s.sparse_bwd << " first=" << magic_enum::enum_name(s.first) << " last=" << magic_enum::enum_name(s.last));
+        CHECK(s.first == Layout::Coo); CHECK(s.last == Layout::Coo);
+        CHECK(s.densified == 0);                         // the whole pipeline is sparse: not a single densification, forward or backward
+        CHECK(s.sparse_fwd >= 4); CHECK(s.sparse_bwd >= 4);
+    }
+
+    // ---- experiment 3: X1*W1, X2*W2 -> u = Einsum(a, b) -> v = Square(u) -> p = ReLU(v); loss mae on p; the mock forces the einsum's delivery
+    struct Case { rt::Format fmt; Layout expect; };
+    for (const Case& cs : {Case{rt::Format::Coo, Layout::Coo}, Case{rt::Format::Dense, Layout::Dense}}) {
+        INFO("einsum forced to " << rt::format_name(cs.fmt));
+        MockLearner mock(MockLearner::native(cs.fmt), MockLearner::native(cs.fmt));   // forward AND gradient einsums forced to the same format
+        REQUIRE(mock.selected() > 0);
+        auto run = [&](bool sparse) {
+            TapeBuilder<A> bd(sb);
+            bd.register_input("X1", shape_of(s1)); bd.register_input("X2", shape_of(s2));
+            bd.register_parameter("W1", sb->from_vector(w1, s1)); bd.register_parameter("W2", sb->from_vector(w2, s2));
+            OpOptions o; o.params = OpParams{{"equation", std::string("ij,jk->ik")}};
+            auto t = bd.add_operation("HadamardProduct", "a", {"X1", "W1"}).add_operation("HadamardProduct", "b", {"X2", "W2"}).add_operation("EinsteinSum", "u", {"a", "b"}, o)
+                       .add_operation("Square", "v", {"u"}).add_operation("ReLU", "p", {"v"}).build();
+            t->set_verbose(false); t->set_keep_sparse_grads(true); t->declare_loss_input("p", fn->input());
+            layout_stats().reset();
+            if (sparse) t->forward({}, {{"X1", c1}, {"X2", c2}}); else t->forward({{"X1", sb->from_vector(p1.dense, s1)}, {"X2", sb->from_vector(p2.dense, s2)}});
+            const Layout first = t->tensor("a").layout, mid = t->tensor("u").layout, last = t->tensor("p").layout;
+            t->add_loss("p", fn, sb->from_vector(pt.dense, so));
+            t->backward();
+            const auto dn = layout_stats().densified.load(), cv = layout_stats().converted.load(), sf = layout_stats().sparse_fwd.load(), sbk = layout_stats().sparse_bwd.load();
+            E2E r{sb->to_vector(t->tensor("p").value_of_data()), sb->to_vector(t->tensor("W1").grad), sb->to_vector(t->tensor("W2").grad), dn, cv, sf, sbk, first, mid, last};
+            return r;
+        };
+        const E2E d = run(false), s = run(true);
+        CHECK(same(s.p, d.p, 1e-4)); CHECK(same(s.gw1, d.gw1, 1e-4)); CHECK(same(s.gw2, d.gw2, 1e-4));
+        INFO("densified=" << s.densified << " converted=" << s.converted << " sparse_fwd=" << s.sparse_fwd << " sparse_bwd=" << s.sparse_bwd
+             << " a=" << magic_enum::enum_name(s.first) << " u=" << magic_enum::enum_name(s.einsum) << " p=" << magic_enum::enum_name(s.last));
+        CHECK(s.einsum == cs.expect);
+        if (cs.expect == Layout::Coo) {
+            CHECK(s.last == Layout::Coo);                // Square and ReLU followed the einsum's Coo, the loss read it as Coo
+            CHECK(s.densified == 0);
+        } else {
+            CHECK(s.last == Layout::Dense);              // dense from the einsum on, up to the loss
+            CHECK(s.converted == 0);                     // and never converted back to a sparse layout
+        }
+    }
+}

@@ -49,6 +49,7 @@ public:
             if (l.target) losses.push_back({fn, l.node, loader_->matrix(*l.target), true});
             else losses.push_back({fn, l.node, A{}, false});
         }
+        tape->set_keep_sparse_grads(true);
         tape->check_compliance_before_forward(feed);
         tape->set_verbose(false);
         if (!cfg_->dot.empty()) {

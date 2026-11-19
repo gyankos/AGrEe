@@ -51,11 +51,14 @@ public:
     // that received no contribution, and by readers that look at gradients between forward and backward (Python bindings).
     // true: the gradient of a sparse parameter with a fixed mask stays nnz floats after backward (Tensor::cg); the optimisers of this library materialise it on first read. false (default): densified at the end of backward.
     void set_keep_compact_grads(bool on) { keep_compact_ = on; }
+    // true: the Coo gradient an intermediate tensor ends the backward pass with stays a Coo (no densification of activations' gradients nobody reads); parameters and inputs always get dense gradients.
+    // false (default): every gradient is dense after backward, as before (readers of an intermediate's .grad rely on it). The YAML trainer turns it on.
+    void set_keep_sparse_grads(bool on) { keep_sparse_grads_ = on; }
     void materialize_grads() {
         for_each_graph_tensor([&](Tensor<A>& t) {
             if (t.cg.valid) { if (!keep_compact_) t.materialize_compact(*b_); return; }   // keep_compact_: the nnz-sized gradient stays compact until somebody reads the dense one
             if (t.kind == TensorKind::Intermediate && !t.has_grad() && !t.has_grad_coo() && t.has_data() && !b_->inplace()) { t.set_grad(b_->zeros_like(t.data)); t.grad_stale = false; return; }
-            if constexpr (LayoutOps<A>::kSparse) { if (t.has_grad_coo()) { sparse_ew::densify_grad(t); return; } }
+            if constexpr (LayoutOps<A>::kSparse) { if (t.has_grad_coo()) { if (!(keep_sparse_grads_ && t.kind == TensorKind::Intermediate)) sparse_ew::densify_grad(t); return; } }
             t.ensure_zero_grad(*b_);
         });
     }
@@ -166,7 +169,7 @@ public:
                 const auto arcs = g_->out_arcs(node);
                 std::uint32_t r = ~0u;
                 if (!op->blocks_layout() && !after_blocker[node]) {
-                    if (arcs.empty()) { const auto f = sink_layouts_.find(g_->name_of[node]); r = f != sink_layouts_.end() ? f->second : default_sink_layouts_; }
+                    if (arcs.empty()) { r = sink_mask_of(g_->name_of[node]); }
                     for (auto a : arcs) r &= g_->op_of[g_->graph.target(a)]->input_mask_for(required[g_->graph.target(a)]);
                 }
                 required[node] = r;
@@ -177,8 +180,9 @@ public:
                 std::uint32_t m = op->deliver_mask() & required[node];
                 const auto arcs = g_->out_arcs(node);
                 if (arcs.empty() && after_blocker[node]) {   // a sink behind an Einsum stays flexible; its declared format is applied when the value arrives (apply_sink_layouts)
-                    const auto f = sink_layouts_.find(g_->name_of[node]);
-                    deferred_sinks_.emplace_back(op->output(), f != sink_layouts_.end() ? f->second : default_sink_layouts_);
+                    const std::string& nm = g_->name_of[node];
+                    const auto f = sink_layouts_.find(nm); const std::uint32_t own = f != sink_layouts_.end() ? f->second : default_sink_layouts_;
+                    deferred_sinks_.push_back({op->output(), sink_mask_of(nm), (own & layout_bit(Layout::Coo)) == 0});   // accept_only: the Coo is welcome (a loss reads it) but a dense value is not compacted for it
                     m = op->deliver_mask();
                 }
                 for (auto a : arcs) m &= g_->op_of[g_->graph.target(a)]->accepts_mask();
@@ -191,8 +195,9 @@ public:
     // compacted); a layout the sink allows is left alone.
     void apply_sink_layouts() {
         if constexpr (LayoutOps<A>::kSparse) {
-            for (auto& [t, mask] : deferred_sinks_) {
+            for (auto& [t, mask, accept_only] : deferred_sinks_) {
                 if (!t->has_value() || (mask & layout_bit(t->layout))) continue;
+                if (accept_only && t->layout == Layout::Dense) continue;
                 if (mask & layout_bit(Layout::Dense)) { t->densify(); continue; }
                 if (!(mask & layout_bit(Layout::Coo))) continue;
                 if (t->layout == Layout::Dense) {
@@ -274,7 +279,8 @@ public:
     // emit a Coo gradient (no dense prediction, no dense gradient, no dense target scan beyond the one conversion); Dense is the usual path. Call before the first forward (it sets the sink layouts).
     void declare_loss_input(const std::string& node_name, loss_coo::LossInput in) {
         loss_inputs_[node_name] = in;
-        if (in == loss_coo::LossInput::Coo) { auto& m = sink_layouts_[node_name]; m |= layout_bit(Layout::Coo); layouts_negotiated_ = false; }
+        if (in == loss_coo::LossInput::Coo) { loss_accepts_[node_name] |= layout_bit(Layout::Coo); layouts_negotiated_ = false; }   // ACCEPTS a Coo: a dense value is never compacted for the loss (it stays dense and the dense loss runs)
+        else if (auto f = loss_accepts_.find(node_name); f != loss_accepts_.end()) { loss_accepts_.erase(f); layouts_negotiated_ = false; }
     }
 
     // DISCREPANCY[D23] (graph backward, fan-out): Python distributed gradients with
@@ -465,27 +471,35 @@ private:
                     sparse_ew::densify_grad(O);
                 }
             }
-            const A& out = value_of(*op->output(), "output del nodo");
+            // The node's value is read only when something needs its numbers (a loss on a dense path, the in-place buffers). The dense path of a sparse node needs just its shape for the zero
+            // gradient: reading value_of() would densify the whole activation (counted) for nothing.
+            const bool loss_needs_out = registered_losses_.count(name) && !loss_in_grad;
+            const A* out_ptr = nullptr;
+            IntShape out_shape;
+            if constexpr (LayoutOps<A>::kSparse) {
+                if (!b.inplace() && !loss_needs_out && op->output()->is_sparse_layout()) out_shape = LayoutOps<A>::shape_of(*op->output());
+                else out_ptr = &value_of(*op->output(), "output del nodo");
+            } else out_ptr = &value_of(*op->output(), "output del nodo");
             if (b.inplace()) {
                 // JIT / in-place mode: the accumulated output gradient is completed and clipped in its own buffer (no zeros_like, no copies)
                 A loss_term;
                 std::vector<const A*> terms;
                 if (auto l = registered_losses_.find(name); l != registered_losses_.end()) {
-                    loss_term = l->second.fn(out, l->second.has_target ? &l->second.target : nullptr, b);
+                    loss_term = l->second.fn(*out_ptr, l->second.has_target ? &l->second.target : nullptr, b);
                     terms.push_back(&loss_term);
                 }
                 if (external) if (auto e = external->find(name); e != external->end()) terms.push_back(&e->second);
                 bool fits = true;
-                for (auto* t : terms) fits = fits && broadcasts_into(b.shape(*t), b.shape(out));
+                for (auto* t : terms) fits = fits && broadcasts_into(b.shape(*t), b.shape(*out_ptr));
                 if (fits) {
                     A& g = op->output()->finish_grad(b, terms, g_->grad_clip.node);
                     op->backward(g);
                     return;
                 }
             }
-            A current = b.zeros_like(out);
+            A current = out_ptr ? b.zeros_like(*out_ptr) : b.zeros(out_shape);
             if (auto l = registered_losses_.find(name); l != registered_losses_.end() && !loss_in_grad)
-                current = b.add(current, l->second.fn(out, l->second.has_target ? &l->second.target : nullptr, b));
+                current = b.add(current, l->second.fn(*out_ptr, l->second.has_target ? &l->second.target : nullptr, b));
             if (external) if (auto e = external->find(name); e != external->end()) current = b.add(current, e->second);
             if (op->output()->has_grad()) current = b.add(current, op->output()->grad);  // total accumulated by the consumers (D23)
             if (!std::isinf(g_->grad_clip.node)) current = b.clip(current, -g_->grad_clip.node, g_->grad_clip.node);
@@ -532,9 +546,17 @@ private:
     }
     bool verbose_ = true;
     bool keep_compact_ = false;
+    bool keep_sparse_grads_ = false;
     bool stream_delivery_ = false;
     std::map<std::string, std::uint32_t> sink_layouts_;
-    std::vector<std::pair<TensorPtr, std::uint32_t>> deferred_sinks_;   // sinks behind an Einsum: (tensor, declared layouts)
+    struct DeferredSink { TensorPtr t; std::uint32_t mask; bool accept_only; };
+    std::vector<DeferredSink> deferred_sinks_;
+    std::map<std::string, std::uint32_t> loss_accepts_;   // sinks whose loss declares a Coo input (declare_loss_input)
+    std::uint32_t sink_mask_of(const std::string& node) const {
+        const auto f = sink_layouts_.find(node); std::uint32_t m = f != sink_layouts_.end() ? f->second : default_sink_layouts_;
+        if (const auto a = loss_accepts_.find(node); a != loss_accepts_.end()) m |= a->second;
+        return m;
+    }
     std::uint32_t default_sink_layouts_ = kDenseOnly;
     bool layouts_negotiated_ = false;
     bool layer_parallel_ = false;
