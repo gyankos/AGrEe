@@ -169,6 +169,8 @@ std::size_t BitmapProbe(const std::int32_t* a, std::size_t na, std::size_t* st, 
 }
 
 std::int64_t TargetId() { return HWY_TARGET; }
+std::size_t LanesF32() { return hn::Lanes(hn::ScalableTag<float>()); }
+std::size_t LanesF64() { return hn::Lanes(hn::ScalableTag<double>()); }
 
 }  // namespace HWY_NAMESPACE
 }  // namespace logds::AGREE::csf::simd
@@ -178,6 +180,8 @@ HWY_AFTER_NAMESPACE();
 namespace logds::AGREE::csf::simd {
 HWY_EXPORT(AxpyDispatch);
 HWY_EXPORT(TargetId);
+HWY_EXPORT(LanesF32);
+HWY_EXPORT(LanesF64);
 HWY_EXPORT(IntersectBlocks);
 HWY_EXPORT(BitmapAndRank);
 HWY_EXPORT(BitmapProbe);
@@ -217,6 +221,8 @@ bool set_max_target(const char* name) {
 }
 
 const char* target_name() { return hwy::TargetName(HWY_DYNAMIC_DISPATCH(TargetId)()); }
+std::size_t lanes_f32() { return HWY_DYNAMIC_DISPATCH(LanesF32)(); }
+std::size_t lanes_f64() { return HWY_DYNAMIC_DISPATCH(LanesF64)(); }
 
 namespace {
 struct EnvInit {  // LOGDS_SIMD caps the target before the first kernel call

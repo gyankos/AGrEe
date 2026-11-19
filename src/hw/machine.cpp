@@ -1,5 +1,8 @@
 #include "logds/AGREE/hw/machine.hpp"
 
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/csf_simd.hpp"
+#include "logds/AGREE/hw/cache_probe.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -34,7 +37,16 @@ std::string config_path() {
 }
 void set_config_path(const std::string& path) { std::lock_guard<std::mutex> lk(g_mu); g_path_override = path; }
 
-bool is_machine_param(const std::string& n) { return n == "llc_cells" || n == "hp4_us" || n == "hp2_us" || n == "routes.min_dflops"; }
+namespace {
+// every constant of the file: its name and the member it sets (one table for is_machine_param, parse_text and the writer)
+struct Field { const char* name; double Machine::* member; };
+constexpr Field kFields[] = {
+    {"llc_cells", &Machine::llc_cells}, {"hp4_us", &Machine::hp4_us}, {"hp2_us", &Machine::hp2_us}, {"routes.min_dflops", &Machine::min_dflops},
+    {"l1_bytes", &Machine::l1_bytes}, {"l2_bytes", &Machine::l2_bytes}, {"l3_bytes", &Machine::l3_bytes}, {"l1_ns", &Machine::l1_ns}, {"dram_ns", &Machine::dram_ns},
+    {"simd_f32_lanes", &Machine::simd_f32_lanes}, {"simd_f64_lanes", &Machine::simd_f64_lanes}};
+}  // namespace
+
+bool is_machine_param(const std::string& n) { for (const Field& f : kFields) if (n == f.name) return true; return false; }
 
 bool parse_text(const std::string& text, Machine& m) {
     std::istringstream in(text); std::string line; bool any = false;
@@ -42,7 +54,9 @@ bool parse_text(const std::string& text, Machine& m) {
         if (const auto c = line.find('#'); c != std::string::npos) line.resize(c);
         std::istringstream s(line); std::string kw, k; double v;
         if (!(s >> kw >> k >> v) || kw != "param") continue;
-        if (k == "llc_cells") m.llc_cells = v; else if (k == "hp4_us") m.hp4_us = v; else if (k == "hp2_us") m.hp2_us = v; else if (k == "routes.min_dflops") m.min_dflops = v; else continue;
+        bool known = false;
+        for (const Field& f : kFields) if (k == f.name) { m.*(f.member) = v; known = true; break; }
+        if (!known) continue;
         any = true;
     }
     return any;
@@ -123,13 +137,21 @@ Machine calibrate_machine(const std::string& path, std::string* note) {
 #else
     acc << "llc_cells default; ";
 #endif
+    // vector width of the active Highway target
+    m.simd_f32_lanes = static_cast<double>(csf::simd::lanes_f32()); m.simd_f64_lanes = static_cast<double>(csf::simd::lanes_f64());
+    acc << "simd " << csf::simd::target_name() << " (" << m.simd_f32_lanes << " f32 lanes); ";
+    // effective cache capacities and latencies: a pointer-chase sweep (cache_probe.hpp)
+    { const CacheProfile cp = profile_caches();
+      m.l1_bytes = cp.l1_bytes; m.l2_bytes = cp.l2_bytes; m.l3_bytes = cp.l3_bytes; m.l1_ns = cp.l1_ns; m.dram_ns = cp.dram_ns;
+      acc << "caches: " << cp.cliffs_found << " of 3 cliffs measured (L1 " << cp.l1_bytes / 1024 << " KiB, L2 " << cp.l2_bytes / 1024 << " KiB, L3 " << cp.l3_bytes / 1024 / 1024 << " MiB; " << cp.l1_ns << " ns -> " << cp.dram_ns << " ns); "; }
     std::error_code ec; std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
     const std::string tmp = path + ".tmp";
     { std::ofstream f(tmp); const std::time_t t = std::time(nullptr);
       f << "# logds machine constants - written by tune_routes (calibrate_machine); read by machine::Machine() everywhere\n# " << std::ctime(&t)
         << "# " << acc.str() << "\n"
         << "param llc_cells " << m.llc_cells << "\nparam hp4_us " << m.hp4_us << "\nparam hp2_us " << m.hp2_us << "\n"
-        << "param routes.min_dflops " << m.min_dflops << "\n"; }
+        << "param routes.min_dflops " << m.min_dflops << "\n";
+      for (const Field& fl : kFields) { const std::string n = fl.name; if (n == "llc_cells" || n == "hp4_us" || n == "hp2_us" || n == "routes.min_dflops") continue; f << "param " << n << " " << m.*(fl.member) << "\n"; } }
     std::filesystem::rename(tmp, path, ec);
     m.from_file = true; if (note) *note = acc.str();
     return m;

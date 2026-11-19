@@ -36,5 +36,8 @@ std::size_t bitmap_probe(const std::int32_t* a, std::size_t na, std::size_t* st,
 bool set_max_target(const char* name);
 // Name of the target the kernels run on, e.g. "AVX2", "AVX3" (AVX-512), "SSE4", "EMU128".
 const char* target_name();
+// Vector width of the active target, in lanes (float32 / float64): a machine feature (hw/machine.hpp) for the cost model.
+std::size_t lanes_f32();
+std::size_t lanes_f64();
 
 }  // namespace logds::AGREE::csf::simd

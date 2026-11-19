@@ -15,6 +15,10 @@ struct Machine {
     double hp4_us = 2.2;        // microseconds to first-touch one 4 KiB page of a lazily-zeroed buffer
     double hp2_us = 500.0;      // ... one 2 MiB transparent huge page (the kernel zeroes all of it)
     double min_dflops = 1e7;    // size tier (routes.min_dflops): below this many dense flops the registry is not consulted and the default path runs (its decision costs more than the best route saves); fitted by `tune_routes tier`; 0 = always decide
+    // memory hierarchy and SIMD (cache_probe.hpp; Highway): inputs of the cost model's cache-ratio and vector-width features. Effective capacities in bytes, latencies in ns, lanes of the active target.
+    double l1_bytes = 32.0 * 1024, l2_bytes = 512.0 * 1024, l3_bytes = 16.0 * 1024 * 1024;
+    double l1_ns = 1.5, dram_ns = 80.0;
+    double simd_f32_lanes = 4, simd_f64_lanes = 2;
     Machine();                  // defaults, then the configuration file when it exists
     bool from_file = false;     // true when the values were read from the configuration file
 };

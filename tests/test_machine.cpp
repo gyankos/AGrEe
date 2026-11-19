@@ -1,0 +1,38 @@
+// test_machine.cpp - the machine file (hw/machine.hpp) and the cache probe (hw/cache_probe.hpp).
+#include <catch2/catch_test_macros.hpp>
+#include <sstream>
+
+#include "logds/AGREE/hw/cache_probe.hpp"
+#include "logds/AGREE/hw/machine.hpp"
+
+using namespace logds::AGREE::coo::machine;
+
+TEST_CASE("cache probe: cliffs of a synthetic latency curve", "[machine]") {
+    // plateaus at 1 / 4 / 12 / 80 ns; the walk leaves L1 after 32 KiB, L2 after 1 MiB, L3 after 32 MiB (rises spread over two samples)
+    const std::vector<CachePoint> c = {{4096, 1.0},    {8192, 1.0},     {16384, 1.0},    {32768, 1.05},   {49152, 2.5},   {65536, 4.0},    {262144, 4.1},
+                                       {524288, 4.2},  {1048576, 4.2},  {1400000, 8.0},  {2000000, 12.0}, {8000000, 12.5}, {32000000, 12.6}, {40000000, 40.0}, {60000000, 80.0}};
+    const auto cl = find_cliffs(c);
+    REQUIRE(cl.size() == 3);
+    CHECK(cl[0] == 32768);
+    CHECK(cl[1] == 1048576);
+    CHECK(cl[2] == 32000000);
+    CHECK(find_cliffs({{4096, 1.0}, {8192, 1.1}, {16384, 1.2}}).empty());   // a gentle slope is not a cliff
+}
+
+TEST_CASE("machine file: every field round-trips through the text format", "[machine]") {
+    std::ostringstream o;
+    o << "param llc_cells 1e6\nparam l1_bytes 49152\nparam l2_bytes 2097152\nparam l3_bytes 3e7\nparam l1_ns 1.2\nparam dram_ns 90\nparam simd_f32_lanes 16\nparam simd_f64_lanes 8\nparam unknown 3\n";
+    Machine m;
+    REQUIRE(parse_text(o.str(), m));
+    CHECK(m.llc_cells == 1e6); CHECK(m.l1_bytes == 49152); CHECK(m.l2_bytes == 2097152); CHECK(m.l3_bytes == 3e7);
+    CHECK(m.l1_ns == 1.2); CHECK(m.dram_ns == 90); CHECK(m.simd_f32_lanes == 16); CHECK(m.simd_f64_lanes == 8);
+    CHECK(is_machine_param("l2_bytes"));
+    CHECK_FALSE(is_machine_param("unknown"));
+}
+
+TEST_CASE("cache probe: a short real sweep gives increasing capacities and latencies", "[machine]") {
+    const CacheProfile p = profile_caches(std::size_t(2) << 20);
+    REQUIRE(p.curve.size() > 8);
+    CHECK(p.l1_ns > 0); CHECK(p.dram_ns >= p.l1_ns * 0.5);
+    CHECK(p.l1_bytes <= p.l2_bytes); CHECK(p.l2_bytes <= p.l3_bytes);
+}
