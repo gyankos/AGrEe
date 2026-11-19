@@ -105,6 +105,8 @@ TEST_CASE("zero-preserving operators: Coo-through graph equals the dense executi
     const std::vector<OpCase> ops = {
         {"Square", {}, true}, {"Abs", {}, true}, {"Tanh", {}, true}, {"LeakyReLU", OpParams{{"alpha", 0.1}}, true}, {"SiLU", {}, true}, {"GELU", {}, true},
         {"Clip", OpParams{{"min_val", -0.5}, {"max_val", 0.5}}, true}, {"ScalarAlgebra", OpParams{{"scalar", 2.5}}, true},
+        {"Filter", OpParams{{"mode", std::string(">")}, {"constant", 0.2}}, true}, {"Filter", OpParams{{"mode", std::string("<")}, {"constant", -0.1}}, true},
+        {"Filter", OpParams{{"mode", std::string("!=")}, {"constant", 0.0}}, true}, {"Filter", OpParams{{"mode", std::string(">")}, {"constant", -0.1}}, false},   // 0 > -0.1: not zero-preserving
         {"Clip", OpParams{{"min_val", 0.2}, {"max_val", 0.5}}, false},   // f(0) = 0.2: not zero-preserving, the operator must densify (still equal)
     };
     const std::int64_t R = 18, C = 22; const std::size_t n = R * C;
@@ -333,5 +335,83 @@ TEST_CASE("aggregations: a Coo input is reduced without densifying and equals th
         auto [os, b1, b2] = run(true);
         CHECK(same(os, od, 1e-5)); CHECK(same(b1, a1, 1e-5)); CHECK(same(b2, a2, 1e-5));
         CHECK(fs_s >= 2);   // g (Coo) and the aggregation (a Coo reduced into the dense result)
+    }
+}
+
+TEST_CASE("Stack: Coo branches stack into a Coo and equal the dense execution", "[layout][ops]") {
+    const std::int64_t R = 12, C = 15; const std::size_t n = R * C; const coo::Dims dims{R, C};
+    EinsumEngineScope eng(EinsumEngine::Auto);
+    for (int axis : {0, 1, 2}) for (int variant = 0; variant < 3; ++variant) {
+        INFO("axis=" << axis << " variant=" << variant);
+        Pattern p1 = make_pattern(n, 0.2, variant == 2, 3 + variant), p2 = make_pattern(n, variant == 1 ? 0.6 : 0.1, false, 9 + variant);
+        IntShape st{R, C}; st.insert(st.begin() + axis, 2);
+        std::size_t sn = 2 * n;
+        std::mt19937 g(14); std::uniform_real_distribution<float> w(-1.f, 1.f);
+        std::vector<float> w1(n), w2(n), w3(sn), upv(sn);
+        for (auto& v : w1) v = w(g); for (auto& v : w2) v = w(g); for (auto& v : w3) v = w(g); for (auto& v : upv) v = w(g);
+        auto c1 = std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(dims, p1.keys, p1.vals));
+        auto c2 = std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(dims, p2.keys, p2.vals));
+        std::uint64_t fs_s = 0, bwd_s = 0;
+        auto run = [&](bool sparse) {
+            TapeBuilder<A> bd(sb); const IntShape sh{R, C};
+            bd.register_input("X1", Shape{R, C}); bd.register_input("X2", Shape{R, C});
+            bd.register_parameter("W1", sb->from_vector(w1, sh)); bd.register_parameter("W2", sb->from_vector(w2, sh)); bd.register_parameter("W3", sb->from_vector(w3, st));
+            OpOptions o; o.params = OpParams{{"axis", axis}};
+            auto t = bd.add_operation("HadamardProduct", "a", {"X1", "W1"}).add_operation("HadamardProduct", "b", {"X2", "W2"}).add_operation("Stack", "s", {"a", "b"}, o)
+                       .add_operation("HadamardProduct", "u", {"s", "W3"}).add_operation("ReLU", "o", {"u"}).build();
+            t->set_verbose(false);
+            layout_stats().reset();
+            if (sparse) t->forward({}, {{"X1", c1}, {"X2", c2}});
+            else t->forward({{"X1", sb->from_vector(p1.dense, sh)}, {"X2", sb->from_vector(p2.dense, sh)}});
+            auto out = sb->to_vector(t->tensor("o").value_of_data());
+            fs_s = layout_stats().sparse_fwd.load();
+            t->backward_with_external_grad("o", sb->from_vector(upv, st));
+            bwd_s = layout_stats().sparse_bwd.load();
+            auto gr = [&](const char* nm) { return t->tensor(nm).has_grad() ? sb->to_vector(t->tensor(nm).grad) : std::vector<float>{}; };
+            return std::make_tuple(out, gr("W1"), gr("W2"), gr("W3"));
+        };
+        auto [od, a1, a2, a3] = run(false);
+        auto [os, b1, b2, b3] = run(true);
+        CHECK(same(os, od)); CHECK(same(b1, a1)); CHECK(same(b2, a2)); CHECK(same(b3, a3));
+        INFO("fs=" << fs_s << " bwd=" << bwd_s); CHECK(fs_s >= 4);    // a, b, s, u (the sink o is dense)
+        CHECK(bwd_s >= 5);   // the sink ReLU, u, the stack and a, b ran on Coo gradients
+    }
+}
+
+TEST_CASE("GatherNd: a Coo source is gathered without densifying it", "[layout][ops]") {
+    const std::int64_t R = 14, C = 17; const std::size_t n = R * C; const coo::Dims dims{R, C};
+    EinsumEngineScope eng(EinsumEngine::Auto);
+    for (int k : {1, 2}) for (int variant = 0; variant < 3; ++variant) {
+        INFO("k=" << k << " variant=" << variant);
+        Pattern pt = make_pattern(n, variant == 1 ? 0.5 : 0.15, variant == 2, 5 + variant);
+        const std::int64_t M = 9;
+        std::vector<float> idx; std::mt19937 g(21);
+        for (std::int64_t i = 0; i < M; ++i) { idx.push_back(static_cast<float>(g() % R)); if (k == 2) idx.push_back(static_cast<float>(g() % C)); }
+        IntShape ish{M, k}; IntShape osh = k == 2 ? IntShape{M} : IntShape{M, C};
+        std::size_t on = 1; for (auto d : osh) on *= static_cast<std::size_t>(d);
+        std::uniform_real_distribution<float> w(-1.f, 1.f);
+        std::vector<float> w1(n), w2(on), upv(on);
+        for (auto& v : w1) v = w(g) / 4294967295.f * 0.f + std::uniform_real_distribution<float>(-1.f, 1.f)(g); for (auto& v : w2) v = std::uniform_real_distribution<float>(-1.f, 1.f)(g); for (auto& v : upv) v = std::uniform_real_distribution<float>(-1.f, 1.f)(g);
+        auto c = std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(dims, pt.keys, pt.vals));
+        std::uint64_t dens_s = 0, fs_s = 0;
+        auto run = [&](bool sparse) {
+            TapeBuilder<A> bd(sb); const IntShape sh{R, C};
+            bd.register_input("X", Shape{R, C}); bd.register_input("IDX", Shape{M, static_cast<std::int64_t>(k)});
+            bd.register_parameter("W1", sb->from_vector(w1, sh)); bd.register_parameter("W2", sb->from_vector(w2, osh));
+            auto t = bd.add_operation("HadamardProduct", "g", {"X", "W1"}).add_operation("GatherNd", "u", {"g", "IDX"}).add_operation("HadamardProduct", "o", {"u", "W2"}).build();
+            t->set_verbose(false);
+            layout_stats().reset();
+            if (sparse) t->forward({{"IDX", sb->from_vector(idx, ish)}}, {{"X", c}}); else t->forward({{"X", sb->from_vector(pt.dense, sh)}, {"IDX", sb->from_vector(idx, ish)}});
+            auto out = sb->to_vector(t->tensor("o").value_of_data());
+            fs_s = layout_stats().sparse_fwd.load(); dens_s = layout_stats().densified.load();
+            t->backward_with_external_grad("o", sb->from_vector(upv, osh));
+            auto gr = [&](const char* nm) { return t->tensor(nm).has_grad() ? sb->to_vector(t->tensor(nm).grad) : std::vector<float>{}; };
+            return std::make_tuple(out, gr("W1"), gr("W2"));
+        };
+        auto [od, a1, a2] = run(false);
+        auto [os, b1, b2] = run(true);
+        CHECK(same(os, od)); CHECK(same(b1, a1)); CHECK(same(b2, a2));
+        CHECK(fs_s >= 2);          // g (Coo) and the gather (a Coo gathered into the dense result)
+        if (variant != 1) CHECK(dens_s == 0);   // the source was never densified (variant 1 stores a NaN... not here: only the Hadamard gate matters)
     }
 }

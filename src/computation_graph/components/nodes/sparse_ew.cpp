@@ -235,6 +235,43 @@ std::shared_ptr<NdVec> reduce_coo(const coo::Coo& c, const std::vector<bool>& dr
     }
     return out;
 }
+std::shared_ptr<coo::Coo> stack_coo(const std::vector<const coo::Coo*>& cs, int axis) {
+    if (cs.empty() || axis < 0 || static_cast<std::size_t>(axis) > cs[0]->dims.size()) return nullptr;
+    const coo::Dims& d = cs[0]->dims; std::uint64_t suf = 1, nnz = 0;
+    for (std::size_t a = static_cast<std::size_t>(axis); a < d.size(); ++a) suf *= static_cast<std::uint64_t>(d[a]);
+    for (const coo::Coo* c : cs) { if (!is_identity(*c) || c->dims != d) return nullptr; nnz += c->nnz(); }
+    coo::Dims nd = d; nd.insert(nd.begin() + axis, static_cast<std::int64_t>(cs.size()));
+    std::vector<std::uint64_t> keys; std::vector<float> vals; keys.reserve(nnz); vals.reserve(nnz);
+    for (std::size_t i = 0; i < cs.size(); ++i) for (std::size_t e = 0; e < cs[i]->nnz(); ++e) {
+        const std::uint64_t k = cs[i]->key[e], hi = k / suf, lo = k % suf;
+        keys.push_back((hi * cs.size() + i) * suf + lo); vals.push_back(cs[i]->val[e]);
+    }
+    return std::make_shared<coo::Coo>(coo::Coo::from_keys(nd, keys, vals));
+}
+std::shared_ptr<NdVec> gather_nd_coo(const coo::Coo& src, const NdVec& indices) {
+    if (!is_identity(src) || indices.rank() < 1) return nullptr;
+    const std::size_t k = static_cast<std::size_t>(indices.shape().back()), r = src.dims.size();
+    if (k > r || k == 0) return nullptr;
+    const auto st = strides_of(src.dims);
+    std::uint64_t block = 1; for (std::size_t d = k; d < r; ++d) block *= static_cast<std::uint64_t>(src.dims[d]);
+    IntShape os(indices.shape().begin(), indices.shape().end() - 1);
+    for (std::size_t d = k; d < r; ++d) os.push_back(src.dims[d]);
+    auto out = std::make_shared<NdVec>(os, 0.f); float* o = out->values().data();
+    const std::size_t lead = indices.size() / k;
+    const float* iv = indices.values().data();
+    for (std::size_t n = 0; n < lead; ++n) {
+        std::int64_t off = 0;
+        for (std::size_t d = 0; d < k; ++d) {
+            const auto cidx = static_cast<std::int64_t>(iv[n * k + d]);
+            if (cidx < 0 || cidx >= src.dims[d]) return nullptr;
+            off += cidx * static_cast<std::int64_t>(st[d]);
+        }
+        const std::uint64_t lo = static_cast<std::uint64_t>(off), hi = lo + block;
+        for (std::size_t e = static_cast<std::size_t>(std::lower_bound(src.key.begin(), src.key.end(), lo) - src.key.begin()); e < src.nnz() && src.key[e] < hi; ++e)
+            o[n * block + (src.key[e] - lo)] = src.val[e];
+    }
+    return out;
+}
 std::shared_ptr<coo::Coo> reshape_coo(const coo::Coo& c, const coo::Dims& nd) {
     if (!is_identity(c) || coo::numel_of(nd) != c.numel()) return nullptr;
     auto y = std::make_shared<coo::Coo>(coo::Coo::uninitialised(nd, c.nnz()));

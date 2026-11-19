@@ -43,6 +43,11 @@ std::shared_ptr<coo::Coo> mul_coo_intersect(const coo::Coo& up, const coo::Coo& 
 bool x_finite(Tensor<NdVec>& X);                                                                // the value of X is finite everywhere (dense: cached pass; sparse: the stored values; the absent zeros are finite)
 std::shared_ptr<NdVec> gather_at(const coo::Coo& pattern, Tensor<NdVec>& X);                    // x at the cells of `pattern` as a 1-D array (absent = 0); nullptr for a non-identity order
 std::shared_ptr<coo::Coo> with_values(const coo::Coo& pattern, const NdVec& v);                  // the pattern of `pattern` carrying the values v (same order and keys)
+// Stack of same-shape Coos along a new axis (exact for any values); all in the identity order, else nullptr. The gradient of input i is slice_coo(up, axis, i, i + 1) reshaped.
+std::shared_ptr<coo::Coo> stack_coo(const std::vector<const coo::Coo*>& cs, int axis);
+// gather_nd from a Coo source (identity order) with a dense index tensor into a DENSE result, without densifying the source: a binary search per index tuple. nullptr when an index is out of range
+// or the order is not the identity (the dense path then runs, and raises its own error).
+std::shared_ptr<NdVec> gather_nd_coo(const coo::Coo& src, const NdVec& indices);
 // Reduction of a Coo over the axes with drop[a] = true into a DENSE tensor of the retained axes (original order), without densifying the input. Absent cells are zeros: Sum is exact for any
 // values; Prod / Max / Min need finite stored values (nullptr otherwise: the dense path runs) and include the implicit zero when the fibre is not full; CountGt / AnyGt count / test the cells > 0.5
 // (a NaN is not > 0.5, as in the dense predicate). Identity order required (nullptr otherwise).

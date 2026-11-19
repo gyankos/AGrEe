@@ -35,12 +35,30 @@ public:
         return out;
     }
 
+    // a Coo source is gathered without densifying it (the indices are data: a binary search per tuple); the result is dense (it has the shape of the indices)
+    bool accepts_coo() const override { return true; }
+    std::uint32_t accepts_mask() const override { return layout_bit(Layout::Coo); }
+    bool sparse_forward() {
+        if constexpr (LayoutOps<A>::kSparse) {
+            if (this->b().inplace()) return false;
+            const coo::Coo* c = LayoutOps<A>::facet(*this->inputs_[0]);
+            if (!c) return false;
+            auto r = sparse_ew::gather_nd_coo(*c, this->data_of(1));
+            if (!r) return false;
+            this->output_->set_data(*r);
+            layout_stats().sparse_fwd.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+        return false;
+    }
+
     const TensorPtr& forward() override {
         [[maybe_unused]] auto& b = this->b();
         [[maybe_unused]] auto x = [this](std::size_t i) -> const A& { return this->data_of(i); };
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto sp = [this](const A& v) { return this->safe_softplus(v); };
         [[maybe_unused]] auto& out_t = *this->output_;
+        if (sparse_forward()) return this->output_;
         out_t.set_data(b.gather_nd(x(0), x(1)));
         return this->output_;
     }
@@ -53,7 +71,12 @@ public:
         [[maybe_unused]] auto acc = [this](Tensor<A>& t, const A& g) { this->accumulate_grad(t, g); };
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto spd = [this](const A& v) { return this->safe_softplus_derivative(v); };
-        if (in[0]->requires_grad) acc(*in[0], b.scatter_add_nd(val(0), val(1), up));
+        if (in[0]->requires_grad) {
+            if constexpr (LayoutOps<A>::kSparse) {   // a sparse source: scatter_add_nd reads only its shape, so no dense copy of the source is made
+                if (in[0]->layout != Layout::Dense) { acc(*in[0], b.scatter_add_nd(b.zeros(LayoutOps<A>::shape_of(*in[0])), val(1), up)); return; }
+            }
+            acc(*in[0], b.scatter_add_nd(val(0), val(1), up));
+        }
     }
 };
 
