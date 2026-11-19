@@ -54,6 +54,8 @@ public:
     bool blocks_layout() const override { return true; }
     // reads a sparse operand without densifying it: the engine gets the Coo view and its cost model decides (it densifies, counted, only when a dense route is cheaper)
     bool accepts_coo() const override { return true; }
+    bool can_emit_coo() const override { return true; }   // delivers whichever native format the registry finds cheapest among the allowed ones (Coo / RowSparse / Dense)
+    std::uint32_t deliver_mask() const override { return layout_bit(Layout::Coo) | layout_bit(Layout::RowSparse); }
    // decides its operand routes and its output layout at run time (the auto dispatcher), never a priori
 
     const TensorPtr& forward() override {
@@ -72,6 +74,20 @@ public:
         }
         std::vector<OperandCache*> caches;
         for (std::size_t i = 0; i < this->inputs_.size(); ++i) caches.push_back(this->inputs_[i]->cache.get());
+        if constexpr (std::is_same_v<A, NdVec>) {
+            // the result in the layout the registry finds cheapest among those the consumers read (negotiated emit mask); dense unless a sparse delivery is allowed and wins
+            if (!b.inplace() && (this->emit_mask() & kAnySparse) && engine_ != static_cast<int>(EinsumEngine::Legacy) && (engine_ >= 0 || einsum_engine() == EinsumEngine::Auto)) {
+                EinsumDelivery dv; dv.allowed = this->emit_mask();
+                const coo::routes::DecisionScope ds(&slot(0));
+                std::optional<EinsumEngineScope> sc; if (engine_ >= 0) sc.emplace(static_cast<EinsumEngine>(engine_));
+                NdVec r = einsum_engine_run(equation_, operands, sparse_mask_, &caches, &dv);
+                using F = coo::routes::Format;
+                if (dv.format == F::Dense) out_t.set_data(std::move(r));
+                else if (dv.format == F::Coo) { LayoutOps<A>::set_coo(out_t, std::make_shared<coo::Coo>(std::move(dv.coo))); layout_stats().sparse_fwd.fetch_add(1, std::memory_order_relaxed); }
+                else { LayoutOps<A>::set_rows(out_t, std::make_shared<coo::RowSparse>(std::move(dv.rows))); layout_stats().sparse_fwd.fetch_add(1, std::memory_order_relaxed); }
+                return this->output_;
+            }
+        }
         { const coo::routes::DecisionScope ds(&slot(0)); out_t.set_data(scoped_einsum(equation_, operands, sparse_mask_, &caches)); }   // the node remembers how its forward einsum was decided
         return this->output_;
     }

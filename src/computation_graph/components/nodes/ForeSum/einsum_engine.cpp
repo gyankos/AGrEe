@@ -63,7 +63,7 @@ EinsumEngineParams& einsum_engine_params() { static EinsumEngineParams p; return
 EinsumEngineStats einsum_engine_stats() { std::lock_guard<std::mutex> lk(g_smu); return g_stats; }
 void reset_einsum_engine_stats() { { std::lock_guard<std::mutex> lk(g_smu); g_stats = {}; } std::lock_guard<std::mutex> lm(g_mmu); g_memo.clear(); }   // also forgets the pre-decision memo
 
-bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, std::uint32_t mask, NdVec& out, std::uint32_t* legacy_mask, const std::vector<OperandCache*>* caches) {
+bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, std::uint32_t mask, NdVec& out, std::uint32_t* legacy_mask, const std::vector<OperandCache*>* caches, EinsumDelivery* delivery) {
     const auto& P = einsum_engine_params();
     if (legacy_mask) *legacy_mask = mask;
     if (ops.empty() || ops.size() > 8) return false;
@@ -171,7 +171,25 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
     try {
         if (slot) { slot->out = coo::routes::Verdict::None; slot->out_route = 0; }
         if (replayed && slot->verdict == coo::routes::Verdict::Planner) { coo::AutoOptions o; o.routes = false; out = coo::einsum_auto_dense(equation, args, nullptr, o); }   // the node's decision was the default planner: no registry decision
-        else out = coo::einsum_auto_dense(equation, args);
+        else {
+            bool delivered = false;
+            if (delivery && (delivery->allowed & kAnySparse) && !(replayed && slot->verdict == coo::routes::Verdict::Planner))
+                if (const coo::Equation* Ec = coo::compile_equation(equation); Ec && Ec->valid) {
+                    // the registry prices every route in its native format (dense GEMM, Coo join, RowSparse chain ...) and the cheapest one wins; a native format the consumers cannot read is converted
+                    coo::routes::Output ro; coo::routes::Request rq; rq.want = coo::routes::Format::Any; coo::routes::RouteInfo ri;
+                    if (coo::routes::run_routed(*Ec, args, rq, ro, &ri)) {
+                        using F = coo::routes::Format; const std::uint32_t al = delivery->allowed;
+                        if (ro.format == F::RowSparse && !(al & layout_bit(Layout::RowSparse))) ro.convert((al & layout_bit(Layout::Coo)) ? F::Coo : F::Dense);
+                        if (ro.format == F::Coo && !(al & (layout_bit(Layout::Coo) | layout_bit(Layout::Csf)))) ro.convert(F::Dense);
+                        delivery->format = ro.format;
+                        if (ro.format == F::Dense) out = NdVec(IntShape(ro.dims.begin(), ro.dims.end()), std::move(ro.dense));
+                        else if (ro.format == F::Coo) delivery->coo = std::move(ro.coo);
+                        else delivery->rows = std::move(ro.rs);
+                        delivered = true;
+                    }
+                }
+            if (!delivered) out = coo::einsum_auto_dense(equation, args);
+        }
         if (slot && !(replayed && slot->verdict == coo::routes::Verdict::Planner)) {
             constexpr std::uint64_t kDfstar = coo::routes::alg_id("dfused.star.dense");
             if (slot->out == coo::routes::Verdict::Routed && coo::routes::key_id(slot->out_route) == kDfstar) store(coo::routes::Verdict::Dense, 0, 0);   // the same fused dense kernels, through the engine's dense path: forward and gradient einsums of a step share the operands' row sums (share_rowsums) instead of recomputing them
@@ -229,7 +247,7 @@ bool dense_fused_run(std::string_view equation, const std::vector<NdVec>& ops, N
     return true;
 }
 }  // namespace
-NdVec einsum_engine_run(std::string_view equation, const std::vector<NdVec>& operands, std::uint32_t mask, const std::vector<OperandCache*>* caches) {
+NdVec einsum_engine_run(std::string_view equation, const std::vector<NdVec>& operands, std::uint32_t mask, const std::vector<OperandCache*>* caches, EinsumDelivery* delivery) {
     // operands that hold no dense array (resident sparse values): only the Auto engine can read them through their views; when it declines (its cost model picked a dense route, the query is
     // too small, ...) or another engine runs, they are densified HERE, once (counted in layout_stats().densified) - the cost-based densification
     std::vector<NdVec> dense_copy; const std::vector<NdVec>* ops = &operands;
@@ -251,7 +269,7 @@ NdVec einsum_engine_run(std::string_view equation, const std::vector<NdVec>& ope
     if (einsum_engine() == EinsumEngine::Auto) {
         { std::lock_guard<std::mutex> lk(g_smu); g_stats.calls++; }
         NdVec out; std::uint32_t lm = mask;
-        if (einsum_auto_nd(equation, operands, mask, out, &lm, caches)) return out;
+        if (einsum_auto_nd(equation, operands, mask, out, &lm, caches, delivery)) return out;
         if (any_resident) densify_resident();
         if (lm == 0 && dense_fused_run(equation, *ops, out, caches)) return out;   // the operands are dense: fused star kernels (backends/dense_fused.hpp) before the library path
         return NdVec::einsum(equation, *ops, lm);   // declined: the legacy engine, without re-scanning the operands the gate already judged

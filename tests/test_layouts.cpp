@@ -184,3 +184,29 @@ TEST_CASE("Einsum reads a resident Coo operand: the engine's cost model decides 
         CHECK(fss >= 1);   // h was computed on the Coo and the einsum read it as a resident operand
     }
 }
+
+TEST_CASE("Einsum -> ReLU -> Einsum: results delivered in the registry's native format equal the dense execution", "[layout][einsum]") {
+    for (double density : {0.01, 0.1, 0.6}) for (std::int64_t n : {32, 128}) {
+        INFO("density=" << density << " n=" << n);
+        std::mt19937 g(91); std::uniform_real_distribution<float> u(0.f, 1.f), w(-1.f, 1.f);
+        const std::size_t nn = static_cast<std::size_t>(n * n);
+        std::vector<float> a(nn, 0.f), b(nn), c(nn), upv(nn); std::vector<std::uint64_t> keys; std::vector<float> vals;
+        for (std::size_t i = 0; i < nn; ++i) if (u(g) < density) { a[i] = w(g); keys.push_back(i); vals.push_back(a[i]); }
+        for (auto& v : b) v = w(g); for (auto& v : c) v = w(g); for (auto& v : upv) v = w(g);
+        auto coo = std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(coo::Dims{n, n}, keys, vals));
+        auto run = [&](bool sparse) {
+            TapeBuilder<A> bd(sb); const IntShape sh{n, n};
+            bd.register_input("A", Shape{n, n}); bd.register_parameter("B", sb->from_vector(b, sh)); bd.register_parameter("C", sb->from_vector(c, sh));
+            OpOptions o; o.params = OpParams{{"equation", std::string("ij,jk->ik")}};
+            auto t = bd.add_operation("EinsteinSum", "e1", {"A", "B"}, o).add_operation("ReLU", "r", {"e1"}).add_operation("EinsteinSum", "e2", {"r", "C"}, o).build();
+            t->set_verbose(false); layout_stats().reset();
+            if (sparse) t->forward({}, {{"A", coo}}); else t->forward({{"A", sb->from_vector(a, sh)}});
+            auto out = sb->to_vector(t->tensor("e2").value_of_data());
+            t->backward_with_external_grad("e2", sb->from_vector(upv, sh));
+            return std::make_tuple(out, sb->to_vector(t->tensor("B").grad), sb->to_vector(t->tensor("C").grad));
+        };
+        auto [od, b1, c1] = run(false);
+        auto [os, b2, c2] = run(true);
+        CHECK(same(os, od, 1e-4)); CHECK(same(b2, b1, 1e-4)); CHECK(same(c2, c1, 1e-4));
+    }
+}
