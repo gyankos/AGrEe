@@ -18,7 +18,7 @@ def tun(m, name, default):
 
 
 def read_machine(path):
-    m = {'lat': {}, 'latp': {}, 'latp4k': {}, 'bw_rd': {}, 'bw_rw': {}, 'bw2_rd': {}, 'bw2_rw': {}, 'bw3': {}}
+    m = {'lat': {}, 'latp': {}, 'latp4k': {}, 'bw_rd': {}, 'bw_rw': {}, 'bw2_rd': {}, 'bw2_rw': {}, 'bw3': {}, 'gust_sort': {}}
     for line in open(path):
         p = line.split('#')[0].split()
         if len(p) == 3 and p[0] == 'param':
@@ -28,6 +28,8 @@ def read_machine(path):
             if m3: m['bw3'][(int(m3.group(1)), int(m3.group(2)), int(m3.group(3)))] = v; continue
             m2 = re.fullmatch(r'bw2_(rd|rw)_(\d+)_(\d+)', k)
             if m2: m['bw2_' + m2.group(1)][(int(m2.group(2)), int(m2.group(3)))] = v; continue
+            ms = re.fullmatch(r'gust_sort_(\d+)_(\d+)', k)
+            if ms: m['gust_sort'][(int(ms.group(1)), int(ms.group(2)))] = v; continue
             mm = re.fullmatch(r'(lat_ns|latp_ns|latp4k_ns|bw_rd|bw_rw)_(\d+)', k)
             if mm: m[{'lat_ns': 'lat', 'latp_ns': 'latp', 'latp4k_ns': 'latp4k'}.get(mm.group(1), mm.group(1))][int(mm.group(2))] = v
             else: m[k] = v
@@ -215,3 +217,36 @@ def gustavson_bitmap(m, M, K, N, nnz_A, nnz_B, flops, nnz_C):
     span_B = nnz_B * 8 + 4 * (K + 1)
     start = nnz_A * m['gust_start_overlap'] * max(0.0, interp(m['lat'], span_B) - interp(m['lat'], m['l2_bytes']))
     return core + start
+
+
+GUST_LIST_KEYS = ('gust_l_row_ns', 'gust_l_out_ns', 'gust_l_flop_l1_ns', 'gust_l_flop_l2_ns', 'gust_l_flop_l3_ns', 'gust_l_flop_dram_ns', 'gust_start_overlap')
+def sort_ns(m, rb, ra):
+    """ns of one std::sort of a list made of ra ascending runs of length rb (calibrated 2D grid gust_sort_<rb>_<ra>): log-linear in the list length n = rb*ra on the two nearest run lengths, then log-linear in rb."""
+    g = m['gust_sort']; n = max(1.0, rb * ra)
+    if not g: raise KeyError('machine profile lacks the std::sort calibration gust_sort_* (run calibrate_gustavson.py)')
+    rbs = sorted({k[0] for k in g}); lr = math.log2(max(1.0, rb))
+    def per_elem(r):
+        pts = sorted((math.log2(a * r), g[(r, a)] / (a * r)) for (rr, a) in g if rr == r); x = math.log2(n)
+        if x <= pts[0][0]: return pts[0][1]
+        if x >= pts[-1][0]: return pts[-1][1]
+        for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+            if x0 <= x <= x1: return y0 + (y1 - y0) * (x - x0) / (x1 - x0)
+    lo = max([r for r in rbs if r <= rb], default=rbs[0]); hi = min([r for r in rbs if r >= rb], default=rbs[-1])
+    if lo == hi: return n * per_elem(lo)
+    t = (lr - math.log2(lo)) / (math.log2(hi) - math.log2(lo)); return n * (per_elem(lo) * (1 - t) + per_elem(hi) * t)
+
+
+def gustavson_list(m, M, K, N, nnz_A, nnz_B, flops, nnz_C):
+    """spgemm::multiply, LIST rows (N/64 >= 8 flops per row): the numeric pass std::sort()s every row's touched-column list (measured curve sort_ns), plus a per-level flop cost of the 8N-byte acc+mark workspace
+    (L1 / L2 / 8xL2 / beyond, levels from the profile's l1_bytes, l2_bytes), per-row and per-output terms, and the dependent B-start term shared with the bitmap path."""
+    miss = [k for k in GUST_LIST_KEYS if k not in m]
+    if miss: raise KeyError('machine profile lacks Gustavson list-row calibration: ' + ', '.join(miss) + ' (run calibrate_gustavson.py)')
+    ws = 8.0 * N; lvl = ('l1', 'l2', 'l3', 'dram')[0 if ws <= m['l1_bytes'] else 1 if ws <= m['l2_bytes'] else 2 if ws <= 8 * m['l2_bytes'] else 3]
+    core = m['gust_l_row_ns'] * M + m['gust_l_out_ns'] * nnz_C + m['gust_l_flop_%s_ns' % lvl] * flops + M * sort_ns(m, max(1.0, flops / max(1, nnz_A)), max(1.0, nnz_A / M))
+    start = nnz_A * m['gust_start_overlap'] * max(0.0, interp(m['lat'], nnz_B * 8 + 4 * (K + 1)) - interp(m['lat'], m['l2_bytes']))
+    return core + start
+
+
+def gustavson(m, M, K, N, nnz_A, nnz_B, flops, nnz_C):
+    """spgemm::multiply: the kernel's own row-mode test (use_bitmap: N/64 < 8 * flops_row) picks the calibrated bitmap or list model."""
+    return (gustavson_bitmap if N / 64 < 8 * flops / M else gustavson_list)(m, M, K, N, nnz_A, nnz_B, flops, nnz_C)
