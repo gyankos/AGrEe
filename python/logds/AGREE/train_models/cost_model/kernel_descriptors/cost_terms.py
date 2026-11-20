@@ -23,6 +23,9 @@ def read_machine(path):
             if mm: m[{'lat_ns': 'lat'}.get(mm.group(1), mm.group(1))][int(mm.group(2))] = v
             else: m[k] = v
     m['lanes'] = m.get('simd_f32_lanes', 8.0)
+    for key in ('bw_rd', 'bw_rw'):                               # bandwidth cannot rise with the working set: a rise inside one plateau is measurement noise -> running minimum from the small sizes up
+        lo = float('inf')
+        for k in sorted(m[key]): lo = min(lo, m[key][k]); m[key][k] = lo
     return m
 
 
