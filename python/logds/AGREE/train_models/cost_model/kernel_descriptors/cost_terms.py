@@ -13,14 +13,14 @@ from features import canonical, evaluate
 
 
 def read_machine(path):
-    m = {'lat': {}, 'bw_rd': {}, 'bw_rw': {}}
+    m = {'lat': {}, 'latp': {}, 'bw_rd': {}, 'bw_rw': {}}
     for line in open(path):
         p = line.split('#')[0].split()
         if len(p) == 3 and p[0] == 'param':
             try: v = float(p[2])
             except ValueError: continue
-            k = p[1]; mm = re.fullmatch(r'(lat_ns|bw_rd|bw_rw)_(\d+)', k)
-            if mm: m[{'lat_ns': 'lat'}.get(mm.group(1), mm.group(1))][int(mm.group(2))] = v
+            k = p[1]; mm = re.fullmatch(r'(lat_ns|latp_ns|bw_rd|bw_rw)_(\d+)', k)
+            if mm: m[{'lat_ns': 'lat', 'latp_ns': 'latp'}.get(mm.group(1), mm.group(1))][int(mm.group(2))] = v
             else: m[k] = v
     m['lanes'] = m.get('simd_f32_lanes', 8.0)
     for key in ('bw_rd', 'bw_rw'):                               # bandwidth cannot rise with the working set: a rise inside one plateau is measurement noise -> running minimum from the small sizes up
@@ -39,9 +39,11 @@ def interp(curve, nbytes):
     return math.exp(math.log(curve[i]) + t * (math.log(curve[j]) - math.log(curve[i])))
 
 
-def terms(desc, roles, m, env, ws_bytes, w_red=2.0):
+def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None):
+    """random_frac: {array name: fraction of its gathers that are really random starts} (default 1.0 = every gather random, the worst case). It is a DATA property (sortedness / locality of the index array), not derivable from the source."""
+    random_frac = random_frac or {}
     L = m['lanes']; e = dict(env); e.setdefault('lanes', L); ev = lambda x: evaluate(canonical(desc, roles, x)['flops'], e) if x else 1.0
-    tp, lat = m['op_VFmaTp'], m['op_VFmaLat']; l1 = 0.0; sbytes = 0.0; gathers = 0.0; has_store = False; parts = []
+    tp, lat = m['op_VFmaTp'], m['op_VFmaLat']; l1 = 0.0; sbytes = 0.0; gathers = 0.0; wbytes = 0.0; parts = []
     pseudo = [dict(id=-1, classes=desc['fp_outside'].get('classes') or {}, trips='', chains=0, n_gathers=0)]     # straight-line code outside every loop: once
     for lp in desc['loops'] + pseudo:
         c = lp.get('classes') or {}; trips = ev(lp['trips']) if lp.get('trips') else 1.0
@@ -49,10 +51,19 @@ def terms(desc, roles, m, env, ws_bytes, w_red=2.0):
         arith = c.get('arith', 0) * eff; load = (c.get('load', 0) + c.get('sload', 0)) * m['op_VLoadTp']; store = (c.get('store', 0) + c.get('sstore', 0)) * m['op_VStoreTp']
         other = c.get('div', 0) * m['op_VDivTp'] + c.get('sqrt', 0) * m['op_VSqrtTp'] + c.get('reduce', 0) * w_red * m['op_VAddTp'] * math.log2(max(L, 2)) + c.get('gather', 0) * m['op_VGatherL1'] + c.get('scatter', 0) * m['op_VGatherL1']
         it = max(arith, load, store) + other; l1 += trips * it
-        sbytes += trips * ((c.get('load', 0) + c.get('store', 0)) * L * 4 + (c.get('sload', 0) + c.get('sstore', 0)) * 4); has_store |= bool(c.get('store', 0) or c.get('sstore', 0))
-        gathers += trips * lp.get('n_gathers', 0); parts.append(dict(loop=lp['id'], trips=trips, iter_ns=it, chains=k))
-    bw = interp(m['bw_rw' if has_store else 'bw_rd'], ws_bytes) or 1.0                       # GB/s = bytes per ns
-    return dict(l1_ns=l1, stream_bytes=sbytes, t_stream_ns=sbytes / bw, gathers=gathers, t_gather_ns=gathers * interp(m['lat'], ws_bytes), parts=parts)
+        sbytes += trips * ((c.get('load', 0) + c.get('store', 0)) * L * 4 + (c.get('sload', 0) + c.get('sstore', 0)) * 4); wbytes += trips * c.get('store', 0) * L * 4
+        gathers += sum(random_frac.get(arr, 1.0) * ev(x) for arr, x in (lp.get('gather_by_array') or {}).items()); parts.append(dict(loop=lp['id'], trips=trips, iter_ns=it, chains=k))
+    wfrac = wbytes / sbytes if sbytes else 0.0                                              # share of the vector traffic that is stores: a lone scalar store (out[e] = ..) does not make a kernel a read+write stream
+    bw_rd, bw_rw = interp(m['bw_rd'], ws_bytes) or 1.0, interp(m['bw_rw'], ws_bytes) or 1.0
+    bw = bw_rd * (1 - min(1.0, 3 * wfrac)) + bw_rw * min(1.0, 3 * wfrac)                     # read-only -> read curve; Axpy-like (store share 1/3) -> the measured read+write curve   (GB/s = bytes per ns)
+    t_stream = sbytes / bw
+    return dict(l1_ns=l1, stream_bytes=sbytes, t_stream_ns=t_stream, gathers=gathers, t_gather_ns=gathers * interp(m['lat'], ws_bytes), t_gather_par_ns=gathers * interp(m['latp'], ws_bytes), parts=parts)
+
+
+def predict_zero_fit(t, m):
+    """No fitted parameter: T = (T_L1^p + T_stream^p)^(1/p) + gathers * L_parallel(W), p = the measured overlap exponent (machine.conf overlap_p)."""
+    p = m.get('overlap_p', 3.0)
+    return (t['l1_ns'] ** p + t['t_stream_ns'] ** p) ** (1.0 / p) + t['t_gather_par_ns']
 
 
 if __name__ == '__main__':

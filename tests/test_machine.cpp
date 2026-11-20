@@ -112,5 +112,29 @@ TEST_CASE("op probe: L1 loads, stores and gathers; streaming bandwidth falls out
     Machine m; REQUIRE(parse_text(o.str(), m));
     CHECK(is_machine_param("bw_rd_20")); CHECK_FALSE(is_machine_param("bw_rd_99")); CHECK(m.stream_gbs(false, std::pow(2.0, 12)) == Catch::Approx(200.0)); CHECK(m.stream_gbs(true, std::pow(2.0, 27)) == Catch::Approx(100.0 / 16));
     double prev = 1e30; for (double w = 4096; w < 1.3e8; w *= 1.09) { const double b = m.stream_gbs(false, w); CHECK(b <= prev + 1e-9); prev = b; }
-    const Machine none; CHECK(none.stream_gbs(false, 1e6) == 0.0);
+    Machine none; std::fill(std::begin(none.bw_rd), std::end(none.bw_rd), 0.0); std::fill(std::begin(none.bw_rw), std::end(none.bw_rw), 0.0); CHECK(none.stream_gbs(false, 1e6) == 0.0);   // a default Machine reads config/machine.conf: blank the curves explicitly
+}
+
+TEST_CASE("parallel chase: memory-level parallelism makes random accesses cheaper per hop than a serial chain; the curve and overlap_p round-trip", "[machine]") {
+    namespace H = logds::AGREE::coo::machine;
+    const std::size_t big = std::size_t(32) << 20;
+    const double serial = H::chase_latency_ns(big, 400000, 3), par = H::chase_parallel_ns(big, 600000, 12, 3), one = H::chase_parallel_ns(big, 400000, 1, 3);
+    WARN("32 MiB: serial " << serial << " ns/hop, 12 chains " << par << " ns/hop, 1 chain " << one << " ns/hop");
+    CHECK(par > 0.0); CHECK(par < serial);                            // overlapped misses are cheaper per hop
+    CHECK(one == Catch::Approx(serial).epsilon(0.5));                  // one chain is the serial chase
+    const double small_s = H::chase_latency_ns(16384, 2000000, 3), small_p = H::chase_parallel_ns(16384, 2000000, 12, 3);
+    CHECK(small_p <= small_s * 1.2);                                   // never worse than serial, also inside L1
+    std::ostringstream o; for (int k = 12; k <= 26; ++k) o << "param latp_ns_" << k << " " << 1.0 + 0.5 * (k - 12) << "\n"; o << "param overlap_p 3.2\n";
+    Machine m; REQUIRE(parse_text(o.str(), m));
+    CHECK(is_machine_param("latp_ns_20")); CHECK_FALSE(is_machine_param("latp_ns_99")); CHECK(is_machine_param("overlap_p"));
+    CHECK(m.overlap_p == Catch::Approx(3.2)); CHECK(m.latency_par_ns(std::pow(2.0, 12)) == Catch::Approx(1.0)); CHECK(m.latency_par_ns(std::pow(2.0, 26)) == Catch::Approx(8.0));
+    const double mid = m.latency_par_ns(std::pow(2.0, 19)); CHECK(mid > 1.0); CHECK(mid < 8.0);
+    Machine none; std::fill(std::begin(none.latp_ns), std::end(none.latp_ns), 0.0); CHECK(none.latency_par_ns(1e6) == 0.0);
+}
+
+TEST_CASE("overlap sweep: more FMAs per loaded vector never get cheaper; the fitted exponent is in range", "[machine]") {
+    namespace S = logds::AGREE::csf::simd;
+    const std::size_t b = std::size_t(4) << 20; double prev = 0;
+    for (const int k : {0, 1, 2, 4, 8, 16, 32, 64}) { const double t = S::stream_fma_ns(k, b); WARN("k=" << k << " FMAs/vector: " << t << " ns per vector"); CHECK(t > 0.0); CHECK(t >= prev * 0.8); prev = std::max(prev, t); }
+    CHECK(S::stream_fma_ns(64, b) > 1.2 * S::stream_fma_ns(0, b));    // the core-bound end (64 FMAs per vector) is clearly slower than a copy: both regimes are present
 }

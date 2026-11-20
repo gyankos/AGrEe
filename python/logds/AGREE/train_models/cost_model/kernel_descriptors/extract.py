@@ -59,7 +59,7 @@ class Aff:
     @property
     def dep(self): return self.kind != 'lin' or self.coef != '0'
     def cls(self):
-        if self.kind == 'ind': return 'indirect'
+        if self.kind == 'ind': return 'range' if self.via and all(v.startswith('range:') for v in self.via) else 'indirect'   # range: the nested loop's bounds depend on this loop's variable (a data-dependent walk, not a gather)
         if self.kind == 'cnt': return 'append'
         if self.kind == 'nonlin': return 'unknown'
         return 'invariant' if self.coef == '0' else 'unit' if self.coef == '1' else 'strided'
@@ -102,6 +102,7 @@ class Func:
             ptr += 1 if d.type in ('pointer_declarator', 'array_declarator') else 0; d = d.child_by_field_name('declarator')
         return (txt(d), ptr) if d is not None and d.type == 'identifier' else (None, ptr)
     def _collect_types(self, fn):
+        self.nested = {}
         self.objs = {}                                          # identifier -> key of FIELDS when its declared type is one of the fixed representations (Coo, csf::View, ...)
         self.ptrs = set(); self.depth = {}                      # names with pointer / array / container depth > 0 and that depth
         decl = fn.child_by_field_name('declarator'); params = None
@@ -199,6 +200,11 @@ class Func:
         if t == 'identifier':
             if txt(n) == v: return Aff('1')
             if txt(n) in self.counters: return Aff('c', 'cnt', (txt(n),))
+            if txt(n) in self.nested:                      # a nested loop's variable: invariant for this loop unless the nested loop's RANGE depends on this loop's variable (e from optr[j]): then the touched addresses are data dependent
+                M = self.nested[txt(n)]
+                for nm in re.findall(r'[A-Za-z_]\w*', (M['init'] or '') + ' ' + (M['bound'] or '')):
+                    if nm == v or (nm in self.defs and nm not in seen and self.aff(self.defs[nm], v, seen + (nm,)).dep): return Aff('?', 'ind', ('range:' + nm,))
+                return Aff()
             if txt(n) in self.defs and txt(n) not in seen: return self.aff(self.defs[txt(n)], v, seen + (txt(n),))
             return Aff()
         if t in ('number_literal', 'string_literal', 'char_literal', 'true', 'false', 'null', 'nullptr', 'sizeof_expression', 'qualified_identifier', 'field_expression', 'this'):
@@ -322,10 +328,17 @@ def analyse_function(fn, file):
         for n in walk(node.child_by_field_name('body')):
             if n.type == 'update_expression': a_ = strip(n.child_by_field_name('argument')); cnt.add(txt(a_)) if a_ is not None and a_.type == 'identifier' else None
             elif n.type == 'assignment_expression' and op_of(n) in ('+=', '-='): a_ = strip(n.child_by_field_name('left')); cnt.add(txt(a_)) if a_ is not None and a_.type == 'identifier' else None
-        F.counters = cnt - {v}
+        nested = set()                                           # variables of loops nested inside this one: invariants from this loop's point of view, not counters advanced by it
+        for M in loops:
+            k3 = M['parent']
+            while k3 is not None:
+                if k3 == L['id']: nested.add(M['var']); break
+                k3 = loops[k3]['parent']
+        F.counters = cnt - {v} - nested
+        F.nested = {M['var']: M for M in loops if M['var'] in nested and M['var'] != v}
         def add(arr, role, a, via_pf=False):
             e = acc.setdefault(arr, dict(array=arr, role=set(), stride='invariant', coef='0', via=set())); e['role'].add(role)
-            rank = {'invariant': 0, 'unit': 1, 'strided': 2, 'append': 3, 'indirect': 4, 'unknown': 5}
+            rank = {'invariant': 0, 'unit': 1, 'range': 2, 'strided': 2, 'append': 3, 'indirect': 4, 'unknown': 5}
             if rank[a.cls()] >= rank[e['stride']]: e['stride'], e['coef'] = a.cls(), a.coef
             e['via'].update(a.via)
         body = node.child_by_field_name('body')
@@ -354,10 +367,16 @@ def analyse_function(fn, file):
             r = e['role'] - {'?'} if (e['role'] - {'?'}) else e['role']; role = 'rw' if ('rw' in r or ('r' in r and 'w' in r)) else (sorted(r)[0] if len(r) == 1 else '?')
             if not arr or arr in ('d', 'L'): continue
             streams.append(dict(array=arr, role=role, stride=e['stride'], coef=e['coef'], via=sorted(e['via'])))
+        L['_sc'] = {st['array']: st['stride'] for st in streams}                       # class of every array w.r.t. this loop's variable
         L['_ind'] = {st['array'] for st in streams if st['stride'] == 'indirect'}      # arrays whose address goes through an index array w.r.t. THIS loop's variable (anywhere in its body)
         if L['leaf']: leaves.append(dict(loop=L['id'], fp=None, var=v, init=L['init'], bound=L['bound'], step=L['step'], depth=L['depth'], streams=streams, ops=dict(sorted(ops.items()))))
     for L in loops:                                           # row / element gathers a loop starts itself: indirect arrays that are not already indirect inside a child loop (each is one random access per iteration of this loop)
-        kids = [M for M in loops if M['parent'] == L['id']]; L['gathers'] = sorted(L['_ind'] - set().union(*[M['_ind'] for M in kids])) if kids else sorted(L['_ind'])
+        def below(M, k):                                          # M is a descendant of loop k
+            while M['parent'] is not None:
+                if M['parent'] == k: return True
+                M = loops[M['parent']]
+            return False
+        kids = [M for M in loops if below(M, L['id'])]; L['gathers'] = sorted(L['_ind'] - set().union(*[M['_ind'] for M in kids])) if kids else sorted(L['_ind'])   # indirect here and not already indirect in a loop below
         ch = set()                                            # independent carried accumulators of the loop's own body: x = f(.., x ..) or x += ..  (vector or floating-point variables)
         for n in own_nodes(L['_node'].child_by_field_name('body')):
             if n.type == 'assignment_expression':
@@ -375,6 +394,16 @@ def analyse_function(fn, file):
         c = fp_count(F, L['_node'].child_by_field_name('body')); chain = []; k = L['id']
         while k is not None: chain.append(trip_expr(loops[k])); k = loops[k]['parent']
         L['fp'] = c; L['trips'] = '*'.join(f'({t})' for t in reversed(chain))
+        # random STARTS of contiguous runs: a gathered array costs one latency per start, not per vector. An enclosing loop along which the array advances at unit stride only walks further along the same run
+        # (adjacent cache lines, prefetched), so it does not multiply the count; any enclosing loop along which the address changes otherwise (indirect, strided, append) starts a new run per iteration; one along which it does not change (invariant) re-reads cached data.
+        gt = []; gba = {}
+        for g_ in L.get('gathers', []):
+            fac = [trip_expr(L)]; k2 = L['parent']
+            while k2 is not None:
+                if loops[k2].get('_sc', {}).get(g_) not in ('unit', 'invariant'): fac.append(trip_expr(loops[k2]))      # unit: the same run, further along; invariant: the same addresses again (cached)
+                k2 = loops[k2]['parent']
+            gt.append('*'.join(f'({t})' for t in reversed(fac))); gba[g_] = gt[-1]
+        L['gather_trips'] = ' + '.join(gt) if gt else '0'; L['gather_by_array'] = gba     # random STARTS per array; how random they really are is a property of the data (see cost_terms: random_frac)
         per = '+'.join(x for x in (str(c['scalar_flops']) if c['scalar_flops'] else '', f"{c['vec_flops_per_lane']:g}*L" if c['vec_flops_per_lane'] else '') if x) or '0'
         L['flops_per_iter'] = per
         if per != '0': fl.append(f"({per})*{L['trips']}")
@@ -387,7 +416,7 @@ def analyse_function(fn, file):
     for k_, v_ in oc['classes'].items():
         if v_: cx.setdefault(k_, []).append(f"{v_}{'*L' if k_ in ('gather', 'scatter') else ''}")
     for lf in leaves: lf['fp'] = loops[lf['loop']]['fp']; lf['flops_per_iter'] = loops[lf['loop']]['flops_per_iter']; lf['trips'] = loops[lf['loop']]['trips']
-    for L in loops: L.pop('_node'); L.pop('_ind')
+    for L in loops: L.pop('_node'); L.pop('_ind'); L['stream_class'] = L.pop('_sc', {})
     params = []
     for n_ in walk(fn.child_by_field_name('declarator')):
         if n_.type == 'parameter_declaration':

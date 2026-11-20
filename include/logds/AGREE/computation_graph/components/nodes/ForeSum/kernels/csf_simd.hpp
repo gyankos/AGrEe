@@ -43,5 +43,7 @@ std::size_t lanes_f64();
 double op_ns(int which, std::int64_t iters);
 // Streaming bandwidth in GB/s over a working set of `bytes` that stays in the cache level it fits: mode 0 = read-only sum, mode 1 = y += a*x (two reads and a write per element). Calibration only.
 double stream_gbs(int mode, std::size_t bytes);
+// ns per vector of dst = k dependent FMAs(src) over two arrays of `bytes` each, k in {0,1,2,4,8,16,32,64} (k = 0: copy). Overlap-exponent calibration only.
+double stream_fma_ns(int k, std::size_t bytes);
 
 }  // namespace logds::AGREE::csf::simd

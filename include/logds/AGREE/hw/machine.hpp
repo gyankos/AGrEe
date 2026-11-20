@@ -15,6 +15,7 @@ namespace logds::AGREE::coo::machine {
 enum class OpKind : int { VAddLat, VAddTp, VMulTp, VFmaLat, VFmaTp, VDivLat, VDivTp, VSqrtTp, VFma64Tp, VDiv64Tp, SAddLat, SMulLat, SDivLat, SDiv64Lat, VLoadTp, VStoreTp, VGatherL1, Count };   // VLoadTp / VStoreTp: one vector load / store, L1-resident; VGatherL1: one gather instruction (index load included), L1-resident table
 constexpr int kOpN = static_cast<int>(OpKind::Count);
 
+double fit_overlap_exponent(const struct Machine& m);   // see machine.cpp
 struct Machine {
     double llc_cells = 8e6;     // last-level cache, in 4-byte cells: above this size a dense image is written "far" (out_far); from sysconf, or the compiled-in guess
     double hp4_us = 2.2;        // microseconds to first-touch one 4 KiB page of a lazily-zeroed buffer
@@ -31,6 +32,9 @@ struct Machine {
     // latency curve of the memory hierarchy: ns per dependent load at working sets 2^kLatMinLog2 .. 2^(kLatMinLog2+kLatN-1) bytes (0 = not measured); latency_ns() interpolates linearly in log2(bytes) (log-log in ns), flat outside.
     static constexpr int kLatMinLog2 = 12, kLatN = 15;   // 4 KiB .. 64 MiB
     double lat_ns[kLatN] = {};
+    double latp_ns[kLatN] = {};                 // the same curve walked by 12 independent chains: ns per hop under memory-level parallelism (file keys latp_ns_<k>); latency_par_ns() interpolates it
+    double latency_par_ns(double bytes) const;
+    double overlap_p = 0;                       // exponent of T = (T_core^p + T_stream^p)^(1/p) fitted on the FMA-per-load sweep (file key overlap_p); 0 = not measured
     // streaming bandwidth (GB/s per core) at working sets 2^kBwMinLog2 .. 2^(kBwMinLog2+kBwN-1) bytes: bw_rd = read-only sum, bw_rw = y += a*x (2 reads + 1 write); 0 = not measured. File keys bw_rd_<k> / bw_rw_<k>.
     static constexpr int kBwMinLog2 = 12, kBwN = 16;   // 4 KiB .. 128 MiB
     double bw_rd[kBwN] = {}, bw_rw[kBwN] = {};

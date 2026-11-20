@@ -256,6 +256,36 @@ double StreamGBs(int mode, std::size_t bytes) {
     }
     std::free(mem); return best;
 }
+// Overlap probe: dst[i] = one FMA of src[i], plus k-1 further INDEPENDENT FMAs of the same loaded vector (each result consumed by an empty asm: no extra ALU op, no dependence chain, so the core time is k x the FMA throughput) over two arrays of `bytes` each; ns per vector. k = 0 is a pure copy (streaming cost at this working set); larger k moves the kernel from memory- to core-bound.
+template <int K> double StreamFmaT(float* HWY_RESTRICT dst, const float* HWY_RESTRICT src, std::size_t nfloats, std::int64_t reps) {
+    const hn::ScalableTag<float> d; const std::size_t L = hn::Lanes(d); const auto c = hn::Set(d, 1.00001f), a = hn::Set(d, 0.00001f); double best = 1e30;
+    const auto a1 = hn::Set(d, 0.00002f), a2 = hn::Set(d, 0.00003f), a3 = hn::Set(d, 0.00004f), a4 = hn::Set(d, 0.00005f), a5 = hn::Set(d, 0.00006f), a6 = hn::Set(d, 0.00007f), a7 = hn::Set(d, 0.00008f);   // addends live in registers: no broadcast / constant load per FMA
+    const auto m1 = hn::Set(d, 1.00002f), m2 = hn::Set(d, 1.00003f), m3 = hn::Set(d, 1.00004f), m4 = hn::Set(d, 1.00005f), m5 = hn::Set(d, 1.00006f), m6 = hn::Set(d, 1.00007f), m7 = hn::Set(d, 1.00008f);
+    for (int trial = 0; trial < 3; ++trial) {
+        const auto t0 = std::chrono::steady_clock::now();
+        for (std::int64_t rep = 0; rep < reps; ++rep) for (std::size_t i = 0; i + L <= nfloats; i += L) {
+            const auto v = hn::LoadU(d, src + i); auto r = v; if constexpr (K > 0) r = hn::MulAdd(v, c, a);
+#pragma GCC unroll 64
+            for (int k = 1; k < K; ++k) { const int j = k & 7, q = k >> 3; Consume(hn::MulAdd(v, q == 0 ? c : q == 1 ? m1 : q == 2 ? m2 : q == 3 ? m3 : q == 4 ? m4 : q == 5 ? m5 : q == 6 ? m6 : m7, j == 0 ? a : j == 1 ? a1 : j == 2 ? a2 : j == 3 ? a3 : j == 4 ? a4 : j == 5 ? a5 : j == 6 ? a6 : a7)); }   // 64 distinct (multiplier, addend) pairs: no two FMAs can be merged
+            hn::StoreU(r, d, dst + i); }
+        const auto t1 = std::chrono::steady_clock::now(); hwy::PreventElision(dst[0]);
+        best = std::min(best, std::chrono::duration<double, std::nano>(t1 - t0).count() / (static_cast<double>(reps) * static_cast<double>(nfloats / L)));
+    }
+    return best;
+}
+double StreamFma(int k, std::size_t bytes) {
+    const hn::ScalableTag<float> d; const std::size_t L = hn::Lanes(d); const std::size_t nf = std::max<std::size_t>(bytes / sizeof(float) / L * L, 8 * L);
+    void* mem = nullptr; if (posix_memalign(&mem, std::size_t(2) << 20, 2 * nf * sizeof(float) + (std::size_t(2) << 20)) != 0) return 0.0;
+#ifdef MADV_HUGEPAGE
+    madvise(mem, 2 * nf * sizeof(float), MADV_HUGEPAGE);
+#endif
+    float* src = static_cast<float*>(mem); float* dst = src + nf; for (std::size_t i = 0; i < nf; ++i) { src[i] = 0.5f + static_cast<float>(i & 3); dst[i] = 0.0f; }
+    const std::int64_t reps = std::max<std::int64_t>(1, static_cast<std::int64_t>(128.0 * 1048576.0 / (2.0 * static_cast<double>(nf) * sizeof(float))));
+    double r = 0.0;
+    switch (k) { case 0: r = StreamFmaT<0>(dst, src, nf, reps); break; case 1: r = StreamFmaT<1>(dst, src, nf, reps); break; case 2: r = StreamFmaT<2>(dst, src, nf, reps); break; case 4: r = StreamFmaT<4>(dst, src, nf, reps); break;
+                 case 8: r = StreamFmaT<8>(dst, src, nf, reps); break; case 16: r = StreamFmaT<16>(dst, src, nf, reps); break; case 32: r = StreamFmaT<32>(dst, src, nf, reps); break; case 64: r = StreamFmaT<64>(dst, src, nf, reps); break; default: break; }
+    std::free(mem); return r;
+}
 double OpNs(int which, std::int64_t iters) {
     const hn::ScalableTag<float> f; const hn::ScalableTag<double> g; using VF = hn::Vec<decltype(f)>; using VD = hn::Vec<decltype(g)>;
     const auto kf = hn::Set(f, 1.0000001f), cf = hn::Set(f, 0.25f); const auto kd = hn::Set(g, 1.0000001), cd = hn::Set(g, 0.25), half_d = hn::Set(g, 0.5); const auto half_f = hn::Set(f, 0.5f);
@@ -297,6 +327,7 @@ HWY_EXPORT(LanesF32);
 HWY_EXPORT(LanesF64);
 HWY_EXPORT(OpNs);
 HWY_EXPORT(StreamGBs);
+HWY_EXPORT(StreamFma);
 HWY_EXPORT(IntersectBlocks);
 HWY_EXPORT(BitmapAndRank);
 HWY_EXPORT(BitmapProbe);
@@ -340,6 +371,7 @@ std::size_t lanes_f32() { return HWY_DYNAMIC_DISPATCH(LanesF32)(); }
 std::size_t lanes_f64() { return HWY_DYNAMIC_DISPATCH(LanesF64)(); }
 double op_ns(int which, std::int64_t iters) { return HWY_DYNAMIC_DISPATCH(OpNs)(which, iters); }
 double stream_gbs(int mode, std::size_t bytes) { return HWY_DYNAMIC_DISPATCH(StreamGBs)(mode, bytes); }
+double stream_fma_ns(int k, std::size_t bytes) { return HWY_DYNAMIC_DISPATCH(StreamFma)(k, bytes); }
 
 namespace {
 struct EnvInit {  // LOGDS_SIMD caps the target before the first kernel call

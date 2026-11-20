@@ -3,6 +3,7 @@
 // usage: probe_kernel_cost dot_rows <nnz> <n> <rows>          cells each dotting an A row with a random B row of length n (A, B: `rows` x n)
 //        probe_kernel_cost csc <nrows> <row_nnz> <N> <grows>   output rows, each the sum of row_nnz scaled rows (length N) of G (`grows` rows) gathered through grow[]
 //        probe_kernel_cost profile x x x                        prints the machine.conf lines of the op costs and the streaming-bandwidth curves (median of 5 runs each; run pinned), to append to config/machine.conf
+//        optional last argument for dot_rows: 1 = the A row offsets are random too (default: A sequential, B random); for csc: 1 = src[] is a random permutation (default src[e] = e)
 //        probe_kernel_cost axpy <R> <N> <C>                    l1_workspace with one batch of R entries: W[ccol] += val * G[grow] over rows of length N (C distinct rows)
 // The time is the minimum of 9 calls after 2 warm-up calls (the data stay in whatever cache level they fit). Compared with the model in python/.../kernel_descriptors/validate_costs.py.
 #include <algorithm>
@@ -14,20 +15,31 @@
 #include <random>
 #include <string>
 #include <vector>
+#include <new>
+#include <sys/mman.h>
 
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/csf_simd.hpp"
 #include "logds/AGREE/hw/machine.hpp"
+#include "logds/AGREE/hw/cache_probe.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/sddmm/sddmm_simd.hpp"
 #include <magic_enum/magic_enum.hpp>
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/tspmm/tspmm_simd.hpp"
 
 using Clock = std::chrono::steady_clock;
+// PROBE_HUGE=1: allocate the big arrays 2 MiB aligned with MADV_HUGEPAGE (like the hardware probes do) instead of the default allocator; to test whether the gap between the probes and the kernels is TLB misses.
+template <class T> struct HugeAlloc {
+    using value_type = T; HugeAlloc() = default; template <class U> HugeAlloc(const HugeAlloc<U>&) {}
+    T* allocate(std::size_t n) { static const bool huge = std::getenv("PROBE_HUGE") != nullptr; if (!huge || n * sizeof(T) < (std::size_t(1) << 20)) return static_cast<T*>(::operator new(n * sizeof(T)));
+        void* p = nullptr; const std::size_t sz = ((n * sizeof(T) + (std::size_t(2) << 20) - 1) / (std::size_t(2) << 20)) * (std::size_t(2) << 20); if (posix_memalign(&p, std::size_t(2) << 20, sz) != 0) throw std::bad_alloc(); madvise(p, sz, MADV_HUGEPAGE); return static_cast<T*>(p); }
+    void deallocate(T* p, std::size_t) { std::free(p); }
+    template <class U> bool operator==(const HugeAlloc<U>&) const { return true; } template <class U> bool operator!=(const HugeAlloc<U>&) const { return false; }
+};
 template <class F> static double min_ns(F f) {
     f(); f(); double best = 1e30;
     for (int i = 0; i < 9; ++i) { const auto t0 = Clock::now(); f(); const auto t1 = Clock::now(); best = std::min(best, std::chrono::duration<double, std::nano>(t1 - t0).count()); }
     return best;
 }
-static std::vector<float> rnd(std::size_t n, std::mt19937& g) { std::vector<float> v(n); std::uniform_real_distribution<float> u(-1.f, 1.f); for (auto& x : v) x = u(g); return v; }
+static std::vector<float, HugeAlloc<float>> rnd(std::size_t n, std::mt19937& g) { std::vector<float, HugeAlloc<float>> v(n); std::uniform_real_distribution<float> u(-1.f, 1.f); for (auto& x : v) x = u(g); return v; }
 
 int main(int argc, char** argv) {
     if (argc < 5) { std::fprintf(stderr, "usage: see the header of probe_kernel_cost.cpp\n"); return 2; }
@@ -39,19 +51,22 @@ int main(int argc, char** argv) {
         for (int i = 0; i < M::Machine::kBwN; ++i) { const std::size_t b = std::size_t(1) << (M::Machine::kBwMinLog2 + i);
             std::vector<double> a, c; for (int r = 0; r < 5; ++r) { a.push_back(S::stream_gbs(0, b)); c.push_back(S::stream_gbs(1, b)); }
             std::printf("param bw_rd_%d %.6g\nparam bw_rw_%d %.6g\n", M::Machine::kBwMinLog2 + i, med(a), M::Machine::kBwMinLog2 + i, med(c)); }
+        for (int i = 0; i < M::Machine::kLatN; ++i) { const std::size_t b = std::size_t(1) << (M::Machine::kLatMinLog2 + i); std::vector<double> v; for (int r = 0; r < 5; ++r) v.push_back(logds::AGREE::coo::machine::chase_parallel_ns(b, b > (std::size_t(8) << 20) ? 600000 : 3000000, 12, 3)); std::printf("param latp_ns_%d %.6g\n", M::Machine::kLatMinLog2 + i, med(v)); }
+        { M::Machine mm; for (int i = 0; i < M::kOpN; ++i) { std::vector<double> v; for (int r = 0; r < 5; ++r) v.push_back(S::op_ns(i, 2000000)); mm.op_ns[i] = med(v); } std::printf("param overlap_p %.3g\n", M::fit_overlap_exponent(mm)); }
         return 0;
     }
     auto arg = [&](int i) { return static_cast<std::size_t>(std::strtoull(argv[i], nullptr, 10)); };
     if (k == "dot_rows") {
-        const std::size_t nnz = arg(2), n = arg(3), rows = arg(4);
+        const std::size_t nnz = arg(2), n = arg(3), rows = arg(4); const bool arand = argc > 5 && arg(5) == 1;
         const auto A = rnd(rows * n, g), B = rnd(rows * n, g); std::vector<std::uint64_t> oa(nnz), ob(nnz); std::vector<float> out(nnz);
-        for (std::size_t e = 0; e < nnz; ++e) { oa[e] = (e % rows) * n; ob[e] = (g() % rows) * n; }
+        for (std::size_t e = 0; e < nnz; ++e) { oa[e] = (arand ? g() % rows : e % rows) * n; ob[e] = (g() % rows) * n; }
         const double ns = min_ns([&] { logds::AGREE::coo::sddmm_simd::dot_rows(oa.data(), ob.data(), nnz, A.data(), B.data(), n, out.data()); });
         std::printf("dot_rows,%zu,%zu,%zu,%.1f,%.0f,%zu\n", nnz, n, rows, ns, 2.0 * nnz * n, 2 * rows * n * 4);
     } else if (k == "csc") {
-        const std::size_t nrows = arg(2), rnnz = arg(3), N = arg(4), grows = arg(5), nnz = nrows * rnnz;
+        const std::size_t nrows = arg(2), rnnz = arg(3), N = arg(4), grows = arg(5), nnz = nrows * rnnz; const bool srand_ = argc > 6 && arg(6) == 1;
         const auto G = rnd(grows * N, g), val = rnd(nnz, g); std::vector<std::uint32_t> grow(nnz), src(nnz), optr(nrows + 1); std::vector<std::uint64_t> orow(nrows); std::vector<float> out(nrows * N);
         for (std::size_t e = 0; e < nnz; ++e) { grow[e] = static_cast<std::uint32_t>(g() % grows); src[e] = static_cast<std::uint32_t>(e); }
+        if (srand_) std::shuffle(src.begin(), src.end(), g);
         for (std::size_t j = 0; j <= nrows; ++j) optr[j] = static_cast<std::uint32_t>(j * rnnz); for (std::size_t j = 0; j < nrows; ++j) orow[j] = j;
         const double ns = min_ns([&] { logds::AGREE::coo::tspmm_simd::csc(orow.data(), optr.data(), nrows, grow.data(), src.data(), val.data(), G.data(), N, out.data()); });
         std::printf("csc,%zu,%zu,%zu,%zu,%.1f,%.0f,%zu\n", nrows, rnnz, N, grows, ns, 2.0 * nnz * N, grows * N * 4);

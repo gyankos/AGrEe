@@ -22,6 +22,9 @@ struct CacheProfile {
 // Latency (ns per load) of a random single-cycle walk over `bytes` (cache-line nodes, Sattolo permutation).
 // The walk is built once and timed `trials` times; the minimum is returned (interference only adds latency).
 double chase_latency_ns(std::size_t bytes, std::size_t hops, int trials = 1);
+// The same single random cycle walked by `chains` independent cursors (evenly spaced along it) in lock step: ns per HOP (total time / total hops) = latency under memory-level parallelism, i.e. the throughput
+// of random accesses. latency / this = the number of misses the core overlaps. chains <= 16.
+double chase_parallel_ns(std::size_t bytes, std::size_t hops, int chains = 12, int trials = 1);
 // L3 window from a hinge fit y = c + m*max(0, log2(W) - k) over the samples past L2 (>= max(2 MiB, 2*l2_bytes)) and below 92% of the largest latency: the knee is the fitted k (insensitive to how gradual the ramp is and to the DRAM latency),
 // the saturation is where the fitted ramp reaches the DRAM latency (mean of the last three samples), capped at twice the largest working set. `ok` = false (defaults returned) when there are too few samples.
 struct L3Estimate { double knee_bytes, saturation_bytes, midpoint_bytes; bool ok; };

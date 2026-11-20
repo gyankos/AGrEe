@@ -66,7 +66,12 @@ bool bw_index(const std::string& n, bool& rw, int& i) {
     if (n.rfind("bw_rd_", 0) == 0) rw = false; else if (n.rfind("bw_rw_", 0) == 0) rw = true; else return false;
     i = std::atoi(n.c_str() + 6) - Machine::kBwMinLog2; return i >= 0 && i < Machine::kBwN;
 }
-bool is_machine_param(const std::string& n) { int i; bool rw; if (lat_index(n, i) || op_index(n, i) || bw_index(n, rw, i)) return true; for (const Field& f : kFields) if (n == f.name) return true; return false; }
+// "latp_ns_<k>": the parallel-chase curve at 2^k bytes
+bool latp_index(const std::string& n, int& i) {
+    if (n.rfind("latp_ns_", 0) != 0) return false;
+    i = std::atoi(n.c_str() + 8) - Machine::kLatMinLog2; return i >= 0 && i < Machine::kLatN;
+}
+bool is_machine_param(const std::string& n) { int i; bool rw; if (n == "overlap_p" || latp_index(n, i) || lat_index(n, i) || op_index(n, i) || bw_index(n, rw, i)) return true; for (const Field& f : kFields) if (n == f.name) return true; return false; }
 
 bool parse_text(const std::string& text, Machine& m) {
     std::istringstream in(text); std::string line; bool any = false;
@@ -77,6 +82,8 @@ bool parse_text(const std::string& text, Machine& m) {
         bool known = false;
         if (int li; lat_index(k, li)) { m.lat_ns[li] = v; any = true; continue; }
         if (int oi; op_index(k, oi)) { m.op_ns[oi] = v; any = true; continue; }
+        if (k == "overlap_p") { m.overlap_p = v; any = true; continue; }
+        if (int pi; latp_index(k, pi)) { m.latp_ns[pi] = v; any = true; continue; }
         { int bi = 0; bool rw = false; if (bw_index(k, rw, bi)) { (rw ? m.bw_rw : m.bw_rd)[bi] = v; any = true; continue; } }
         for (const Field& f : kFields) if (k == f.name) { m.*(f.member) = v; known = true; break; }
         if (!known) continue;
@@ -104,6 +111,30 @@ double Machine::llc_spill(double bytes) const {
     if (!(bytes > 0) || l3_sat_bytes <= l3_knee_bytes) return bytes > l3_knee_bytes ? 1.0 : 0.0;
     const double t = (std::log2(bytes) - std::log2(l3_knee_bytes)) / (std::log2(l3_sat_bytes) - std::log2(l3_knee_bytes));
     return std::clamp(t, 0.0, 1.0);
+}
+// Overlap exponent: T(k) = (T_core(k)^p + T_stream^p)^(1/p) with T_core(k) = max(k FMAs, 1 load, 1 store) per vector from the op costs and T_stream the measured k = 0 copy at the same working set;
+// p minimises the squared LOG error over k in {1..64} and arrays of 1, 4 and 32 MiB each (1D grid 1..8). p -> infinity is full overlap (max), p = 1 none (sum).
+double fit_overlap_exponent(const Machine& m) {
+    const int ks[] = {1, 2, 4, 8, 16, 32, 64}; const std::size_t sizes[] = {std::size_t(1) << 20, std::size_t(4) << 20, std::size_t(32) << 20};   // k up to 64: T_core(64) = 10 ns exceeds a DRAM copy (5 ns), so both regimes are present
+    struct Pt { double core, stream, meas; }; std::vector<Pt> pts;
+    for (const std::size_t b : sizes) {
+        const double t0 = csf::simd::stream_fma_ns(0, b); if (t0 <= 0) continue;
+        for (const int k : ks) { const double meas = csf::simd::stream_fma_ns(k, b); if (meas <= 0) continue;
+            pts.push_back({std::max({k * m.op(OpKind::VFmaTp), m.op(OpKind::VLoadTp), m.op(OpKind::VStoreTp)}), t0, meas}); }
+    }
+    double bp = 3.0, be = 1e300;
+    for (double p = 1.0; p <= 8.0001; p += 0.1) { double e = 0; for (const Pt& q : pts) { const double d = std::log(std::pow(std::pow(q.core, p) + std::pow(q.stream, p), 1.0 / p) / q.meas); e += d * d; } if (!pts.empty() && e < be) { be = e; bp = p; } }
+    return pts.empty() ? 0.0 : bp;
+}
+double Machine::latency_par_ns(double bytes) const {
+    int first = -1, last = -1; for (int i = 0; i < kLatN; ++i) if (latp_ns[i] > 0) { if (first < 0) first = i; last = i; }
+    if (first < 0) return 0.0; if (first == last) return latp_ns[first];
+    const double x = std::clamp(std::log2(std::max(bytes, 1.0)) - kLatMinLog2, static_cast<double>(first), static_cast<double>(last));
+    int i = std::min(static_cast<int>(x), last - 1); while (i < last - 1 && latp_ns[i + 1] <= 0) ++i;
+    int j = i + 1; while (j < last && latp_ns[j] <= 0) ++j;
+    if (latp_ns[i] <= 0) return latp_ns[j];
+    const double t = std::clamp((x - i) / static_cast<double>(j - i), 0.0, 1.0);
+    return std::exp(std::log(latp_ns[i]) + t * (std::log(latp_ns[j]) - std::log(latp_ns[i])));
 }
 double Machine::latency_ns(double bytes) const {
     int first = -1, last = -1; for (int i = 0; i < kLatN; ++i) if (lat_ns[i] > 0) { if (first < 0) first = i; last = i; }
@@ -197,6 +228,13 @@ Machine calibrate_machine(const std::string& path, std::string* note) {
       for (int i = 0; i < Machine::kBwN; ++i) { const std::size_t b = std::size_t(1) << (Machine::kBwMinLog2 + i); m.bw_rd[i] = csf::simd::stream_gbs(0, b); m.bw_rw[i] = csf::simd::stream_gbs(1, b); }
       if (pinned) sched_setaffinity(0, sizeof old, &old);
       acc << "stream GB/s read 4K/1M/128M: " << m.bw_rd[0] << "/" << m.bw_rd[8] << "/" << m.bw_rd[15] << "; "; }
+    // memory-level parallelism: the same cycle walked by 12 chains; and the core-vs-stream overlap exponent from the FMA-per-load sweep. Pinned like the others.
+    { cpu_set_t old; const bool pinned = sched_getaffinity(0, sizeof old, &old) == 0;
+      if (const int cpu = sched_getcpu(); pinned && cpu >= 0) { cpu_set_t one; CPU_ZERO(&one); CPU_SET(cpu, &one); sched_setaffinity(0, sizeof one, &one); }
+      for (int i = 0; i < Machine::kLatN; ++i) { const std::size_t b = std::size_t(1) << (Machine::kLatMinLog2 + i); m.latp_ns[i] = chase_parallel_ns(b, b > (std::size_t(8) << 20) ? 600000 : 3000000, 12, 3); }
+      m.overlap_p = fit_overlap_exponent(m);
+      if (pinned) sched_setaffinity(0, sizeof old, &old);
+      acc << "MLP chase 32K/32M: " << m.latp_ns[3] << "/" << m.latp_ns[13] << " ns, overlap p " << m.overlap_p << "; "; }
     // effective cache capacities and latencies: a pointer-chase sweep (cache_probe.hpp)
     bool llc_measured = false;
     { const CacheProfile cp = profile_caches();
@@ -227,6 +265,8 @@ Machine calibrate_machine(const std::string& path, std::string* note) {
         << "param llc_cells " << m.llc_cells << "\nparam hp4_us " << m.hp4_us << "\nparam hp2_us " << m.hp2_us << "\n"
         << "param routes.min_dflops " << m.min_dflops << "\n";
       for (int i = 0; i < Machine::kLatN; ++i) if (m.lat_ns[i] > 0) f << "param lat_ns_" << Machine::kLatMinLog2 + i << " " << m.lat_ns[i] << "\n";
+      for (int i = 0; i < Machine::kLatN; ++i) if (m.latp_ns[i] > 0) f << "param latp_ns_" << Machine::kLatMinLog2 + i << " " << m.latp_ns[i] << "\n";
+      if (m.overlap_p > 0) f << "param overlap_p " << m.overlap_p << "\n";
       for (int i = 0; i < Machine::kBwN; ++i) { if (m.bw_rd[i] > 0) f << "param bw_rd_" << Machine::kBwMinLog2 + i << " " << m.bw_rd[i] << "\n"; if (m.bw_rw[i] > 0) f << "param bw_rw_" << Machine::kBwMinLog2 + i << " " << m.bw_rw[i] << "\n"; }
       for (int i = 0; i < kOpN; ++i) if (m.op_ns[i] > 0) f << "param op_" << magic_enum::enum_name(static_cast<OpKind>(i)) << " " << m.op_ns[i] << "\n";
       for (const Field& fl : kFields) { const std::string n = fl.name; if (n == "llc_cells" || n == "hp4_us" || n == "hp2_us" || n == "routes.min_dflops") continue; f << "param " << n << " " << m.*(fl.member) << "\n"; } }
