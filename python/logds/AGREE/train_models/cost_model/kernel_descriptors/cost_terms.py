@@ -28,6 +28,8 @@ def read_machine(path):
             if m3: m['bw3'][(int(m3.group(1)), int(m3.group(2)), int(m3.group(3)))] = v; continue
             m2 = re.fullmatch(r'bw2_(rd|rw)_(\d+)_(\d+)', k)
             if m2: m['bw2_' + m2.group(1)][(int(m2.group(2)), int(m2.group(3)))] = v; continue
+            mo = re.fullmatch(r'gust_(rowword|acc2|acc)_(\d+)', k)
+            if mo: m.setdefault('gust_orth', {}).setdefault(mo.group(1), {})[int(mo.group(2))] = v; continue
             ms = re.fullmatch(r'gust_sort_(\d+)_(\d+)', k)
             if ms: m['gust_sort'][(int(ms.group(1)), int(ms.group(2)))] = v; continue
             mm = re.fullmatch(r'(lat_ns|latp_ns|latp4k_ns|bw_rd|bw_rw)_(\d+)', k)
@@ -219,7 +221,7 @@ def gustavson_bitmap(m, M, K, N, nnz_A, nnz_B, flops, nnz_C):
     return core + start
 
 
-GUST_LIST_KEYS = ('gust_l_row_ns', 'gust_l_out_ns', 'gust_l_flop_l1_ns', 'gust_l_flop_l2_ns', 'gust_l_flop_l3_ns', 'gust_l_flop_dram_ns', 'gust_start_overlap')
+GUST_LIST_KEYS = ('gust_l_row_ns', 'gust_l_out_ns', 'gust_start_overlap')
 def sort_ns(m, rb, ra):
     """ns of one std::sort of a list made of ra ascending runs of length rb (calibrated 2D grid gust_sort_<rb>_<ra>): log-linear in the list length n = rb*ra on the two nearest run lengths, then log-linear in rb."""
     g = m['gust_sort']; n = max(1.0, rb * ra)
@@ -236,15 +238,24 @@ def sort_ns(m, rb, ra):
     t = (lr - math.log2(lo)) / (math.log2(hi) - math.log2(lo)); return n * (per_elem(lo) * (1 - t) + per_elem(hi) * t)
 
 
+def orth_ns(m, kind, x):
+    """log-log interpolation of an orthogonal-probe curve (acc2: ns per flop of the first-touch update of acc[N] + mark[N] over N floats), clamped at the ends."""
+    pts = sorted(m.get('gust_orth', {}).get(kind, {}).items())
+    if not pts: raise KeyError('machine profile lacks the orthogonal curve gust_%s_* (run calibrate_gustavson.py)' % kind)
+    xs = [math.log2(max(1, p)) for p, _ in pts]; ys = [math.log2(max(1e-3, v)) for _, v in pts]; lx = math.log2(max(1, x))
+    if lx <= xs[0]: return 2 ** ys[0]
+    if lx >= xs[-1]: return 2 ** ys[-1]
+    for k in range(len(xs) - 1):
+        if xs[k] <= lx <= xs[k + 1]: return 2 ** (ys[k] + (ys[k + 1] - ys[k]) * (lx - xs[k]) / (xs[k + 1] - xs[k]))
+
+
 def gustavson_list(m, M, K, N, nnz_A, nnz_B, flops, nnz_C):
-    """spgemm::multiply, LIST rows (N/64 >= 8 flops per row): the numeric pass std::sort()s every row's touched-column list (measured curve sort_ns), plus a per-level flop cost of the 8N-byte acc+mark workspace
-    (L1 / L2 / 8xL2 / beyond, levels from the profile's l1_bytes, l2_bytes), per-row and per-output terms, and the dependent B-start term shared with the bitmap path."""
+    """spgemm::multiply, LIST rows (N/64 >= 8 flops per row): per-row std::sort of the touched list (calibrated 2D curve sort_ns) + flops * acc2(N) (orthogonal probe of the acc[N]+mark[N] first-touch update)
+    + two residual coefficients + the B-start term shared with the bitmap path. No literals: a missing key is an error."""
     miss = [k for k in GUST_LIST_KEYS if k not in m]
     if miss: raise KeyError('machine profile lacks Gustavson list-row calibration: ' + ', '.join(miss) + ' (run calibrate_gustavson.py)')
-    ws = 8.0 * N; lvl = ('l1', 'l2', 'l3', 'dram')[0 if ws <= m['l1_bytes'] else 1 if ws <= m['l2_bytes'] else 2 if ws <= 8 * m['l2_bytes'] else 3]
-    core = m['gust_l_row_ns'] * M + m['gust_l_out_ns'] * nnz_C + m['gust_l_flop_%s_ns' % lvl] * flops + M * sort_ns(m, max(1.0, flops / max(1, nnz_A)), max(1.0, nnz_A / M))
     start = nnz_A * m['gust_start_overlap'] * max(0.0, interp(m['lat'], nnz_B * 8 + 4 * (K + 1)) - interp(m['lat'], m['l2_bytes']))
-    return core + start
+    return M * sort_ns(m, max(1.0, flops / max(1, nnz_A)), max(1.0, nnz_A / M)) + flops * orth_ns(m, 'acc2', N) + m['gust_l_row_ns'] * M + m['gust_l_out_ns'] * nnz_C + start
 
 
 def gustavson(m, M, K, N, nnz_A, nnz_B, flops, nnz_C):

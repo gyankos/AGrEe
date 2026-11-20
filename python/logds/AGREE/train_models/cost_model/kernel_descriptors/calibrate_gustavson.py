@@ -21,6 +21,19 @@ def rnnls(X, y, lam=0.02):
 
 conf, exe, out = sys.argv[1:4]; core = sys.argv[4] if len(sys.argv) > 4 else '0'
 m = ct.read_machine(conf); L1, L2 = m['l1_bytes'], m['l2_bytes']
+# ---- orthogonal micro-probes (results/probe_orth.cpp): each varies ONE dimension at zero other work. Used for LIST rows (acc2 curve); the bitmap rows keep the grid regression (the orthogonal bitmap model scored worse out of sample)
+HERE = os.path.dirname(os.path.abspath(__file__)); ox = os.path.join(os.path.dirname(os.path.abspath(out)), 'probe_orth.bin')
+subprocess.run(['g++', '-O2', '-std=c++23', '-march=native', os.path.join(HERE, 'results', 'probe_orth.cpp'), '-o', ox], check=True)
+orth = {'rowword': {}, 'acc': {}, 'acc2': {}, 'mispred': {}}
+for kind in orth:
+    for l in subprocess.run(['taskset', '-c', core, ox, kind], capture_output=True, text=True, check=True).stdout.strip().splitlines():
+        a, b, c = l.split(); orth[a][int(b)] = float(c)
+def crv(kind, x):
+    pts = sorted(orth[kind].items()); xs = [math.log2(max(1, p)) for p, _ in pts]; ys = [math.log2(max(1e-3, v)) for _, v in pts]; lx = math.log2(max(1, x))
+    if lx <= xs[0]: return 2 ** ys[0]
+    if lx >= xs[-1]: return 2 ** ys[-1]
+    for i in range(len(xs) - 1):
+        if xs[i] <= lx <= xs[i + 1]: return 2 ** (ys[i] + (ys[i + 1] - ys[i]) * (lx - xs[i]) / (xs[i + 1] - xs[i]))
 def run(M, K, N, ra, rb, reps=3):
     """one grid point: median over `reps` independent processes of the probe's own median-of-7 (the grid points are the calibration data: their noise decides the fit)"""
     res = []
@@ -51,21 +64,20 @@ for l in subprocess.run(['taskset', '-c', core, sx], capture_output=True, text=T
 # ---- list rows (N/64 >= 8 flops per row). The NUMERIC pass (Stats::numeric_ms, what is timed) always std::sort()s the row's touched column list (introsort on uint32; spgemm.cpp numeric_row);
 #      the sort-or-scan-mark[] choice of emit_cols belongs to the SYMBOLIC pass and is not part of the numeric time.
 def lfeats(M, N, fl, nC):
-    ws = 8.0 * N; b = 0 if ws <= L1 else 1 if ws <= L2 else 2 if ws <= 8 * L2 else 3      # workspace level: per-level flop cost (a step curve, not one linear spill term)
-    return [M, nC] + [fl if b == i else 0.0 for i in range(4)]
+    return [M, nC]
 XL = []; yL = []
 for lg in (14, 16, 18, 20, 22, 23):
     N = 1 << lg; K, RB = 512, 8
     for f in (8, 16, 32, 64, 128, 256):
         ra = f // RB
         if N / 64 < 8 * f * 1.2: continue
-        M = max(64, int(4e5 / f)); r = run(M, K, N, ra, RB); XL.append(lfeats(M, N, r[2], r[3])); yL.append(r[4] - M * sortcurve[(RB, ra)] if (RB, ra) in sortcurve else r[4])   # the sort is measured, not fitted: only the remainder is regressed
+        M = max(64, int(4e5 / f)); r = run(M, K, N, ra, RB); XL.append(lfeats(M, N, r[2], r[3])); yL.append(r[4] - M * sortcurve[(RB, ra)] - r[2] * crv('acc2', N))   # the sort is measured, not fitted: only the remainder is regressed
     print(f'list N=2^{lg} done', flush=True)
-XL = np.array(XL, float); yL = np.array(yL, float); lnames = ['l_row_ns', 'l_out_ns', 'l_flop_l1_ns', 'l_flop_l2_ns', 'l_flop_l3_ns', 'l_flop_dram_ns']
+XL = np.array(XL, float); yL = np.array(yL, float); lnames = ['l_row_ns', 'l_out_ns']
 wl, _ = rnnls(XL, yL); el = (XL @ wl) / yL
 print('list fit:', {n: round(v, 3) for n, v in zip(lnames, wl)}, '| in-sample median |err| %.0f%%, range %.2f..%.2f (%d runs)' % (100 * np.median(abs(el - 1)), el.min(), el.max(), len(yL)))
 small = run(2000, 4096, 4096, 8, 8); big = run(2000, 1 << 21, 4096, 8, 8)
 span = lambda r, k: r[1] * 8 + 4 * k; dl = ct.interp(m['lat'], span(big, 1 << 21)) - ct.interp(m['lat'], span(small, 4096))
 overlap = (big[4] - small[4]) / small[0] / dl; print(f'start overlap {overlap:.2f} x (serial(B big) - serial(B small) = {dl:.0f} ns)')
-lines = [l for l in open(conf) if not re.match(r'param gust_', l)] + [f'param gust_{n} {v:.5f}\n' for n, v in zip(names, w)] + [f'param gust_{n} {v:.5f}\n' for n, v in zip(lnames, wl)] + [f'param gust_sort_{a}_{b} {v:.2f}\n' for (a, b), v in sorted(sortcurve.items())] + [f'param gust_start_overlap {overlap:.5f}\n']
+lines = [l for l in open(conf) if not re.match(r'param gust_', l)] + [f'param gust_{n} {v:.5f}\n' for n, v in zip(names, w)] + [f'param gust_{n} {v:.5f}\n' for n, v in zip(lnames, wl)] + [f'param gust_sort_{a}_{b} {v:.2f}\n' for (a, b), v in sorted(sortcurve.items())] + [f'param gust_{k}_{x} {v:.4f}\n' for k in orth if k != 'mispred' for x, v in sorted(orth[k].items())] + [f'param gust_mispred_ns {orth["mispred"][1]:.4f}\n'] + [f'param gust_start_overlap {overlap:.5f}\n']
 open(out, 'w').writelines(lines); print('wrote', out)
