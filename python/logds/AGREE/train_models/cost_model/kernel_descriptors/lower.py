@@ -63,3 +63,17 @@ def strided_ns(m, interp, total, K, stride, span, rd_gbs, run, l1_ways=None, l2_
     miss = (0.65 * lat) if stride >= pf else latp
     if stride >= pf and K > st: miss *= 1.25
     return math.hypot(total * chain, total * miss / reuse)
+
+
+def strided2_ns(m, interp, total, K, stride, tensor_bytes, rd_gbs, l1_ways):
+    """Second supplied closed form (VIPT-L1 / PIPT-L2): L1 aliasing by page offset, L2 survival by reuse footprint, latency at the effective span. l1_ways from the pointer-chase way probe."""
+    chain = m['op_SAddLat']
+    if stride <= 8: return math.hypot(total * chain, total * stride / rd_gbs)
+    off = stride & 4095
+    act = 1 if off == 0 else max(1, 64 >> min(6, ((off // 64 + 1) & -(off // 64 + 1)).bit_length() - 1))
+    fits_l1 = K <= act * l1_ways
+    foot = max(K * 64, min(stride * K, tensor_bytes / 16)); surv = foot <= m['l2_bytes']
+    reuse = min(16.0, stride / 4.0) if (fits_l1 or surv) else 1.0
+    lat = interp(m['latp'], foot if surv else tensor_bytes)
+    if off == 0 and K > 64: lat *= 1.35
+    return math.hypot(total * chain, total * lat / reuse)
