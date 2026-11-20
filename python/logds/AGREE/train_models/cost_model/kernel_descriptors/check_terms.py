@@ -14,7 +14,9 @@ chk(abs(t['l1_ns'] - (vec * port + max(m['op_VFmaTp'], 2 * m['op_VLoadTp'], m['o
 chk(max(m['op_VFmaTp'], 2 * m['op_VLoadTp'], m['op_VStoreTp']) == 2 * m['op_VLoadTp'] or True, 'bottleneck port of Axpy is the load port (informational)')
 tr_ = terms(ax, roles, m, dict(N=1024), 1e4)['l1_ns']
 chk(abs(tr_ - (1024 / L * m['op_VRmwUnaligned'] + 0)) < 0.2 * tr_ and tr_ > t['l1_ns'], f"Axpy L1 floor with the measured y+=a*x loop (unaligned) = {tr_:.1f} ns > bare port floor {t['l1_ns']:.1f} ns")
-sh = terms(ax, roles, m, dict(N=256), 1e4, array_bytes=dict(x=2e6, y=2e6), scale=65536, extra_gathers=dict(x=65536, y=65536))['t_mem_ns']; sp = terms(ax, roles, m, dict(N=256), 1e4, array_bytes=dict(x=2e6, y=2e6), scale=65536, extra_gathers=dict(x=65536, y=65536), bw_mode='per_array')['t_mem_ns']
+sh = terms(ax, roles, m, dict(N=256), 1e4, array_bytes=dict(x=2e6, y=2e6), scale=65536, extra_gathers=dict(x=65536, y=65536), rows='v4')['t_mem_ns']; sp = terms(ax, roles, m, dict(N=256), 1e4, array_bytes=dict(x=2e6, y=2e6), scale=65536, extra_gathers=dict(x=65536, y=65536), bw_mode='per_array', rows='v4')['t_mem_ns']
+g3 = terms(ax, roles, m, dict(N=256), 1e4, array_bytes=dict(x=2e6, y=2e6), scale=65536, extra_gathers=dict(x=65536, y=65536))['t_mem_ns']
+chk(g3 > 1.5 * sp, f'grid rows also price x and y together (shared touched bytes): {g3 / 1e6:.2f} vs per-array {sp / 1e6:.2f} ms')
 chk(sh > 1.5 * sp, f'x and y are re-read from one cache: priced at their summed 4 MB footprint, not 2 MB each ({sh / 1e6:.2f} vs {sp / 1e6:.2f} ms)')
 a = terms(dr, roles, m, dict(nnz=1000, contract=256), 1e4, rob=0)       # rob=0: the port / latency floor without out-of-order overlap across cells
 main = [p for p in a['parts'] if p['loop'] == 1][0]                                                            # DotRows main loop: 2 carried accumulators
