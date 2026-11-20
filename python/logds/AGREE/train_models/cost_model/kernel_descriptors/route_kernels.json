@@ -350,5 +350,54 @@
   "star/star_simd.cpp::DenseReduce": "(groups)*((4*lanes)*((run)/(4*lanes)) + (lanes)*(((4*lanes)/(lanes)-1)/2) + 5*lanes)",
   "star/star_simd.cpp::SumRun": "(len)",
   "spgemm/spgemm.cpp::multiply": "(2)*(nnz)*(row_nnz)"
+ },
+ "inline": {
+  "tspmm/tspmm_simd.cpp::L1Workspace": [
+   {
+    "callee": "tspmm/tspmm_simd.cpp::Axpy",
+    "at_loop": 1,
+    "arrays": {
+     "y": "W",
+     "x": "G"
+    }
+   }
+  ],
+  "outer/outer_simd.cpp::OuterRows": [
+   {
+    "callee": "outer/outer_simd.cpp::Row",
+    "at_loop": 0,
+    "arrays": {
+     "out": "out",
+     "b": "b"
+    },
+    "callee_roles": {
+     "n": "len"
+    }
+   }
+  ],
+  "star/star_simd.cpp::DenseReduce": [
+   {
+    "callee": "star/star_simd.cpp::RunSum",
+    "at_loop": 0,
+    "arrays": {
+     "v": "v"
+    },
+    "callee_roles": {
+     "S": "run"
+    }
+   }
+  ],
+  "star/star_simd.cpp::SumRun": [
+   {
+    "callee": "star/star_simd.cpp::RunSum",
+    "at_loop": 0,
+    "arrays": {
+     "v": "v"
+    },
+    "callee_roles": {
+     "S": "min(len,65536)"
+    }
+   }
+  ]
  }
 }

@@ -286,7 +286,7 @@ def loop_info(n):
             u = strip(upd)
             if u.type == 'update_expression': var = var or txt(u.child_by_field_name('argument')); step = '1' if '+' in txt(u) else '-1'
             elif u.type == 'assignment_expression': var = var or txt(u.child_by_field_name('left')); step = norm(txt(u.child_by_field_name('right'))); step = step if op_of(u) == '+=' else ('-' + step if op_of(u) == '-=' else step)
-        bound = ''
+        bound = ''; ceil = False
         if cond is not None:
             c = strip(cond.child_by_field_name('value') if cond.type == 'condition_clause' else cond)
             while c is not None and c.type == 'binary_expression' and op_of(c) in ('&&', '||'):       # `b < B && x`: the clause on the loop variable
@@ -295,9 +295,10 @@ def loop_info(n):
             if c is not None and c.type == 'binary_expression' and op_of(c) in ('<', '<=', '>', '>=', '!='):
                 l, r = c.child_by_field_name('left'), c.child_by_field_name('right')
                 bound = norm(txt(r)) if var and var in re.findall(r'[A-Za-z_]\w*', txt(l)) else norm(txt(l))
-        return 'for', var, init_v, bound, step
-    if t == 'for_range_loop': return 'range', txt(n.child_by_field_name('declarator')), '', norm(txt(n.child_by_field_name('right'))), '1'
-    cond = n.child_by_field_name('condition'); return ('while' if t == 'while_statement' else 'do'), '', '', norm(txt(cond)), ''
+                ceil = op_of(c) == '<' and bool(var) and norm(txt(l)) == var   # `i < n` with step s runs ceil((n-init)/s) times; the SIMD form `i + K <= n` floors
+        return 'for', var, init_v, bound, step, ceil
+    if t == 'for_range_loop': return 'range', txt(n.child_by_field_name('declarator')), '', norm(txt(n.child_by_field_name('right'))), '1', False
+    cond = n.child_by_field_name('condition'); return ('while' if t == 'while_statement' else 'do'), '', '', norm(txt(cond)), '', False
 
 
 def analyse_function(fn, file):
@@ -308,8 +309,8 @@ def analyse_function(fn, file):
     def visit(n, parent, depth):
         if n.type == 'lambda_expression': pass
         if n.type in LOOPS:
-            kind, var, init, bound, step = loop_info(n); lid = len(loops)
-            loops.append(dict(id=lid, parent=parent, depth=depth, kind=kind, var=var, init=init, bound=bound, step=step, line=n.start_point[0] + 1, leaf=True, _node=n))
+            kind, var, init, bound, step, ceil = loop_info(n); lid = len(loops)
+            loops.append(dict(id=lid, parent=parent, depth=depth, kind=kind, var=var, init=init, bound=bound, step=step, ceil=ceil, line=n.start_point[0] + 1, leaf=True, _node=n))
             if parent is not None: loops[parent]['leaf'] = False
             for c in n.children: visit(c, lid, depth + 1)
             return
@@ -501,7 +502,8 @@ def trip_expr(L, exact=False):
     if exact:
         if L.get('carry'): return f"((({b}) % ({L['carry']})) + ({st}) - 1)//({st})"
         num = b if i in ('0', '') else f'({b})-({i})'
-        return num if st == '1' else f'(({num})//({st}))'
+        if st == '1': return num
+        return f'(({num})+({st})-1)//({st})' if L.get('ceil') else f'(({num})//({st}))'
     if L.get('carry'):                                         # continues the induction variable of the previous loop (`for (; i + L <= n; i += L)` after the 2L loop): it only runs on the remainder,
         return f"(({L['carry']})-1)/2" if st == '1' else f"(({L['carry']})/({st})-1)/2"   # uniformly distributed in [0, previous step): (P/s - 1)/2 iterations on average
     num = b if i in ('0', '') else f'({b})-({i})'
