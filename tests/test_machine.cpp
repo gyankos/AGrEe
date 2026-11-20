@@ -59,9 +59,20 @@ TEST_CASE("cache probe: L3 hinge fit finds the knee of a gradual ramp and is not
 }
 
 TEST_CASE("machine: llc_spill is continuous, 0 below the knee, 1 above the saturation, 0.5 at the geometric mean", "[machine]") {
-    Machine m; m.l3_knee_bytes = 13e6; m.l3_sat_bytes = 48e6; m.llc_cells = std::sqrt(13e6 * 48e6) / 4.0;
+    Machine m; m.l3_knee_bytes = 13e6; m.l3_sat_bytes = 48e6; m.llc_eff_cells = std::sqrt(13e6 * 48e6) / 4.0;
     CHECK(m.llc_spill(1e6) == 0.0); CHECK(m.llc_spill(13e6) == 0.0); CHECK(m.llc_spill(48e6) == 1.0); CHECK(m.llc_spill(1e9) == 1.0);
     CHECK(m.llc_spill(std::sqrt(13e6 * 48e6)) == Catch::Approx(0.5).margin(1e-9));
     double prev = 0; for (double w = 1e6; w < 1e9; w *= 1.05) { const double s = m.llc_spill(w); CHECK(s >= prev); CHECK(s - prev < 0.1); prev = s; }   // monotone, no jump
     CHECK(m.llc_utilization(std::sqrt(13e6 * 48e6)) == Catch::Approx(1.0));
+}
+
+TEST_CASE("machine: the latency curve round-trips through the file and is interpolated in log-log", "[machine]") {
+    std::ostringstream o; for (int k = 12; k <= 26; ++k) o << "param lat_ns_" << k << " " << (k < 16 ? 1.5 : 1.5 * std::pow(2.0, k - 16)) << "\n";
+    Machine m; REQUIRE(parse_text(o.str(), m));
+    CHECK(is_machine_param("lat_ns_20")); CHECK_FALSE(is_machine_param("lat_ns_99"));
+    CHECK(m.latency_ns(std::pow(2.0, 20)) == Catch::Approx(1.5 * 16));                         // at a node
+    CHECK(m.latency_ns(std::pow(2.0, 20.5)) == Catch::Approx(1.5 * 16 * std::sqrt(2.0)));     // between two nodes: geometric
+    CHECK(m.latency_ns(10) == Catch::Approx(1.5)); CHECK(m.latency_ns(1e12) == Catch::Approx(m.lat_ns[14]));   // flat outside
+    double prev = 0; for (double w = 4096; w < 7e7; w *= 1.07) { const double l = m.latency_ns(w); CHECK(l >= prev - 1e-12); prev = l; }
+    const Machine none; CHECK(none.latency_ns(1e6) > 0);                                       // no curve: the blend of the two ends
 }

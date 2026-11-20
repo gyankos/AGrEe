@@ -42,11 +42,17 @@ namespace {
 struct Field { const char* name; double Machine::* member; };
 constexpr Field kFields[] = {
     {"llc_cells", &Machine::llc_cells}, {"hp4_us", &Machine::hp4_us}, {"hp2_us", &Machine::hp2_us}, {"routes.min_dflops", &Machine::min_dflops},
-    {"l1_bytes", &Machine::l1_bytes}, {"l2_bytes", &Machine::l2_bytes}, {"l3_bytes", &Machine::l3_bytes}, {"l3_knee_bytes", &Machine::l3_knee_bytes}, {"l3_sat_bytes", &Machine::l3_sat_bytes}, {"l1_ns", &Machine::l1_ns}, {"dram_ns", &Machine::dram_ns},
+    {"l1_bytes", &Machine::l1_bytes}, {"l2_bytes", &Machine::l2_bytes}, {"l3_bytes", &Machine::l3_bytes}, {"llc_eff_cells", &Machine::llc_eff_cells}, {"l3_knee_bytes", &Machine::l3_knee_bytes}, {"l3_sat_bytes", &Machine::l3_sat_bytes}, {"l1_ns", &Machine::l1_ns}, {"dram_ns", &Machine::dram_ns},
     {"simd_f32_lanes", &Machine::simd_f32_lanes}, {"simd_f64_lanes", &Machine::simd_f64_lanes}};
 }  // namespace
 
-bool is_machine_param(const std::string& n) { for (const Field& f : kFields) if (n == f.name) return true; return false; }
+// "lat_ns_<k>": the latency curve at 2^k bytes
+bool lat_index(const std::string& n, int& i) {
+    if (n.rfind("lat_ns_", 0) != 0) return false;
+    const int k = std::atoi(n.c_str() + 7); i = k - Machine::kLatMinLog2;
+    return i >= 0 && i < Machine::kLatN;
+}
+bool is_machine_param(const std::string& n) { int i; if (lat_index(n, i)) return true; for (const Field& f : kFields) if (n == f.name) return true; return false; }
 
 bool parse_text(const std::string& text, Machine& m) {
     std::istringstream in(text); std::string line; bool any = false;
@@ -55,6 +61,7 @@ bool parse_text(const std::string& text, Machine& m) {
         std::istringstream s(line); std::string kw, k; double v;
         if (!(s >> kw >> k >> v) || kw != "param") continue;
         bool known = false;
+        if (int li; lat_index(k, li)) { m.lat_ns[li] = v; any = true; continue; }
         for (const Field& f : kFields) if (k == f.name) { m.*(f.member) = v; known = true; break; }
         if (!known) continue;
         any = true;
@@ -81,6 +88,17 @@ double Machine::llc_spill(double bytes) const {
     if (!(bytes > 0) || l3_sat_bytes <= l3_knee_bytes) return bytes > l3_knee_bytes ? 1.0 : 0.0;
     const double t = (std::log2(bytes) - std::log2(l3_knee_bytes)) / (std::log2(l3_sat_bytes) - std::log2(l3_knee_bytes));
     return std::clamp(t, 0.0, 1.0);
+}
+double Machine::latency_ns(double bytes) const {
+    int first = -1, last = -1; for (int i = 0; i < kLatN; ++i) if (lat_ns[i] > 0) { if (first < 0) first = i; last = i; }
+    if (first < 0) return l1_ns + (dram_ns - l1_ns) * llc_spill(bytes);                       // no curve measured: the two ends blended by the spill fraction
+    const double x = std::clamp(std::log2(std::max(bytes, 1.0)) - kLatMinLog2, static_cast<double>(first), static_cast<double>(last));
+    int i = std::min(static_cast<int>(x), last - 1 < first ? first : last - 1); if (last == first) return lat_ns[first];
+    while (i < last - 1 && lat_ns[i + 1] <= 0) ++i;
+    int j = i + 1; while (j < last && lat_ns[j] <= 0) ++j;                                    // unmeasured nodes are skipped
+    if (lat_ns[i] <= 0) return lat_ns[j];
+    const double t = std::clamp((x - i) / static_cast<double>(j - i), 0.0, 1.0);
+    return std::exp(std::log(lat_ns[i]) + t * (std::log(lat_ns[j]) - std::log(lat_ns[i])));
 }
 Machine::Machine() { from_file = load(config_path(), *this); }
 
@@ -145,15 +163,22 @@ Machine calibrate_machine(const std::string& path, std::string* note) {
       m.l1_bytes = cp.l1_bytes; m.l2_bytes = cp.l2_bytes; m.l3_bytes = cp.l3_bytes; m.l3_knee_bytes = cp.l3_knee_bytes; m.l3_sat_bytes = cp.l3_sat_bytes; m.l1_ns = cp.l1_ns; m.dram_ns = cp.dram_ns;
 
       llc_measured = cp.cliffs_found >= 3;
+      for (int i = 0; i < Machine::kLatN; ++i) {   // the curve at 2^k bytes: log-linear interpolation of the measured samples
+          const double lx = Machine::kLatMinLog2 + i; const auto& c = cp.curve; double v = 0;
+          if (c.size() >= 2) { std::size_t a = 0; while (a + 2 < c.size() && std::log2(static_cast<double>(c[a + 1].bytes)) < lx) ++a;
+              const double x0 = std::log2(static_cast<double>(c[a].bytes)), x1 = std::log2(static_cast<double>(c[a + 1].bytes)), t = std::clamp((lx - x0) / (x1 - x0), 0.0, 1.0);
+              v = std::exp(std::log(c[a].ns) + t * (std::log(c[a + 1].ns) - std::log(c[a].ns))); }
+          m.lat_ns[i] = v; }
       acc << "caches: " << cp.cliffs_found << " of 3 cliffs measured (L1 " << cp.l1_bytes / 1024 << " KiB, L2 " << cp.l2_bytes / 1024 << " KiB, L3 " << cp.l3_bytes / 1024 / 1024 << " MiB (window " << cp.l3_knee_bytes / 1024 / 1024 << " - " << cp.l3_sat_bytes / 1024 / 1024 << " MiB); " << cp.l1_ns << " ns -> " << cp.dram_ns << " ns); "; }
-    // last-level cache: sysconf reports the whole host's L3 (260 MiB here, this process sees ~25 MiB), so it is only the fallback when the sweep found no window
-    if (!llc_measured) {
+    // llc_cells (sysconf: the whole host's L3, 260 MiB here) stays what the shipped models were fitted with; the measured window goes to llc_eff_cells
+    {
 #ifdef _SC_LEVEL3_CACHE_SIZE
     { const long b = sysconf(_SC_LEVEL3_CACHE_SIZE); if (b > 0) { m.llc_cells = static_cast<double>(b) / 4.0; acc << "llc_cells from sysconf (" << b << " bytes); "; } else acc << "llc_cells default (sysconf has no L3 size); "; }
 #else
     acc << "llc_cells default; ";
 #endif
-    } else { m.llc_cells = m.l3_bytes / 4.0; acc << "llc_cells from the measured L3 window (" << m.l3_bytes / 1048576 << " MiB, 4-byte cells); "; }
+    }
+    if (llc_measured) { m.llc_eff_cells = m.l3_bytes / 4.0; acc << "llc_eff_cells from the measured L3 window (" << m.l3_bytes / 1048576 << " MiB); "; }
     std::error_code ec; std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
     const std::string tmp = path + ".tmp";
     { std::ofstream f(tmp); const std::time_t t = std::time(nullptr);
@@ -161,6 +186,7 @@ Machine calibrate_machine(const std::string& path, std::string* note) {
         << "# " << acc.str() << "\n"
         << "param llc_cells " << m.llc_cells << "\nparam hp4_us " << m.hp4_us << "\nparam hp2_us " << m.hp2_us << "\n"
         << "param routes.min_dflops " << m.min_dflops << "\n";
+      for (int i = 0; i < Machine::kLatN; ++i) if (m.lat_ns[i] > 0) f << "param lat_ns_" << Machine::kLatMinLog2 + i << " " << m.lat_ns[i] << "\n";
       for (const Field& fl : kFields) { const std::string n = fl.name; if (n == "llc_cells" || n == "hp4_us" || n == "hp2_us" || n == "routes.min_dflops") continue; f << "param " << n << " " << m.*(fl.member) << "\n"; } }
     std::filesystem::rename(tmp, path, ec);
     m.from_file = true; if (note) *note = acc.str();

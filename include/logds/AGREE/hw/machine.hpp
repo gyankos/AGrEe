@@ -20,9 +20,15 @@ struct Machine {
     double l3_knee_bytes = 8.0 * 1024 * 1024, l3_sat_bytes = 32.0 * 1024 * 1024;   // the L3 window (spill starts / ends); l3_bytes is its geometric mean
     double l1_ns = 1.5, dram_ns = 80.0;
     double simd_f32_lanes = 4, simd_f64_lanes = 2;
-    // The last-level cache is a WINDOW [l3_knee_bytes, l3_sat_bytes] (where a working set starts / finishes spilling to DRAM), not a wall; llc_cells = its geometric mean in 4-byte cells (never sysconf: that is the whole host's L3).
+    // The last-level cache is a WINDOW [l3_knee_bytes, l3_sat_bytes] (where a working set starts / finishes spilling to DRAM), not a wall; llc_eff_cells = its geometric mean in 4-byte cells.
+    // llc_cells (sysconf, the whole host's L3) is NOT replaced: the shipped models and the planner were fitted with it, and nothing on the decision path reads llc_eff_cells until the new cost model is trained and validated.
+    double llc_eff_cells = 4.0e6;
+    // latency curve of the memory hierarchy: ns per dependent load at working sets 2^kLatMinLog2 .. 2^(kLatMinLog2+kLatN-1) bytes (0 = not measured); latency_ns() interpolates linearly in log2(bytes) (log-log in ns), flat outside.
+    static constexpr int kLatMinLog2 = 12, kLatN = 15;   // 4 KiB .. 64 MiB
+    double lat_ns[kLatN] = {};
+    double latency_ns(double bytes) const;
     double llc_spill(double bytes) const;        // fraction of the working set that misses the last level: 0 up to the knee, 1 from the saturation, linear in log2(bytes) between (continuous: no cliff in the cost)
-    double llc_utilization(double bytes) const { return bytes / (llc_cells * 4.0); }   // working set / effective capacity (a cache-ratio feature)
+    double llc_utilization(double bytes) const { return bytes / (llc_eff_cells * 4.0); }   // working set / effective capacity (a cache-ratio feature)
     Machine();                  // defaults, then the configuration file when it exists
     bool from_file = false;     // true when the values were read from the configuration file
 };
