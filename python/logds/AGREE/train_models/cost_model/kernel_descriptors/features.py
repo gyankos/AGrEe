@@ -42,12 +42,14 @@ def evaluate(expr, env):
 
 def main():
     desc = json.load(open(sys.argv[1])); roles = json.load(open(sys.argv[2] if len(sys.argv) > 2 else os.path.join(HERE, 'param_roles.json')))
-    withf = [d for d in desc if d['flops_expr'] != '0']; full = 0; cnt = Counter()
+    withf = [d for d in desc if d['flops_expr'] != '0']; full = 0; cnt = Counter(); host = 0
+    for d in list(withf):
+        if roles['functions'].get(f"{d['file']}::{d['function']}", {}).get('_host'): host += 1; withf.remove(d)
     for d in withf:
         c = canonical(d, roles)
         if not c['unresolved']: full += 1
         cnt.update(c['unresolved'])
-    print(f'{len(desc)} functions; {len(withf)} with floating-point work; {full} fully expressed in canonical symbols; {len(withf) - full} have unresolved symbols')
+    print(f'{len(desc)} functions; {host} host-side (planner/probe/bookkeeping, excluded); {len(withf)} kernels with floating-point work; {full} fully expressed in canonical symbols; {len(withf) - full} have unresolved symbols')
     print('most frequent unresolved symbols (to annotate in param_roles.json):', ', '.join(f'{k}({v})' for k, v in cnt.most_common(25)))
 
 

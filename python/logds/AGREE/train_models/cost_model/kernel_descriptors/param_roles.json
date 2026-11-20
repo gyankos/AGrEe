@@ -11,21 +11,245 @@
   "contract": "contraction length (the summed axis)",
   "row_nnz": "stored entries of ONE sparse row/column (data dependent: nnz / rows on average)",
   "batch": "number of batch blocks",
-  "lanes": "SIMD lanes of float32 on the active Highway target (hardware, machine.conf simd_f32_lanes)"
+  "lanes": "SIMD lanes of float32 on the active Highway target (hardware, machine.conf simd_f32_lanes)",
+  "arity": "number of operands / template arity of a fused kernel (not a data size)",
+  "blocks": "number of row-blocks summed into one output (independent contiguous blocks of one group)",
+  "fused_rows": "rows fused into one call (register-blocked group, <= 4)"
  },
- "defaults_by_name": {"N": "N", "L": "lanes", "nnz": "nnz", "nrows": "rows", "ngroups": "groups", "stride": "stride", "Bt": "batch", "M": "rows"},
+ "defaults_by_name": {
+  "N": "N",
+  "L": "lanes",
+  "nnz": "nnz",
+  "nrows": "rows",
+  "ngroups": "groups",
+  "stride": "stride",
+  "Bt": "batch",
+  "M": "rows"
+ },
  "functions": {
-  "tspmm/tspmm_simd.cpp::Axpy": {"N": "N"},
-  "tspmm/tspmm_simd.cpp::Csc": {"nrows": "rows", "N": "N", "expr:(e1)-(e0)": "row_nnz"},
-  "tspmm/tspmm_simd.cpp::L1Workspace": {"Bt": "batch", "N": "N", "C": "rows", "expr:(hi)-(lo)": "row_nnz"},
-  "outer/outer_simd.cpp::Row": {"n": "len"},
-  "outer/outer_simd.cpp::OuterRows": {"nA": "rows", "nB": "len"},
-  "star/star_simd.cpp::RunSum": {"S": "run"},
-  "star/star_simd.cpp::DenseReduce": {"ngroups": "groups", "stride": "run"},
-  "star/star_simd.cpp::SumRun": {"n": "len"},
-  "sddmm/sddmm_simd.cpp::DotRows": {"nnz": "nnz", "n": "contract"},
-  "sddmm/sddmm_simd.cpp::DotOneBlk": {"n": "contract"},
-  "csf_simd.cpp::AxpyN": {"n": "len", "nv": "len"},
-  "dense/dense_simd.cpp::CountCapped": {"n": "len"}
+  "tspmm/tspmm_simd.cpp::Axpy": {
+   "N": "N"
+  },
+  "tspmm/tspmm_simd.cpp::Csc": {
+   "nrows": "rows",
+   "N": "N",
+   "expr:(e1)-(e0)": "row_nnz"
+  },
+  "tspmm/tspmm_simd.cpp::L1Workspace": {
+   "Bt": "batch",
+   "N": "N",
+   "C": "rows",
+   "expr:(hi)-(lo)": "row_nnz"
+  },
+  "outer/outer_simd.cpp::Row": {
+   "n": "len"
+  },
+  "outer/outer_simd.cpp::OuterRows": {
+   "nA": "rows",
+   "nB": "len"
+  },
+  "star/star_simd.cpp::RunSum": {
+   "S": "run"
+  },
+  "star/star_simd.cpp::DenseReduce": {
+   "ngroups": "groups",
+   "stride": "run"
+  },
+  "star/star_simd.cpp::SumRun": {
+   "n": "len"
+  },
+  "sddmm/sddmm_simd.cpp::DotRows": {
+   "nnz": "nnz",
+   "n": "contract"
+  },
+  "sddmm/sddmm_simd.cpp::DotOneBlk": {
+   "n": "contract"
+  },
+  "csf_simd.cpp::AxpyN": {
+   "n": "len",
+   "nv": "len"
+  },
+  "dense/dense_simd.cpp::CountCapped": {
+   "n": "len"
+  },
+  "csf_kernels.cpp::occupancy": {
+   "_host": true
+  },
+  "csf_kernels.cpp::finish": {
+   "_host": true
+  },
+  "csf_kernels.cpp::radix_sort_sum": {
+   "_host": true
+  },
+  "csf_kernels.cpp::inner": {
+   "_host": true
+  },
+  "csf_kernels.cpp::JoinStream::pull_merge": {
+   "_host": true
+  },
+  "csf_kernels.cpp::JoinStream::pull": {
+   "_host": true
+  },
+  "csf_simd.cpp::L1Mem": {
+   "_host": true
+  },
+  "csf_simd.cpp::StreamGBs": {
+   "_host": true
+  },
+  "csf_simd.cpp::StreamFmaT": {
+   "_host": true
+  },
+  "csf_simd.cpp::StreamFma": {
+   "_host": true
+  },
+  "kernel_support.cpp::probe_sddmm": {
+   "_host": true
+  },
+  "kernel_support.cpp::probe_dfstar": {
+   "_host": true
+  },
+  "kernel_support.cpp::probe_chainsp": {
+   "_host": true
+  },
+  "kernel_support.cpp::probe_outer": {
+   "_host": true
+  },
+  "kernel_support.cpp::probe_ndvec_impl": {
+   "_host": true
+  },
+  "kernel_support.cpp::run_stream": {
+   "_host": true
+  },
+  "sparse_coo_kernels.cpp::join_once": {
+   "_host": true
+  },
+  "sparse_coo_kernels.cpp::einsum_core": {
+   "_host": true
+  },
+  "sparse_coo_kernels.cpp::predict_step": {
+   "_host": true
+  },
+  "sparse_coo_kernels.cpp::plan_einsum": {
+   "_host": true
+  },
+  "sparse_coo_kernels.cpp::einsum_backward": {
+   "_host": true
+  },
+  "spgemm/spgemm.cpp::analyse": {
+   "_host": true
+  },
+  "chainsp/chainsp.cpp::flops_of": {
+   "_host": true
+  },
+  "chainsp/chainsp.cpp::cost_of": {
+   "_host": true
+  },
+  "chainsp/chainsp.cpp::plan": {
+   "_host": true
+  },
+  "dense/dense_fused.cpp::predict_star": {
+   "_host": true
+  },
+  "star/star.cpp::reduce": {
+   "_host": true
+  },
+  "star/star.cpp::shape": {
+   "_host": true
+  },
+  "star/star.cpp::run": {
+   "_host": true
+  },
+  "sddmm/sddmm.cpp::plan_decomposition": {
+   "_host": true
+  },
+  "sddmm/sddmm.cpp::pattern_cost": {
+   "_host": true
+  },
+  "sddmm/sddmm.cpp::einsum_at_pattern_impl": {
+   "_host": true
+  },
+  "csf_kernels.cpp::axpy_k": {
+   "n": "len"
+  },
+  "csf_kernels.cpp::axpy": {
+   "n": "len",
+   "N": "arity"
+  },
+  "csf_kernels.cpp::axpy_group": {
+   "n": "len"
+  },
+  "csf_simd.cpp::AxpyGroupT": {
+   "nv": "len",
+   "g": "fused_rows"
+  },
+  "spgemm/spgemm.cpp::multiply": {
+   "expr:(arp[i+1])-(arp[i])": "row_nnz",
+   "expr:(brp[k+1])-(brp[k])": "row_nnz"
+  },
+  "chainsp/chainsp.cpp::spair": {
+   "nnz": "nnz",
+   "Fz": "N"
+  },
+  "chainsp/fused_chain.cpp::rows_kernel": {
+   "Z": "N",
+   "N": "contract",
+   "expr:(((i<nnz))/(?))*(nnz)": "(nnz)",
+   "expr:(((i<nnz))/(?))": "(rows)"
+  },
+  "chainsp/fused_chain.cpp::chain_rows": {
+   "cells": "nnz"
+  },
+  "outer/outer.cpp::emit_row": {
+   "nB": "len"
+  },
+  "mkl/mkl_route.cpp::spmm": {
+   "MR": "rows",
+   "N": "N"
+  },
+  "dense/dense_fused_simd.cpp::RowSum": {
+   "n": "run"
+  },
+  "dense/dense_fused_simd.cpp::StarFused": {
+   "S": "groups",
+   "B": "blocks",
+   "k": "arity"
+  },
+  "dense/dense_fused_simd.cpp::DotRows": {
+   "S": "groups",
+   "B": "run",
+   "k": "arity",
+   "e": "min(run,65536)",
+   "expr:(((b<B))/(?))": "(max(1,run/65536))"
+  },
+  "dense/dense_fused_simd.cpp::StarBwdRS": {
+   "S": "groups",
+   "B": "blocks",
+   "m": "arity",
+   "ny": "N"
+  },
+  "dense/dense_fused_simd.cpp::ChainRows": {
+   "C": "N",
+   "B": "contract",
+   "D": "len",
+   "R": "fused_rows",
+   "NV": "arity",
+   "cw": "N"
+  },
+  "dense/dense_simd.cpp::Compact": {
+   "n": "len",
+   "kChunk": "len",
+   "end": "len",
+   "base": "run"
+  },
+  "batched/batched.cpp::own_kernel": {
+   "expr:(((i<nnz))/(?))*(nnz)": "(nnz)",
+   "expr:(((i<nnz))/(?))": "(rows)"
+  },
+  "sddmm/sddmm_simd.cpp::DotRowsBlocked": {
+   "n": "contract"
+  },
+  "sddmm/sddmm_simd.cpp::DotCellsVec": {
+   "n": "contract"
+  }
  }
 }
