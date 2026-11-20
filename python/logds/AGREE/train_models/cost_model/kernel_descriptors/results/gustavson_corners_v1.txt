@@ -1,0 +1,5 @@
+spgemm::multiply numeric pass (Stats::numeric_ms, median of 7, core 0), probe: results/probe_gustavson.cpp
+M=4000 K=512 N=256 ra=8 rb=16 | nnzA=31775 nnzB=7961 flops=494058 nnzC=401416 | numeric 1406337 ns (2.85 ns/flop, 44.3 ns/start, 3.5 ns/Cnnz) symbolic 620258 ns   [bitmap rows]
+M=2000 K=4096 N=2097152 ra=8 rb=8 | nnzA=15987 nnzB=32768 flops=127896 nnzC=127895 | numeric 4058513 ns (31.73 ns/flop, 253.9 ns/start, 31.7 ns/Cnnz) symbolic 440297 ns   [list rows + sort]
+M=4000 K=2097152 N=4096 ra=8 rb=8 | nnzA=32000 nnzB=16762712 flops=255743 nnzC=253974 | numeric 4501004 ns (17.60 ns/flop, 140.7 ns/start, 17.7 ns/Cnnz) symbolic 1979369 ns   [bitmap rows]
+user's closed form (hypot core+streams + spill), my profile, user's constants (2.8 ns store-forward, 6.5 ns/row, 1.35*op_VRmwUnaligned): pred/meas 1.47, 0.16, 0.17
