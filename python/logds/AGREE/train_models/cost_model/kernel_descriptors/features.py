@@ -40,6 +40,20 @@ def evaluate(expr, env):
     return float(eval(expr, {'__builtins__': {}, 'min': min, 'max': max}, ns))   # expr is produced by extract.py (not user input)
 
 
+def route_flops(route, desc, roles, table, env):
+    """FLOPs a route's kernels execute for the canonical sizes in env (N, nnz, rows, lanes, ...): sum over table['routes'][route]['kernels'].
+    Returns None when the route has no priced kernel (opaque / host-only) or a needed symbol is missing from env."""
+    e = table['routes'].get(route)
+    if not e or not e.get('kernels'): return None
+    idx = {f"{d['file']}::{d['function']}": d for d in desc}; tot = 0.0
+    for k in e['kernels']:
+        ov = table.get('flops_override', {}).get(k)
+        c = dict(flops=ov) if ov else canonical(idx[k], roles)
+        try: tot += evaluate(c['flops'], env)
+        except NameError: return None
+    return tot
+
+
 def main():
     desc = json.load(open(sys.argv[1])); roles = json.load(open(sys.argv[2] if len(sys.argv) > 2 else os.path.join(HERE, 'param_roles.json')))
     withf = [d for d in desc if d['flops_expr'] != '0']; full = 0; cnt = Counter(); host = 0

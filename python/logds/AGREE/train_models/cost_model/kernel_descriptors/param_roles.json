@@ -250,6 +250,39 @@
   },
   "sddmm/sddmm_simd.cpp::DotCellsVec": {
    "n": "contract"
+  },
+  "csf_simd.cpp::OpNs": {
+   "_host": true
+  },
+  "csf_simd.cpp::TimeScalar": {
+   "_host": true
+  },
+  "csf_simd.cpp::TimeVec": {
+   "_host": true
+  },
+  "kernel_support.cpp::probe_batched": {
+   "_host": true
+  },
+  "kernel_support.cpp::probe_rows": {
+   "_host": true
+  },
+  "kernel_support.cpp::probe_spgemm": {
+   "_host": true
+  },
+  "kernel_support.cpp::probe_tspmm": {
+   "_host": true
+  },
+  "kernel_support.cpp::run_batched": {
+   "_host": true
+  },
+  "kernel_support.cpp::run_tspmm": {
+   "_host": true
+  },
+  "dense/dense_fused.cpp::choose_star": {
+   "_host": true
+  },
+  "dense/dense_fused.cpp::predict_chain": {
+   "_host": true
   }
  }
 }
