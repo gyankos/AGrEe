@@ -99,3 +99,18 @@ TEST_CASE("op probe: every cost is positive and the orderings of the hardware ho
     CHECK(at(OpKind::SDivLat) >= at(OpKind::SAddLat) * 0.9);
     CHECK(at(OpKind::VSqrtTp) >= at(OpKind::VAddTp));
 }
+
+TEST_CASE("op probe: L1 loads, stores and gathers; streaming bandwidth falls out of the cache and round-trips through the file", "[machine]") {
+    const double ld = logds::AGREE::csf::simd::op_ns(static_cast<int>(OpKind::VLoadTp), 200000), st = logds::AGREE::csf::simd::op_ns(static_cast<int>(OpKind::VStoreTp), 200000), ga = logds::AGREE::csf::simd::op_ns(static_cast<int>(OpKind::VGatherL1), 200000);
+    WARN("L1 ns per vector: load " << ld << ", store " << st << ", gather " << ga);
+    CHECK(ld > 0); CHECK(st > 0); CHECK(ga > 0); CHECK(ld < 5.0); CHECK(st < 5.0); CHECK(ga < 50.0);
+    CHECK(ga > ld);                                                   // a gather is more than a plain load
+    const double small = logds::AGREE::csf::simd::stream_gbs(0, 16384), big = logds::AGREE::csf::simd::stream_gbs(0, std::size_t(256) << 20), rw = logds::AGREE::csf::simd::stream_gbs(1, std::size_t(1) << 20);
+    WARN("stream GB/s: read 16 KiB " << small << ", read 256 MiB " << big << ", axpy 1 MiB " << rw);
+    CHECK(small > 0); CHECK(big > 0); CHECK(rw > 0); CHECK(small > big);   // the cache is faster than DRAM
+    std::ostringstream o; for (int k = 12; k <= 27; ++k) o << "param bw_rd_" << k << " " << 200.0 / (1 + (k - 12)) << "\nparam bw_rw_" << k << " " << 100.0 / (1 + (k - 12)) << "\n";
+    Machine m; REQUIRE(parse_text(o.str(), m));
+    CHECK(is_machine_param("bw_rd_20")); CHECK_FALSE(is_machine_param("bw_rd_99")); CHECK(m.stream_gbs(false, std::pow(2.0, 12)) == Catch::Approx(200.0)); CHECK(m.stream_gbs(true, std::pow(2.0, 27)) == Catch::Approx(100.0 / 16));
+    double prev = 1e30; for (double w = 4096; w < 1.3e8; w *= 1.09) { const double b = m.stream_gbs(false, w); CHECK(b <= prev + 1e-9); prev = b; }
+    const Machine none; CHECK(none.stream_gbs(false, 1e6) == 0.0);
+}

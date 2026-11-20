@@ -61,7 +61,12 @@ bool op_index(const std::string& n, int& i) {
     const auto e = magic_enum::enum_cast<OpKind>(n.substr(3)); if (!e || *e == OpKind::Count) return false;
     i = static_cast<int>(*e); return true;
 }
-bool is_machine_param(const std::string& n) { int i; if (lat_index(n, i) || op_index(n, i)) return true; for (const Field& f : kFields) if (n == f.name) return true; return false; }
+// "bw_rd_<k>" / "bw_rw_<k>": streaming bandwidth at 2^k bytes
+bool bw_index(const std::string& n, bool& rw, int& i) {
+    if (n.rfind("bw_rd_", 0) == 0) rw = false; else if (n.rfind("bw_rw_", 0) == 0) rw = true; else return false;
+    i = std::atoi(n.c_str() + 6) - Machine::kBwMinLog2; return i >= 0 && i < Machine::kBwN;
+}
+bool is_machine_param(const std::string& n) { int i; bool rw; if (lat_index(n, i) || op_index(n, i) || bw_index(n, rw, i)) return true; for (const Field& f : kFields) if (n == f.name) return true; return false; }
 
 bool parse_text(const std::string& text, Machine& m) {
     std::istringstream in(text); std::string line; bool any = false;
@@ -72,6 +77,7 @@ bool parse_text(const std::string& text, Machine& m) {
         bool known = false;
         if (int li; lat_index(k, li)) { m.lat_ns[li] = v; any = true; continue; }
         if (int oi; op_index(k, oi)) { m.op_ns[oi] = v; any = true; continue; }
+        { int bi = 0; bool rw = false; if (bw_index(k, rw, bi)) { (rw ? m.bw_rw : m.bw_rd)[bi] = v; any = true; continue; } }
         for (const Field& f : kFields) if (k == f.name) { m.*(f.member) = v; known = true; break; }
         if (!known) continue;
         any = true;
@@ -109,6 +115,18 @@ double Machine::latency_ns(double bytes) const {
     if (lat_ns[i] <= 0) return lat_ns[j];
     const double t = std::clamp((x - i) / static_cast<double>(j - i), 0.0, 1.0);
     return std::exp(std::log(lat_ns[i]) + t * (std::log(lat_ns[j]) - std::log(lat_ns[i])));
+}
+double Machine::stream_gbs(bool rw, double bytes) const {
+    const double* a = rw ? bw_rw : bw_rd; int first = -1, last = -1;
+    for (int i = 0; i < kBwN; ++i) if (a[i] > 0) { if (first < 0) first = i; last = i; }
+    if (first < 0) return 0.0;
+    const double x = std::clamp(std::log2(std::max(bytes, 1.0)) - kBwMinLog2, static_cast<double>(first), static_cast<double>(last));
+    int i = std::min(static_cast<int>(x), std::max(first, last - 1)); if (last == first) return a[first];
+    while (i < last - 1 && a[i + 1] <= 0) ++i;
+    int j = i + 1; while (j < last && a[j] <= 0) ++j;
+    if (a[i] <= 0) return a[j];
+    const double t = std::clamp((x - i) / static_cast<double>(j - i), 0.0, 1.0);
+    return std::exp(std::log(a[i]) + t * (std::log(a[j]) - std::log(a[i])));
 }
 Machine::Machine() { from_file = load(config_path(), *this); }
 
@@ -173,6 +191,12 @@ Machine calibrate_machine(const std::string& path, std::string* note) {
       for (int i = 0; i < kOpN; ++i) m.op_ns[i] = csf::simd::op_ns(i, 4'000'000);
       if (pinned) sched_setaffinity(0, sizeof old, &old);
       acc << "ops (ns): vfma tp " << m.op(OpKind::VFmaTp) << " lat " << m.op(OpKind::VFmaLat) << ", vdiv tp " << m.op(OpKind::VDivTp) << ", scalar add lat " << m.op(OpKind::SAddLat) << "; "; }
+    // streaming bandwidth curves (sequential Highway sweeps, pinned): the throughput counterpart of the latency curve
+    { cpu_set_t old; const bool pinned = sched_getaffinity(0, sizeof old, &old) == 0;
+      if (const int cpu = sched_getcpu(); pinned && cpu >= 0) { cpu_set_t one; CPU_ZERO(&one); CPU_SET(cpu, &one); sched_setaffinity(0, sizeof one, &one); }
+      for (int i = 0; i < Machine::kBwN; ++i) { const std::size_t b = std::size_t(1) << (Machine::kBwMinLog2 + i); m.bw_rd[i] = csf::simd::stream_gbs(0, b); m.bw_rw[i] = csf::simd::stream_gbs(1, b); }
+      if (pinned) sched_setaffinity(0, sizeof old, &old);
+      acc << "stream GB/s read 4K/1M/128M: " << m.bw_rd[0] << "/" << m.bw_rd[8] << "/" << m.bw_rd[15] << "; "; }
     // effective cache capacities and latencies: a pointer-chase sweep (cache_probe.hpp)
     bool llc_measured = false;
     { const CacheProfile cp = profile_caches();
@@ -203,6 +227,7 @@ Machine calibrate_machine(const std::string& path, std::string* note) {
         << "param llc_cells " << m.llc_cells << "\nparam hp4_us " << m.hp4_us << "\nparam hp2_us " << m.hp2_us << "\n"
         << "param routes.min_dflops " << m.min_dflops << "\n";
       for (int i = 0; i < Machine::kLatN; ++i) if (m.lat_ns[i] > 0) f << "param lat_ns_" << Machine::kLatMinLog2 + i << " " << m.lat_ns[i] << "\n";
+      for (int i = 0; i < Machine::kBwN; ++i) { if (m.bw_rd[i] > 0) f << "param bw_rd_" << Machine::kBwMinLog2 + i << " " << m.bw_rd[i] << "\n"; if (m.bw_rw[i] > 0) f << "param bw_rw_" << Machine::kBwMinLog2 + i << " " << m.bw_rw[i] << "\n"; }
       for (int i = 0; i < kOpN; ++i) if (m.op_ns[i] > 0) f << "param op_" << magic_enum::enum_name(static_cast<OpKind>(i)) << " " << m.op_ns[i] << "\n";
       for (const Field& fl : kFields) { const std::string n = fl.name; if (n == "llc_cells" || n == "hp4_us" || n == "hp2_us" || n == "routes.min_dflops") continue; f << "param " << n << " " << m.*(fl.member) << "\n"; } }
     std::filesystem::rename(tmp, path, ec);

@@ -318,7 +318,6 @@ def analyse_function(fn, file):
             if not c.startswith('hn::'): calls[c] = calls.get(c, 0) + 1
     leaves = []
     for L in loops:
-        if not L['leaf']: continue
         node = L['_node']; v = L['var']; acc = {}; ops = {}; cnt = set()
         for n in walk(node.child_by_field_name('body')):
             if n.type == 'update_expression': a_ = strip(n.child_by_field_name('argument')); cnt.add(txt(a_)) if a_ is not None and a_.type == 'identifier' else None
@@ -355,13 +354,23 @@ def analyse_function(fn, file):
             r = e['role'] - {'?'} if (e['role'] - {'?'}) else e['role']; role = 'rw' if ('rw' in r or ('r' in r and 'w' in r)) else (sorted(r)[0] if len(r) == 1 else '?')
             if not arr or arr in ('d', 'L'): continue
             streams.append(dict(array=arr, role=role, stride=e['stride'], coef=e['coef'], via=sorted(e['via'])))
-        leaves.append(dict(loop=L['id'], fp=None, var=v, init=L['init'], bound=L['bound'], step=L['step'], depth=L['depth'], streams=streams, ops=dict(sorted(ops.items()))))
+        L['_ind'] = {st['array'] for st in streams if st['stride'] == 'indirect'}      # arrays whose address goes through an index array w.r.t. THIS loop's variable (anywhere in its body)
+        if L['leaf']: leaves.append(dict(loop=L['id'], fp=None, var=v, init=L['init'], bound=L['bound'], step=L['step'], depth=L['depth'], streams=streams, ops=dict(sorted(ops.items()))))
+    for L in loops:                                           # row / element gathers a loop starts itself: indirect arrays that are not already indirect inside a child loop (each is one random access per iteration of this loop)
+        kids = [M for M in loops if M['parent'] == L['id']]; L['gathers'] = sorted(L['_ind'] - set().union(*[M['_ind'] for M in kids])) if kids else sorted(L['_ind'])
+        ch = set()                                            # independent carried accumulators of the loop's own body: x = f(.., x ..) or x += ..  (vector or floating-point variables)
+        for n in own_nodes(L['_node'].child_by_field_name('body')):
+            if n.type == 'assignment_expression':
+                l_ = strip(n.child_by_field_name('left'))
+                if l_ is None or l_.type != 'identifier' or F.types.get(txt(l_)) not in ('vec', 'fp'): continue
+                if op_of(n) in ('+=', '-=', '*=', '/=') or txt(l_) in re.findall(r'[A-Za-z_]\w*', txt(n.child_by_field_name('right'))): ch.add(txt(l_))
+        L['chains'] = len(ch)
     for L in loops:                                           # carried loops: empty init, the same variable driven by an earlier sibling loop
         if L['kind'] == 'for' and L['var'] and not L['init']:
             prev = [M for M in loops if M['parent'] == L['parent'] and M['var'] == L['var'] and M['line'] < L['line'] and M['step']]
             if prev: L['carry'] = prev[-1]['step']
     # flops: every loop's OWN body times the trip counts of its enclosing nest; straight-line code outside any loop once
-    fl = []
+    fl = []; cx = {}
     for L in loops:
         c = fp_count(F, L['_node'].child_by_field_name('body')); chain = []; k = L['id']
         while k is not None: chain.append(trip_expr(loops[k])); k = loops[k]['parent']
@@ -369,11 +378,16 @@ def analyse_function(fn, file):
         per = '+'.join(x for x in (str(c['scalar_flops']) if c['scalar_flops'] else '', f"{c['vec_flops_per_lane']:g}*L" if c['vec_flops_per_lane'] else '') if x) or '0'
         L['flops_per_iter'] = per
         if per != '0': fl.append(f"({per})*{L['trips']}")
+        L['classes'] = c['classes']; L['n_gathers'] = len(L['gathers'])
+        for k_, v_ in c['classes'].items():
+            if v_: cx.setdefault(k_, []).append(f"({v_}{'*L' if k_ in ('gather', 'scatter') else ''})*{L['trips']}")
     oc = fp_count(F, F.body)                                   # straight-line code outside every loop (once)
     po = '+'.join(x for x in (str(oc['scalar_flops']) if oc['scalar_flops'] else '', f"{oc['vec_flops_per_lane']:g}*L" if oc['vec_flops_per_lane'] else '') if x)
     if po: fl.append(po)
+    for k_, v_ in oc['classes'].items():
+        if v_: cx.setdefault(k_, []).append(f"{v_}{'*L' if k_ in ('gather', 'scatter') else ''}")
     for lf in leaves: lf['fp'] = loops[lf['loop']]['fp']; lf['flops_per_iter'] = loops[lf['loop']]['flops_per_iter']; lf['trips'] = loops[lf['loop']]['trips']
-    for L in loops: L.pop('_node')
+    for L in loops: L.pop('_node'); L.pop('_ind')
     params = []
     for n_ in walk(fn.child_by_field_name('declarator')):
         if n_.type == 'parameter_declaration':
@@ -381,9 +395,14 @@ def analyse_function(fn, file):
             if nm: params.append(dict(name=nm, type=norm(txt(n_.child_by_field_name('type'))) + ('*' if ptr else ''), pointer=bool(ptr)))
     locals_ = {k: norm(txt(v_)) for k, v_ in F.defs.items()}      # alias / local definitions (e0 = optr[j]): what a loop bound symbol stands for
     return dict(file=file, function=name, params=params, locals=locals_, line=fn.start_point[0] + 1, loops=loops, n_loops=len(loops), max_depth=max([l['depth'] for l in loops], default=-1) + 1 if loops else 0,
-                leaves=leaves, flops_expr=' + '.join(fl) if fl else '0', fp_outside=oc, unknown_arith=sum(l['fp']['unknown_arith'] for l in loops) + oc['unknown_arith'], special={k: v for l in loops for k, v in l['fp']['special'].items()}, calls=dict(sorted(calls.items())), highway=hwy, mkl=any(c.startswith(('mkl_', 'cblas_')) for c in calls))
+                leaves=leaves, flops_expr=' + '.join(fl) if fl else '0', counts_expr={k_: ' + '.join(v_) for k_, v_ in cx.items()}, fp_outside=oc, unknown_arith=sum(l['fp']['unknown_arith'] for l in loops) + oc['unknown_arith'], special={k: v for l in loops for k, v in l['fp']['special'].items()}, calls=dict(sorted(calls.items())), highway=hwy, mkl=any(c.startswith(('mkl_', 'cblas_')) for c in calls))
 
 
+VEC_CLASS = {'arith': {'Add', 'Sub', 'Mul', 'MulAdd', 'MulSub', 'NegMulAdd', 'NegMulSub', 'MulFixedPoint15'}, 'div': {'Div'}, 'sqrt': {'Sqrt'}, 'reduce': {'ReduceSum', 'SumOfLanes', 'ReduceMax', 'ReduceMin'},
+             'load': {'Load', 'LoadU', 'LoadN', 'LoadNOr', 'MaskedLoad', 'MaskedLoadOr', 'LoadDup128'}, 'store': {'Store', 'StoreU', 'StoreN', 'BlendedStore', 'MaskedStore'},
+             'gather': {'GatherIndex', 'GatherOffset', 'MaskedGatherIndex', 'GatherIndexN'}, 'scatter': {'ScatterIndex', 'ScatterOffset'}}   # instruction classes of the L1 port model (vector instructions; gather / scatter count ELEMENTS = lanes per instruction)
+VEC_CLASS_OF = {op: c for c, ops in VEC_CLASS.items() for op in ops}
+CLASSES = ['arith', 'div', 'sqrt', 'reduce', 'load', 'store', 'gather', 'scatter', 'sload', 'sstore']   # sload / sstore: scalar element reads / writes (a[i], val[src[e]])
 HWY_FLOPS = {'Add': 1, 'Sub': 1, 'Mul': 1, 'Div': 1, 'MulAdd': 2, 'MulSub': 2, 'NegMulAdd': 2, 'NegMulSub': 2, 'Sqrt': 1, 'ReduceSum': 1, 'SumOfLanes': 1, 'MulFixedPoint15': 1}   # flops per LANE of one vector op
 
 
@@ -408,8 +427,10 @@ def in_index(n, stop):
 UNK_LOG = []   # (function line, expression text) of arithmetic whose operand types are not known: the to-do list of the type table
 def fp_count(F, root):
     """Floating-point work of a statement list (own level): scalar ops by kind (certain = operand types known), unknown-typed arithmetic, math-library calls, Highway ops -> flops per lane."""
-    sc = {}; unk = 0; special = {}; vec = 0.0; vops = {}
+    sc = {}; unk = 0; special = {}; vec = 0.0; vops = {}; cls = {c: 0 for c in CLASSES}
     for n in own_nodes(root):
+        if n.type == 'subscript_expression' and not in_index(n, root) and not (n.parent is not None and n.parent.type == 'subscript_expression' and n.parent.child_by_field_name('argument') == n) and F.fp(n) != 'ptr':
+            p_ = n.parent; cls['sstore' if (p_ is not None and p_.type == 'assignment_expression' and p_.child_by_field_name('left') == n) else 'sload'] += 1
         if n.type == 'binary_expression' and op_of(n) in ('+', '-', '*', '/'):
             t = F.fp(n)
             if t == 'fp': sc[op_of(n)] = sc.get(op_of(n), 0) + 1
@@ -423,9 +444,10 @@ def fp_count(F, root):
             elif t == 'unk': unk += 1; UNK_LOG.append((F.node.start_point[0] + 1, txt(n)[:90]))
         elif n.type == 'call_expression':
             c = callee(n); s_ = short(c)
+            if c.startswith('hn::') and s_ in VEC_CLASS_OF: cls[VEC_CLASS_OF[s_]] += 1
             if c.startswith('hn::') and s_ in HWY_FLOPS: vec += HWY_FLOPS[s_]; vops[s_] = vops.get(s_, 0) + 1
             elif s_ in Func.MATH and not c.startswith('hn::'): special[s_] = special.get(s_, 0) + 1
-    return dict(scalar={k: v for k, v in sorted(sc.items())}, scalar_flops=sum(sc.values()), unknown_arith=unk, special=special, vec_flops_per_lane=vec)
+    return dict(scalar={k: v for k, v in sorted(sc.items())}, scalar_flops=sum(sc.values()), unknown_arith=unk, special=special, vec_flops_per_lane=vec, classes=cls)
 
 
 def trip_expr(L):

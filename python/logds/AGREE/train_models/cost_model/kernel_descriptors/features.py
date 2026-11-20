@@ -19,9 +19,9 @@ def clean(expr):
 def symbols(expr): return [s for s in dict.fromkeys(re.findall(r'(?<![\w.>])([A-Za-z_]\w*)(?!\w*\()', clean(expr))) if s not in IGNORE]
 
 
-def canonical(desc, roles):
+def canonical(desc, roles, expr=None):
     key = f"{desc['file']}::{desc['function']}"; fr = roles['functions'].get(key, {}); dflt = roles['defaults_by_name']
-    e = clean(desc['flops_expr'])
+    e = clean(desc['flops_expr'] if expr is None else expr)
     for k, role in fr.items():                                  # expression patterns first: (e1)-(e0) -> row_nnz
         if k.startswith('expr:'): e = e.replace(k[5:], role)
     sym = symbols(e); out = {}; unresolved = []

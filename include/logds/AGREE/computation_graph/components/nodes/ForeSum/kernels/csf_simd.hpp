@@ -41,5 +41,7 @@ std::size_t lanes_f32();
 std::size_t lanes_f64();
 // Cost of ONE arithmetic operation of the active target, in ns (min of 5 timed loops of `iters`): `which` is hw/machine.hpp OpKind (vector latency / throughput, scalar latency). Used by the machine calibration only.
 double op_ns(int which, std::int64_t iters);
+// Streaming bandwidth in GB/s over a working set of `bytes` that stays in the cache level it fits: mode 0 = read-only sum, mode 1 = y += a*x (two reads and a write per element). Calibration only.
+double stream_gbs(int mode, std::size_t bytes);
 
 }  // namespace logds::AGREE::csf::simd

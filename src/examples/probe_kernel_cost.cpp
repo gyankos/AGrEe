@@ -2,6 +2,7 @@
 //   kernel,params...,ns_per_call,useful_flops,working_set_bytes
 // usage: probe_kernel_cost dot_rows <nnz> <n> <rows>          cells each dotting an A row with a random B row of length n (A, B: `rows` x n)
 //        probe_kernel_cost csc <nrows> <row_nnz> <N> <grows>   output rows, each the sum of row_nnz scaled rows (length N) of G (`grows` rows) gathered through grow[]
+//        probe_kernel_cost profile x x x                        prints the machine.conf lines of the op costs and the streaming-bandwidth curves (median of 5 runs each; run pinned), to append to config/machine.conf
 //        probe_kernel_cost axpy <R> <N> <C>                    l1_workspace with one batch of R entries: W[ccol] += val * G[grow] over rows of length N (C distinct rows)
 // The time is the minimum of 9 calls after 2 warm-up calls (the data stay in whatever cache level they fit). Compared with the model in python/.../kernel_descriptors/validate_costs.py.
 #include <algorithm>
@@ -14,7 +15,10 @@
 #include <string>
 #include <vector>
 
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/csf_simd.hpp"
+#include "logds/AGREE/hw/machine.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/sddmm/sddmm_simd.hpp"
+#include <magic_enum/magic_enum.hpp>
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/tspmm/tspmm_simd.hpp"
 
 using Clock = std::chrono::steady_clock;
@@ -28,6 +32,15 @@ static std::vector<float> rnd(std::size_t n, std::mt19937& g) { std::vector<floa
 int main(int argc, char** argv) {
     if (argc < 5) { std::fprintf(stderr, "usage: see the header of probe_kernel_cost.cpp\n"); return 2; }
     const std::string k = argv[1]; std::mt19937 g(7);
+    if (k == "profile") {
+        namespace M = logds::AGREE::coo::machine; namespace S = logds::AGREE::csf::simd;
+        auto med = [](std::vector<double> v) { std::sort(v.begin(), v.end()); return v[v.size() / 2]; };
+        for (int i = 0; i < M::kOpN; ++i) { std::vector<double> v; for (int r = 0; r < 5; ++r) v.push_back(S::op_ns(i, 2000000)); std::printf("param op_%s %.6g\n", std::string(magic_enum::enum_name(static_cast<M::OpKind>(i))).c_str(), med(v)); }
+        for (int i = 0; i < M::Machine::kBwN; ++i) { const std::size_t b = std::size_t(1) << (M::Machine::kBwMinLog2 + i);
+            std::vector<double> a, c; for (int r = 0; r < 5; ++r) { a.push_back(S::stream_gbs(0, b)); c.push_back(S::stream_gbs(1, b)); }
+            std::printf("param bw_rd_%d %.6g\nparam bw_rw_%d %.6g\n", M::Machine::kBwMinLog2 + i, med(a), M::Machine::kBwMinLog2 + i, med(c)); }
+        return 0;
+    }
     auto arg = [&](int i) { return static_cast<std::size_t>(std::strtoull(argv[i], nullptr, 10)); };
     if (k == "dot_rows") {
         const std::size_t nnz = arg(2), n = arg(3), rows = arg(4);

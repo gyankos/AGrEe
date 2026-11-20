@@ -12,7 +12,7 @@ namespace logds::AGREE::coo::machine {
 
 // Arithmetic op costs of the active SIMD target (ns per ONE op; V = one full vector of the target, S = scalar; Lat = dependent chain, Tp = reciprocal throughput with 8 independent chains).
 // The file keys are "op_" + the enumerator's name (magic_enum): op_VFmaTp, op_SDivLat ...  T_compute = flops / lanes * op cost; compare with the memory terms (latency_ns).
-enum class OpKind : int { VAddLat, VAddTp, VMulTp, VFmaLat, VFmaTp, VDivLat, VDivTp, VSqrtTp, VFma64Tp, VDiv64Tp, SAddLat, SMulLat, SDivLat, SDiv64Lat, Count };
+enum class OpKind : int { VAddLat, VAddTp, VMulTp, VFmaLat, VFmaTp, VDivLat, VDivTp, VSqrtTp, VFma64Tp, VDiv64Tp, SAddLat, SMulLat, SDivLat, SDiv64Lat, VLoadTp, VStoreTp, VGatherL1, Count };   // VLoadTp / VStoreTp: one vector load / store, L1-resident; VGatherL1: one gather instruction (index load included), L1-resident table
 constexpr int kOpN = static_cast<int>(OpKind::Count);
 
 struct Machine {
@@ -31,6 +31,10 @@ struct Machine {
     // latency curve of the memory hierarchy: ns per dependent load at working sets 2^kLatMinLog2 .. 2^(kLatMinLog2+kLatN-1) bytes (0 = not measured); latency_ns() interpolates linearly in log2(bytes) (log-log in ns), flat outside.
     static constexpr int kLatMinLog2 = 12, kLatN = 15;   // 4 KiB .. 64 MiB
     double lat_ns[kLatN] = {};
+    // streaming bandwidth (GB/s per core) at working sets 2^kBwMinLog2 .. 2^(kBwMinLog2+kBwN-1) bytes: bw_rd = read-only sum, bw_rw = y += a*x (2 reads + 1 write); 0 = not measured. File keys bw_rd_<k> / bw_rw_<k>.
+    static constexpr int kBwMinLog2 = 12, kBwN = 16;   // 4 KiB .. 128 MiB
+    double bw_rd[kBwN] = {}, bw_rw[kBwN] = {};
+    double stream_gbs(bool rw, double bytes) const;     // interpolated log-log, flat outside; 0 when nothing is measured
     double op_ns[kOpN] = {};                    // 0 = not measured
     double op(OpKind k) const { return op_ns[static_cast<int>(k)]; }
     double latency_ns(double bytes) const;

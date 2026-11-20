@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <sys/mman.h>
 #include <cstring>
 #include <string>
 
@@ -12,6 +13,7 @@
 #define HWY_TARGET_INCLUDE "computation_graph/components/nodes/ForeSum/kernels/csf_simd.cpp"
 #include "hwy/foreach_target.h"  // must precede highway.h
 #include "hwy/highway.h"
+#include "hwy/aligned_allocator.h"   // AllocateAligned (L1 port probes)
 #include "hwy/nanobenchmark.h"   // PreventElision (op-cost probe)
 
 HWY_BEFORE_NAMESPACE();
@@ -203,6 +205,57 @@ double TimeScalar(T init, Step step, std::int64_t iters) {   // a plain dependen
     }
     return best;
 }
+
+// L1 port probes: vector loads / stores / gathers over an L1-resident buffer (4 KiB: 64 vectors of 16 floats; the address rotates so that the compiler can neither hoist nor merge the accesses).
+// A loaded vector is consumed by an empty asm statement (no ALU instruction competes with the load ports).
+template <class V> HWY_INLINE void Consume(V v) {
+#if defined(__x86_64__) || defined(_M_X64)
+    asm volatile("" : : "x"(v) : "memory");
+#else
+    hwy::PreventElision(hn::GetLane(v));
+#endif
+}
+double L1Mem(int what, std::int64_t iters) {
+    const hn::ScalableTag<float> d; const std::size_t L = hn::Lanes(d); constexpr std::size_t kBytes = 4096; const std::size_t nv = kBytes / (L * sizeof(float));
+    auto buf = hwy::AllocateAligned<float>(kBytes / sizeof(float) + L); auto idx = hwy::AllocateAligned<std::int32_t>(1024 + L);
+    for (std::size_t i = 0; i < kBytes / sizeof(float); ++i) buf[i] = 1.0f + static_cast<float>(i & 7);
+    std::uint32_t r = 12345; for (std::size_t i = 0; i < 1024 + L; ++i) { r = r * 1664525u + 1013904223u; idx[i] = static_cast<std::int32_t>((r >> 8) & (kBytes / sizeof(float) - 1)); }
+    const auto cst = hn::Set(d, 1.5f); double best = 1e30; const std::size_t mask = nv - 1;   // nv is a power of two
+    for (int trial = 0; trial < 5; ++trial) {
+        const auto t0 = std::chrono::steady_clock::now(); std::size_t o = 0;
+        if (what == 0) for (std::int64_t i = 0; i < iters; ++i, o += 8) { for (int k = 0; k < 8; ++k) Consume(hn::Load(d, buf.get() + ((o + static_cast<std::size_t>(k)) & mask) * L)); }
+        else if (what == 1) for (std::int64_t i = 0; i < iters; ++i, o += 8) { for (int k = 0; k < 8; ++k) hn::Store(cst, d, buf.get() + ((o + static_cast<std::size_t>(k)) & mask) * L); hwy::PreventElision(*buf.get()); }
+        else for (std::int64_t i = 0; i < iters; ++i, o += 8) { for (int k = 0; k < 8; ++k) Consume(hn::GatherIndex(d, buf.get(), hn::Load(hn::ScalableTag<std::int32_t>(), idx.get() + ((o + static_cast<std::size_t>(k)) & 63) * L))); }
+        const auto t1 = std::chrono::steady_clock::now(); hwy::PreventElision(*buf.get());
+        best = std::min(best, std::chrono::duration<double, std::nano>(t1 - t0).count() / (static_cast<double>(iters) * 8.0));
+    }
+    return best;
+}
+// Streaming bandwidth: GB/s over a working set of `bytes` (re-read repeatedly, so it lives in the cache level it fits). mode 0 = read-only sum (4 accumulators); mode 1 = axpy y += a*x on two buffers of bytes/2 (2 reads + 1 write per element,
+// bytes counted = 3/2 of the working set per sweep). The buffer is 2 MiB aligned with MADV_HUGEPAGE. min of 3 trials of >= 256 MiB moved.
+double StreamGBs(int mode, std::size_t bytes) {
+    const hn::ScalableTag<float> d; const std::size_t L = hn::Lanes(d); bytes = std::max<std::size_t>(bytes, 8 * L * sizeof(float));
+    const std::size_t half = (bytes / 2) / (L * sizeof(float)) * L;   // floats per buffer in mode 1
+    const std::size_t n0 = bytes / sizeof(float) / (4 * L) * (4 * L);
+    void* mem = nullptr; if (posix_memalign(&mem, std::size_t(2) << 20, bytes + (std::size_t(2) << 20)) != 0) return 0.0;
+#ifdef MADV_HUGEPAGE
+    madvise(mem, bytes + (std::size_t(2) << 20), MADV_HUGEPAGE);
+#endif
+    float* x = static_cast<float*>(mem); for (std::size_t i = 0; i < bytes / sizeof(float); ++i) x[i] = 0.5f + static_cast<float>(i & 3);
+    float* y = x + half; const auto a = hn::Set(d, 0.999f); double best = 0.0;
+    const double moved = mode == 0 ? static_cast<double>(n0) * sizeof(float) : 3.0 * static_cast<double>(half) * sizeof(float);
+    const std::int64_t reps = std::max<std::int64_t>(1, static_cast<std::int64_t>(256.0 * 1048576.0 / moved));
+    for (int trial = 0; trial < 3; ++trial) {
+        const auto t0 = std::chrono::steady_clock::now(); auto s0 = hn::Zero(d), s1 = s0, s2 = s0, s3 = s0;
+        for (std::int64_t r = 0; r < reps; ++r) {
+            if (mode == 0) for (std::size_t i = 0; i < n0; i += 4 * L) { s0 = hn::Add(s0, hn::LoadU(d, x + i)); s1 = hn::Add(s1, hn::LoadU(d, x + i + L)); s2 = hn::Add(s2, hn::LoadU(d, x + i + 2 * L)); s3 = hn::Add(s3, hn::LoadU(d, x + i + 3 * L)); }
+            else for (std::size_t i = 0; i + L <= half; i += L) hn::StoreU(hn::MulAdd(a, hn::LoadU(d, x + i), hn::LoadU(d, y + i)), d, y + i);
+        }
+        const auto t1 = std::chrono::steady_clock::now(); hwy::PreventElision(hn::GetLane(hn::Add(hn::Add(s0, s1), hn::Add(s2, s3)))); hwy::PreventElision(y[0]);
+        best = std::max(best, moved * static_cast<double>(reps) / std::chrono::duration<double, std::nano>(t1 - t0).count());   // bytes per ns = GB/s
+    }
+    std::free(mem); return best;
+}
 double OpNs(int which, std::int64_t iters) {
     const hn::ScalableTag<float> f; const hn::ScalableTag<double> g; using VF = hn::Vec<decltype(f)>; using VD = hn::Vec<decltype(g)>;
     const auto kf = hn::Set(f, 1.0000001f), cf = hn::Set(f, 0.25f); const auto kd = hn::Set(g, 1.0000001), cd = hn::Set(g, 0.25), half_d = hn::Set(g, 0.5); const auto half_f = hn::Set(f, 0.5f);
@@ -221,6 +274,9 @@ double OpNs(int which, std::int64_t iters) {
         case 11: return TimeScalar<float, 1>(1.0f, [](float x) { return x * 1.0000001f; }, iters);                             // SMulLat
         case 12: return TimeScalar<float, 1>(1.0f, [](float x) { return x / 1.0000001f; }, iters);                             // SDivLat
         case 13: return TimeScalar<double, 1>(1.0, [](double x) { return x / 1.0000001; }, iters);                             // SDiv64Lat
+        case 14: return L1Mem(0, iters);                                                                                       // VLoadTp
+        case 15: return L1Mem(1, iters);                                                                                       // VStoreTp
+        case 16: return L1Mem(2, iters);                                                                                       // VGatherL1
         default: return 0.0;
     }
 }
@@ -240,6 +296,7 @@ HWY_EXPORT(TargetId);
 HWY_EXPORT(LanesF32);
 HWY_EXPORT(LanesF64);
 HWY_EXPORT(OpNs);
+HWY_EXPORT(StreamGBs);
 HWY_EXPORT(IntersectBlocks);
 HWY_EXPORT(BitmapAndRank);
 HWY_EXPORT(BitmapProbe);
@@ -282,6 +339,7 @@ const char* target_name() { return hwy::TargetName(HWY_DYNAMIC_DISPATCH(TargetId
 std::size_t lanes_f32() { return HWY_DYNAMIC_DISPATCH(LanesF32)(); }
 std::size_t lanes_f64() { return HWY_DYNAMIC_DISPATCH(LanesF64)(); }
 double op_ns(int which, std::int64_t iters) { return HWY_DYNAMIC_DISPATCH(OpNs)(which, iters); }
+double stream_gbs(int mode, std::size_t bytes) { return HWY_DYNAMIC_DISPATCH(StreamGBs)(mode, bytes); }
 
 namespace {
 struct EnvInit {  // LOGDS_SIMD caps the target before the first kernel call

@@ -1,36 +1,61 @@
 #!/usr/bin/env python3
-"""T_compute of a kernel from its extracted FLOPs and the measured hardware (config/machine.conf): the physics baseline the learned model corrects.
-  t_compute_ns(desc, roles, machine, env) = vector_flops / (2 * lanes) * op_VFmaTp     (throughput-bound: independent FMAs, every flop counted as half an FMA lane-op)
-  machine = read_machine(path)   ->  {'lanes': simd_f32_lanes, 'op_VFmaTp': ..., 'lat': {log2 bytes: ns}, ...}
-Latency-bound chains (a single accumulator) cost op_VFmaLat instead: pass chains=1.  Scalar flops are not in flops_expr (vector ops only), see extract.py.
-usage: python cost_terms.py descriptors.json machine.conf file::function key=value ...   e.g.  ... tspmm/tspmm_simd.cpp::Axpy N=1024"""
-import json, os, re, sys
+"""Physics baseline of a kernel from its extracted descriptor and the measured hardware (config/machine.conf): four terms,
+   T = max(T_arith, T_load, T_store) + T_other      L1 / port floor per loop iteration (the bottleneck port; divides, sqrt, reductions, L1 gathers on top)
+     + w_stream * StreamBytes / B_stream(W)         streaming roof: vector load/store bytes over the measured bandwidth curve at working-set size W
+     + w_gather * Gathers * L_chase(W)              latency-bound random row / element starts (the loop's own indirect arrays x trips) over the measured pointer-chase curve
+ Arithmetic honours the dependency structure: a loop with k independent carried accumulators costs max(throughput, latency / k) per op (k = 0: no carried dependence -> throughput).
+ w_stream, w_gather are fitted (validate_costs.py), not assumed. Names are the canonical roles of param_roles.json (N, nnz, rows, row_nnz, lanes ...).
+ read_machine(path) / terms(desc, roles, machine, env, ws_bytes) -> dict(l1_ns, stream_bytes, t_stream_ns (w=1), gathers, t_gather_ns (w=1), parts)
+usage: python cost_terms.py descriptors.json machine.conf file::function ws_bytes=.. key=value ...   e.g.  ... sddmm/sddmm_simd.cpp::DotRows ws_bytes=1e6 nnz=20000 contract=128"""
+import json, math, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from features import canonical, evaluate
 
 
 def read_machine(path):
-    m = {}
+    m = {'lat': {}, 'bw_rd': {}, 'bw_rw': {}}
     for line in open(path):
         p = line.split('#')[0].split()
         if len(p) == 3 and p[0] == 'param':
-            try: m[p[1]] = float(p[2])
-            except ValueError: pass
+            try: v = float(p[2])
+            except ValueError: continue
+            k = p[1]; mm = re.fullmatch(r'(lat_ns|bw_rd|bw_rw)_(\d+)', k)
+            if mm: m[{'lat_ns': 'lat'}.get(mm.group(1), mm.group(1))][int(mm.group(2))] = v
+            else: m[k] = v
     m['lanes'] = m.get('simd_f32_lanes', 8.0)
     return m
 
 
-def t_compute_ns(desc, roles, machine, env, chains=8):
-    c = canonical(desc, roles); e = dict(env); e.setdefault('lanes', machine['lanes'])
-    flops = evaluate(c['flops'], e)
-    op = machine['op_VFmaTp'] if chains >= 4 else machine['op_VFmaLat']
-    return flops / (2.0 * machine['lanes']) * op, flops, c['unresolved']
+def interp(curve, nbytes):
+    """log-log interpolation of {log2 bytes: value}, flat outside."""
+    ks = sorted(k for k, v in curve.items() if v > 0)
+    if not ks: return 0.0
+    x = min(max(math.log2(max(nbytes, 1.0)), ks[0]), ks[-1]); i = max(k for k in ks if k <= x) if x < ks[-1] else ks[-1]
+    if i == ks[-1]: return curve[i]
+    j = min(k for k in ks if k > i); t = (x - i) / (j - i)
+    return math.exp(math.log(curve[i]) + t * (math.log(curve[j]) - math.log(curve[i])))
+
+
+def terms(desc, roles, m, env, ws_bytes, w_red=2.0):
+    L = m['lanes']; e = dict(env); e.setdefault('lanes', L); ev = lambda x: evaluate(canonical(desc, roles, x)['flops'], e) if x else 1.0
+    tp, lat = m['op_VFmaTp'], m['op_VFmaLat']; l1 = 0.0; sbytes = 0.0; gathers = 0.0; has_store = False; parts = []
+    pseudo = [dict(id=-1, classes=desc['fp_outside'].get('classes') or {}, trips='', chains=0, n_gathers=0)]     # straight-line code outside every loop: once
+    for lp in desc['loops'] + pseudo:
+        c = lp.get('classes') or {}; trips = ev(lp['trips']) if lp.get('trips') else 1.0
+        k = lp.get('chains', 0); eff = max(tp, lat / k) if k else tp
+        arith = c.get('arith', 0) * eff; load = (c.get('load', 0) + c.get('sload', 0)) * m['op_VLoadTp']; store = (c.get('store', 0) + c.get('sstore', 0)) * m['op_VStoreTp']
+        other = c.get('div', 0) * m['op_VDivTp'] + c.get('sqrt', 0) * m['op_VSqrtTp'] + c.get('reduce', 0) * w_red * m['op_VAddTp'] * math.log2(max(L, 2)) + c.get('gather', 0) * m['op_VGatherL1'] + c.get('scatter', 0) * m['op_VGatherL1']
+        it = max(arith, load, store) + other; l1 += trips * it
+        sbytes += trips * ((c.get('load', 0) + c.get('store', 0)) * L * 4 + (c.get('sload', 0) + c.get('sstore', 0)) * 4); has_store |= bool(c.get('store', 0) or c.get('sstore', 0))
+        gathers += trips * lp.get('n_gathers', 0); parts.append(dict(loop=lp['id'], trips=trips, iter_ns=it, chains=k))
+    bw = interp(m['bw_rw' if has_store else 'bw_rd'], ws_bytes) or 1.0                       # GB/s = bytes per ns
+    return dict(l1_ns=l1, stream_bytes=sbytes, t_stream_ns=sbytes / bw, gathers=gathers, t_gather_ns=gathers * interp(m['lat'], ws_bytes), parts=parts)
 
 
 if __name__ == '__main__':
     desc = json.load(open(sys.argv[1])); m = read_machine(sys.argv[2]); key = sys.argv[3]
     roles = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'param_roles.json')))
-    env = {k: float(v) for k, v in (a.split('=') for a in sys.argv[4:])}
+    env = {k: float(v) for k, v in (a.split('=') for a in sys.argv[4:])}; ws = env.pop('ws_bytes', 1e5)
     f, fn = key.split('::'); d = next(x for x in desc if x['file'] == f and x['function'] == fn)
-    t, fl, unres = t_compute_ns(d, roles, m, env)
-    print(f'{key}: {fl:.0f} vector flops -> T_compute {t:.1f} ns (lanes {m["lanes"]:.0f}){"  UNRESOLVED " + str(unres) if unres else ""}')
+    t = terms(d, roles, m, env, ws)
+    print(f"{key}: L1 floor {t['l1_ns']:.1f} ns | stream {t['stream_bytes']:.0f} B -> {t['t_stream_ns']:.1f} ns | gathers {t['gathers']:.0f} -> {t['t_gather_ns']:.1f} ns (all at weight 1)")
