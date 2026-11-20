@@ -77,3 +77,15 @@ def strided2_ns(m, interp, total, K, stride, tensor_bytes, rd_gbs, l1_ways):
     lat = interp(m['latp'], foot if surv else tensor_bytes)
     if off == 0 and K > 64: lat *= 1.35
     return math.hypot(total * chain, total * lat / reuse)
+
+
+def plan_ns(m, interp, bw2, dims, axis, elem=4):
+    """Plan costs for reducing `axis` of a row-major dense tensor `dims`: A = in-place (reduction innermost), B = loop interchange (contiguous inner dims).  Needs profile keys op_SAddLat, op_VAddTp, lanes, loop_start_ns (calibrate_loopstart.py), bw2/latp curves.
+    Rule for A (2 regimes + sub-line): stride < line -> neighbouring outputs share every line (hardware stream, bw2 at long run); stride < 4096 -> parallel-gather latency / min(16, stride/elem); else no reuse.
+    Fitted/tuned on the 23 cases of results/ndreduce_plans_*.txt (the sub-line rule after seeing them: not held out)."""
+    tot = math.prod(dims); inner = math.prod(dims[axis + 1:]); st = inner * elem; sp = tot * elem; pairs = tot // inner; chain = m['op_SAddLat']
+    if st <= elem: return dict(A=math.hypot(tot * chain, tot * elem / bw2(m, False, sp, min(dims[axis] * elem, 65536))), B=None)
+    if st < 64: ta = math.hypot(tot * chain, tot * elem / bw2(m, False, sp, 65536))
+    else: ta = math.hypot(tot * chain, tot * interp(m['latp'], sp) / (min(16.0, st / elem) if st < 4096 else 1.0))
+    tb = math.hypot(pairs * m['loop_start_ns'] + tot * m['op_VAddTp'] / m['lanes'], tot * elem / bw2(m, False, sp, min(st, 65536)))
+    return dict(A=ta, B=tb)
