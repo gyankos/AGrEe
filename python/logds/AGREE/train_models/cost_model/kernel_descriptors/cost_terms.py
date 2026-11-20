@@ -261,3 +261,12 @@ def gustavson_list(m, M, K, N, nnz_A, nnz_B, flops, nnz_C):
 def gustavson(m, M, K, N, nnz_A, nnz_B, flops, nnz_C):
     """spgemm::multiply: the kernel's own row-mode test (use_bitmap: N/64 < 8 * flops_row) picks the calibrated bitmap or list model."""
     return (gustavson_bitmap if N / 64 < 8 * flops / M else gustavson_list)(m, M, K, N, nnz_A, nnz_B, flops, nnz_C)
+
+
+def fresh_output_ns(m, out_bytes, nnz_written, zero_threshold=None):
+    """Cost of creating the zero-initialised dense result of a sparse-pattern kernel (FloatBuf::zeroed): blocks >= `model_mmap_bytes` (default 1 MiB, the size at which alloc_zeroed_floats switches to mmap) are untouched zero pages, so only the pages
+    that receive a stored cell fault: expected touched pages = P (1 - exp(-nnz/P)) at the measured per-page first-touch+unmap cost (calibrate_alloc.py: page_ns_<log2 bytes>, log-log interpolated); smaller blocks are cleared in place (memset at the rw bandwidth)."""
+    thr = tun(m, 'mmap_bytes', 1 << 20)
+    if out_bytes < thr: return out_bytes / interp(m['bw_rw'], out_bytes)
+    P = out_bytes / 4096.0; touched = P * (1.0 - math.exp(-nnz_written / P)); curve = {int(k[8:]): v for k, v in m.items() if k.startswith('page_ns_')}
+    return touched * interp(curve, out_bytes)
