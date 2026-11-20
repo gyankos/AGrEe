@@ -39,5 +39,7 @@ const char* target_name();
 // Vector width of the active target, in lanes (float32 / float64): a machine feature (hw/machine.hpp) for the cost model.
 std::size_t lanes_f32();
 std::size_t lanes_f64();
+// Cost of ONE arithmetic operation of the active target, in ns (min of 5 timed loops of `iters`): `which` is hw/machine.hpp OpKind (vector latency / throughput, scalar latency). Used by the machine calibration only.
+double op_ns(int which, std::int64_t iters);
 
 }  // namespace logds::AGREE::csf::simd

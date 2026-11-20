@@ -3,6 +3,8 @@
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/csf_simd.hpp"
 #include "logds/AGREE/hw/cache_probe.hpp"
 
+#include <magic_enum/magic_enum.hpp>
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -15,6 +17,7 @@
 #include <sstream>
 #include <vector>
 
+#include <sched.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -52,7 +55,13 @@ bool lat_index(const std::string& n, int& i) {
     const int k = std::atoi(n.c_str() + 7); i = k - Machine::kLatMinLog2;
     return i >= 0 && i < Machine::kLatN;
 }
-bool is_machine_param(const std::string& n) { int i; if (lat_index(n, i)) return true; for (const Field& f : kFields) if (n == f.name) return true; return false; }
+// "op_<OpKind>": the arithmetic op costs (enumerator text through magic_enum, parsed once here at the edge)
+bool op_index(const std::string& n, int& i) {
+    if (n.rfind("op_", 0) != 0) return false;
+    const auto e = magic_enum::enum_cast<OpKind>(n.substr(3)); if (!e || *e == OpKind::Count) return false;
+    i = static_cast<int>(*e); return true;
+}
+bool is_machine_param(const std::string& n) { int i; if (lat_index(n, i) || op_index(n, i)) return true; for (const Field& f : kFields) if (n == f.name) return true; return false; }
 
 bool parse_text(const std::string& text, Machine& m) {
     std::istringstream in(text); std::string line; bool any = false;
@@ -62,6 +71,7 @@ bool parse_text(const std::string& text, Machine& m) {
         if (!(s >> kw >> k >> v) || kw != "param") continue;
         bool known = false;
         if (int li; lat_index(k, li)) { m.lat_ns[li] = v; any = true; continue; }
+        if (int oi; op_index(k, oi)) { m.op_ns[oi] = v; any = true; continue; }
         for (const Field& f : kFields) if (k == f.name) { m.*(f.member) = v; known = true; break; }
         if (!known) continue;
         any = true;
@@ -157,6 +167,12 @@ Machine calibrate_machine(const std::string& path, std::string* note) {
     // vector width of the active Highway target
     m.simd_f32_lanes = static_cast<double>(csf::simd::lanes_f32()); m.simd_f64_lanes = static_cast<double>(csf::simd::lanes_f64());
     acc << "simd " << csf::simd::target_name() << " (" << m.simd_f32_lanes << " f32 lanes); ";
+    // arithmetic op costs of the active target (Highway): latency chains and 8-chain throughput, pinned to the current CPU, min of 5 loops each
+    { cpu_set_t old; const bool pinned = sched_getaffinity(0, sizeof old, &old) == 0;
+      if (const int cpu = sched_getcpu(); pinned && cpu >= 0) { cpu_set_t one; CPU_ZERO(&one); CPU_SET(cpu, &one); sched_setaffinity(0, sizeof one, &one); }
+      for (int i = 0; i < kOpN; ++i) m.op_ns[i] = csf::simd::op_ns(i, 4'000'000);
+      if (pinned) sched_setaffinity(0, sizeof old, &old);
+      acc << "ops (ns): vfma tp " << m.op(OpKind::VFmaTp) << " lat " << m.op(OpKind::VFmaLat) << ", vdiv tp " << m.op(OpKind::VDivTp) << ", scalar add lat " << m.op(OpKind::SAddLat) << "; "; }
     // effective cache capacities and latencies: a pointer-chase sweep (cache_probe.hpp)
     bool llc_measured = false;
     { const CacheProfile cp = profile_caches();
@@ -187,6 +203,7 @@ Machine calibrate_machine(const std::string& path, std::string* note) {
         << "param llc_cells " << m.llc_cells << "\nparam hp4_us " << m.hp4_us << "\nparam hp2_us " << m.hp2_us << "\n"
         << "param routes.min_dflops " << m.min_dflops << "\n";
       for (int i = 0; i < Machine::kLatN; ++i) if (m.lat_ns[i] > 0) f << "param lat_ns_" << Machine::kLatMinLog2 + i << " " << m.lat_ns[i] << "\n";
+      for (int i = 0; i < kOpN; ++i) if (m.op_ns[i] > 0) f << "param op_" << magic_enum::enum_name(static_cast<OpKind>(i)) << " " << m.op_ns[i] << "\n";
       for (const Field& fl : kFields) { const std::string n = fl.name; if (n == "llc_cells" || n == "hp4_us" || n == "hp2_us" || n == "routes.min_dflops") continue; f << "param " << n << " " << m.*(fl.member) << "\n"; } }
     std::filesystem::rename(tmp, path, ec);
     m.from_file = true; if (note) *note = acc.str();

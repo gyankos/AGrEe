@@ -2,6 +2,8 @@
 // dispatched at run time.
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/csf_simd.hpp"
 
+#include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -10,6 +12,7 @@
 #define HWY_TARGET_INCLUDE "computation_graph/components/nodes/ForeSum/kernels/csf_simd.cpp"
 #include "hwy/foreach_target.h"  // must precede highway.h
 #include "hwy/highway.h"
+#include "hwy/nanobenchmark.h"   // PreventElision (op-cost probe)
 
 HWY_BEFORE_NAMESPACE();
 namespace logds::AGREE::csf::simd {
@@ -168,6 +171,60 @@ std::size_t BitmapProbe(const std::int32_t* a, std::size_t na, std::size_t* st, 
     return k;
 }
 
+
+// Op-cost probe (hw/machine.hpp OpKind): ns per ONE operation, as the min of 5 timed loops. `k` independent chains measure the throughput (all issue ports busy), one chain the latency (each op waits for the
+// previous result). Constants keep the values finite and normal (no denormal slow path). `which` is machine::OpKind (kept an int here: this file does not depend on hw/).
+template <class D, class V, int K, class Step>
+HWY_INLINE double TimeVec(const D d, double c, Step step, std::int64_t iters) {
+    double best = 1e30; using T = hn::TFromD<D>;
+    for (int trial = 0; trial < 5; ++trial) {
+        V a0 = hn::Set(d, static_cast<T>(c)), a1 = a0, a2 = a0, a3 = a0, a4 = a0, a5 = a0, a6 = a0, a7 = a0;
+        const auto t0 = std::chrono::steady_clock::now();
+        for (std::int64_t i = 0; i < iters; ++i) {
+            a0 = step(a0);
+            if constexpr (K > 1) { a1 = step(a1); a2 = step(a2); a3 = step(a3); a4 = step(a4); a5 = step(a5); a6 = step(a6); a7 = step(a7); }
+        }
+        const auto t1 = std::chrono::steady_clock::now();
+        double sink = static_cast<double>(hn::GetLane(a0)) + (K > 1 ? static_cast<double>(hn::GetLane(a1)) + static_cast<double>(hn::GetLane(a2)) + static_cast<double>(hn::GetLane(a3)) + static_cast<double>(hn::GetLane(a4)) + static_cast<double>(hn::GetLane(a5)) + static_cast<double>(hn::GetLane(a6)) + static_cast<double>(hn::GetLane(a7)) : 0.0);
+        hwy::PreventElision(sink);
+        best = std::min(best, std::chrono::duration<double, std::nano>(t1 - t0).count() / (static_cast<double>(iters) * K));
+    }
+    return best;
+}
+template <class T, int K, class Step>
+double TimeScalar(T init, Step step, std::int64_t iters) {   // a plain dependent chain: the compiler may not reorder floating-point operations, so each op waits for the previous one
+    double best = 1e30;
+    for (int trial = 0; trial < 5; ++trial) {
+        T a = init; const auto t0 = std::chrono::steady_clock::now();
+        for (std::int64_t i = 0; i < iters; ++i) a = step(a);
+        const auto t1 = std::chrono::steady_clock::now();
+        hwy::PreventElision(a);
+        best = std::min(best, std::chrono::duration<double, std::nano>(t1 - t0).count() / static_cast<double>(iters));
+    }
+    return best;
+}
+double OpNs(int which, std::int64_t iters) {
+    const hn::ScalableTag<float> f; const hn::ScalableTag<double> g; using VF = hn::Vec<decltype(f)>; using VD = hn::Vec<decltype(g)>;
+    const auto kf = hn::Set(f, 1.0000001f), cf = hn::Set(f, 0.25f); const auto kd = hn::Set(g, 1.0000001), cd = hn::Set(g, 0.25), half_d = hn::Set(g, 0.5); const auto half_f = hn::Set(f, 0.5f);
+    switch (which) {
+        case 0: return TimeVec<decltype(f), VF, 1>(f, 1.0, [&](VF x) { return hn::Add(x, cf); }, iters);                       // VAddLat
+        case 1: return TimeVec<decltype(f), VF, 8>(f, 1.0, [&](VF x) { return hn::Add(x, cf); }, iters);                       // VAddTp
+        case 2: return TimeVec<decltype(f), VF, 8>(f, 1.0, [&](VF x) { return hn::Mul(x, kf); }, iters);                       // VMulTp
+        case 3: return TimeVec<decltype(f), VF, 1>(f, 1.0, [&](VF x) { return hn::MulAdd(x, half_f, cf); }, iters);            // VFmaLat
+        case 4: return TimeVec<decltype(f), VF, 8>(f, 1.0, [&](VF x) { return hn::MulAdd(x, half_f, cf); }, iters);            // VFmaTp
+        case 5: return TimeVec<decltype(f), VF, 1>(f, 1.0, [&](VF x) { return hn::Div(x, kf); }, iters);                       // VDivLat
+        case 6: return TimeVec<decltype(f), VF, 8>(f, 1.0, [&](VF x) { return hn::Div(x, kf); }, iters);                       // VDivTp
+        case 7: return TimeVec<decltype(f), VF, 8>(f, 2.0, [&](VF x) { return hn::Sqrt(x); }, iters);                          // VSqrtTp
+        case 8: return TimeVec<decltype(g), VD, 8>(g, 1.0, [&](VD x) { return hn::MulAdd(x, half_d, cd); }, iters);            // VFma64Tp
+        case 9: return TimeVec<decltype(g), VD, 8>(g, 1.0, [&](VD x) { return hn::Div(x, kd); }, iters);                       // VDiv64Tp
+        case 10: return TimeScalar<float, 1>(1.0f, [](float x) { return x + 0.25f; }, iters);                                  // SAddLat
+        case 11: return TimeScalar<float, 1>(1.0f, [](float x) { return x * 1.0000001f; }, iters);                             // SMulLat
+        case 12: return TimeScalar<float, 1>(1.0f, [](float x) { return x / 1.0000001f; }, iters);                             // SDivLat
+        case 13: return TimeScalar<double, 1>(1.0, [](double x) { return x / 1.0000001; }, iters);                             // SDiv64Lat
+        default: return 0.0;
+    }
+}
+
 std::int64_t TargetId() { return HWY_TARGET; }
 std::size_t LanesF32() { return hn::Lanes(hn::ScalableTag<float>()); }
 std::size_t LanesF64() { return hn::Lanes(hn::ScalableTag<double>()); }
@@ -182,6 +239,7 @@ HWY_EXPORT(AxpyDispatch);
 HWY_EXPORT(TargetId);
 HWY_EXPORT(LanesF32);
 HWY_EXPORT(LanesF64);
+HWY_EXPORT(OpNs);
 HWY_EXPORT(IntersectBlocks);
 HWY_EXPORT(BitmapAndRank);
 HWY_EXPORT(BitmapProbe);
@@ -223,6 +281,7 @@ bool set_max_target(const char* name) {
 const char* target_name() { return hwy::TargetName(HWY_DYNAMIC_DISPATCH(TargetId)()); }
 std::size_t lanes_f32() { return HWY_DYNAMIC_DISPATCH(LanesF32)(); }
 std::size_t lanes_f64() { return HWY_DYNAMIC_DISPATCH(LanesF64)(); }
+double op_ns(int which, std::int64_t iters) { return HWY_DYNAMIC_DISPATCH(OpNs)(which, iters); }
 
 namespace {
 struct EnvInit {  // LOGDS_SIMD caps the target before the first kernel call

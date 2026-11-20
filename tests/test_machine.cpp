@@ -7,6 +7,9 @@
 
 #include "logds/AGREE/hw/cache_probe.hpp"
 #include "logds/AGREE/hw/machine.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/csf_simd.hpp"
+
+#include <magic_enum/magic_enum.hpp>
 
 using namespace logds::AGREE::coo::machine;
 
@@ -75,4 +78,24 @@ TEST_CASE("machine: the latency curve round-trips through the file and is interp
     CHECK(m.latency_ns(10) == Catch::Approx(1.5)); CHECK(m.latency_ns(1e12) == Catch::Approx(m.lat_ns[14]));   // flat outside
     double prev = 0; for (double w = 4096; w < 7e7; w *= 1.07) { const double l = m.latency_ns(w); CHECK(l >= prev - 1e-12); prev = l; }
     const Machine none; CHECK(none.latency_ns(1e6) > 0);                                       // no curve: the blend of the two ends
+}
+
+TEST_CASE("machine: op costs round-trip through the file under their enumerator names", "[machine]") {
+    std::ostringstream o; for (int i = 0; i < kOpN; ++i) o << "param op_" << magic_enum::enum_name(static_cast<OpKind>(i)) << " " << 0.5 + i << "\n";
+    Machine m; REQUIRE(parse_text(o.str(), m));
+    for (int i = 0; i < kOpN; ++i) { CHECK(m.op_ns[i] == Catch::Approx(0.5 + i)); CHECK(is_machine_param(std::string("op_") + std::string(magic_enum::enum_name(static_cast<OpKind>(i))))); }
+    CHECK(m.op(OpKind::VFmaTp) == Catch::Approx(0.5 + static_cast<int>(OpKind::VFmaTp)));
+    CHECK_FALSE(is_machine_param("op_Nonsense")); CHECK_FALSE(is_machine_param("op_Count"));
+}
+
+TEST_CASE("op probe: every cost is positive and the orderings of the hardware hold", "[machine]") {
+    double ns[kOpN]; for (int i = 0; i < kOpN; ++i) { ns[i] = logds::AGREE::csf::simd::op_ns(i, 300000); REQUIRE(std::isfinite(ns[i])); CHECK(ns[i] > 0.0); CHECK(ns[i] < 1000.0); }
+    { std::ostringstream o; for (int i = 0; i < kOpN; ++i) o << magic_enum::enum_name(static_cast<OpKind>(i)) << " " << ns[i] << (i + 1 < kOpN ? ", " : ""); WARN("op costs (ns): " << o.str()); }   // printed for the record
+    auto at = [&](OpKind k) { return ns[static_cast<int>(k)]; };
+    // generous bounds (a shared VM is noisy): independent chains never cost more per op than a dependent one; a division is not cheaper than a multiplication
+    CHECK(at(OpKind::VAddTp) <= at(OpKind::VAddLat) * 1.3);
+    CHECK(at(OpKind::VFmaTp) <= at(OpKind::VFmaLat) * 1.3);
+    CHECK(at(OpKind::VDivTp) >= at(OpKind::VMulTp));
+    CHECK(at(OpKind::SDivLat) >= at(OpKind::SAddLat) * 0.9);
+    CHECK(at(OpKind::VSqrtTp) >= at(OpKind::VAddTp));
 }

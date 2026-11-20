@@ -10,6 +10,11 @@
 
 namespace logds::AGREE::coo::machine {
 
+// Arithmetic op costs of the active SIMD target (ns per ONE op; V = one full vector of the target, S = scalar; Lat = dependent chain, Tp = reciprocal throughput with 8 independent chains).
+// The file keys are "op_" + the enumerator's name (magic_enum): op_VFmaTp, op_SDivLat ...  T_compute = flops / lanes * op cost; compare with the memory terms (latency_ns).
+enum class OpKind : int { VAddLat, VAddTp, VMulTp, VFmaLat, VFmaTp, VDivLat, VDivTp, VSqrtTp, VFma64Tp, VDiv64Tp, SAddLat, SMulLat, SDivLat, SDiv64Lat, Count };
+constexpr int kOpN = static_cast<int>(OpKind::Count);
+
 struct Machine {
     double llc_cells = 8e6;     // last-level cache, in 4-byte cells: above this size a dense image is written "far" (out_far); from sysconf, or the compiled-in guess
     double hp4_us = 2.2;        // microseconds to first-touch one 4 KiB page of a lazily-zeroed buffer
@@ -26,6 +31,8 @@ struct Machine {
     // latency curve of the memory hierarchy: ns per dependent load at working sets 2^kLatMinLog2 .. 2^(kLatMinLog2+kLatN-1) bytes (0 = not measured); latency_ns() interpolates linearly in log2(bytes) (log-log in ns), flat outside.
     static constexpr int kLatMinLog2 = 12, kLatN = 15;   // 4 KiB .. 64 MiB
     double lat_ns[kLatN] = {};
+    double op_ns[kOpN] = {};                    // 0 = not measured
+    double op(OpKind k) const { return op_ns[static_cast<int>(k)]; }
     double latency_ns(double bytes) const;
     double llc_spill(double bytes) const;        // fraction of the working set that misses the last level: 0 up to the knee, 1 from the saturation, linear in log2(bytes) between (continuous: no cliff in the cost)
     double llc_utilization(double bytes) const { return bytes / (llc_eff_cells * 4.0); }   // working set / effective capacity (a cache-ratio feature)
