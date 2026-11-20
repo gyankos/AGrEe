@@ -6,6 +6,7 @@
 #include <magic_enum/magic_enum.hpp>
 
 #include <algorithm>
+#include <utility>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -82,7 +83,15 @@ bool bw2_index(const std::string& n, bool& rw, int& si, int& ri) {
     for (int j = 0; j < Machine::kRunN; ++j) if (Machine::kRunLog2[j] == rl) ri = j;
     return si >= 0 && si < Machine::kSpanN && ri >= 0;
 }
-bool is_machine_param(const std::string& n) { int i2, j2; bool rw2; if (bw2_index(n, rw2, i2, j2)) return true; int i; bool rw; if (n == "overlap_p" || n == "mlp_chains" || n == "rob_uops" || latp4k_index(n, i) || latp_index(n, i) || lat_index(n, i) || op_index(n, i) || bw_index(n, rw, i)) return true; for (const Field& f : kFields) if (n == f.name) return true; return false; }
+bool bw3_index(const std::string& n, int& ti, int& ri, int& ki) {
+    if (n.rfind("bw3_", 0) != 0) return false;
+    const auto u1 = n.find('_', 4); if (u1 == std::string::npos) return false; const auto u2 = n.find('_', u1 + 1); if (u2 == std::string::npos) return false;
+    const int t = std::atoi(n.c_str() + 4), r = std::atoi(n.c_str() + u1 + 1), k = std::atoi(n.c_str() + u2 + 1);
+    ti = (t - Machine::kTouchMinLog2) / 2; if (t < Machine::kTouchMinLog2 || (t - Machine::kTouchMinLog2) % 2 || ti >= Machine::kTouchN) return false;
+    ri = -1; ki = -1; for (int j = 0; j < Machine::kRatioN; ++j) if (Machine::kRatioLog2[j] == r) ri = j; for (int j = 0; j < Machine::kRunN; ++j) if (Machine::kRunLog2[j] == k) ki = j;
+    return ri >= 0 && ki >= 0;
+}
+bool is_machine_param(const std::string& n) { int i3, j3, k3; if (bw3_index(n, i3, j3, k3)) return true; int i2, j2; bool rw2; if (bw2_index(n, rw2, i2, j2)) return true; int i; bool rw; if (n == "overlap_p" || n == "mlp_chains" || n == "rob_uops" || latp4k_index(n, i) || latp_index(n, i) || lat_index(n, i) || op_index(n, i) || bw_index(n, rw, i)) return true; for (const Field& f : kFields) if (n == f.name) return true; return false; }
 
 bool parse_text(const std::string& text, Machine& m) {
     std::istringstream in(text); std::string line; bool any = false;
@@ -95,6 +104,7 @@ bool parse_text(const std::string& text, Machine& m) {
         if (int oi; op_index(k, oi)) { m.op_ns[oi] = v; any = true; continue; }
         if (k == "overlap_p") { m.overlap_p = v; any = true; continue; }
         { int si = 0, ri = 0; bool rw = false; if (bw2_index(k, rw, si, ri)) { (rw ? m.bw2_rw : m.bw2_rd)[si][ri] = v; any = true; continue; } }
+        { int ti = 0, ri = 0, ki = 0; if (bw3_index(k, ti, ri, ki)) { m.bw3[ti][ri][ki] = v; any = true; continue; } }
         if (k == "mlp_chains") { m.mlp_chains = v; any = true; continue; }
         if (k == "rob_uops") { m.rob_uops = v; any = true; continue; }
         if (int pi; latp_index(k, pi)) { m.latp_ns[pi] = v; any = true; continue; }
@@ -150,6 +160,13 @@ static double interp_par(const double* a, double bytes) {
     if (a[i] <= 0) return a[j];
     const double t = std::clamp((x - i) / static_cast<double>(j - i), 0.0, 1.0);
     return std::exp(std::log(a[i]) + t * (std::log(a[j]) - std::log(a[i])));
+}
+double Machine::span_gbs(double touched_bytes, double span_bytes, double run_bytes) const {
+    bool any = false; for (int i = 0; i < kTouchN; ++i) for (int j = 0; j < kRatioN; ++j) for (int k = 0; k < kRunN; ++k) any = any || bw3[i][j][k] > 0; if (!any) return 0.0;
+    auto pos = [](double x, const double* ax, int n) { x = std::clamp(x, ax[0], ax[n - 1]); int i = 0; while (i < n - 2 && x > ax[i + 1]) ++i; return std::pair<int, double>(i, (x - ax[i]) / (ax[i + 1] - ax[i])); };
+    double ta[kTouchN], ra[kRatioN], ka[kRunN]; for (int i = 0; i < kTouchN; ++i) ta[i] = kTouchMinLog2 + 2 * i; for (int j = 0; j < kRatioN; ++j) ra[j] = kRatioLog2[j]; for (int k = 0; k < kRunN; ++k) ka[k] = kRunLog2[k];
+    const auto [i, ti] = pos(std::log2(std::max(touched_bytes, 1.0)), ta, kTouchN); const auto [j, tj] = pos(std::log2(std::max(span_bytes, touched_bytes) / std::max(touched_bytes, 1.0)), ra, kRatioN); const auto [k, tk] = pos(std::log2(std::max(run_bytes, 1.0)), ka, kRunN);
+    double v = 0; for (int a = 0; a < 2; ++a) for (int b = 0; b < 2; ++b) for (int c = 0; c < 2; ++c) v += (a ? ti : 1 - ti) * (b ? tj : 1 - tj) * (c ? tk : 1 - tk) * bw3[i + a][j + b][k + c]; return v;
 }
 double Machine::chunk_gbs(bool rw, double span_bytes, double run_bytes) const {
     const auto& g = rw ? bw2_rw : bw2_rd; bool any = false; for (int i = 0; i < kSpanN; ++i) for (int j = 0; j < kRunN; ++j) any = any || g[i][j] > 0; if (!any) return 0.0;
@@ -260,6 +277,7 @@ Machine calibrate_machine(const std::string& path, std::string* note) {
       if (const int cpu = sched_getcpu(); pinned && cpu >= 0) { cpu_set_t one; CPU_ZERO(&one); CPU_SET(cpu, &one); sched_setaffinity(0, sizeof one, &one); }
       for (int i = 0; i < Machine::kBwN; ++i) { const std::size_t b = std::size_t(1) << (Machine::kBwMinLog2 + i); m.bw_rd[i] = csf::simd::stream_gbs(0, b); m.bw_rw[i] = csf::simd::stream_gbs(1, b); }
       for (int i = 0; i < Machine::kSpanN; ++i) for (int j = 0; j < Machine::kRunN; ++j) { const std::size_t sp = std::size_t(1) << (Machine::kSpanMinLog2 + i), rn = std::size_t(1) << Machine::kRunLog2[j]; m.bw2_rd[i][j] = csf::simd::chunk_gbs(0, sp, rn); m.bw2_rw[i][j] = csf::simd::chunk_gbs(1, sp, rn); }
+      for (int i = 0; i < Machine::kTouchN; ++i) for (int j = 0; j < Machine::kRatioN; ++j) for (int k = 0; k < Machine::kRunN; ++k) { const std::size_t t = std::size_t(1) << (Machine::kTouchMinLog2 + 2 * i), sp = std::min<std::size_t>(t << Machine::kRatioLog2[j], std::size_t(1) << 28); m.bw3[i][j][k] = csf::simd::span_gbs(t, sp, std::size_t(1) << Machine::kRunLog2[k]); }
       if (pinned) sched_setaffinity(0, sizeof old, &old);
       acc << "stream GB/s read 4K/1M/128M: " << m.bw_rd[0] << "/" << m.bw_rd[8] << "/" << m.bw_rd[15] << "; "; }
     // memory-level parallelism: the same cycle walked by 12 chains; and the core-vs-stream overlap exponent from the FMA-per-load sweep. Pinned like the others.
@@ -305,6 +323,7 @@ Machine calibrate_machine(const std::string& path, std::string* note) {
       for (int i = 0; i < Machine::kLatN; ++i) if (m.latp4k_ns[i] > 0) f << "param latp4k_ns_" << Machine::kLatMinLog2 + i << " " << m.latp4k_ns[i] << "\n";
       if (m.overlap_p > 0) f << "param overlap_p " << m.overlap_p << "\n";
       for (int i = 0; i < Machine::kSpanN; ++i) for (int j = 0; j < Machine::kRunN; ++j) { if (m.bw2_rd[i][j] > 0) f << "param bw2_rd_" << Machine::kSpanMinLog2 + i << "_" << Machine::kRunLog2[j] << " " << m.bw2_rd[i][j] << "\n"; if (m.bw2_rw[i][j] > 0) f << "param bw2_rw_" << Machine::kSpanMinLog2 + i << "_" << Machine::kRunLog2[j] << " " << m.bw2_rw[i][j] << "\n"; }
+      for (int i = 0; i < Machine::kTouchN; ++i) for (int j = 0; j < Machine::kRatioN; ++j) for (int k = 0; k < Machine::kRunN; ++k) if (m.bw3[i][j][k] > 0) f << "param bw3_" << Machine::kTouchMinLog2 + 2 * i << "_" << Machine::kRatioLog2[j] << "_" << Machine::kRunLog2[k] << " " << m.bw3[i][j][k] << "\n";
       if (m.mlp_chains > 0) f << "param mlp_chains " << m.mlp_chains << "\n";
       if (m.rob_uops > 0) f << "param rob_uops " << m.rob_uops << "\n";
       for (int i = 0; i < Machine::kBwN; ++i) { if (m.bw_rd[i] > 0) f << "param bw_rd_" << Machine::kBwMinLog2 + i << " " << m.bw_rd[i] << "\n"; if (m.bw_rw[i] > 0) f << "param bw_rw_" << Machine::kBwMinLog2 + i << " " << m.bw_rw[i] << "\n"; }

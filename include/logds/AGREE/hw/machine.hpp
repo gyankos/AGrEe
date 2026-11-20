@@ -47,6 +47,11 @@ struct Machine {
     static constexpr int kSpanMinLog2 = 12, kSpanN = 16, kRunN = 5;
     static constexpr int kRunLog2[kRunN] = {6, 8, 10, 12, 16};
     double bw2_rd[kSpanN][kRunN] = {}, bw2_rw[kSpanN][kRunN] = {};
+    // footprint-vs-span grid (read): GB/s for `touched` bytes of random runs scattered over touched << ratio bytes; axes 2^kTouchMinLog2 + 2*i (i < kTouchN), ratio 2^kRatioLog2[j], run 2^kRunLog2[k]. Keys bw3_<log2 touched>_<log2 ratio>_<log2 run>.
+    static constexpr int kTouchMinLog2 = 15, kTouchN = 7, kRatioN = 4;
+    static constexpr int kRatioLog2[kRatioN] = {0, 2, 4, 6};
+    double bw3[kTouchN][kRatioN][kRunN] = {};
+    double span_gbs(double touched_bytes, double span_bytes, double run_bytes) const;   // trilinear in (log2 touched, log2 span/touched, log2 run), flat outside; 0 when nothing is measured
     double chunk_gbs(bool rw, double span_bytes, double run_bytes) const;   // bilinear in (log2 span, log2 run), flat outside the grid; 0 when nothing is measured
     double stream_gbs(bool rw, double bytes) const;     // interpolated log-log, flat outside; 0 when nothing is measured
     double op_ns[kOpN] = {};                    // 0 = not measured

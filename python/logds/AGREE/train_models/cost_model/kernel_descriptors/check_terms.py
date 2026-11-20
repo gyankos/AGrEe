@@ -41,6 +41,10 @@ ov = terms(dr, roles, m, dict(nnz=20000, contract=16), 1e4)['l1_ns'] / 20000; no
 chk(ov < 0.6 * no and ov >= 0.5 * max(m['op_VLoadTp'] * 2, 1e-9), f'short rows: the carried chain overlaps across cells (T_L1/cell {no:.2f} -> {ov:.2f} ns, measured 2.44)')
 ovl = terms(dr, roles, m, dict(nnz=20000, contract=4096), 1e4)['l1_ns']; nol = terms(dr, roles, m, dict(nnz=20000, contract=4096), 1e4, rob=0)['l1_ns']
 chk(abs(ovl / nol - 1) < 0.02, f'long rows (4096 floats): no overlap to gain, ROB too small to hide the chain ({nol:.0f} -> {ovl:.0f} ns)')
+sp_small = terms(dr, roles, m, dict(nnz=8000, contract=64), 1e8, random_frac=dict(A=0.0, B=1.0), array_bytes=dict(A=4e6, B=2e6))['pred_ns']; sp_big = terms(dr, roles, m, dict(nnz=8000, contract=64), 1e8, random_frac=dict(A=0.0, B=1.0), array_bytes=dict(A=4e6, B=134e6))['pred_ns']
+chk(sp_big > 1.2 * sp_small, f'the same touched rows scattered over 134 MB cost more than over 2 MB (page reach): {sp_small / 1e3:.0f} -> {sp_big / 1e3:.0f} us')
+from cost_terms import cache_edge
+chk(2.0 ** 17 <= cache_edge(m) <= 2.0 ** 25, f'cache edge from the grid: {cache_edge(m) / 2 ** 20:.1f} MiB')
 rc = terms(by[('tspmm/tspmm_simd.cpp', 'Csc')], roles, m, dict(rows=100, row_nnz=10, N=64), 1e5)
 chk(abs(rc['arrays']['G']['starts'] - 1000) < 1e-9, f"Csc N=64: exactly one random start of G per entry: {rc['arrays']['G']['starts']:.0f}")
 chk(rc['t_row_ns'] > 0 and rc['l1_ns'] > 0, 'Csc has random-row time and a positive L1 floor')

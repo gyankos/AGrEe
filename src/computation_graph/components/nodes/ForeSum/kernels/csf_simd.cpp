@@ -304,6 +304,30 @@ double ChunkGBs(int mode, std::size_t span_bytes, std::size_t run_bytes) {
     }
     std::free(mem); return best;
 }
+
+// Read bandwidth (GB/s of logical bytes) of visiting random `run_bytes` chunks where `touched_bytes` of distinct chunks (the cache footprint) are scattered over a `span_bytes` address range (the page reach), 4 KiB pages, visit order shuffled.
+// touched decides the cache level a re-visit hits; span decides the STLB / page-walk pressure: 2 MB touched over 128 MB behaves like L2/L3 hits that each pay a page walk.
+double SpanGBs(std::size_t touched_bytes, std::size_t span_bytes, std::size_t run_bytes) {
+    const hn::ScalableTag<float> d; const std::size_t L = hn::Lanes(d), vb = L * sizeof(float);
+    run_bytes = std::max<std::size_t>(vb, run_bytes / vb * vb); span_bytes = std::max(span_bytes, touched_bytes);
+    const std::size_t rf = run_bytes / sizeof(float), slots = std::max<std::size_t>(2, span_bytes / run_bytes), active = std::clamp<std::size_t>(touched_bytes / run_bytes, 1, slots);
+    void* mem = nullptr; if (posix_memalign(&mem, 4096, slots * run_bytes) != 0) return 0.0;
+#ifdef MADV_NOHUGEPAGE
+    madvise(mem, slots * run_bytes, MADV_NOHUGEPAGE);
+#endif
+    float* buf = static_cast<float*>(mem); for (std::size_t i = 0; i < slots * rf; ++i) buf[i] = 1.0f;
+    std::vector<std::uint32_t> all(slots); std::iota(all.begin(), all.end(), 0u); std::mt19937 rng(1337); std::shuffle(all.begin(), all.end(), rng); all.resize(active); std::shuffle(all.begin(), all.end(), rng);
+    const std::size_t steps = std::max<std::size_t>(active * 3, (std::size_t(24) << 20) / run_bytes); double best = 0.0;
+    for (int trial = 0; trial < 3; ++trial) {
+        auto s0 = hn::Zero(d), s1 = s0;
+        const auto t0 = std::chrono::steady_clock::now();
+        for (std::size_t v = 0; v < steps; ++v) { const float* c = buf + static_cast<std::size_t>(all[v % active]) * rf; std::size_t i = 0;
+            for (; i + 2 * L <= rf; i += 2 * L) { s0 = hn::Add(s0, hn::LoadU(d, c + i)); s1 = hn::Add(s1, hn::LoadU(d, c + i + L)); } for (; i + L <= rf; i += L) s0 = hn::Add(s0, hn::LoadU(d, c + i)); }
+        const auto t1 = std::chrono::steady_clock::now(); hwy::PreventElision(hn::GetLane(hn::Add(s0, s1)));
+        best = std::max(best, static_cast<double>(steps * run_bytes) / std::chrono::duration<double, std::nano>(t1 - t0).count());
+    }
+    std::free(mem); return best;
+}
 // Overlap probe: dst[i] = one FMA of src[i], plus k-1 further INDEPENDENT FMAs of the same loaded vector (each result consumed by an empty asm: no extra ALU op, no dependence chain, so the core time is k x the FMA throughput) over two arrays of `bytes` each; ns per vector. k = 0 is a pure copy (streaming cost at this working set); larger k moves the kernel from memory- to core-bound.
 template <int K> double StreamFmaT(float* HWY_RESTRICT dst, const float* HWY_RESTRICT src, std::size_t nfloats, std::int64_t reps) {
     const hn::ScalableTag<float> d; const std::size_t L = hn::Lanes(d); const auto c = hn::Set(d, 1.00001f), a = hn::Set(d, 0.00001f); double best = 1e30;
@@ -378,6 +402,7 @@ HWY_EXPORT(LanesF64);
 HWY_EXPORT(OpNs);
 HWY_EXPORT(StreamGBs);
 HWY_EXPORT(ChunkGBs);
+HWY_EXPORT(SpanGBs);
 HWY_EXPORT(StreamFma);
 HWY_EXPORT(IntersectBlocks);
 HWY_EXPORT(BitmapAndRank);
@@ -421,6 +446,7 @@ const char* target_name() { return hwy::TargetName(HWY_DYNAMIC_DISPATCH(TargetId
 std::size_t lanes_f32() { return HWY_DYNAMIC_DISPATCH(LanesF32)(); }
 std::size_t lanes_f64() { return HWY_DYNAMIC_DISPATCH(LanesF64)(); }
 double op_ns(int which, std::int64_t iters) { return HWY_DYNAMIC_DISPATCH(OpNs)(which, iters); }
+double span_gbs(std::size_t touched_bytes, std::size_t span_bytes, std::size_t run_bytes) { return HWY_DYNAMIC_DISPATCH(SpanGBs)(touched_bytes, span_bytes, run_bytes); }
 double chunk_gbs(int mode, std::size_t span_bytes, std::size_t run_bytes) { return HWY_DYNAMIC_DISPATCH(ChunkGBs)(mode, span_bytes, run_bytes); }
 double stream_gbs(int mode, std::size_t bytes) { return HWY_DYNAMIC_DISPATCH(StreamGBs)(mode, bytes); }
 double stream_fma_ns(int k, std::size_t bytes) { return HWY_DYNAMIC_DISPATCH(StreamFma)(k, bytes); }

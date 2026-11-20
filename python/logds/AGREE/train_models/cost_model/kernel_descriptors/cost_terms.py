@@ -13,13 +13,15 @@ from features import canonical, evaluate
 
 
 def read_machine(path):
-    m = {'lat': {}, 'latp': {}, 'latp4k': {}, 'bw_rd': {}, 'bw_rw': {}, 'bw2_rd': {}, 'bw2_rw': {}}
+    m = {'lat': {}, 'latp': {}, 'latp4k': {}, 'bw_rd': {}, 'bw_rw': {}, 'bw2_rd': {}, 'bw2_rw': {}, 'bw3': {}}
     for line in open(path):
         p = line.split('#')[0].split()
         if len(p) == 3 and p[0] == 'param':
             try: v = float(p[2])
             except ValueError: continue
-            k = p[1]; m2 = re.fullmatch(r'bw2_(rd|rw)_(\d+)_(\d+)', k)
+            k = p[1]; m3 = re.fullmatch(r'bw3_(\d+)_(\d+)_(\d+)', k)
+            if m3: m['bw3'][(int(m3.group(1)), int(m3.group(2)), int(m3.group(3)))] = v; continue
+            m2 = re.fullmatch(r'bw2_(rd|rw)_(\d+)_(\d+)', k)
             if m2: m['bw2_' + m2.group(1)][(int(m2.group(2)), int(m2.group(3)))] = v; continue
             mm = re.fullmatch(r'(lat_ns|latp_ns|latp4k_ns|bw_rd|bw_rw)_(\d+)', k)
             if mm: m[{'lat_ns': 'lat', 'latp_ns': 'latp', 'latp4k_ns': 'latp4k'}.get(mm.group(1), mm.group(1))][int(mm.group(2))] = v
@@ -43,6 +45,35 @@ def bw2(m, rw, span, run):
     return a * (1 - ts) + b * ts
 
 
+def bw3(m, touched, span, run):
+    """footprint-vs-span bandwidth (GB/s, read): `touched` bytes of distinct random `run`-byte chunks scattered over `span` bytes; trilinear in (log2 touched, log2 span/touched, log2 run), flat outside the grid (same rule as Machine::span_gbs)."""
+    g = m['bw3']
+    if not g: return 0.0
+    ax = [sorted({k[i] for k in g}) for i in range(3)]; x = [math.log2(max(touched, 1.0)), math.log2(max(span, touched, 1.0) / max(touched, 1.0)), math.log2(max(run, 1.0))]
+    idx = []
+    for i in range(3):
+        v = min(max(x[i], ax[i][0]), ax[i][-1]); j = 0
+        while j < len(ax[i]) - 2 and v > ax[i][j + 1]: j += 1
+        idx.append((j, (v - ax[i][j]) / (ax[i][j + 1] - ax[i][j])))
+    tot = 0.0
+    for a in (0, 1):
+        for b in (0, 1):
+            for c in (0, 1):
+                w = (idx[0][1] if a else 1 - idx[0][1]) * (idx[1][1] if b else 1 - idx[1][1]) * (idx[2][1] if c else 1 - idx[2][1])
+                tot += w * g[(ax[0][idx[0][0] + a], ax[1][idx[1][0] + b], ax[2][idx[2][0] + c])]
+    return tot
+
+
+def cache_edge(m):
+    """touched size (bytes) from which random chunks no longer stay cache-resident: the smallest grid size where the 4 KB-run read bandwidth (no span spread) falls below 75% of its smallest-size value. Machine-derived (bw3 axis)."""
+    g = m['bw3']
+    if not g: return float('inf')
+    ts = sorted({k[0] for k in g}); r4 = sorted({k[2] for k in g}); run = min(r4, key=lambda r: abs(r - 12)); r0 = min({k[1] for k in g}); top = g[(ts[0], r0, run)]
+    for t in ts:
+        if g[(t, r0, run)] < 0.75 * top: return 2.0 ** t
+    return float('inf')
+
+
 def interp(curve, nbytes):
     """log-log interpolation of {log2 bytes: value}, flat outside."""
     ks = sorted(k for k, v in curve.items() if v > 0)
@@ -58,7 +89,7 @@ ROB_UOPS = 224          # FALLBACK only (Skylake-SP class) for machine profiles 
 # P_OVERLAP: fixed: T = sqrt(T_L1^2 + T_mem^2). The fitted exponent bounced between 1.8 and 2.5 across runs; over that range the prediction moves < 4% at the crossover and < 1% elsewhere.
 
 
-def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_bytes=None, exact=True, pages='4k', scale=1.0, extra_gathers=None, bw_mode='shared', lat_span=True, add_starts=True, rob=None, mem='v4', aligned=False, shared=True, rmw=True):
+def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_bytes=None, exact=True, pages='4k', scale=1.0, extra_gathers=None, bw_mode='shared', lat_span=True, add_starts=True, rob=None, mem='v4', aligned=False, shared=True, rmw=True, rows='maxg'):
     """T = sqrt(T_L1^2 + T_mem^2),  T_mem = sum over arrays: sequential  bytes_a / B_stream(W)   |   gathered  jumps_a * max(L_par(W_eff,a), B_row,a / B_stream(W)).
     bytes_a: traffic of array a from the per-loop array_ops x trip counts (exact integer trips for concrete sizes when exact=True). jumps_a: random STARTS of contiguous runs (gather_by_array) x random_frac[a] (a data property:
     1.0 = every start random; sortedness of the index array lowers it); the non-random share streams. B_row,a = bytes_a / starts_a. W_eff,a = min(array_bytes[a], jumps_a * max(64, B_row,a)): the part of the array a run really touches
@@ -122,6 +153,11 @@ def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_byte
     touched = sum(min(array_bytes.get(a, ws_bytes), b) for a, b in bytes_a.items()) or ws_bytes          # unique footprint: an array is never touched beyond its size
     wmix = min(1.0, 3 * wfrac); bw_all = (interp(m['bw_rd'], touched) or 1.0) * (1 - wmix) + (interp(m['bw_rw'], touched) or 1.0) * wmix    # read-only -> read curve; Axpy-like (store share 1/3) -> read+write curve (GB/s = bytes per ns)
     foot_a = {a_: min(array_bytes.get(a_, ws_bytes), b_) for a_, b_ in bytes_a.items()}; reused_set = {a_ for a_, b_ in bytes_a.items() if b_ > 1.25 * foot_a[a_]}; share_w = sum(foot_a[a_] for a_ in reused_set)
+    tch = {}
+    for a_, b_ in bytes_a.items():
+        g_ = gcount.get(a_, 0.0); f_ = random_frac.get(a_, 1.0) if g_ > 0 else 0.0
+        tch[a_] = min(array_bytes.get(a_, ws_bytes), f_ * g_ * max(64.0, b_ / g_)) if g_ * f_ > 0 else foot_a[a_]       # distinct bytes the array's random rows touch (cache footprint); a sequential array: its footprint
+    share_t = sum(tch[a_] for a_ in reused_set)
     def bw_of(w):
         return (interp(m['bw_rd'], w) or 1.0) * (1 - wmix) + (interp(m['bw_rw'], w) or 1.0) * wmix
     latc = m['latp4k'] if pages == '4k' else m['latp']; t_seq = t_row = 0.0; detail = {}; t_start = 0.0
@@ -133,6 +169,13 @@ def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_byte
             # lat_span: look the latency up at the array's address span instead of the touched volume (TLB / page-walk reach)
             jr = f * g; brow = b / g; weff = min(ab, jr * max(64.0, brow))
             tr = jr * max(interp(latc, ab if lat_span else weff), brow / bw)
+            if rows in ('max', 'maxg'):       # the larger of the additive-start cost and the footprint-vs-span grid: the grid's per-visit loop overhead (L1) is already inside T_L1, but out of cache its page-walk / miss cost is not
+                tt = max(tch[arr], share_t) if arr in reused_set else tch[arr]; g3 = jr * brow / bw3(m, tt, max(ab, tt), brow); v4 = jr * brow / bw + jr * interp(latc, ab)
+                if g3 > v4 and (rows == 'max' or tt >= cache_edge(m)): ts = (1 - f) * b / bw; t_row += g3; t_seq += ts; detail[arr] = dict(bytes=b, starts=jr, row_bytes=brow, w_eff=tt, t_row=g3, t_seq=ts); continue
+            if rows in ('grid3', 'grid3x'):       # one lookup: cache level from the touched bytes (shared by re-read arrays), page reach from the array span, run = bytes per start; start latency and page walks are inside
+                tt = max(tch[arr], share_t) if arr in reused_set else tch[arr]; trr = jr * brow / bw3(m, tt, max(ab, tt), brow)
+                if rows == 'grid3x': trr = max(0.0, trr - jr * brow / bw3(m, 2.0 ** 15, 2.0 ** 15, brow))      # minus the same chunks in L1 (the probe's own loop cost, already inside T_L1)
+                ts = (1 - f) * b / bw; t_row += trr; t_seq += ts; detail[arr] = dict(bytes=b, starts=jr, row_bytes=brow, w_eff=tt, t_row=trr, t_seq=ts); continue
             if add_starts: t_start += jr * interp(latc, ab); tr = jr * brow / bw      # additive: the jump stall is not hidden behind compute; the run's bytes stream at bandwidth
             ts = (1 - f) * b / bw; t_row += tr; t_seq += ts; detail[arr] = dict(bytes=b, starts=jr, row_bytes=brow, w_eff=weff, t_row=tr, t_seq=ts)
         else: ts = b / bw; t_seq += ts; detail[arr] = dict(bytes=b, starts=0.0, t_seq=ts)

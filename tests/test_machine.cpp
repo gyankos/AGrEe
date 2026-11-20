@@ -116,6 +116,20 @@ TEST_CASE("chunked bandwidth grid: short random runs are slower than long ones o
     CHECK(is_machine_param("bw2_rd_20_10")); CHECK(is_machine_param("bw2_rw_27_16")); CHECK_FALSE(is_machine_param("bw2_rd_20_11"));
 }
 
+TEST_CASE("footprint-vs-span grid: the same touched bytes cost more when scattered over a larger address range; interpolation", "[machine]") {
+    namespace S = logds::AGREE::csf::simd;
+    double same = 0, wide = 0; for (int r = 0; r < 3; ++r) { same = std::max(same, S::span_gbs(std::size_t(2) << 20, std::size_t(2) << 20, 256)); wide = std::max(wide, S::span_gbs(std::size_t(2) << 20, std::size_t(128) << 20, 256)); }
+    WARN("2 MiB touched, 256 B runs: span 2 MiB " << same << " GB/s, span 128 MiB " << wide << " GB/s");
+    CHECK(same > 0); CHECK(wide > 0); CHECK(wide < same * 0.95);          // page walks on top of the same cache hits
+    Machine m; std::fill(&m.bw3[0][0][0], &m.bw3[0][0][0] + Machine::kTouchN * Machine::kRatioN * Machine::kRunN, 0.0);
+    CHECK(m.span_gbs(1e6, 1e8, 256) == 0.0);
+    for (int i = 0; i < Machine::kTouchN; ++i) for (int j = 0; j < Machine::kRatioN; ++j) for (int k = 0; k < Machine::kRunN; ++k) m.bw3[i][j][k] = 10.0 + i + 2 * j + 0.1 * k;
+    CHECK(m.span_gbs(std::pow(2.0, 15), std::pow(2.0, 15), std::pow(2.0, 6)) == Catch::Approx(10.0));
+    CHECK(m.span_gbs(std::pow(2.0, 17), std::pow(2.0, 17 + 2), std::pow(2.0, 8)) == Catch::Approx(10.0 + 1 + 2 + 0.1));
+    CHECK(m.span_gbs(std::pow(2.0, 16), std::pow(2.0, 16), std::pow(2.0, 6)) == Catch::Approx(10.5));
+    CHECK(is_machine_param("bw3_21_4_10")); CHECK_FALSE(is_machine_param("bw3_22_4_10")); CHECK_FALSE(is_machine_param("bw3_21_3_10"));
+}
+
 TEST_CASE("op probe: the read-modify-write loop in L1 costs more than its load/store port floor, unaligned rows more than aligned ones", "[machine]") {
     const double ld = logds::AGREE::csf::simd::op_ns(static_cast<int>(OpKind::VLoadTp), 200000), st = logds::AGREE::csf::simd::op_ns(static_cast<int>(OpKind::VStoreTp), 200000);
     const double al = logds::AGREE::csf::simd::op_ns(static_cast<int>(OpKind::VRmwAligned), 400000), un = logds::AGREE::csf::simd::op_ns(static_cast<int>(OpKind::VRmwUnaligned), 400000);
