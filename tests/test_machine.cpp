@@ -1,4 +1,5 @@
 // test_machine.cpp - the machine file (hw/machine.hpp) and the cache probe (hw/cache_probe.hpp).
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
 #include <cmath>
@@ -55,4 +56,12 @@ TEST_CASE("cache probe: L3 hinge fit finds the knee of a gradual ramp and is not
     CHECK(e.saturation_bytes > e.knee_bytes);
     CHECK(e.midpoint_bytes > e.knee_bytes); CHECK(e.midpoint_bytes < e.saturation_bytes);
     CHECK_FALSE(estimate_l3_hinge({{4096, 1.0}, {8192, 1.0}}, 1e6).ok);
+}
+
+TEST_CASE("machine: llc_spill is continuous, 0 below the knee, 1 above the saturation, 0.5 at the geometric mean", "[machine]") {
+    Machine m; m.l3_knee_bytes = 13e6; m.l3_sat_bytes = 48e6; m.llc_cells = std::sqrt(13e6 * 48e6) / 4.0;
+    CHECK(m.llc_spill(1e6) == 0.0); CHECK(m.llc_spill(13e6) == 0.0); CHECK(m.llc_spill(48e6) == 1.0); CHECK(m.llc_spill(1e9) == 1.0);
+    CHECK(m.llc_spill(std::sqrt(13e6 * 48e6)) == Catch::Approx(0.5).margin(1e-9));
+    double prev = 0; for (double w = 1e6; w < 1e9; w *= 1.05) { const double s = m.llc_spill(w); CHECK(s >= prev); CHECK(s - prev < 0.1); prev = s; }   // monotone, no jump
+    CHECK(m.llc_utilization(std::sqrt(13e6 * 48e6)) == Catch::Approx(1.0));
 }

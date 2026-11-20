@@ -77,6 +77,11 @@ bool store(const std::string& path, const std::string& name, double value) {
     { std::ofstream f(tmp); if (!f) return false; for (const auto& l : lines) f << l << "\n"; if (!f) return false; }
     std::filesystem::rename(tmp, path, ec); return !ec;
 }
+double Machine::llc_spill(double bytes) const {
+    if (!(bytes > 0) || l3_sat_bytes <= l3_knee_bytes) return bytes > l3_knee_bytes ? 1.0 : 0.0;
+    const double t = (std::log2(bytes) - std::log2(l3_knee_bytes)) / (std::log2(l3_sat_bytes) - std::log2(l3_knee_bytes));
+    return std::clamp(t, 0.0, 1.0);
+}
 Machine::Machine() { from_file = load(config_path(), *this); }
 
 const Machine& current() { static const Machine m; return m; }
@@ -131,19 +136,24 @@ Machine calibrate_machine(const std::string& path, std::string* note) {
     { const Est e = stable([&] { bool u = false; const double x = touch_us_per_page(std::size_t(128) << 20, std::size_t(2) << 20, true, &u); huge_all = huge_all && u; return x; }, 9, 8, tol);
       if (e.v > 0 && huge_all) { m.hp2_us = e.v; acc << "hp2_us " << e.v << (e.ok ? " (reproduced to " : " (NOT reproduced: ") << e.spread * 100 << "% over " << e.batches << " batches); "; }
       else { m.hp2_us = std::max(m.hp2_us, 512.0 * m.hp4_us * 0.25); acc << "hp2_us NOT measurable (no transparent huge pages here): estimated as a quarter of 512 small-page touches (" << m.hp2_us << "); "; } }
-    // last-level cache
+    // vector width of the active Highway target
+    m.simd_f32_lanes = static_cast<double>(csf::simd::lanes_f32()); m.simd_f64_lanes = static_cast<double>(csf::simd::lanes_f64());
+    acc << "simd " << csf::simd::target_name() << " (" << m.simd_f32_lanes << " f32 lanes); ";
+    // effective cache capacities and latencies: a pointer-chase sweep (cache_probe.hpp)
+    bool llc_measured = false;
+    { const CacheProfile cp = profile_caches();
+      m.l1_bytes = cp.l1_bytes; m.l2_bytes = cp.l2_bytes; m.l3_bytes = cp.l3_bytes; m.l3_knee_bytes = cp.l3_knee_bytes; m.l3_sat_bytes = cp.l3_sat_bytes; m.l1_ns = cp.l1_ns; m.dram_ns = cp.dram_ns;
+
+      llc_measured = cp.cliffs_found >= 3;
+      acc << "caches: " << cp.cliffs_found << " of 3 cliffs measured (L1 " << cp.l1_bytes / 1024 << " KiB, L2 " << cp.l2_bytes / 1024 << " KiB, L3 " << cp.l3_bytes / 1024 / 1024 << " MiB (window " << cp.l3_knee_bytes / 1024 / 1024 << " - " << cp.l3_sat_bytes / 1024 / 1024 << " MiB); " << cp.l1_ns << " ns -> " << cp.dram_ns << " ns); "; }
+    // last-level cache: sysconf reports the whole host's L3 (260 MiB here, this process sees ~25 MiB), so it is only the fallback when the sweep found no window
+    if (!llc_measured) {
 #ifdef _SC_LEVEL3_CACHE_SIZE
     { const long b = sysconf(_SC_LEVEL3_CACHE_SIZE); if (b > 0) { m.llc_cells = static_cast<double>(b) / 4.0; acc << "llc_cells from sysconf (" << b << " bytes); "; } else acc << "llc_cells default (sysconf has no L3 size); "; }
 #else
     acc << "llc_cells default; ";
 #endif
-    // vector width of the active Highway target
-    m.simd_f32_lanes = static_cast<double>(csf::simd::lanes_f32()); m.simd_f64_lanes = static_cast<double>(csf::simd::lanes_f64());
-    acc << "simd " << csf::simd::target_name() << " (" << m.simd_f32_lanes << " f32 lanes); ";
-    // effective cache capacities and latencies: a pointer-chase sweep (cache_probe.hpp)
-    { const CacheProfile cp = profile_caches();
-      m.l1_bytes = cp.l1_bytes; m.l2_bytes = cp.l2_bytes; m.l3_bytes = cp.l3_bytes; m.l3_knee_bytes = cp.l3_knee_bytes; m.l3_sat_bytes = cp.l3_sat_bytes; m.l1_ns = cp.l1_ns; m.dram_ns = cp.dram_ns;
-      acc << "caches: " << cp.cliffs_found << " of 3 cliffs measured (L1 " << cp.l1_bytes / 1024 << " KiB, L2 " << cp.l2_bytes / 1024 << " KiB, L3 " << cp.l3_bytes / 1024 / 1024 << " MiB (window " << cp.l3_knee_bytes / 1024 / 1024 << " - " << cp.l3_sat_bytes / 1024 / 1024 << " MiB); " << cp.l1_ns << " ns -> " << cp.dram_ns << " ns); "; }
+    } else { m.llc_cells = m.l3_bytes / 4.0; acc << "llc_cells from the measured L3 window (" << m.l3_bytes / 1048576 << " MiB, 4-byte cells); "; }
     std::error_code ec; std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
     const std::string tmp = path + ".tmp";
     { std::ofstream f(tmp); const std::time_t t = std::time(nullptr);
