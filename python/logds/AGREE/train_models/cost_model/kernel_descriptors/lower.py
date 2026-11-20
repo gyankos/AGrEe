@@ -40,9 +40,26 @@ def time_ns(op, loops, m, bw2, mode='mem', chain_ns=None):
         pass
     run = min(t['run'], 65536.0); gbs = bw2(m, False, t['span'], run); tm = fetched / gbs if gbs else 0.0
     if mode == 'loop' and 'sweep' in t:   # reuse-aware: fetched bytes shrink to the touched bytes (every line once) when one sweep's lines stay in L2
-        if t['sweep'] <= m['l2_bytes'] * 1e6 * 0.5: tm = min(op_total(op), t['touched']) / gbs
+        if t['sweep'] <= m['l2_bytes'] * 0.5: tm = min(op_total(op), t['touched']) / gbs
     tc = elems * chain_ns if chain_ns else 0.0
     return math.sqrt(tc * tc + tm * tm)
 
 
 def op_total(op): return math.prod(e for e, s in op['modes'].values()) * op['elem']
+
+
+def strided_ns(m, interp, total, K, stride, span, rd_gbs, run, l1_ways=None, l2_ways=None, stlb=None, hit_ns=None):
+    """User-specified closed form (PredictStridedInnerReductionNs) in Python; geometry from the profile (l1_bytes, l2_bytes MB) + `param model_l1_ways/l2_ways/stlb_entries` (NOT measured on this machine: set from lscpu).
+    Differences from the C++ text: lat/latp curves are the measured chase/parallel curves; prefetcher cut-off at 4096 B is a parameter `model_pf_stride`."""
+    t = lambda k, d: m.get('model_' + k, d)
+    l1w = l1_ways or t('l1_ways', 12); l2w = l2_ways or t('l2_ways', 16); st = stlb or t('stlb_entries', 2048); pf = t('pf_stride', 4096)
+    l2_sets = int(m['l2_bytes']) // 64 // l2w; chain = m['op_SAddLat']
+    if stride <= 8:
+        tm = total * stride / rd_gbs; return math.hypot(total * chain, tm)
+    tz = ((stride // 64) & -(stride // 64)).bit_length() - 1 if stride >= 64 else 0
+    cap = max(1, l2_sets >> min(tz, 12)) * l2w
+    reuse = 16.0 if K <= cap else 1.0
+    lat = interp(m['lat'], span); latp = interp(m['latp'], span)
+    miss = (0.65 * lat) if stride >= pf else latp
+    if stride >= pf and K > st: miss *= 1.25
+    return math.hypot(total * chain, total * miss / reuse)

@@ -2,7 +2,7 @@
 import os, re, sys
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import numpy as np, cost_terms as ct, lower as lw
-m = ct.read_machine(sys.argv[1]); m['l2_bytes'] = m['l2_bytes']  # l2_bytes is stored in MB in the profile
+m = ct.read_machine(sys.argv[1])
 rows = []
 for l in open(os.path.join(HERE, 'results', 'ndreduce_v1.txt')):
     g = re.match(r'(\d+) (\d+) (\d+) (\d+) (\d) \| (\d+)', l)
