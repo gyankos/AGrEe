@@ -1,0 +1,304 @@
+
+csc 2000 4 64 524288 [entries=8000 row_bytes=256] meas 169846 pred 39797 ratio 0.23 | T_L1 16892  T_mem 36034 (seq 8140, row 27895)
+   out   span 5.12e+05  traffic 5.12e+05  starts 0 row 0B W_eff 0  T_seq 6594 T_row 0
+   G     span 1.34e+08  traffic 2.05e+06  starts 8000 row 256B W_eff 2.05e+06  T_seq 0 T_row 27895
+
+csc 2000 32 1024 8 [entries=64000 row_bytes=4096] meas 2319330 pred 9732323 ratio 4.20 | T_L1 1624768  T_mem 9595740 (seq 696099, row 8899641)
+   out   span 8.19e+06  traffic 8.19e+06  starts 0 row 0B W_eff 0  T_seq 278114 T_row 0
+   G     span 3.28e+04  traffic 2.62e+08  starts 64000 row 4096B W_eff 3.28e+04  T_seq 0 T_row 8899641
+
+csc_shuf 2000 4 64 524288 1 [entries=8000 row_bytes=256] meas 150156 pred 41727 ratio 0.28 | T_L1 16892  T_mem 38154 (seq 7727, row 30427)
+   out   span 5.12e+05  traffic 5.12e+05  starts 0 row 0B W_eff 0  T_seq 6594 T_row 0
+   G     span 1.34e+08  traffic 2.05e+06  starts 8000 row 256B W_eff 2.05e+06  T_seq 0 T_row 27895
+
+csc 2000 4 64 32768 [entries=8000 row_bytes=256] meas 141807 pred 39797 ratio 0.28 | T_L1 16892  T_mem 36034 (seq 8140, row 27895)
+   out   span 5.12e+05  traffic 5.12e+05  starts 0 row 0B W_eff 0  T_seq 6594 T_row 0
+   G     span 8.39e+06  traffic 2.05e+06  starts 8000 row 256B W_eff 2.05e+06  T_seq 0 T_row 27895
+
+csc 2000 4 1024 8 [entries=8000 row_bytes=4096] meas 371885 pred 1231825 ratio 3.31 | T_L1 247217  T_mem 1206763 (seq 276772, row 929990)
+   out   span 8.19e+06  traffic 8.19e+06  starts 0 row 0B W_eff 0  T_seq 232498 T_row 0
+   G     span 3.28e+04  traffic 3.28e+07  starts 8000 row 4096B W_eff 3.28e+04  T_seq 0 T_row 929990
+
+csc_shuf 2000 4 64 32768 1 [entries=8000 row_bytes=256] meas 134493 pred 41727 ratio 0.31 | T_L1 16892  T_mem 38154 (seq 7727, row 30427)
+   out   span 5.12e+05  traffic 5.12e+05  starts 0 row 0B W_eff 0  T_seq 6594 T_row 0
+   G     span 8.39e+06  traffic 2.05e+06  starts 8000 row 256B W_eff 2.05e+06  T_seq 0 T_row 27895
+
+csc 2000 32 64 524288 [entries=64000 row_bytes=256] meas 1462695 pred 615396 ratio 0.42 | T_L1 102989  T_mem 606716 (seq 44729, row 561988)
+   out   span 5.12e+05  traffic 5.12e+05  starts 0 row 0B W_eff 0  T_seq 17562 T_row 0
+   G     span 1.34e+08  traffic 1.64e+07  starts 64000 row 256B W_eff 1.64e+07  T_seq 0 T_row 561988
+
+csc 2000 32 256 131072 [entries=64000 row_bytes=1024] meas 5776508 pred 2460922 ratio 0.43 | T_L1 407345  T_mem 2426974 (seq 176632, row 2250342)
+   out   span 2.05e+06  traffic 2.05e+06  starts 0 row 0B W_eff 0  T_seq 70323 T_row 0
+   G     span 1.34e+08  traffic 6.55e+07  starts 64000 row 1024B W_eff 6.55e+07  T_seq 0 T_row 2250342
+
+csc_shuf 2000 32 64 524288 1 [entries=64000 row_bytes=256] meas 1471176 pred 651506 ratio 0.44 | T_L1 102989  T_mem 643314 (seq 35947, row 607367)
+   out   span 5.12e+05  traffic 5.12e+05  starts 0 row 0B W_eff 0  T_seq 17562 T_row 0
+   G     span 1.34e+08  traffic 1.64e+07  starts 64000 row 256B W_eff 1.64e+07  T_seq 0 T_row 561988
+
+dot_rows 20000 16 256 [cells=20000 row_bytes=64] meas 48734 pred 107869 ratio 2.21 | T_L1 101282  T_mem 37117 (seq 19389, row 17727)
+   B     span 1.64e+04  traffic 2.56e+06  starts 20000 row 128B W_eff 1.64e+04  T_seq 0 T_row 17727
+   A     span 1.64e+04  traffic 2.56e+06  starts 0 row 0B W_eff 0  T_seq 17727 T_row 0
+
+dot_rows_rand 20000 16 1048576 1 [cells=20000 row_bytes=64] meas 463165 pred 213205 ratio 0.46 | T_L1 101282  T_mem 187613 (seq 8401, row 179212)
+   B     span 6.71e+07  traffic 2.56e+06  starts 20000 row 128B W_eff 2.56e+06  T_seq 0 T_row 89606
+   A     span 6.71e+07  traffic 2.56e+06  starts 20000 row 128B W_eff 2.56e+06  T_seq 0 T_row 89606
+
+csc_shuf 2000 4 256 131072 1 [entries=8000 row_bytes=1024] meas 668420 pred 309705 ratio 0.46 | T_L1 62957  T_mem 303238 (seq 66298, row 236941)
+   out   span 2.05e+06  traffic 2.05e+06  starts 0 row 0B W_eff 0  T_seq 58324 T_row 0
+   G     span 1.34e+08  traffic 8.19e+06  starts 8000 row 1024B W_eff 8.19e+06  T_seq 0 T_row 233295
+
+csc_shuf 2000 32 256 131072 1 [entries=64000 row_bytes=1024] meas 5308248 pred 2470998 ratio 0.47 | T_L1 407345  T_mem 2437192 (seq 141470, row 2295721)
+   out   span 2.05e+06  traffic 2.05e+06  starts 0 row 0B W_eff 0  T_seq 70323 T_row 0
+   G     span 1.34e+08  traffic 6.55e+07  starts 64000 row 1024B W_eff 6.55e+07  T_seq 0 T_row 2250342
+
+csc 2000 4 256 131072 [entries=8000 row_bytes=1024] meas 663627 pred 309705 ratio 0.47 | T_L1 62957  T_mem 303238 (seq 69943, row 233295)
+   out   span 2.05e+06  traffic 2.05e+06  starts 0 row 0B W_eff 0  T_seq 58324 T_row 0
+   G     span 1.34e+08  traffic 8.19e+06  starts 8000 row 1024B W_eff 8.19e+06  T_seq 0 T_row 233295
+
+csc 2000 32 1024 128 [entries=64000 row_bytes=4096] meas 4622683 pred 9740598 ratio 2.11 | T_L1 1624768  T_mem 9604133 (seq 696708, row 8907425)
+   out   span 8.19e+06  traffic 8.19e+06  starts 0 row 0B W_eff 0  T_seq 278357 T_row 0
+   G     span 5.24e+05  traffic 2.62e+08  starts 64000 row 4096B W_eff 5.24e+05  T_seq 0 T_row 8907425
+
+csc 2000 4 1024 128 [entries=8000 row_bytes=4096] meas 615902 pred 1232750 ratio 2.00 | T_L1 247217  T_mem 1207707 (seq 276989, row 930719)
+   out   span 8.19e+06  traffic 8.19e+06  starts 0 row 0B W_eff 0  T_seq 232680 T_row 0
+   G     span 5.24e+05  traffic 3.28e+07  starts 8000 row 4096B W_eff 5.24e+05  T_seq 0 T_row 930719
+
+csc 2000 32 256 32 [entries=64000 row_bytes=1024] meas 561615 pred 1122786 ratio 2.00 | T_L1 407345  T_mem 1046288 (seq 76148, row 970141)
+   out   span 2.05e+06  traffic 2.05e+06  starts 0 row 0B W_eff 0  T_seq 30317 T_row 0
+   G     span 3.28e+04  traffic 6.55e+07  starts 64000 row 1024B W_eff 3.28e+04  T_seq 0 T_row 970141
+
+dot_rows_rand 20000 64 262144 1 [cells=20000 row_bytes=256] meas 955942 pred 478739 ratio 0.50 | T_L1 127687  T_mem 461396 (seq 8492, row 452905)
+   B     span 6.71e+07  traffic 6.4e+06  starts 20000 row 320B W_eff 6.4e+06  T_seq 0 T_row 226452
+   A     span 6.71e+07  traffic 6.4e+06  starts 20000 row 320B W_eff 6.4e+06  T_seq 0 T_row 226452
+
+dot_rows 20000 1024 16384 [cells=20000 row_bytes=4096] meas 11782778 pred 6167758 ratio 0.52 | T_L1 919855  T_mem 6098779 (seq 3053782, row 3044998)
+   B     span 6.71e+07  traffic 8.32e+07  starts 20000 row 4160B W_eff 6.71e+07  T_seq 0 T_row 3044998
+   A     span 6.71e+07  traffic 8.32e+07  starts 0 row 0B W_eff 0  T_seq 3044998 T_row 0
+
+csc_shuf 2000 32 64 2048 1 [entries=64000 row_bytes=256] meas 380161 pred 202648 ratio 0.53 | T_L1 102989  T_mem 174526 (seq 7764, row 166762)
+   out   span 5.12e+05  traffic 5.12e+05  starts 0 row 0B W_eff 0  T_seq 3793 T_row 0
+   G     span 5.24e+05  traffic 1.64e+07  starts 64000 row 256B W_eff 5.24e+05  T_seq 0 T_row 121383
+
+csc 2000 32 64 32768 [entries=64000 row_bytes=256] meas 1105997 pred 609996 ratio 0.55 | T_L1 102989  T_mem 601239 (seq 44325, row 556915)
+   out   span 5.12e+05  traffic 5.12e+05  starts 0 row 0B W_eff 0  T_seq 17404 T_row 0
+   G     span 8.39e+06  traffic 1.64e+07  starts 64000 row 256B W_eff 8.39e+06  T_seq 0 T_row 556915
+
+dot_rows 20000 16 4096 [cells=20000 row_bytes=64] meas 61933 pred 107869 ratio 1.74 | T_L1 101282  T_mem 37117 (seq 19389, row 17727)
+   B     span 2.62e+05  traffic 2.56e+06  starts 20000 row 128B W_eff 2.62e+05  T_seq 0 T_row 17727
+   A     span 2.62e+05  traffic 2.56e+06  starts 0 row 0B W_eff 0  T_seq 17727 T_row 0
+
+csc 2000 32 1024 32768 [entries=64000 row_bytes=4096] meas 17528489 pred 10119248 ratio 0.58 | T_L1 1624768  T_mem 9987958 (seq 724552, row 9263406)
+   out   span 8.19e+06  traffic 8.19e+06  starts 0 row 0B W_eff 0  T_seq 289481 T_row 0
+   G     span 1.34e+08  traffic 2.62e+08  starts 64000 row 4096B W_eff 1.34e+08  T_seq 0 T_row 9263406
+
+csc 2000 32 64 2048 [entries=64000 row_bytes=256] meas 280040 pred 166671 ratio 0.60 | T_L1 102989  T_mem 131044 (seq 9661, row 121383)
+   out   span 5.12e+05  traffic 5.12e+05  starts 0 row 0B W_eff 0  T_seq 3793 T_row 0
+   G     span 5.24e+05  traffic 1.64e+07  starts 64000 row 256B W_eff 5.24e+05  T_seq 0 T_row 121383
+
+dot_rows 20000 64 64 [cells=20000 row_bytes=256] meas 94344 pred 156390 ratio 1.66 | T_L1 127687  T_mem 90299 (seq 45981, row 44319)
+   B     span 1.64e+04  traffic 6.4e+06  starts 20000 row 320B W_eff 1.64e+04  T_seq 0 T_row 44319
+   A     span 1.64e+04  traffic 6.4e+06  starts 0 row 0B W_eff 0  T_seq 44319 T_row 0
+
+axpy 65536 1024 4 [calls=65536 row_bytes=4096] meas 4740916 pred 2926489 ratio 0.62 | T_L1 2183091  T_mem 1948961 (seq 0, row 1948961)
+   y     span 1.64e+04  traffic 5.45e+08  starts 65536 row 8320B W_eff 1.64e+04  T_seq 0 T_row 1299307
+   x     span 1.64e+04  traffic 2.73e+08  starts 65536 row 4160B W_eff 1.64e+04  T_seq 0 T_row 649654
+
+dot_rows_rand 20000 16 4096 1 [cells=20000 row_bytes=64] meas 67384 pred 107869 ratio 1.60 | T_L1 101282  T_mem 37117 (seq 1662, row 35455)
+   B     span 2.62e+05  traffic 2.56e+06  starts 20000 row 128B W_eff 2.62e+05  T_seq 0 T_row 17727
+   A     span 2.62e+05  traffic 2.56e+06  starts 20000 row 128B W_eff 2.62e+05  T_seq 0 T_row 17727
+
+csc_shuf 2000 32 64 32768 1 [entries=64000 row_bytes=256] meas 1030511 pred 646177 ratio 0.63 | T_L1 102989  T_mem 637916 (seq 35623, row 602293)
+   out   span 5.12e+05  traffic 5.12e+05  starts 0 row 0B W_eff 0  T_seq 17404 T_row 0
+   G     span 8.39e+06  traffic 1.64e+07  starts 64000 row 256B W_eff 8.39e+06  T_seq 0 T_row 556915
+
+csc 2000 4 256 8192 [entries=8000 row_bytes=1024] meas 489456 pred 309705 ratio 0.63 | T_L1 62957  T_mem 303238 (seq 69943, row 233295)
+   out   span 2.05e+06  traffic 2.05e+06  starts 0 row 0B W_eff 0  T_seq 58324 T_row 0
+   G     span 8.39e+06  traffic 8.19e+06  starts 8000 row 1024B W_eff 8.19e+06  T_seq 0 T_row 233295
+
+csc_shuf 2000 4 256 8192 1 [entries=8000 row_bytes=1024] meas 485704 pred 309705 ratio 0.64 | T_L1 62957  T_mem 303238 (seq 66298, row 236941)
+   out   span 2.05e+06  traffic 2.05e+06  starts 0 row 0B W_eff 0  T_seq 58324 T_row 0
+   G     span 8.39e+06  traffic 8.19e+06  starts 8000 row 1024B W_eff 8.19e+06  T_seq 0 T_row 233295
+
+dot_rows 20000 256 65536 [cells=20000 row_bytes=1024] meas 2456833 pred 1581070 ratio 0.64 | T_L1 286121  T_mem 1554966 (seq 781747, row 773219)
+   B     span 6.71e+07  traffic 2.18e+07  starts 20000 row 1088B W_eff 2.18e+07  T_seq 0 T_row 773219
+   A     span 6.71e+07  traffic 2.18e+07  starts 0 row 0B W_eff 0  T_seq 773219 T_row 0
+
+csc 2000 4 1024 32768 [entries=8000 row_bytes=4096] meas 1933563 pred 1246072 ratio 0.64 | T_L1 247217  T_mem 1221302 (seq 280107, row 941195)
+   out   span 8.19e+06  traffic 8.19e+06  starts 0 row 0B W_eff 0  T_seq 235299 T_row 0
+   G     span 1.34e+08  traffic 3.28e+07  starts 8000 row 4096B W_eff 3.28e+07  T_seq 0 T_row 941195
+
+axpy 65536 256 8 [calls=65536 row_bytes=1024] meas 1174722 pred 765389 ratio 0.65 | T_L1 570962  T_mem 509728 (seq 0, row 509728)
+   y     span 8.19e+03  traffic 1.43e+08  starts 65536 row 2176B W_eff 8.19e+03  T_seq 0 T_row 339819
+   x     span 8.19e+03  traffic 7.13e+07  starts 65536 row 1088B W_eff 8.19e+03  T_seq 0 T_row 169909
+
+axpy 65536 64 32 [calls=65536 row_bytes=256] meas 342596 pred 225115 ratio 0.66 | T_L1 167930  T_mem 149920 (seq 0, row 149920)
+   y     span 8.19e+03  traffic 4.19e+07  starts 65536 row 640B W_eff 8.19e+03  T_seq 0 T_row 99947
+   x     span 8.19e+03  traffic 2.1e+07  starts 65536 row 320B W_eff 8.19e+03  T_seq 0 T_row 49973
+
+dot_rows 20000 256 16 [cells=20000 row_bytes=1024] meas 275531 pred 416763 ratio 1.51 | T_L1 286121  T_mem 303028 (seq 152345, row 150683)
+   B     span 1.64e+04  traffic 2.18e+07  starts 20000 row 1088B W_eff 1.64e+04  T_seq 0 T_row 150683
+   A     span 1.64e+04  traffic 2.18e+07  starts 0 row 0B W_eff 0  T_seq 150683 T_row 0
+
+dot_rows 20000 1024 64 [cells=20000 row_bytes=4096] meas 2209430 pred 1475711 ratio 0.67 | T_L1 919855  T_mem 1153945 (seq 577803, row 576141)
+   B     span 2.62e+05  traffic 8.32e+07  starts 20000 row 4160B W_eff 2.62e+05  T_seq 0 T_row 576141
+   A     span 2.62e+05  traffic 8.32e+07  starts 0 row 0B W_eff 0  T_seq 576141 T_row 0
+
+axpy 65536 4096 128 [calls=65536 row_bytes=16384] meas 55305426 pred 80651688 ratio 1.46 | T_L1 8631607  T_mem 80188466 (seq 0, row 80188466)
+   y     span 2.1e+06  traffic 2.16e+09  starts 65536 row 32896B W_eff 2.1e+06  T_seq 0 T_row 53458977
+   x     span 2.1e+06  traffic 1.08e+09  starts 65536 row 16448B W_eff 2.1e+06  T_seq 0 T_row 26729489
+
+csc 2000 4 64 2048 [entries=8000 row_bytes=256] meas 38400 pred 27311 ratio 0.71 | T_L1 16892  T_mem 21461 (seq 5061, row 16400)
+   out   span 5.12e+05  traffic 5.12e+05  starts 0 row 0B W_eff 0  T_seq 4100 T_row 0
+   G     span 5.24e+05  traffic 2.05e+06  starts 8000 row 256B W_eff 5.24e+05  T_seq 0 T_row 16400
+
+csc 2000 32 256 512 [entries=64000 row_bytes=1024] meas 1099155 pred 1529980 ratio 1.39 | T_L1 407345  T_mem 1474757 (seq 107331, row 1367426)
+   out   span 2.05e+06  traffic 2.05e+06  starts 0 row 0B W_eff 0  T_seq 42732 T_row 0
+   G     span 5.24e+05  traffic 6.55e+07  starts 64000 row 1024B W_eff 5.24e+05  T_seq 0 T_row 1367426
+
+csc_shuf 2000 4 64 2048 1 [entries=8000 row_bytes=256] meas 40156 pred 29134 ratio 0.73 | T_L1 16892  T_mem 23737 (seq 4805, row 18932)
+   out   span 5.12e+05  traffic 5.12e+05  starts 0 row 0B W_eff 0  T_seq 4100 T_row 0
+   G     span 5.24e+05  traffic 2.05e+06  starts 8000 row 256B W_eff 5.24e+05  T_seq 0 T_row 16400
+
+dot_rows 20000 256 256 [cells=20000 row_bytes=1024] meas 567460 pred 416763 ratio 0.73 | T_L1 286121  T_mem 303028 (seq 152345, row 150683)
+   B     span 2.62e+05  traffic 2.18e+07  starts 20000 row 1088B W_eff 2.62e+05  T_seq 0 T_row 150683
+   A     span 2.62e+05  traffic 2.18e+07  starts 0 row 0B W_eff 0  T_seq 150683 T_row 0
+
+csc_shuf 2000 32 256 32 1 [entries=64000 row_bytes=1024] meas 847896 pred 1151000 ratio 1.36 | T_L1 407345  T_mem 1076508 (seq 60989, row 1015519)
+   out   span 2.05e+06  traffic 2.05e+06  starts 0 row 0B W_eff 0  T_seq 30317 T_row 0
+   G     span 3.28e+04  traffic 6.55e+07  starts 64000 row 1024B W_eff 3.28e+04  T_seq 0 T_row 970141
+
+csc_shuf 2000 32 256 512 1 [entries=64000 row_bytes=1024] meas 1176220 pred 1553139 ratio 1.32 | T_L1 407345  T_mem 1498770 (seq 85965, row 1412805)
+   out   span 2.05e+06  traffic 2.05e+06  starts 0 row 0B W_eff 0  T_seq 42732 T_row 0
+   G     span 5.24e+05  traffic 6.55e+07  starts 64000 row 1024B W_eff 5.24e+05  T_seq 0 T_row 1367426
+
+dot_rows_rand 20000 64 16384 1 [cells=20000 row_bytes=256] meas 625831 pred 475652 ratio 0.76 | T_L1 127687  T_mem 458193 (seq 8433, row 449760)
+   B     span 4.19e+06  traffic 6.4e+06  starts 20000 row 320B W_eff 4.19e+06  T_seq 0 T_row 224880
+   A     span 4.19e+06  traffic 6.4e+06  starts 20000 row 320B W_eff 4.19e+06  T_seq 0 T_row 224880
+
+csc 2000 4 256 32 [entries=8000 row_bytes=1024] meas 88143 pred 114951 ratio 1.30 | T_L1 62957  T_mem 96177 (seq 22184, row 73993)
+   out   span 2.05e+06  traffic 2.05e+06  starts 0 row 0B W_eff 0  T_seq 18498 T_row 0
+   G     span 3.28e+04  traffic 8.19e+06  starts 8000 row 1024B W_eff 3.28e+04  T_seq 0 T_row 73993
+
+csc_shuf 2000 4 256 32 1 [entries=8000 row_bytes=1024] meas 90679 pred 116104 ratio 1.28 | T_L1 62957  T_mem 97553 (seq 21027, row 76525)
+   out   span 2.05e+06  traffic 2.05e+06  starts 0 row 0B W_eff 0  T_seq 18498 T_row 0
+   G     span 3.28e+04  traffic 8.19e+06  starts 8000 row 1024B W_eff 3.28e+04  T_seq 0 T_row 73993
+
+dot_rows 20000 256 4096 [cells=20000 row_bytes=1024] meas 1964304 pred 1564010 ratio 0.80 | T_L1 286121  T_mem 1537616 (seq 773024, row 764591)
+   B     span 4.19e+06  traffic 2.18e+07  starts 20000 row 1088B W_eff 4.19e+06  T_seq 0 T_row 764591
+   A     span 4.19e+06  traffic 2.18e+07  starts 0 row 0B W_eff 0  T_seq 764591 T_row 0
+
+csc 2000 4 1024 2048 [entries=8000 row_bytes=4096] meas 1557294 pred 1243772 ratio 0.80 | T_L1 247217  T_mem 1218956 (seq 279569, row 939387)
+   out   span 8.19e+06  traffic 8.19e+06  starts 0 row 0B W_eff 0  T_seq 234847 T_row 0
+   G     span 8.39e+06  traffic 3.28e+07  starts 8000 row 4096B W_eff 8.39e+06  T_seq 0 T_row 939387
+
+csc_shuf 2000 32 256 8192 1 [entries=64000 row_bytes=1024] meas 3010397 pred 2452803 ratio 0.81 | T_L1 407345  T_mem 2418742 (seq 140379, row 2278363)
+   out   span 2.05e+06  traffic 2.05e+06  starts 0 row 0B W_eff 0  T_seq 69781 T_row 0
+   G     span 8.39e+06  traffic 6.55e+07  starts 64000 row 1024B W_eff 8.39e+06  T_seq 0 T_row 2232984
+
+axpy 65536 1024 512 [calls=65536 row_bytes=4096] meas 16771216 pred 20398287 ratio 1.22 | T_L1 2183091  T_mem 20281130 (seq 0, row 20281130)
+   y     span 2.1e+06  traffic 5.45e+08  starts 65536 row 8320B W_eff 2.1e+06  T_seq 0 T_row 13520753
+   x     span 2.1e+06  traffic 2.73e+08  starts 65536 row 4160B W_eff 2.1e+06  T_seq 0 T_row 6760377
+
+axpy 65536 64 8192 [calls=65536 row_bytes=256] meas 1907367 pred 1569099 ratio 0.82 | T_L1 167930  T_mem 1560087 (seq 0, row 1560087)
+   y     span 2.1e+06  traffic 4.19e+07  starts 65536 row 640B W_eff 2.1e+06  T_seq 0 T_row 1040058
+   x     span 2.1e+06  traffic 2.1e+07  starts 65536 row 320B W_eff 2.1e+06  T_seq 0 T_row 520029
+
+csc_shuf 2000 32 64 128 1 [entries=64000 row_bytes=256] meas 165810 pred 199675 ratio 1.20 | T_L1 102989  T_mem 171065 (seq 7556, row 163508)
+   out   span 5.12e+05  traffic 5.12e+05  starts 0 row 0B W_eff 0  T_seq 3692 T_row 0
+   G     span 3.28e+04  traffic 1.64e+07  starts 64000 row 256B W_eff 3.28e+04  T_seq 0 T_row 118130
+
+csc 2000 4 64 128 [entries=8000 row_bytes=256] meas 22663 pred 27213 ratio 1.20 | T_L1 16892  T_mem 21336 (seq 5031, row 16304)
+   out   span 5.12e+05  traffic 5.12e+05  starts 0 row 0B W_eff 0  T_seq 4076 T_row 0
+   G     span 3.28e+04  traffic 2.05e+06  starts 8000 row 256B W_eff 3.28e+04  T_seq 0 T_row 16304
+
+dot_rows 20000 16 65536 [cells=20000 row_bytes=64] meas 177911 pred 213205 ratio 1.20 | T_L1 101282  T_mem 187613 (seq 98007, row 89606)
+   B     span 4.19e+06  traffic 2.56e+06  starts 20000 row 128B W_eff 2.56e+06  T_seq 0 T_row 89606
+   A     span 4.19e+06  traffic 2.56e+06  starts 0 row 0B W_eff 0  T_seq 89606 T_row 0
+
+csc 2000 32 64 128 [entries=64000 row_bytes=256] meas 138582 pred 163924 ratio 1.18 | T_L1 102989  T_mem 127532 (seq 9402, row 118130)
+   out   span 5.12e+05  traffic 5.12e+05  starts 0 row 0B W_eff 0  T_seq 3692 T_row 0
+   G     span 3.28e+04  traffic 1.64e+07  starts 64000 row 256B W_eff 3.28e+04  T_seq 0 T_row 118130
+
+dot_rows_rand 20000 16 256 1 [cells=20000 row_bytes=64] meas 91249 pred 107869 ratio 1.18 | T_L1 101282  T_mem 37117 (seq 1662, row 35455)
+   B     span 1.64e+04  traffic 2.56e+06  starts 20000 row 128B W_eff 1.64e+04  T_seq 0 T_row 17727
+   A     span 1.64e+04  traffic 2.56e+06  starts 20000 row 128B W_eff 1.64e+04  T_seq 0 T_row 17727
+
+csc 2000 32 256 8192 [entries=64000 row_bytes=1024] meas 2880992 pred 2442461 ratio 0.85 | T_L1 407345  T_mem 2408253 (seq 175270, row 2232984)
+   out   span 2.05e+06  traffic 2.05e+06  starts 0 row 0B W_eff 0  T_seq 69781 T_row 0
+   G     span 8.39e+06  traffic 6.55e+07  starts 64000 row 1024B W_eff 8.39e+06  T_seq 0 T_row 2232984
+
+dot_rows_rand 20000 64 64 1 [cells=20000 row_bytes=256] meas 133171 pred 156390 ratio 1.17 | T_L1 127687  T_mem 90299 (seq 1662, row 88637)
+   B     span 1.64e+04  traffic 6.4e+06  starts 20000 row 320B W_eff 1.64e+04  T_seq 0 T_row 44319
+   A     span 1.64e+04  traffic 6.4e+06  starts 20000 row 320B W_eff 1.64e+04  T_seq 0 T_row 44319
+
+dot_rows 20000 1024 8 [cells=20000 row_bytes=4096] meas 1723953 pred 1475711 ratio 0.86 | T_L1 919855  T_mem 1153945 (seq 577803, row 576141)
+   B     span 3.28e+04  traffic 8.32e+07  starts 20000 row 4160B W_eff 3.28e+04  T_seq 0 T_row 576141
+   A     span 3.28e+04  traffic 8.32e+07  starts 0 row 0B W_eff 0  T_seq 576141 T_row 0
+
+csc_shuf 2000 4 64 128 1 [entries=8000 row_bytes=256] meas 25528 pred 29033 ratio 1.14 | T_L1 16892  T_mem 23613 (seq 4777, row 18836)
+   out   span 5.12e+05  traffic 5.12e+05  starts 0 row 0B W_eff 0  T_seq 4076 T_row 0
+   G     span 3.28e+04  traffic 2.05e+06  starts 8000 row 256B W_eff 3.28e+04  T_seq 0 T_row 16304
+
+axpy 65536 4096 4 [calls=65536 row_bytes=16384] meas 25838160 pred 29150573 ratio 1.13 | T_L1 8631607  T_mem 27843334 (seq 0, row 27843334)
+   y     span 6.55e+04  traffic 2.16e+09  starts 65536 row 32896B W_eff 6.55e+04  T_seq 0 T_row 18562223
+   x     span 6.55e+04  traffic 1.08e+09  starts 65536 row 16448B W_eff 6.55e+04  T_seq 0 T_row 9281111
+
+dot_rows 20000 64 16384 [cells=20000 row_bytes=256] meas 421878 pred 475652 ratio 1.13 | T_L1 127687  T_mem 458193 (seq 233313, row 224880)
+   B     span 4.19e+06  traffic 6.4e+06  starts 20000 row 320B W_eff 4.19e+06  T_seq 0 T_row 224880
+   A     span 4.19e+06  traffic 6.4e+06  starts 0 row 0B W_eff 0  T_seq 224880 T_row 0
+
+axpy 65536 64 512 [calls=65536 row_bytes=256] meas 533876 pred 588182 ratio 1.10 | T_L1 167930  T_mem 563700 (seq 0, row 563700)
+   y     span 1.31e+05  traffic 4.19e+07  starts 65536 row 640B W_eff 1.31e+05  T_seq 0 T_row 375800
+   x     span 1.31e+05  traffic 2.1e+07  starts 65536 row 320B W_eff 1.31e+05  T_seq 0 T_row 187900
+
+dot_rows 20000 64 262144 [cells=20000 row_bytes=256] meas 522796 pred 478739 ratio 0.92 | T_L1 127687  T_mem 461396 (seq 234944, row 226452)
+   B     span 6.71e+07  traffic 6.4e+06  starts 20000 row 320B W_eff 6.4e+06  T_seq 0 T_row 226452
+   A     span 6.71e+07  traffic 6.4e+06  starts 0 row 0B W_eff 0  T_seq 226452 T_row 0
+
+dot_rows 20000 64 1024 [cells=20000 row_bytes=256] meas 169532 pred 156390 ratio 0.92 | T_L1 127687  T_mem 90299 (seq 45981, row 44319)
+   B     span 2.62e+05  traffic 6.4e+06  starts 20000 row 320B W_eff 2.62e+05  T_seq 0 T_row 44319
+   A     span 2.62e+05  traffic 6.4e+06  starts 0 row 0B W_eff 0  T_seq 44319 T_row 0
+
+axpy 65536 1024 32 [calls=65536 row_bytes=4096] meas 7178757 pred 7646368 ratio 1.07 | T_L1 2183091  T_mem 7328100 (seq 0, row 7328100)
+   y     span 1.31e+05  traffic 5.45e+08  starts 65536 row 8320B W_eff 1.31e+05  T_seq 0 T_row 4885400
+   x     span 1.31e+05  traffic 2.73e+08  starts 65536 row 4160B W_eff 1.31e+05  T_seq 0 T_row 2442700
+
+axpy 65536 256 128 [calls=65536 row_bytes=1024] meas 1898883 pred 1999819 ratio 1.05 | T_L1 570962  T_mem 1916580 (seq 0, row 1916580)
+   y     span 1.31e+05  traffic 1.43e+08  starts 65536 row 2176B W_eff 1.31e+05  T_seq 0 T_row 1277720
+   x     span 1.31e+05  traffic 7.13e+07  starts 65536 row 1088B W_eff 1.31e+05  T_seq 0 T_row 638860
+
+axpy 65536 4096 8 [calls=65536 row_bytes=16384] meas 28751261 pred 30232562 ratio 1.05 | T_L1 8631607  T_mem 28974181 (seq 0, row 28974181)
+   y     span 1.31e+05  traffic 2.16e+09  starts 65536 row 32896B W_eff 1.31e+05  T_seq 0 T_row 19316121
+   x     span 1.31e+05  traffic 1.08e+09  starts 65536 row 16448B W_eff 1.31e+05  T_seq 0 T_row 9658060
+
+axpy 65536 256 2048 [calls=65536 row_bytes=1024] meas 5600962 pred 5334937 ratio 0.95 | T_L1 570962  T_mem 5304295 (seq 0, row 5304295)
+   y     span 2.1e+06  traffic 1.43e+08  starts 65536 row 2176B W_eff 2.1e+06  T_seq 0 T_row 3536197
+   x     span 2.1e+06  traffic 7.13e+07  starts 65536 row 1088B W_eff 2.1e+06  T_seq 0 T_row 1768098
+
+dot_rows_rand 20000 64 1024 1 [cells=20000 row_bytes=256] meas 163421 pred 156390 ratio 0.96 | T_L1 127687  T_mem 90299 (seq 1662, row 88637)
+   B     span 2.62e+05  traffic 6.4e+06  starts 20000 row 320B W_eff 2.62e+05  T_seq 0 T_row 44319
+   A     span 2.62e+05  traffic 6.4e+06  starts 20000 row 320B W_eff 2.62e+05  T_seq 0 T_row 44319
+
+dot_rows 20000 1024 1024 [cells=20000 row_bytes=4096] meas 6091605 pred 5927121 ratio 0.97 | T_L1 919855  T_mem 5855307 (seq 2931870, row 2923437)
+   B     span 4.19e+06  traffic 8.32e+07  starts 20000 row 4160B W_eff 4.19e+06  T_seq 0 T_row 2923437
+   A     span 4.19e+06  traffic 8.32e+07  starts 0 row 0B W_eff 0  T_seq 2923437 T_row 0
+
+csc 2000 32 1024 2048 [entries=64000 row_bytes=4096] meas 9629947 pred 9829811 ratio 1.02 | T_L1 1624768  T_mem 9694602 (seq 703271, row 8991331)
+   out   span 8.19e+06  traffic 8.19e+06  starts 0 row 0B W_eff 0  T_seq 280979 T_row 0
+   G     span 8.39e+06  traffic 2.62e+08  starts 64000 row 4096B W_eff 8.39e+06  T_seq 0 T_row 8991331
+
+dot_rows 20000 16 1048576 [cells=20000 row_bytes=64] meas 209311 pred 213205 ratio 1.02 | T_L1 101282  T_mem 187613 (seq 98007, row 89606)
+   B     span 6.71e+07  traffic 2.56e+06  starts 20000 row 128B W_eff 2.56e+06  T_seq 0 T_row 89606
+   A     span 6.71e+07  traffic 2.56e+06  starts 0 row 0B W_eff 0  T_seq 89606 T_row 0
+
+csc 2000 4 256 512 [entries=8000 row_bytes=1024] meas 149905 pred 151932 ratio 1.01 | T_L1 62957  T_mem 138274 (seq 31893, row 106381)
+   out   span 2.05e+06  traffic 2.05e+06  starts 0 row 0B W_eff 0  T_seq 26595 T_row 0
+   G     span 5.24e+05  traffic 8.19e+06  starts 8000 row 1024B W_eff 5.24e+05  T_seq 0 T_row 106381
+
+dot_rows_rand 20000 16 65536 1 [cells=20000 row_bytes=64] meas 215693 pred 213205 ratio 0.99 | T_L1 101282  T_mem 187613 (seq 8401, row 179212)
+   B     span 4.19e+06  traffic 2.56e+06  starts 20000 row 128B W_eff 2.56e+06  T_seq 0 T_row 89606
+   A     span 4.19e+06  traffic 2.56e+06  starts 20000 row 128B W_eff 2.56e+06  T_seq 0 T_row 89606
+
+csc_shuf 2000 4 256 512 1 [entries=8000 row_bytes=1024] meas 152051 pred 152724 ratio 1.00 | T_L1 62957  T_mem 139144 (seq 30231, row 108913)
+   out   span 2.05e+06  traffic 2.05e+06  starts 0 row 0B W_eff 0  T_seq 26595 T_row 0
+   G     span 5.24e+05  traffic 8.19e+06  starts 8000 row 1024B W_eff 5.24e+05  T_seq 0 T_row 106381
