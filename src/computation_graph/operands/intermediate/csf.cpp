@@ -1,4 +1,5 @@
 // csf.cpp - the representation of Compressed Sparse Fibers: tree, dense -> tree construction, view, layout tuning (the join is ForeSum/kernels/csf_kernels.cpp).
+#include "logds/AGREE/sync.hpp"
 #include "logds/AGREE/utilities/simd_pragma.hpp"
 #include "logds/AGREE/computation_graph/operands/intermediate/csf.hpp"
 
@@ -11,7 +12,7 @@
 #include <cstring>
 #include <string>
 #include <stdexcept>
-#ifdef _OPENMP
+#if defined(_OPENMP) && LOGDS_CONCURRENCY
 #include <omp.h>
 #endif
 

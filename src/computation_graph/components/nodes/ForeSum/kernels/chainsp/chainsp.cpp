@@ -1,3 +1,4 @@
+#include "logds/AGREE/sync.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/chainsp/chainsp.hpp"
 #include <algorithm>
 #include <cstring>
@@ -66,7 +67,7 @@ NdVec reshape_to(const Item& it, const std::string& target) {
     return NdVec::einsum(it.labels + "->" + target, {it.v});
 }
 struct Offs { std::uint64_t key = 0; std::vector<std::uint64_t> ob, tb; };
-std::mutex g_mu; std::list<std::shared_ptr<Offs>> g_cache;
+logds::sync::Mutex g_mu; std::list<std::shared_ptr<Offs>> g_cache;
 std::uint64_t mixh(std::uint64_t h, std::uint64_t v) { return (h ^ v) * 0x100000001B3ull; }
 // out[ob(e) + f] += v_e * T[tb(e) + f],  f over the contiguous free block
 void spair(const Coo& S, const std::string& sl, const float* T, const std::string& tl_shared, std::int64_t F,
@@ -80,7 +81,7 @@ void spair(const Coo& S, const std::string& sl, const float* T, const std::strin
     for (int lv : S.order()) key = mixh(key, static_cast<std::uint64_t>(lv + 1));
     for (char c : sl) { key = mixh(key, static_cast<unsigned char>(c)); key = mixh(key, ostride.count(c) ? ostride[c] : 0); key = mixh(key, tstride.count(c) ? tstride[c] : 0); }
     std::shared_ptr<Offs> of;
-    { std::lock_guard<std::mutex> lk(g_mu); for (auto it = g_cache.begin(); it != g_cache.end(); ++it) if ((*it)->key == key && (*it)->ob.size() == nnz) { of = *it; g_cache.splice(g_cache.begin(), g_cache, it); break; } }
+    { logds::sync::Guard<logds::sync::Mutex> lk(g_mu); for (auto it = g_cache.begin(); it != g_cache.end(); ++it) if ((*it)->key == key && (*it)->ob.size() == nnz) { of = *it; g_cache.splice(g_cache.begin(), g_cache, it); break; } }
     if (!of) {
         of = std::make_shared<Offs>(); of->key = key; of->ob.resize(nnz); of->tb.resize(nnz);
         std::vector<std::uint64_t> os(R, 0), ts(R, 0);
@@ -90,7 +91,7 @@ void spair(const Coo& S, const std::string& sl, const float* T, const std::strin
             for (std::size_t x = R; x-- > 0;) { const std::uint64_t c = k % static_cast<std::uint64_t>(S.dims[x]); k /= static_cast<std::uint64_t>(S.dims[x]); ob += c * os[x]; tb += c * ts[x]; }
             of->ob[e] = ob; of->tb[e] = tb;
         }
-        std::lock_guard<std::mutex> lk(g_mu); g_cache.push_front(of); while (g_cache.size() > 4) g_cache.pop_back();
+        logds::sync::Guard<logds::sync::Mutex> lk(g_mu); g_cache.push_front(of); while (g_cache.size() > 4) g_cache.pop_back();
     }
     const std::uint64_t* ob = of->ob.data(); const std::uint64_t* tb = of->tb.data(); const float* v = S.val.data(); const std::size_t Fz = static_cast<std::size_t>(F);
     for (std::size_t e = 0; e < nnz; ++e) {

@@ -1,3 +1,4 @@
+#include "logds/AGREE/sync.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/spgemm/spgemm.hpp"
 #include <algorithm>
 #include <chrono>
@@ -11,7 +12,7 @@ namespace logds::AGREE::coo::spgemm {
 namespace {
 using Clock = std::chrono::steady_clock;
 struct Csr { std::vector<std::uint32_t> rp, cols; };
-std::mutex g_mu;
+logds::sync::Mutex g_mu;
 using Key = std::tuple<std::uint64_t, std::int64_t, std::size_t>;
 std::map<Key, std::shared_ptr<Csr>> g_csr; std::vector<Key> g_fifo;
 std::map<std::tuple<Key, Key, std::int64_t>, Stats> g_an;
@@ -19,13 +20,13 @@ std::map<std::tuple<Key, Key, std::int64_t>, Stats> g_an;
 bool identity(const Coo& S) { std::vector<int> id(S.dims.size()); for (std::size_t l = 0; l < id.size(); ++l) id[l] = static_cast<int>(l); S.reorder(id); return true; }
 std::shared_ptr<Csr> csr_of(const Coo& S, std::int64_t rows, std::int64_t cols) {
     const Key key{S.pattern_hash(), cols, S.nnz()};
-    { std::lock_guard<std::mutex> lk(g_mu); auto it = g_csr.find(key); if (it != g_csr.end() && static_cast<std::int64_t>(it->second->rp.size()) == rows + 1) return it->second; }
+    { logds::sync::Guard<logds::sync::Mutex> lk(g_mu); auto it = g_csr.find(key); if (it != g_csr.end() && static_cast<std::int64_t>(it->second->rp.size()) == rows + 1) return it->second; }
     auto c = std::make_shared<Csr>();
     c->rp.assign(static_cast<std::size_t>(rows) + 1, 0); c->cols.resize(S.nnz());
     const std::uint64_t uc = static_cast<std::uint64_t>(cols);
     for (std::size_t i = 0; i < S.nnz(); ++i) { const std::uint64_t k = S.key[i]; const std::uint64_t r = k / uc; ++c->rp[r + 1]; c->cols[i] = static_cast<std::uint32_t>(k - r * uc); }
     for (std::int64_t i = 0; i < rows; ++i) c->rp[static_cast<std::size_t>(i) + 1] += c->rp[static_cast<std::size_t>(i)];
-    std::lock_guard<std::mutex> lk(g_mu);
+    logds::sync::Guard<logds::sync::Mutex> lk(g_mu);
     if (g_fifo.size() >= 16) { g_csr.erase(g_fifo.front()); g_fifo.erase(g_fifo.begin()); }
     g_csr[key] = c; g_fifo.push_back(key);
     return c;
@@ -42,7 +43,7 @@ inline std::size_t emit_cols(std::uint32_t* list, std::size_t cnt, const std::ui
 bool analyse(const Coo& A, std::int64_t M, std::int64_t K, const Coo& B, std::int64_t N, Stats& st) {
     if (!identity(A) || !identity(B) || !fits(M, K, N, A, B)) return false;
     const std::tuple<Key, Key, std::int64_t> ck{Key{A.pattern_hash(), K, A.nnz()}, Key{B.pattern_hash(), N, B.nnz()}, M};
-    { std::lock_guard<std::mutex> lk(g_mu); auto it = g_an.find(ck); if (it != g_an.end()) { st = it->second; return true; } }
+    { logds::sync::Guard<logds::sync::Mutex> lk(g_mu); auto it = g_an.find(ck); if (it != g_an.end()) { st = it->second; return true; } }
     const auto ca = csr_of(A, M, K), cb = csr_of(B, K, N);
     double flops = 0, out = 0, rows = 0; const double dN = static_cast<double>(N);
     for (std::int64_t i = 0; i < M; ++i) {
@@ -53,7 +54,7 @@ bool analyse(const Coo& A, std::int64_t M, std::int64_t K, const Coo& B, std::in
         flops += f; if (f > 0) { rows += 1; out += dN * (1.0 - std::exp(-f / dN)); }
     }
     st.flops = flops; st.out_nnz = out; st.rows_nonempty = rows;
-    std::lock_guard<std::mutex> lk(g_mu);
+    logds::sync::Guard<logds::sync::Mutex> lk(g_mu);
     if (g_an.size() > 256) g_an.clear();
     g_an[ck] = st;
     return true;

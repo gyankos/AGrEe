@@ -1,3 +1,4 @@
+#include "logds/AGREE/sync.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/equation/equation.hpp"
 #include <cstring>
 #include <deque>
@@ -7,7 +8,7 @@ namespace logds::AGREE::coo {
 namespace {
 std::uint64_t fnv(std::string_view s) { std::uint64_t h = 1469598103934665603ull; for (char c : s) { h ^= static_cast<unsigned char>(c); h *= 1099511628211ull; } return h; }
 struct Table {
-    std::mutex mu;
+    logds::sync::Mutex mu;
     std::deque<Equation> eqs;                       // stable addresses
     std::vector<std::pair<std::uint64_t, const Equation*>> index;   // small: a model has a few dozen equations
 };
@@ -21,7 +22,7 @@ const Equation* compile_equation(std::string_view text) {
     Slot& sl = tl[h & 31];
     if (sl.e && sl.h == h && same(*sl.e, text)) return sl.e;
     Table& t = table();
-    std::lock_guard<std::mutex> lk(t.mu);
+    logds::sync::Guard<logds::sync::Mutex> lk(t.mu);
     for (const auto& [hh, e] : t.index) if (hh == h && same(*e, text)) { sl = {h, e}; return e; }
     Equation E = parse_equation(text);
     if (!E.valid) return nullptr;

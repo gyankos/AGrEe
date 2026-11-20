@@ -1,3 +1,4 @@
+#include "logds/AGREE/sync.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/tspmm/tspmm.hpp"
 #include <algorithm>
 #include <cstdio>
@@ -15,7 +16,7 @@ struct Pat {
     std::vector<std::size_t> bptr;                   // entries of batch b: bptr[b]..bptr[b+1]
     bool has_csc = false; std::vector<std::uint64_t> orow; std::vector<std::uint32_t> optr, cgrow, csrc;   // CSC (built on demand); csrc indexes the STORED values
 };
-std::mutex g_mu;
+logds::sync::Mutex g_mu;
 std::list<std::shared_ptr<Pat>> g_cache;   // most recently used first, at most 8 patterns
 std::shared_ptr<Pat> pattern(const Coo& S, const Shape& sh, bool need_csc) {
     const std::size_t nnz = S.nnz();
@@ -24,7 +25,7 @@ std::shared_ptr<Pat> pattern(const Coo& S, const Shape& sh, bool need_csc) {
     const std::uint64_t h = S.pattern_hash(), k0 = nnz ? S.key[0] : 0, km = nnz ? S.key[nnz / 2] : 0, k1 = nnz ? S.key[nnz - 1] : 0;
     std::shared_ptr<Pat> P;
     {
-        std::lock_guard<std::mutex> lk(g_mu);
+        logds::sync::Guard<logds::sync::Mutex> lk(g_mu);
         for (auto it = g_cache.begin(); it != g_cache.end(); ++it)
             if ((*it)->hash == h && (*it)->nnz == nnz && (*it)->Bt == Bt && (*it)->R == R && (*it)->C == C && (*it)->ord == ord && (*it)->k0 == k0 && (*it)->km == km && (*it)->k1 == k1) { P = *it; g_cache.splice(g_cache.begin(), g_cache, it); break; }
     }
@@ -70,7 +71,7 @@ std::shared_ptr<Pat> pattern(const Coo& S, const Shape& sh, bool need_csc) {
         P->optr.push_back(static_cast<std::uint32_t>(nnz));
         P->has_csc = true;
     }
-    std::lock_guard<std::mutex> lk(g_mu);
+    logds::sync::Guard<logds::sync::Mutex> lk(g_mu);
     for (auto it = g_cache.begin(); it != g_cache.end(); ++it) if (it->get() == P.get()) { g_cache.splice(g_cache.begin(), g_cache, it); return P; }
     g_cache.push_front(P); if (g_cache.size() > 8) g_cache.pop_back();
     return P;

@@ -1,4 +1,5 @@
 // csf_kernels.cpp - the dense scans and the sort-merge multiway join on CSF trees (see csf_kernels.hpp; the representation is operands/intermediate/csf.cpp).
+#include "logds/AGREE/sync.hpp"
 #include "logds/AGREE/utilities/simd_pragma.hpp"
 #include "logds/AGREE/computation_graph/operands/intermediate/csf.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/csf_kernels.hpp"
@@ -13,7 +14,7 @@
 #include <cstring>
 #include <string>
 #include <stdexcept>
-#ifdef _OPENMP
+#if defined(_OPENMP) && LOGDS_CONCURRENCY
 #include <omp.h>
 #endif
 
@@ -690,7 +691,7 @@ std::size_t join_impl(const std::vector<std::int64_t>& size, const std::vector<O
     const bool free_order = J.free_;
     const int n_out = J.n_out;
     int max_threads = 1;
-#ifdef _OPENMP
+#if defined(_OPENMP) && LOGDS_CONCURRENCY
     max_threads = omp_get_max_threads();
 #endif
     if (free_order) {
@@ -708,13 +709,13 @@ std::size_t join_impl(const std::vector<std::int64_t>& size, const std::vector<O
             });
             std::size_t visits = J.visits;
             std::vector<SparseOut> parts(work.size());
-#ifdef _OPENMP
+#if defined(_OPENMP) && LOGDS_CONCURRENCY
 #pragma omp parallel reduction(+ : visits)
 #endif
             {
                 Join T = J;
                 T.visits = 0;
-#ifdef _OPENMP
+#if defined(_OPENMP) && LOGDS_CONCURRENCY
 #pragma omp for schedule(dynamic, 1)
 #endif
                 for (std::int64_t i = 0; i < static_cast<std::int64_t>(work.size()); ++i) {
@@ -753,14 +754,14 @@ std::size_t join_impl(const std::vector<std::int64_t>& size, const std::vector<O
         });
         std::size_t visits = J.visits;
         std::vector<SparseOut> parts(sink ? work.size() : 0);
-#ifdef _OPENMP
+#if defined(_OPENMP) && LOGDS_CONCURRENCY
 #pragma omp parallel reduction(+ : visits)
 #endif
         {
             Join T = J;
             T.visits = 0;
             if (!T.scratch.empty()) T.out = T.scratch.data();
-#ifdef _OPENMP
+#if defined(_OPENMP) && LOGDS_CONCURRENCY
 #pragma omp for schedule(dynamic, 1)
 #endif
             for (std::int64_t i = 0; i < static_cast<std::int64_t>(work.size()); ++i) {

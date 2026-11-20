@@ -1,3 +1,4 @@
+#include "logds/AGREE/sync.hpp"
 #include "logds/AGREE/hw/machine.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/batched/batched.hpp"
 #include <algorithm>
@@ -28,12 +29,12 @@ struct Live {
     const MKL_INT* mkl_col() const { if constexpr (sizeof(MKL_INT) == sizeof(std::int32_t)) return reinterpret_cast<const MKL_INT*>(col.data()); else return mcol.data(); }
 #endif
 };
-std::mutex g_mu;
+logds::sync::Mutex g_mu;
 std::map<std::tuple<std::uint64_t, std::int64_t, std::size_t>, std::shared_ptr<Live>> g_live;
 std::vector<std::tuple<std::uint64_t, std::int64_t, std::size_t>> g_fifo;
 std::shared_ptr<Live> live_of(const Coo& S, std::int64_t M, std::int64_t K, bool need_csr) {
     const auto key = std::make_tuple(S.pattern_hash(), K * 1000003 + M, S.nnz());
-    { std::lock_guard<std::mutex> lk(g_mu); auto it = g_live.find(key); if (it != g_live.end() && (!need_csr || !it->second->col.empty())) return it->second; }
+    { logds::sync::Guard<logds::sync::Mutex> lk(g_mu); auto it = g_live.find(key); if (it != g_live.end() && (!need_csr || !it->second->col.empty())) return it->second; }
     auto L = std::make_shared<Live>();
     const std::uint64_t uK = static_cast<std::uint64_t>(K), uM = static_cast<std::uint64_t>(M);
     const std::size_t nnz = S.nnz();
@@ -43,7 +44,7 @@ std::shared_ptr<Live> live_of(const Coo& S, std::int64_t M, std::int64_t K, bool
 #ifdef LOGDS_WITH_MKL
     if constexpr (sizeof(MKL_INT) != sizeof(std::int32_t)) { L->mptr.assign(L->ptr.begin(), L->ptr.end()); L->mcol.assign(L->col.begin(), L->col.end()); }
 #endif
-    std::lock_guard<std::mutex> lk(g_mu);
+    logds::sync::Guard<logds::sync::Mutex> lk(g_mu);
     if (g_fifo.size() >= 16) { g_live.erase(g_fifo.front()); g_fifo.erase(g_fifo.begin()); }
     g_live[key] = L; g_fifo.push_back(key);
     return L;
@@ -132,8 +133,12 @@ bool run(const std::string& eq, const std::vector<Arg>& args, bool mkl_kernel, R
             const std::size_t a = static_cast<std::size_t>(L->ptr[r0]), b = static_cast<std::size_t>(L->ptr[r1]);
             own_kernel(S.key.data() + a, S.val.data() + a, b - a, uK, uM, D, N, compact ? out + r0 * uN : out, compact, nullptr);
         };
+#if LOGDS_CONCURRENCY
         std::vector<std::thread> th; for (int t = 1; t < T; ++t) th.emplace_back(chunk, t);
         chunk(0); for (auto& x : th) x.join();
+#else
+        for (int t = 0; t < T; ++t) chunk(t);   // single threaded: the same disjoint row chunks, one after the other
+#endif
         return true;
     }
 #ifdef LOGDS_WITH_MKL

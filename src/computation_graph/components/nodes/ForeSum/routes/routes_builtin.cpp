@@ -1,6 +1,7 @@
 // routes_builtin.cpp - the built-in routes, registered exactly like a user route: probe (features from headers / cached statistics), model (default coefficients from the sweeps; tune.hpp refits
 // them), run. Families: batched (live-row products), star (factorised reduce-then-intersect), outer (Kronecker emit), rows (RowSparse chain), spgemm (Gustavson), and a `legacy.<family>.<format>`
 // route per family that runs the general planner (AutoOptions::routes = false) so that the specialised kernels and the planner are ranked by the same kind of model.
+#include "logds/AGREE/sync.hpp"
 #include <atomic>
 #include <fstream>
 #include <map>
@@ -105,8 +106,8 @@ void register_families(std::initializer_list<std::string_view> families) {
 }
 
 void ensure_builtin_routes() {
-    static std::once_flag once;
-    std::call_once(once, [] {
+    static logds::sync::OnceFlag once;
+    logds::sync::call_once(once, [] {
         std::stable_sort(algorithm_entries().begin(), algorithm_entries().end(), [](const AlgorithmEntry& a, const AlgorithmEntry& b) { return a.priority < b.priority; });   // by the priority template parameter: independent of the static-initialisation order
         const std::vector<std::string> blib = {"1", "nnzN", "liveN", "cells", "P4", "H2", "live", "touch", "nnzN*inv_thr", "liveN*inv_thr", "par"};   // (the library of the legacy planner route of the batched family)
         register_families({"batched", "tspmm", "sddmm"});

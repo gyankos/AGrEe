@@ -1,3 +1,4 @@
+#include "logds/AGREE/sync.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/einsum_engine.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/dense/dense_fused.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/ai/gate_meta.hpp"
@@ -20,7 +21,7 @@ static bool debug_plan() { static const bool on = std::getenv("LOGDS_DEBUG_PLAN"
 namespace {
 std::atomic<int> g_default{-1};                       // -1: not read yet
 thread_local int t_override = -1;
-std::mutex g_smu; EinsumEngineStats g_stats;
+logds::sync::Mutex g_smu; EinsumEngineStats g_stats;
 int default_engine() {
     int d = g_default.load();
     if (d >= 0) return d;
@@ -31,7 +32,7 @@ int default_engine() {
 }
 // Pre-decision memo (the meta-model that runs BEFORE any scan): the verdict "legacy" reached by the gate for a (equation, shapes, flagged mask) is remembered; the next calls of the same signature go straight to the
 // legacy engine - no density count, no cost estimate - and every `memo_revalidate`-th call is judged afresh (density drifts: ReLU activations, pruning). It only ever changes speed, never the result.
-std::mutex g_mmu; std::unordered_map<std::uint64_t, int> g_memo;   // signature -> calls since the verdict
+logds::sync::Mutex g_mmu; std::unordered_map<std::uint64_t, int> g_memo;   // signature -> calls since the verdict
 std::uint64_t memo_key(std::string_view eq, const std::vector<NdVec>& ops, std::uint32_t mask) {
     std::uint64_t h = std::hash<std::string_view>{}(eq) ^ (0x9e3779b97f4a7c15ull * (mask + 1));
     for (const NdVec& x : ops) { for (auto d : x.shape()) h = (h ^ static_cast<std::uint64_t>(d)) * 1099511628211ull; h = (h ^ 0xff) * 1099511628211ull; }
@@ -39,12 +40,12 @@ std::uint64_t memo_key(std::string_view eq, const std::vector<NdVec>& ops, std::
 }
 bool memo_skip(std::uint64_t key, int every) {
     if (every <= 0) return false;
-    std::lock_guard<std::mutex> lk(g_mmu);
+    logds::sync::Guard<logds::sync::Mutex> lk(g_mmu);
     auto it = g_memo.find(key); if (it == g_memo.end()) return false;
     if (++it->second >= every) { g_memo.erase(it); return false; }   // due: judge again
     return true;
 }
-void memo_put(std::uint64_t key) { std::lock_guard<std::mutex> lk(g_mmu); if (g_memo.size() > 4096) g_memo.clear(); g_memo[key] = 0; }
+void memo_put(std::uint64_t key) { logds::sync::Guard<logds::sync::Mutex> lk(g_mmu); if (g_memo.size() > 4096) g_memo.clear(); g_memo[key] = 0; }
 using clk = std::chrono::steady_clock;
 double ms_since(clk::time_point t) { return std::chrono::duration<double, std::milli>(clk::now() - t).count(); }
 }  // namespace
@@ -61,24 +62,24 @@ bool parse_einsum_engine(std::string_view s, EinsumEngine& e) {
 EinsumEngineScope::EinsumEngineScope(EinsumEngine e) : prev_(t_override) { t_override = static_cast<int>(e); }
 EinsumEngineScope::~EinsumEngineScope() { t_override = prev_; }
 EinsumEngineParams& einsum_engine_params() { static EinsumEngineParams p; return p; }
-EinsumEngineStats einsum_engine_stats() { std::lock_guard<std::mutex> lk(g_smu); return g_stats; }
-void reset_einsum_engine_stats() { { std::lock_guard<std::mutex> lk(g_smu); g_stats = {}; } std::lock_guard<std::mutex> lm(g_mmu); g_memo.clear(); }   // also forgets the pre-decision memo
+EinsumEngineStats einsum_engine_stats() { logds::sync::Guard<logds::sync::Mutex> lk(g_smu); return g_stats; }
+void reset_einsum_engine_stats() { { logds::sync::Guard<logds::sync::Mutex> lk(g_smu); g_stats = {}; } logds::sync::Guard<logds::sync::Mutex> lm(g_mmu); g_memo.clear(); }   // also forgets the pre-decision memo
 
 bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, std::uint32_t mask, NdVec& out, std::uint32_t* legacy_mask, const std::vector<OperandCache*>* caches, EinsumDelivery* delivery) {
     const auto& P = einsum_engine_params();
     if (legacy_mask) *legacy_mask = mask;
     if (ops.empty() || ops.size() > 8) return false;
     const std::uint64_t mkey = memo_key(equation, ops, mask);
-    if (memo_skip(mkey, P.memo_revalidate)) { if (legacy_mask) *legacy_mask = 0; std::lock_guard<std::mutex> lk(g_smu); g_stats.memo_hits++; return false; }
+    if (memo_skip(mkey, P.memo_revalidate)) { if (legacy_mask) *legacy_mask = 0; logds::sync::Guard<logds::sync::Mutex> lk(g_smu); g_stats.memo_hits++; return false; }
     coo::routes::DecisionSlot* slot = P.node_memo > 0 ? coo::routes::current_decision_slot() : nullptr;
     auto store = [&](coo::routes::Verdict v, std::uint32_t m, coo::routes::RouteKey r) { if (!slot) return; slot->key = mkey; slot->verdict = v; slot->cand_mask = m; slot->route = r; slot->age = 0; slot->decisions++; };
     bool replayed = false; std::uint32_t replay_mask = 0;
     if (slot && slot->verdict != coo::routes::Verdict::None && slot->key == mkey && slot->age < static_cast<std::uint32_t>(P.node_memo)) {   // the node's last decision holds for this query structure
         const coo::routes::Verdict v = slot->verdict; ++slot->age; ++slot->replays;
-        if (v == coo::routes::Verdict::Dense) { if (legacy_mask) *legacy_mask = 0; std::lock_guard<std::mutex> lk(g_smu); g_stats.node_hits++; return false; }
-        if (v == coo::routes::Verdict::Legacy) { if (legacy_mask) *legacy_mask = slot->cand_mask; std::lock_guard<std::mutex> lk(g_smu); g_stats.node_hits++; return false; }
+        if (v == coo::routes::Verdict::Dense) { if (legacy_mask) *legacy_mask = 0; logds::sync::Guard<logds::sync::Mutex> lk(g_smu); g_stats.node_hits++; return false; }
+        if (v == coo::routes::Verdict::Legacy) { if (legacy_mask) *legacy_mask = slot->cand_mask; logds::sync::Guard<logds::sync::Mutex> lk(g_smu); g_stats.node_hits++; return false; }
         replayed = true; replay_mask = slot->cand_mask; if (v == coo::routes::Verdict::Routed) slot->replay = true;
-        { std::lock_guard<std::mutex> lk(g_smu); g_stats.node_hits++; }
+        { logds::sync::Guard<logds::sync::Mutex> lk(g_smu); g_stats.node_hits++; }
     }
     const auto t0 = clk::now();
     const std::uint64_t epoch = step_epoch();
@@ -105,8 +106,8 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
         const std::size_t n = numel_of(k);
         if (!resident(k) && (!may || n == 0 || n < P.min_numel)) continue;
         std::size_t nz;
-        if (OperandCache* c = cache_of(k); c && c->pinned && c->pinned->numel() == n) { nz = c->pinned->nnz(); std::lock_guard<std::mutex> lk(g_smu); g_stats.pinned_hits++; }   // bound sparse input: its nnz is known
-        else if (c && c->stats_epoch == epoch && c->n == n) { nz = c->nz; std::lock_guard<std::mutex> lk(g_smu); g_stats.count_hits++; }
+        if (OperandCache* c = cache_of(k); c && c->pinned && c->pinned->numel() == n) { nz = c->pinned->nnz(); logds::sync::Guard<logds::sync::Mutex> lk(g_smu); g_stats.pinned_hits++; }   // bound sparse input: its nnz is known
+        else if (c && c->stats_epoch == epoch && c->n == n) { nz = c->nz; logds::sync::Guard<logds::sync::Mutex> lk(g_smu); g_stats.count_hits++; }
         else { nz = coo::dense_simd::count_nonzero(x.values().data(), n); if (c) { c->stats_epoch = epoch; c->n = n; c->nz = nz; } }
         rho[k] = static_cast<double>(nz) / static_cast<double>(n);
         if (rho[k] > P.sparse_max_density) continue;
@@ -114,7 +115,7 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
     }
     for (std::size_t k = 0; k < ops.size() && k < 32; ++k) if (cand[k]) cmask |= 1u << k;
     if (legacy_mask) *legacy_mask = cmask;
-    if (ncand == 0) { store(coo::routes::Verdict::Dense, 0, 0); memo_put(mkey); std::lock_guard<std::mutex> lk(g_smu); g_stats.fallback_dense++; g_stats.convert_ms += ms_since(t0); return false; }
+    if (ncand == 0) { store(coo::routes::Verdict::Dense, 0, 0); memo_put(mkey); logds::sync::Guard<logds::sync::Mutex> lk(g_smu); g_stats.fallback_dense++; g_stats.convert_ms += ms_since(t0); return false; }
     // economics, from the legacy cost model (header-only): too small to route, or the dense plan clearly beats every sparse plan -> do not convert
     try {
         const NdVec::EinsumCost c = NdVec::estimate_einsum_cost(equation, shapes, rho, cand, false);
@@ -126,7 +127,7 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
             const double sp = P.spmm_over_gemm * rho[k] * c.dense_ns + (resident(k) ? 0.0 : P.convert_ns_per_elem * static_cast<double>(ops[k].size()));
             if (sp < sparse_ns) { sparse_ns = sp; ratio = std::max(ratio, 1.0); }   // a calibrated estimate (not the join model's guess): no extra margin in favour of the sparse plan
         }
-        std::lock_guard<std::mutex> lk(g_smu);
+        logds::sync::Guard<logds::sync::Mutex> lk(g_smu);
         bool meta_decided = false;   // the learned gate said Routes: the hand-set ratio below must not overrule it (it charged the conversion even to bound operands)
         if (P.meta_gate && gate_meta::tree_loaded()) {   // the learned gate decides every query, tiny ones included (its grid covers them); min_dense_work_ns is only the fallback of the hand gate
             gate_meta::Inputs in; in.rho = 0; in.rho_max = 0; in.rho_min = 1; int nf = 0;
@@ -159,7 +160,7 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
         const float* v = res ? nullptr : x.values().data();   // a resident operand has no dense twin: a route that wants dense operands builds the image itself (kernel_support.cpp)
         const coo::Coo* view = nullptr;
         if (OperandCache* c = cache_of(k); c && c->pinned && c->pinned->numel() == numel_of(k)) view = c->pinned.get();   // bound / resident sparse value: used as it is
-        else if (OperandCache* c = cache_of(k); c && c->coo && c->coo_epoch == epoch && c->coo->numel() == x.size()) { view = c->coo.get(); std::lock_guard<std::mutex> lk(g_smu); g_stats.view_hits++; }
+        else if (OperandCache* c = cache_of(k); c && c->coo && c->coo_epoch == epoch && c->coo->numel() == x.size()) { view = c->coo.get(); logds::sync::Guard<logds::sync::Mutex> lk(g_smu); g_stats.view_hits++; }
         else {
             const std::size_t nz = static_cast<std::size_t>(rho[k] * static_cast<double>(x.size()) + 0.5);   // (a replayed decision has no count: from_dense counts itself)
             if (c) { c->coo = std::make_shared<coo::Coo>(replayed ? coo::Coo::from_dense(v, dims) : coo::Coo::from_dense_counted(v, dims, nz)); c->coo_epoch = epoch; view = c->coo.get(); }
@@ -207,17 +208,17 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
             else slot->verdict = coo::routes::Verdict::None;
         }
     } catch (const std::exception&) {
-        std::lock_guard<std::mutex> lk(g_smu); g_stats.fallback_other++; g_stats.convert_ms += conv; return false;
+        logds::sync::Guard<logds::sync::Mutex> lk(g_smu); g_stats.fallback_other++; g_stats.convert_ms += conv; return false;
     }
     const double run = ms_since(t1);
-    std::lock_guard<std::mutex> lk(g_smu); g_stats.auto_used++; g_stats.convert_ms += conv; g_stats.auto_ms += run;
+    logds::sync::Guard<logds::sync::Mutex> lk(g_smu); g_stats.auto_used++; g_stats.convert_ms += conv; g_stats.auto_ms += run;
     return true;
 }
 namespace {
 // The row sums of operand `x` (sum over its last axis, `rows` x `n`), computed once per step and kept in the tensor's cache; without a cache they are computed into `own`.
 const float* cached_rowsums(const NdVec& x, std::size_t rows, std::size_t n, OperandCache* c, std::shared_ptr<std::vector<float>>& hold) {
     if (c) {
-        std::lock_guard<std::mutex> lk(c->mu); const std::uint64_t epoch = step_epoch();
+        logds::sync::Guard<logds::sync::Mutex> lk(c->mu); const std::uint64_t epoch = step_epoch();
         if (c->rs && c->rs_epoch == epoch && c->rs_rows == rows && c->rs_n == n) { hold = c->rs; return hold->data(); }
         auto v = std::make_shared<std::vector<float>>(rows);
         dense_fused::row_sums(x.values().data(), rows, n, v->data());
@@ -252,7 +253,7 @@ bool dense_fused_run(std::string_view equation, const std::vector<NdVec>& ops, N
         }
     }
     if (!shared) dense_fused::run_into(k, eq, shapes, p, out.values().data_for_overwrite());
-    std::lock_guard<std::mutex> lk(g_smu); g_stats.dense_fused++;
+    logds::sync::Guard<logds::sync::Mutex> lk(g_smu); g_stats.dense_fused++;
     return true;
 }
 }  // namespace
@@ -276,7 +277,7 @@ NdVec einsum_engine_run(std::string_view equation, const std::vector<NdVec>& ope
     bool any_resident = false;
     if (caches) for (OperandCache* c : *caches) any_resident = any_resident || (c && c->resident && c->pinned);
     if (einsum_engine() == EinsumEngine::Auto) {
-        { std::lock_guard<std::mutex> lk(g_smu); g_stats.calls++; }
+        { logds::sync::Guard<logds::sync::Mutex> lk(g_smu); g_stats.calls++; }
         NdVec out; std::uint32_t lm = mask;
         if (einsum_auto_nd(equation, operands, mask, out, &lm, caches, delivery)) return out;
         if (any_resident) densify_resident();

@@ -1,3 +1,4 @@
+#include "logds/AGREE/sync.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/run_params.hpp"
 #include <sched.h>
 #include <cstdlib>

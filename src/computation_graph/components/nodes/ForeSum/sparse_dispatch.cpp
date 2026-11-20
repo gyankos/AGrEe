@@ -1,3 +1,4 @@
+#include "logds/AGREE/sync.hpp"
 #include <atomic>
 #include <deque>
 #include <functional>
@@ -415,7 +416,7 @@ struct Plan {
     int runs[3] = {0, 0, 0};
     unsigned long long budget_bucket = 0;
 };
-std::mutex g_mu;
+logds::sync::Mutex g_mu;
 struct KeyHash { std::size_t operator()(const std::pair<std::uint64_t, std::uint64_t>& k) const { return static_cast<std::size_t>(k.first ^ (k.second * 0x9E3779B97F4A7C15ull)); } };
 std::unordered_map<std::pair<std::uint64_t, std::uint64_t>, std::shared_ptr<Plan>, KeyHash> g_cache;
 constexpr std::size_t kCacheCap = 4096;
@@ -423,7 +424,7 @@ constexpr std::size_t kCacheCap = 4096;
 
 static std::unordered_map<std::pair<std::uint64_t, std::uint64_t>, std::array<double, 3>, KeyHash> g_hints;   // persisted measurements, guarded by g_mu
 std::vector<PlanHint> export_plan_hints() {
-    std::lock_guard<std::mutex> lk(g_mu);
+    logds::sync::Guard<logds::sync::Mutex> lk(g_mu);
     std::vector<PlanHint> v;
     for (auto& [k, pl] : g_cache) {
         if (pl->meas[0] <= 0 && pl->meas[1] <= 0 && pl->meas[2] <= 0) continue;
@@ -435,14 +436,14 @@ std::vector<PlanHint> export_plan_hints() {
     return v;
 }
 void import_plan_hints(const std::vector<PlanHint>& hints) {
-    std::lock_guard<std::mutex> lk(g_mu);
+    logds::sync::Guard<logds::sync::Mutex> lk(g_mu);
     g_hints.clear();
     for (auto& h : hints) g_hints[{h.k0, h.k1}] = {h.meas_ms[0], h.meas_ms[1], h.meas_ms[2]};
 }
 static std::atomic<unsigned> g_route_gen{1};   // bumped by clear_plan_cache(): the per-thread route decision caches miss afterwards
-void clear_plan_cache() { std::lock_guard<std::mutex> lk(g_mu); g_cache.clear(); g_route_gen.fetch_add(1, std::memory_order_relaxed); }
+void clear_plan_cache() { logds::sync::Guard<logds::sync::Mutex> lk(g_mu); g_cache.clear(); g_route_gen.fetch_add(1, std::memory_order_relaxed); }
 std::size_t plan_cache_size() {   // distinct plans: a pattern-independent plan is reachable through two keys (full and header-only)
-    std::lock_guard<std::mutex> lk(g_mu);
+    logds::sync::Guard<logds::sync::Mutex> lk(g_mu);
     std::set<const void*> u;
     for (auto& [k, pl] : g_cache) u.insert(pl.get());
     return u.size();
@@ -862,12 +863,12 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
     const std::pair<std::uint64_t, std::uint64_t> hkey{h1 ^ 0xA5A5A5A5A5A5A5A5ull, h2 + 0x5A5A5A5A5A5A5A5Aull};
     std::shared_ptr<Plan> plan;
     bool header_hit = false;
-    if (opt.use_cache && small) { std::lock_guard<std::mutex> lk(g_mu); auto it = g_cache.find(hkey); if (it != g_cache.end()) { plan = it->second; header_hit = true; } }
+    if (opt.use_cache && small) { logds::sync::Guard<logds::sync::Mutex> lk(g_mu); auto it = g_cache.find(hkey); if (it != g_cache.end()) { plan = it->second; header_hit = true; } }
     std::pair<std::uint64_t, std::uint64_t> key = hkey;
     if (!plan) {   // full key: the header fields above plus the pattern hash of every sparse operand (one pass at the first call, then cached in the tensor)
         for (auto& o : ops) if (o.sp) feed(o.sp->pattern_hash());
         key = {h1, h2};
-        if (opt.use_cache) { std::lock_guard<std::mutex> lk(g_mu); auto it = g_cache.find(key); if (it != g_cache.end()) plan = it->second; }
+        if (opt.use_cache) { logds::sync::Guard<logds::sync::Mutex> lk(g_mu); auto it = g_cache.find(key); if (it != g_cache.end()) plan = it->second; }
     }
     const bool hit = plan != nullptr;
     I.cache_hit = hit;
@@ -1187,7 +1188,7 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
         if (strat != Strategy::DenseTiled && !(pl.has_alt && pl.alt == Strategy::DenseTiled)) { pl.tile_l = 0; pl.chunk = 0; pl.tiles = 1; }
         pl.eq_used = eq_used;
         if (opt.use_cache && opt.force < 0 && pl.has_alt) {   // persisted measurements of an earlier run refine the choice (they never replace the model: no hint = the model's plan)
-            std::lock_guard<std::mutex> lk(g_mu);
+            logds::sync::Guard<logds::sync::Mutex> lk(g_mu);
             auto hit = g_hints.find(key);
             if (hit != g_hints.end()) {
                 const auto& m = hit->second;
@@ -1196,7 +1197,7 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
                 if (m[s] > 0 && m[a] > 0 && m[a] < 0.9 * m[s]) { std::swap(pl.strat, pl.alt); pl.why += "; persisted measurements prefer the alternative"; }
             }
         }
-        if (opt.use_cache) { std::lock_guard<std::mutex> lk(g_mu); if (g_cache.size() >= kCacheCap) g_cache.clear(); g_cache[key] = plan; if (small && plan->kept.empty()) g_cache[hkey] = plan; }   // nothing pattern-specific in the plan: valid for every pattern with this header
+        if (opt.use_cache) { logds::sync::Guard<logds::sync::Mutex> lk(g_mu); if (g_cache.size() >= kCacheCap) g_cache.clear(); g_cache[key] = plan; if (small && plan->kept.empty()) g_cache[hkey] = plan; }   // nothing pattern-specific in the plan: valid for every pattern with this header
     }
     Plan& pl = *plan;
 
@@ -1295,7 +1296,7 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
 
     // ---- feedback: warm runs only (the first run of a strategy pays one-off conversions), EMA; switch to the measured winner when it is clearly faster ----
     if (opt.use_cache && opt.force < 0) {
-        std::lock_guard<std::mutex> lk(g_mu);
+        logds::sync::Guard<logds::sync::Mutex> lk(g_mu);
         const int r = static_cast<int>(run);
         if (pl.runs[r]++ > 0) pl.meas[r] = pl.meas[r] == 0 ? I.exec_ms : 0.7 * pl.meas[r] + 0.3 * I.exec_ms;
         if (pl.has_alt) {

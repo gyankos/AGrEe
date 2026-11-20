@@ -1,3 +1,4 @@
+#include "logds/AGREE/sync.hpp"
 #include <stdexcept>
 #include <atomic>
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/routes.hpp"
@@ -28,12 +29,12 @@
 namespace logds::AGREE::coo::routes { namespace { thread_local const Coo* g_pat = nullptr; thread_local int g_phase = 0, g_phase_default = 0; thread_local bool g_pinned = true, g_stream = false; } }
 namespace logds::AGREE::coo::routes {
 namespace {
-struct FeatTable { std::mutex mu; std::unordered_map<std::string, int> id; std::vector<std::string> name; };
+struct FeatTable { logds::sync::Mutex mu; std::unordered_map<std::string, int> id; std::vector<std::string> name; };
 FeatTable& ft() { static FeatTable t; return t; }
 // Immutable id-sorted view of the registered routes, republished (never edited) by register_route: readers on the decision path binary-search it with one atomic load, no lock.
 struct IdSnap { std::vector<std::pair<std::uint64_t, Route*>> v; };
 struct OrdSnap { std::vector<Route*> v; };   // the same routes in registration order
-struct Reg { std::mutex mu; std::vector<std::unique_ptr<Route>> routes; std::map<std::string, double> params; std::atomic<const IdSnap*> snap{nullptr}; std::atomic<const OrdSnap*> ord{nullptr}; std::vector<std::unique_ptr<IdSnap>> retired; std::vector<std::unique_ptr<OrdSnap>> retired_ord; };
+struct Reg { logds::sync::Mutex mu; std::vector<std::unique_ptr<Route>> routes; std::map<std::string, double> params; std::atomic<const IdSnap*> snap{nullptr}; std::atomic<const OrdSnap*> ord{nullptr}; std::vector<std::unique_ptr<IdSnap>> retired; std::vector<std::unique_ptr<OrdSnap>> retired_ord; };
 Reg& reg() { static Reg r; return r; }
 const std::map<std::string, double>& base_defaults() {
     // conversion costs (ns): named, tunable (tune::measure_conversions refits them), persisted with the models
@@ -57,7 +58,7 @@ const std::map<std::string, double>& param_defaults() {
 
 int feature_id(std::string_view name) {
     FeatTable& t = ft();
-    std::lock_guard<std::mutex> lk(t.mu);
+    logds::sync::Guard<logds::sync::Mutex> lk(t.mu);
     const std::string k(name);
     const auto it = t.id.find(k);
     if (it != t.id.end()) return it->second;
@@ -66,9 +67,9 @@ int feature_id(std::string_view name) {
     t.id[k] = id; t.name.push_back(k);
     return id;
 }
-int feature_id_if(std::string_view name) { FeatTable& t = ft(); std::lock_guard<std::mutex> lk(t.mu); const auto it = t.id.find(std::string(name)); return it == t.id.end() ? -1 : it->second; }
-const std::string& feature_name(int id) { FeatTable& t = ft(); std::lock_guard<std::mutex> lk(t.mu); return t.name.at(static_cast<std::size_t>(id)); }
-int feature_count() { FeatTable& t = ft(); std::lock_guard<std::mutex> lk(t.mu); return static_cast<int>(t.name.size()); }
+int feature_id_if(std::string_view name) { FeatTable& t = ft(); logds::sync::Guard<logds::sync::Mutex> lk(t.mu); const auto it = t.id.find(std::string(name)); return it == t.id.end() ? -1 : it->second; }
+const std::string& feature_name(int id) { FeatTable& t = ft(); logds::sync::Guard<logds::sync::Mutex> lk(t.mu); return t.name.at(static_cast<std::size_t>(id)); }
+int feature_count() { FeatTable& t = ft(); logds::sync::Guard<logds::sync::Mutex> lk(t.mu); return static_cast<int>(t.name.size()); }
 
 void Model::compile() {
     ids.clear();
@@ -228,7 +229,7 @@ double conversion_ms(Format from, Format to, double cells, double stored, double
 }
 
 double param(std::string_view name) {
-    Reg& r = reg(); std::lock_guard<std::mutex> lk(r.mu);
+    Reg& r = reg(); logds::sync::Guard<logds::sync::Mutex> lk(r.mu);
     const std::string k(name);
     const auto it = r.params.find(k);
     if (it != r.params.end()) return it->second;
@@ -236,8 +237,8 @@ double param(std::string_view name) {
     return d == param_defaults().end() ? 0.0 : d->second;
 }
 // g_param_version (declared above) is bumped by every set_param: hot paths cache the values they read
-void set_param(std::string_view name, double v) { Reg& r = reg(); { std::lock_guard<std::mutex> lk(r.mu); r.params[std::string(name)] = v; } g_param_version.fetch_add(1, std::memory_order_release); }
-std::map<std::string, double> all_params() { Reg& r = reg(); std::lock_guard<std::mutex> lk(r.mu); auto m = param_defaults(); for (auto& [k, v] : r.params) m[k] = v; return m; }
+void set_param(std::string_view name, double v) { Reg& r = reg(); { logds::sync::Guard<logds::sync::Mutex> lk(r.mu); r.params[std::string(name)] = v; } g_param_version.fetch_add(1, std::memory_order_release); }
+std::map<std::string, double> all_params() { Reg& r = reg(); logds::sync::Guard<logds::sync::Mutex> lk(r.mu); auto m = param_defaults(); for (auto& [k, v] : r.params) m[k] = v; return m; }
 
 void register_route(Route rt) {
     if (!rt.exploits_pattern && rt.run) { auto inner = rt.run; rt.run = [inner](const Equation& E, const std::vector<Arg>& a, Output& o) { if (!inner(E, a, o)) return false; if (g_pat) { if (o.format != Format::Dense && o.dims.size() != g_pat->dims.size()) return false; apply_pattern_mask(o); if (o.dims != g_pat->dims) return false; } return true; }; }
@@ -245,7 +246,7 @@ void register_route(Route rt) {
     if (std::find(rt.library.begin(), rt.library.end(), "out_far") == rt.library.end()) rt.library.push_back("out_far");
     rt.id = alg_id(rt.name); rt.xfam = experts::expert_family_id(rt.name); rt.legacy = rt.name.rfind("legacy.", 0) == 0; rt.tspmm = rt.name.rfind("tspmm.", 0) == 0;   // name -> number conversions happen here, once
     rt.probe_id = rt.probe_key.empty() ? 0 : experts::id52(rt.probe_key);
-    Reg& r = reg(); std::lock_guard<std::mutex> lk(r.mu);
+    Reg& r = reg(); logds::sync::Guard<logds::sync::Mutex> lk(r.mu);
     for (auto& p : r.routes) if (p->id == rt.id && p->name != rt.name) throw std::logic_error("routes: algorithm id clash between '" + p->name + "' and '" + rt.name + "'");
     bool replaced = false;
     for (std::size_t i = 0; i < r.routes.size(); ++i) if (r.routes[i]->name == rt.name) { rt.index = static_cast<std::uint32_t>(i); *r.routes[i] = std::move(rt); replaced = true; break; }   // the pointer and the position stay
@@ -264,11 +265,11 @@ Route* find_route_by_id(std::uint64_t id) {
     return it != sn->v.end() && it->first == id ? it->second : nullptr;
 }
 Route* find_route(std::string_view name) {
-    Reg& r = reg(); std::lock_guard<std::mutex> lk(r.mu);
+    Reg& r = reg(); logds::sync::Guard<logds::sync::Mutex> lk(r.mu);
     for (auto& p : r.routes) if (p->name == name) return p.get();
     return nullptr;
 }
-std::vector<std::string> route_names() { Reg& r = reg(); std::lock_guard<std::mutex> lk(r.mu); std::vector<std::string> v; for (auto& p : r.routes) v.push_back(p->name); return v; }
+std::vector<std::string> route_names() { Reg& r = reg(); logds::sync::Guard<logds::sync::Mutex> lk(r.mu); std::vector<std::string> v; for (auto& p : r.routes) v.push_back(p->name); return v; }
 void set_model(std::string_view route, Model m) { m.compile(); if (Route* r = find_route(route)) r->model = std::move(m); }
 void set_range(std::string_view route, std::string_view feature, double lo, double hi) {
     Route* r = find_route(route); if (!r) return;
@@ -413,7 +414,7 @@ std::size_t feedback_size() { FbState& s = fb(); return s.m.size(); }
 
 // ---- plan memory ------------------------------------------------------------------------------------------------------------------------------
 namespace {
-struct MemState { std::mutex mu; std::vector<MemEntry> v; };
+struct MemState { logds::sync::Mutex mu; std::vector<MemEntry> v; };
 MemState& mem() { static MemState s; return s; }
 struct Cls { int ops = 0, sparse = 0, batch = 0, contracted = 0, freeidx = 0, out = 0; };
 Cls classify_sig_raw(const std::string& sig) {
@@ -450,18 +451,18 @@ MemEntry make_mem_entry(const std::string& name, const Equation& E, const std::v
     e.lw = std::log10(1.0 + header_work(args)); e.lc = std::log10(1.0 + out_cells); e.ld = std::log10(std::max(1e-9, numel > 0 ? nnz / numel : 1.0));
     return e;
 }
-void add_memory(MemEntry e) { MemState& m = mem(); std::lock_guard<std::mutex> lk(m.mu); for (auto& x : m.v) if (x.name == e.name) { x = std::move(e); return; } m.v.push_back(std::move(e)); }
-void clear_memory() { MemState& m = mem(); std::lock_guard<std::mutex> lk(m.mu); m.v.clear(); }
-std::vector<MemEntry> memory_snapshot() { MemState& m = mem(); std::lock_guard<std::mutex> lk(m.mu); return m.v; }
-std::size_t memory_size() { MemState& m = mem(); std::lock_guard<std::mutex> lk(m.mu); return m.v.size(); }
-void remove_memory_like(const std::string& sig, const std::string& name) { MemState& m = mem(); std::lock_guard<std::mutex> lk(m.mu); m.v.erase(std::remove_if(m.v.begin(), m.v.end(), [&](const MemEntry& e) { return e.name == name || e.sig == sig; }), m.v.end()); }
+void add_memory(MemEntry e) { MemState& m = mem(); logds::sync::Guard<logds::sync::Mutex> lk(m.mu); for (auto& x : m.v) if (x.name == e.name) { x = std::move(e); return; } m.v.push_back(std::move(e)); }
+void clear_memory() { MemState& m = mem(); logds::sync::Guard<logds::sync::Mutex> lk(m.mu); m.v.clear(); }
+std::vector<MemEntry> memory_snapshot() { MemState& m = mem(); logds::sync::Guard<logds::sync::Mutex> lk(m.mu); return m.v; }
+std::size_t memory_size() { MemState& m = mem(); logds::sync::Guard<logds::sync::Mutex> lk(m.mu); return m.v.size(); }
+void remove_memory_like(const std::string& sig, const std::string& name) { MemState& m = mem(); logds::sync::Guard<logds::sync::Mutex> lk(m.mu); m.v.erase(std::remove_if(m.v.begin(), m.v.end(), [&](const MemEntry& e) { return e.name == name || e.sig == sig; }), m.v.end()); }
 namespace {
 // the model of a candidate is out of its training range: lean on the measured plans it resembles
 void assimilate(const Equation& E, const std::vector<Arg>& args, std::vector<Candidate>& cs, double want_conv_unused) {
     (void)want_conv_unused;
     bool any = false; for (const Candidate& c : cs) if (!c.reliable && !c.measured && !(c.rp && c.rp->legacy)) { any = true; break; }
     if (!any) return;   // every model is inside its training range (the usual case): nothing to assimilate, and the memory is not even touched
-    MemState& ms_ = mem(); std::lock_guard<std::mutex> lk(ms_.mu);
+    MemState& ms_ = mem(); logds::sync::Guard<logds::sync::Mutex> lk(ms_.mu);
     const std::vector<MemEntry>& M = ms_.v;
     if (M.empty()) return;
     static const int ic = feature_id("out_cells");
@@ -502,11 +503,11 @@ void assimilate(const Equation& E, const std::vector<Arg>& args, std::vector<Can
 }
 }  // namespace
 namespace {
-struct TreeHolder { std::mutex mu; std::shared_ptr<const meta::RouteTree> t; };
+struct TreeHolder { logds::sync::Mutex mu; std::shared_ptr<const meta::RouteTree> t; };
 TreeHolder& th() { static TreeHolder h; return h; }
 }  // namespace
-void set_route_tree(std::shared_ptr<const meta::RouteTree> t) { TreeHolder& h = th(); std::lock_guard<std::mutex> lk(h.mu); h.t = std::move(t); }
-std::shared_ptr<const meta::RouteTree> route_tree() { TreeHolder& h = th(); std::lock_guard<std::mutex> lk(h.mu); return h.t; }
+void set_route_tree(std::shared_ptr<const meta::RouteTree> t) { TreeHolder& h = th(); logds::sync::Guard<logds::sync::Mutex> lk(h.mu); h.t = std::move(t); }
+std::shared_ptr<const meta::RouteTree> route_tree() { TreeHolder& h = th(); logds::sync::Guard<logds::sync::Mutex> lk(h.mu); return h.t; }
 bool load_route_tree(const std::string& path, std::string* why) {
     try { auto t = std::make_shared<meta::RouteTree>(); t->load(path); set_route_tree(std::move(t)); return true; }
     catch (const std::exception& e) { if (why) *why = e.what(); return false; }
@@ -930,7 +931,7 @@ std::vector<GatewayPick> gateway_scores(const Equation& E, const std::vector<Arg
 // training step with the ones the tuner generates. One line per query: phase, class, equation, pattern (nnz or 0), operands (S:dims:nnz[:flags] sparse, D:dims dense).
 static bool g_record_on = false; static std::FILE* g_record_file = nullptr;
 static void record_query(const Equation& E, const std::vector<Arg>& args, const Coo* pat) {
-    static std::mutex mu; static std::set<std::string> seen;
+    static logds::sync::Mutex mu; static std::set<std::string> seen;
     std::string line = std::to_string(g_phase) + "\t" + query_class_name(E) + "\t" + std::string(E.text.data(), E.text_len) + "\t" + (pat ? std::to_string(pat->nnz()) : std::string("0")) + "\t";
     for (const Arg& a : args) {
         const Dims& d = a.sparse ? a.sparse->dims : a.dense_dims; std::string t = a.sparse ? "S:" : "D:";
@@ -938,7 +939,7 @@ static void record_query(const Equation& E, const std::vector<Arg>& args, const 
         if (a.sparse) { t += ":" + std::to_string(a.sparse->nnz()); if (a.ones) t += ":ones"; if (a.derived) t += ":derived"; }
         line += t + ";";
     }
-    std::lock_guard<std::mutex> lk(mu); if (seen.insert(line).second && g_record_file) { std::fprintf(g_record_file, "%s\n", line.c_str()); std::fflush(g_record_file); }
+    logds::sync::Guard<logds::sync::Mutex> lk(mu); if (seen.insert(line).second && g_record_file) { std::fprintf(g_record_file, "%s\n", line.c_str()); std::fflush(g_record_file); }
 }
 void set_record_file(const char* path) { if (g_record_file) { std::fclose(g_record_file); g_record_file = nullptr; } g_record_on = false; if (path && *path) { g_record_file = std::fopen(path, "w"); g_record_on = g_record_file != nullptr; } }
 static bool run_routed_impl(const Equation& E, const std::vector<Arg>& args, const Request& req_in, Output& out, RouteInfo* info) {
@@ -1044,7 +1045,7 @@ static std::string num(double v) { char b[40]; std::snprintf(b, sizeof b, "%.17g
 bool save_models(const std::string& path, std::string* why) {
     std::ostringstream o;
     o << "logds-models v1\n";
-    { MemState& m = mem(); std::lock_guard<std::mutex> lk(m.mu);
+    { MemState& m = mem(); logds::sync::Guard<logds::sync::Mutex> lk(m.mu);
       for (const MemEntry& e : m.v) { o << "mem " << e.name << " " << e.sig << " " << num(e.lw) << " " << num(e.lc) << " " << num(e.ld) << " " << e.ms.size(); for (auto& [r, t] : e.ms) o << " " << route_name(r) << "=" << num(t); o << "\n"; } }
     for (const std::string& n : route_names()) {
         const Route* r = find_route(n);

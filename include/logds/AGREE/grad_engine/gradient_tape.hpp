@@ -1,5 +1,6 @@
 // gradient_tape.hpp - GradientTape<A>: forward / backward over the DAG, losses, optimiser factory, .dot export.
 #pragma once
+#include "logds/AGREE/sync.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -7,7 +8,7 @@
 #include <unordered_set>
 #include <format>
 #include <iostream>
-#ifdef _OPENMP
+#if defined(_OPENMP) && LOGDS_CONCURRENCY
 #include <omp.h>
 #endif
 #include <sstream>
@@ -132,11 +133,11 @@ public:
         for (auto& [name, c] : sparse) {
             if (!g_->tensors.contains(name)) throw std::invalid_argument(std::format("L'input '{}' non esiste nel registro del grafo.", name));
             auto& t = *g_->tensors.at(name);
-            { std::lock_guard<std::mutex> lk(t.cache->mu); if (t.cache->pinned == c) continue; }   // already bound to this very COO: nothing to rebuild (the dense mirror is the expensive part)
+            { logds::sync::Guard<logds::sync::Mutex> lk(t.cache->mu); if (t.cache->pinned == c) continue; }   // already bound to this very COO: nothing to rebuild (the dense mirror is the expensive part)
             auto mirror = std::make_shared<FloatBuf>(c->dense_mirror());
             IntShape shp(c->dims.begin(), c->dims.end());
             t.set_data(b_->from_buffer(mirror->data(), shp, mirror));
-            std::lock_guard<std::mutex> lk(t.cache->mu);
+            logds::sync::Guard<logds::sync::Mutex> lk(t.cache->mu);
             t.cache->pinned = c;
         }
     }
@@ -212,7 +213,7 @@ public:
         negotiate_layouts();
         bump_step_epoch();   // everything cached about the previous step's tensors (operand_cache.hpp) is stale
         for (auto& [name, batch] : inputs_mapping)
-            if (g_->tensors.contains(name)) { auto& t = *g_->tensors.at(name); t.set_data(batch); std::lock_guard<std::mutex> lk(t.cache->mu); t.cache->pinned.reset(); }   // a dense rebind ends a sparse binding
+            if (g_->tensors.contains(name)) { auto& t = *g_->tensors.at(name); t.set_data(batch); logds::sync::Guard<logds::sync::Mutex> lk(t.cache->mu); t.cache->pinned.reset(); }   // a dense rebind ends a sparse binding
         if (layer_parallel_) {
             const auto& L = g_->layers();
             for (const auto& layer : L.nodes) run_layer(layer, [&](Digraph::Node n) { g_->op_of[n]->forward(); });
@@ -375,7 +376,7 @@ private:
 
     template <class F>
     static void run_layer(const std::vector<Digraph::Node>& layer, F&& f) {
-#ifdef _OPENMP
+#if defined(_OPENMP) && LOGDS_CONCURRENCY
         const int n = static_cast<int>(layer.size());
         if (n > 1 && omp_get_max_threads() > 1 && !omp_in_parallel()) {
             kernels::BlasSerialGuard serial_blas;

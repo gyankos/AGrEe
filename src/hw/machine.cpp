@@ -1,3 +1,4 @@
+#include "logds/AGREE/sync.hpp"
 #include "logds/AGREE/hw/machine.hpp"
 
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/csf_simd.hpp"
@@ -25,13 +26,13 @@
 namespace logds::AGREE::coo::machine {
 namespace {
 std::string g_path_override;
-std::mutex g_mu;
+logds::sync::Mutex g_mu;
 double now_us() { return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 double median(std::vector<double> v) { std::sort(v.begin(), v.end()); return v.empty() ? 0.0 : v[v.size() / 2]; }
 }  // namespace
 
 std::string config_path() {
-    { std::lock_guard<std::mutex> lk(g_mu); if (!g_path_override.empty()) return g_path_override; }
+    { logds::sync::Guard<logds::sync::Mutex> lk(g_mu); if (!g_path_override.empty()) return g_path_override; }
     if (const char* e = std::getenv("LOGDS_MACHINE"); e && *e) return e;
 #ifdef LOGDS_PROJECT_DIR
     return std::string(LOGDS_PROJECT_DIR) + "/config/machine.conf";   // inside the project (set by CMake): the same file for every program built from this tree
@@ -39,7 +40,7 @@ std::string config_path() {
     return "config/machine.conf";
 #endif
 }
-void set_config_path(const std::string& path) { std::lock_guard<std::mutex> lk(g_mu); g_path_override = path; }
+void set_config_path(const std::string& path) { logds::sync::Guard<logds::sync::Mutex> lk(g_mu); g_path_override = path; }
 
 namespace {
 // every constant of the file: its name and the member it sets (one table for is_machine_param, parse_text and the writer)

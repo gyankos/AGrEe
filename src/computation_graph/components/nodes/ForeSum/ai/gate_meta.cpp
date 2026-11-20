@@ -1,3 +1,4 @@
+#include "logds/AGREE/sync.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/ai/gate_meta.hpp"
 #include <algorithm>
 #include <cstdlib>
@@ -8,7 +9,7 @@
 namespace logds::AGREE::gate_meta {
 namespace {
 meta::RegretTree<F, C> g_tree;
-std::mutex g_mu;
+logds::sync::Mutex g_mu;
 bool g_loaded = false, g_init = false;
 const char* kDefault =
 #include "gate_meta_default.inc"
@@ -21,7 +22,7 @@ void init_once() {
 }
 }  // namespace
 Model& model() { static Model m; return m; }
-bool tree_loaded() { std::lock_guard<std::mutex> lk(g_mu); init_once(); return g_loaded; }
+bool tree_loaded() { logds::sync::Guard<logds::sync::Mutex> lk(g_mu); init_once(); return g_loaded; }
 bool load_text(const std::string& text, std::string* why) {
     std::istringstream is(text); std::string tag; Model m;
     if (!(is >> tag) || tag != "model") { if (why) *why = "no model line"; return false; }
@@ -41,7 +42,7 @@ std::string dump_text(const Model& m, const meta::RegretTree<F, C>& t) {
     return os.str();
 }
 C decide(const Inputs& x, double* margin) {
-    { std::lock_guard<std::mutex> lk(g_mu); init_once(); }
+    { logds::sync::Guard<logds::sync::Mutex> lk(g_mu); init_once(); }
     const Model& m = model();
     if (g_loaded) { const auto p = g_tree.predict(features(m, x)); if (margin) *margin = p.margin; return p.choice; }
     const double t[3] = {pred_legacy(m, x), pred_dense(m, x), pred_routes(m, x)};

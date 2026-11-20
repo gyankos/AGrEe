@@ -1,3 +1,4 @@
+#include "logds/AGREE/sync.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/star/star.hpp"
 #include <algorithm>
 #include <chrono>
@@ -12,16 +13,16 @@ namespace {
 }  // namespace
 namespace {
 struct Bits { std::vector<std::uint64_t> w; std::vector<std::uint32_t> pre; };   // pattern bitmap over the linear cell index; pre[i] = set bits in words [0,i)
-std::mutex g_bmu; std::map<std::tuple<std::uint64_t, std::size_t, std::uint64_t>, std::shared_ptr<Bits>> g_bits;
+logds::sync::Mutex g_bmu; std::map<std::tuple<std::uint64_t, std::size_t, std::uint64_t>, std::shared_ptr<Bits>> g_bits;
 std::shared_ptr<Bits> bits_of(const Coo& S) {
     const auto key = std::make_tuple(S.pattern_hash(), S.nnz(), S.numel());
-    { std::lock_guard<std::mutex> lk(g_bmu); auto it = g_bits.find(key); if (it != g_bits.end()) return it->second; }
+    { logds::sync::Guard<logds::sync::Mutex> lk(g_bmu); auto it = g_bits.find(key); if (it != g_bits.end()) return it->second; }
     auto b = std::make_shared<Bits>();
     const std::uint64_t nw = (S.numel() + 63) / 64;
     b->w.assign(nw + 1, 0); b->pre.assign(nw + 2, 0);
     for (std::size_t i = 0; i < S.nnz(); ++i) b->w[S.key[i] >> 6] |= std::uint64_t{1} << (S.key[i] & 63);
     for (std::uint64_t i = 0; i <= nw; ++i) b->pre[i + 1] = b->pre[i] + static_cast<std::uint32_t>(__builtin_popcountll(b->w[i]));
-    std::lock_guard<std::mutex> lk(g_bmu);
+    logds::sync::Guard<logds::sync::Mutex> lk(g_bmu);
     if (g_bits.size() >= 16) g_bits.erase(g_bits.begin());
     g_bits[key] = b; return b;
 }

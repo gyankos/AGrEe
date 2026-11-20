@@ -1,3 +1,4 @@
+#include "logds/AGREE/sync.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/ai/learned_prior.hpp"
 #include <cmath>
 #include <string_view>
@@ -11,7 +12,7 @@ namespace {
 struct Model { std::vector<double> w; double sig = 0; };   // w: one weight per selected feature, then the bias
 constexpr std::uint64_t alg52(std::string_view name) noexcept { std::uint64_t h = 14695981039346656037ULL; for (unsigned char c : name) { h ^= c; h *= 1099511628211ULL; } return h & ((1ULL << 52) - 1); }   // = routes::alg_id
 struct Prior { std::vector<int> feats; std::vector<double> mu, sd; double kappa = 0; std::map<std::uint64_t, Model> routes; bool ok = false; };   // routes: keyed by the 52-bit algorithm id of the route name
-std::mutex g_mu;
+logds::sync::Mutex g_mu;
 Prior g_prior;
 double lg10(double v) { return std::log10(std::max(v, 1.0)); }
 }  // namespace
@@ -85,7 +86,7 @@ bool load_text(const std::string& json, std::string* why) {
         }
         for (int f : P.feats) if (f < 0 || f >= kNumFeatures) { if (why) *why = "prior: feature index out of range"; return false; }
         P.ok = !P.routes.empty();
-        std::lock_guard<std::mutex> lk(g_mu); g_prior = std::move(P);
+        logds::sync::Guard<logds::sync::Mutex> lk(g_mu); g_prior = std::move(P);
         return true;
     } catch (const std::exception& e) { if (why) *why = std::string("prior: ") + e.what(); return false; }
 }
@@ -97,14 +98,14 @@ static const char* const kPriorDefault =
 #include "prior_default.inc"
 ;
 static void ensure_default() {   // the compiled-in prior (prior_default.inc: a raw-string JSON literal, "" = none) is parsed once, on first use, unless a file was loaded before
-    static std::once_flag once;
-    std::call_once(once, [] { bool have; { std::lock_guard<std::mutex> lk(g_mu); have = g_prior.ok; } if (!have && kPriorDefault[0] != '\0') load_text(kPriorDefault); });
+    static logds::sync::OnceFlag once;
+    logds::sync::call_once(once, [] { bool have; { logds::sync::Guard<logds::sync::Mutex> lk(g_mu); have = g_prior.ok; } if (!have && kPriorDefault[0] != '\0') load_text(kPriorDefault); });
 }
-bool loaded() { ensure_default(); std::lock_guard<std::mutex> lk(g_mu); return g_prior.ok; }
-void clear() { std::lock_guard<std::mutex> lk(g_mu); g_prior = Prior(); }
+bool loaded() { ensure_default(); logds::sync::Guard<logds::sync::Mutex> lk(g_mu); return g_prior.ok; }
+void clear() { logds::sync::Guard<logds::sync::Mutex> lk(g_mu); g_prior = Prior(); }
 bool predict_ms(std::uint64_t id, const double* x, double* ms) {
     ensure_default();
-    std::lock_guard<std::mutex> lk(g_mu);
+    logds::sync::Guard<logds::sync::Mutex> lk(g_mu);
     if (!g_prior.ok) return false;
     const auto it = g_prior.routes.find(id); if (it == g_prior.routes.end()) return false;
     const Model& m = it->second; double s = m.w.back();
