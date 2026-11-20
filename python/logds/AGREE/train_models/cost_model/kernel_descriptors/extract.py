@@ -368,6 +368,7 @@ def analyse_function(fn, file):
             r = e['role'] - {'?'} if (e['role'] - {'?'}) else e['role']; role = 'rw' if ('rw' in r or ('r' in r and 'w' in r)) else (sorted(r)[0] if len(r) == 1 else '?')
             if not arr or arr in ('d', 'L'): continue
             streams.append(dict(array=arr, role=role, stride=e['stride'], coef=e['coef'], via=sorted(e['via'])))
+        L['access'] = {st['array']: dict(cls=st['stride'], coef=st['coef']) for st in streams if st['stride'] != 'invariant'}   # per array: the address's coefficient on THIS loop's variable (symbolic, loop-invariant factors kept as text); absent = invariant (stride 0)
         L['_sc'] = {st['array']: st['stride'] for st in streams}                       # class of every array w.r.t. this loop's variable
         L['_ind'] = {st['array'] for st in streams if st['stride'] == 'indirect'}      # arrays whose address goes through an index array w.r.t. THIS loop's variable (anywhere in its body)
         if L['leaf']: leaves.append(dict(loop=L['id'], fp=None, var=v, init=L['init'], bound=L['bound'], step=L['step'], depth=L['depth'], streams=streams, ops=dict(sorted(ops.items()))))

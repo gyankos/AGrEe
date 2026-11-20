@@ -89,3 +89,49 @@ def plan_ns(m, interp, bw2, dims, axis, elem=4):
     else: ta = math.hypot(tot * chain, tot * interp(m['latp'], sp) / (min(16.0, st / elem) if st < 4096 else 1.0))
     tb = math.hypot(pairs * m['loop_start_ns'] + tot * m['op_VAddTp'] / m['lanes'], tot * elem / bw2(m, False, sp, min(st, 65536)))
     return dict(A=ta, B=tb)
+
+
+import ast, operator
+_OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.FloorDiv: operator.floordiv, ast.Div: lambda a, b: a // b, ast.USub: operator.neg}
+
+
+def sym_eval(text, bindings):
+    """Tiny evaluator over + - * / and unary minus on a symbol map (the extractor's coefficient / bound texts); unknown symbol -> KeyError (never guessed)."""
+    def ev(n):
+        if isinstance(n, ast.Expression): return ev(n.body)
+        if isinstance(n, ast.Constant): return n.value
+        if isinstance(n, ast.Name): return bindings[n.id]
+        if isinstance(n, ast.BinOp): return _OPS[type(n.op)](ev(n.left), ev(n.right))
+        if isinstance(n, ast.UnaryOp): return _OPS[type(n.op)](ev(n.operand))
+        raise ValueError('unsupported in %r: %s' % (text, type(n).__name__))
+    return ev(ast.parse(text.replace('(?)', '1').strip(), mode='eval'))
+
+
+def bind_operand(desc, array, bindings, elem=4):
+    """Descriptor (one function of extract.py output) + runtime symbol map -> operand for lower(): {'elem', 'modes': {loop_var: (extent, stride_elems)}} and the loop order (outermost -> innermost) of the loops
+    enclosing the access.  A loop whose variable does not appear in the array's subscript is a broadcast (stride 0) and stays in the order but not in the modes.  Indirect / non-affine coefficients raise: they belong to
+    the gather path, not to a dense lowering."""
+    loops = {L['id']: L for L in desc['loops']}; deepest = None
+    for L in desc['loops']:
+        if array in L.get('access', {}) and (deepest is None or L['depth'] >= loops[deepest]['depth']): deepest = L['id']
+    if deepest is None: raise KeyError(array)
+    chain = []; k = deepest
+    while k is not None: chain.append(loops[k]); k = loops[k]['parent']
+    chain.reverse(); modes = {}
+    for L in chain:
+        a = L.get('access', {}).get(array)
+        if a is None: continue
+        if a['cls'] in ('indirect', 'unknown', 'append'): raise ValueError('%s: %s access along %s is not a dense mode' % (array, a['cls'], L['var']))
+        init = sym_eval(L['init'], bindings); bound = sym_eval(L['bound'], bindings); step = sym_eval(L['step'], bindings)
+        ext = -(-(bound - init) // step); stride = 1 if a['coef'] == '1' else sym_eval(a['coef'], bindings)
+        modes[L['var']] = (ext, stride)
+    return dict(elem=elem, modes=modes), [L['var'] for L in chain]
+
+
+def plan_from_operand(m, interp, bw2, op, red_var):
+    """Plan costs for reducing loop `red_var` of a bound dense operand.  Requires a canonical row-major layout (strides = suffix products of the extents) so that plan_ns's dims/axis view is exact; anything else raises."""
+    ms = sorted(op['modes'].items(), key=lambda kv: -kv[1][1]); dims = [e for _, (e, s) in ms]; names = [k for k, _ in ms]; suf = 1
+    for (k, (e, s)) in reversed(ms):
+        if s != suf: raise ValueError('non-canonical layout at %s: stride %d != %d' % (k, s, suf))
+        suf *= e
+    return plan_ns(m, interp, bw2, dims, names.index(red_var), op['elem'])
