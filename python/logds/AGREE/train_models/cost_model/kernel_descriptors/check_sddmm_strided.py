@@ -1,5 +1,5 @@
 """Score the descriptor-priced plans of the EXISTING strided contraction ("bh,bk->kh") of einsum_at_pattern against results/sddmm_strided_v1.txt (probe_sddmm_strided.cpp: PatKernel::Dot = move_last + DotRows when ops sizes <= nnz*B, PatKernel::CellVec = DotCellsVec in place).
-Plan A (CellVec) = terms(DotCellsVec); plan B (Dot) = 2 x terms(move_last) (the tiled transpose) + terms(DotRows); both + the fresh dense output (cost_terms.fresh_output_ns).  usage: python3 check_sddmm_strided.py descriptors.json machine.conf"""
+Plan A (CellVec) = terms(DotCellsVec); plan B (Dot) = 2 x copy_ns (the tiled transpose, calibrated clean / L1-conflict per-element cost) + terms(DotRows); both + the fresh dense output (cost_terms.fresh_output_ns).  usage: python3 check_sddmm_strided.py descriptors.json machine.conf"""
 import json, os, re, sys
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import numpy as np, cost_terms as ct
@@ -14,9 +14,7 @@ res = []
 for B, H, K, ppm, nnz, dot, cv in rows:
     xb, gb = B * H * 4.0, B * K * 4.0; ws = xb + gb
     pa = ct.terms(dA, roles, m, dict(nnz=nnz, contract=B), ws)['pred_ns']
-    # move_last of X[B,H] (label b = axis 0: A=1, L=B, Bq=H) and G[B,K]; NOTE the local `L` of move_last is named like the Highway lane count, so it is passed as `lanes`
-    mv = lambda Lx, Bq: ct.terms(dM, roles, m, dict(A=1, lanes=Lx, Bq=Bq, T=16, pos=0, r=2, l0=0, l1=16, q0=0, q1=16), Lx * Bq * 4.0)['pred_ns']
-    copy = mv(B, H) + mv(B, K)
+    copy = ct.copy_ns(m, 1, B, H) + ct.copy_ns(m, 1, B, K)      # move_last of X[B,H] and G[B,K] (label b = axis 0: A=1, L=B)
     pb = copy + ct.terms(dB, roles, m, dict(nnz=nnz, contract=B), ws)['pred_ns']
     host = ct.fresh_output_ns(m, H * K * 4.0, nnz); pa += host; pb += host
     res.append((B, H, K, ppm, nnz, dot, cv, pb, pa))

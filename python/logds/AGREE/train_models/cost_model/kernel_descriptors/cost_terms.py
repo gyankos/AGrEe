@@ -270,3 +270,10 @@ def fresh_output_ns(m, out_bytes, nnz_written, zero_threshold=None):
     if out_bytes < thr: return out_bytes / interp(m['bw_rw'], out_bytes)
     P = out_bytes / 4096.0; touched = P * (1.0 - math.exp(-nnz_written / P)); curve = {int(k[8:]): v for k, v in m.items() if k.startswith('page_ns_')}
     return touched * interp(curve, out_bytes)
+
+
+def copy_ns(m, A, L, Bq, tile=16):
+    """sddmm.cpp move_last (16x16-tile transpose, scalar stores dst[q*L + l]): elements x per-element cost, where the cost is the calibrated clean value unless the `tile` destination columns (stride 4 L bytes) land on too few L1 sets: with
+    s = 64 sets (4 KiB page / 64 B line; `param model_l1_sets`) the 16 addresses cover distinct = |{(i*4L/64) mod s}| sets and conflict when ceil(tile / distinct) > l1_ways (calibrate_copy.py: l1_ways, copy_ns_el_clean/_conflict)."""
+    sets = int(tun(m, 'l1_sets', 64)); distinct = len({(i * 4 * L // 64) % sets for i in range(tile)}); conflict = -(-tile // distinct) > m['l1_ways']
+    return A * L * Bq * (m['copy_ns_el_conflict'] if conflict else m['copy_ns_el_clean'])
