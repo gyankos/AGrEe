@@ -12,6 +12,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from features import canonical, evaluate
 
 
+def tun(m, name, default):
+    """Model-shape / heuristic constants (not hardware): override per machine with `param model_<name> <value>` in machine.conf (calibration or hand tuning); the default is the value fitted on the development machine."""
+    return m.get('model_' + name, default)
+
+
 def read_machine(path):
     m = {'lat': {}, 'latp': {}, 'latp4k': {}, 'bw_rd': {}, 'bw_rw': {}, 'bw2_rd': {}, 'bw2_rw': {}, 'bw3': {}}
     for line in open(path):
@@ -70,7 +75,7 @@ def cache_edge(m):
     if not g: return float('inf')
     ts = sorted({k[0] for k in g}); r4 = sorted({k[2] for k in g}); run = min(r4, key=lambda r: abs(r - 12)); r0 = min({k[1] for k in g}); top = g[(ts[0], r0, run)]
     for t in ts:
-        if g[(t, r0, run)] < 0.75 * top: return 2.0 ** t
+        if g[(t, r0, run)] < tun(m, 'edge_frac', 0.75) * top: return 2.0 ** t
     return float('inf')
 
 
@@ -95,6 +100,7 @@ def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_byte
     1.0 = every start random; sortedness of the index array lowers it); the non-random share streams. B_row,a = bytes_a / starts_a. W_eff,a = min(array_bytes[a], jumps_a * max(64, B_row,a)): the part of the array a run really touches
     (default array_bytes = ws_bytes). B_stream(W): bandwidth at the total touched footprint W = sum_a min(array_bytes[a], bytes_a). L_par: parallel-chase curve, 4 KiB pages (default allocator; pages='2m' for huge-page tensors).
     scale: the kernel is called `scale` times (a function the extractor does not inline); extra_gathers: {array: starts} added on top (the caller's row jumps)."""
+    PO = tun(m, 'p_overlap', P_OVERLAP)
     if rob is None: rob = m.get('rob_uops', ROB_UOPS)          # measured reorder-buffer size (profile key rob_uops); the constant is only the fallback for profiles without it
     random_frac = random_frac or {}; array_bytes = array_bytes or {}; extra_gathers = extra_gathers or {}
     L = m['lanes']; e = dict(env); e.setdefault('lanes', L); ev = lambda x: evaluate(canonical(desc, roles, x)['flops'], e) if x else 1.0
@@ -132,7 +138,7 @@ def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_byte
     if mem in ('grid', 'grid_excess'):
         # one chunked-bandwidth lookup per array: B(span, run) already holds the start latency, the prefetcher warm-up and the sustained rate (mem='grid_excess' subtracts the same lookup at an L1-resident span, which T_L1 already pays).
         # span: arrays that are RE-READ (traffic well above their footprint) share the cache, so they are looked up at the SUM of their footprints; a single-pass array at its own size.
-        foot = {a: min(array_bytes.get(a, ws_bytes), b) for a, b in bytes_a.items()}; reused = {a for a, b in bytes_a.items() if b > 1.25 * foot[a]}
+        foot = {a: min(array_bytes.get(a, ws_bytes), b) for a, b in bytes_a.items()}; reused = {a for a, b in bytes_a.items() if b > tun(m, 'reuse_ratio', 1.25) * foot[a]}
         share = sum(foot[a] for a in reused) if shared else 0.0; t_seq = t_row = 0.0; detail = {}; l1ref = 2.0 ** 14
         for arr, b in bytes_a.items():
             rw_a = has_st.get(arr, 0) > 0; logical = b / 2 if (rw_a and has_ld.get(arr, 0) > 0) else b          # an RMW array moves its bytes twice (read + write-back); the table rate is per logical byte
@@ -144,15 +150,15 @@ def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_byte
                 if mem == 'grid_excess': tr = max(0.0, tr - jr * brow / bw2(m, rw_a, l1ref, brow))
             seq = logical - jr * brow
             if seq > 0:
-                ts = seq / bw2(m, rw_a, span, 65536.0)
-                if mem == 'grid_excess': ts = max(0.0, ts - seq / bw2(m, rw_a, l1ref, 65536.0))
+                ts = seq / bw2(m, rw_a, span, tun(m, 'stream_run', 65536.0))
+                if mem == 'grid_excess': ts = max(0.0, ts - seq / bw2(m, rw_a, l1ref, tun(m, 'stream_run', 65536.0)))
             t_row += tr; t_seq += ts; detail[arr] = dict(bytes=b, starts=jr, row_bytes=brow, span=span, t_row=tr, t_seq=ts, w_eff=span)
         t_mem = t_seq + t_row
-        return dict(l1_ns=l1, t_mem_ns=t_mem, t_seq_ns=t_seq, t_row_ns=t_row, touched_bytes=sum(foot.values()), pred_ns=(l1 ** P_OVERLAP + t_mem ** P_OVERLAP) ** (1.0 / P_OVERLAP), t_start_ns=0.0, arrays=detail, parts=parts)
+        return dict(l1_ns=l1, t_mem_ns=t_mem, t_seq_ns=t_seq, t_row_ns=t_row, touched_bytes=sum(foot.values()), pred_ns=(l1 ** PO + t_mem ** PO) ** (1.0 / PO), t_start_ns=0.0, arrays=detail, parts=parts)
     tot = sum(bytes_a.values()); wfrac = wbytes / tot if tot else 0.0
     touched = sum(min(array_bytes.get(a, ws_bytes), b) for a, b in bytes_a.items()) or ws_bytes          # unique footprint: an array is never touched beyond its size
     wmix = min(1.0, 3 * wfrac); bw_all = (interp(m['bw_rd'], touched) or 1.0) * (1 - wmix) + (interp(m['bw_rw'], touched) or 1.0) * wmix    # read-only -> read curve; Axpy-like (store share 1/3) -> read+write curve (GB/s = bytes per ns)
-    foot_a = {a_: min(array_bytes.get(a_, ws_bytes), b_) for a_, b_ in bytes_a.items()}; reused_set = {a_ for a_, b_ in bytes_a.items() if b_ > 1.25 * foot_a[a_]}; share_w = sum(foot_a[a_] for a_ in reused_set)
+    foot_a = {a_: min(array_bytes.get(a_, ws_bytes), b_) for a_, b_ in bytes_a.items()}; reused_set = {a_ for a_, b_ in bytes_a.items() if b_ > tun(m, 'reuse_ratio', 1.25) * foot_a[a_]}; share_w = sum(foot_a[a_] for a_ in reused_set)
     tch = {}
     for a_, b_ in bytes_a.items():
         g_ = gcount.get(a_, 0.0); f_ = random_frac.get(a_, 1.0) if g_ > 0 else 0.0
@@ -182,8 +188,8 @@ def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_byte
     for arr, g in extra_gathers.items():
         if arr not in bytes_a and not add_starts: t_row += g * interp(latc, array_bytes.get(arr, ws_bytes))
     t_mem = t_seq + t_row
-    if add_starts: pred = (l1 ** P_OVERLAP + t_mem ** P_OVERLAP) ** (1.0 / P_OVERLAP) + t_start + sum(g * interp(latc, array_bytes.get(a, ws_bytes)) for a, g in extra_gathers.items() if a not in bytes_a)
-    else: pred = (l1 ** P_OVERLAP + t_mem ** P_OVERLAP) ** (1.0 / P_OVERLAP)
+    if add_starts: pred = (l1 ** PO + t_mem ** PO) ** (1.0 / PO) + t_start + sum(g * interp(latc, array_bytes.get(a, ws_bytes)) for a, g in extra_gathers.items() if a not in bytes_a)
+    else: pred = (l1 ** PO + t_mem ** PO) ** (1.0 / PO)
     return dict(l1_ns=l1, t_mem_ns=t_mem, t_seq_ns=t_seq, t_row_ns=t_row, touched_bytes=touched, pred_ns=pred, t_start_ns=t_start, arrays=detail, parts=parts)
 
 
@@ -195,3 +201,17 @@ if __name__ == '__main__':
     t = terms(d, roles, m, env, ws)
     print(f"{key}: L1 floor {t['l1_ns']:.1f} ns | memory {t['t_mem_ns']:.1f} ns (sequential {t['t_seq_ns']:.1f}, random rows {t['t_row_ns']:.1f}) | predicted {t['pred_ns']:.1f} ns")
     for a, d_ in t['arrays'].items(): print('   ', a, {k: round(v, 1) for k, v in d_.items()})
+
+
+GUST_KEYS = ('gust_row_ns', 'gust_word_ns', 'gust_flop_ns', 'gust_spill1_ns', 'gust_spill2_ns', 'gust_out_ns', 'gust_start_overlap')
+def gustavson_bitmap(m, M, K, N, nnz_A, nnz_B, flops, nnz_C):
+    """spgemm::multiply, BITMAP rows (N/64 < 8 flops per row). Every constant comes from the machine profile (calibrate_gustavson.py writes gust_*); there is no fallback literal:
+    a missing key is an error, so a machine without the calibration cannot silently be priced with another machine's numbers.
+    T = c_row M + c_word M W + c_flop flops + (c_s1 s1 + c_s2 s2) flops + c_out nnzC  +  nnz_A * overlap * max(0, serial(span_B) - serial(L2)),  W = ceil(N/64), s1/s2 = fraction of the accumulator beyond L1 / L2."""
+    miss = [k for k in GUST_KEYS if k not in m]
+    if miss: raise KeyError('machine profile lacks Gustavson calibration: ' + ', '.join(miss) + ' (run calibrate_gustavson.py)')
+    W = (N + 63) // 64; acc = 4.0 * N; s1 = max(0.0, 1 - m['l1_bytes'] / acc); s2 = max(0.0, 1 - m['l2_bytes'] / acc)
+    core = m['gust_row_ns'] * M + m['gust_word_ns'] * M * W + flops * (m['gust_flop_ns'] + m['gust_spill1_ns'] * s1 + m['gust_spill2_ns'] * s2) + m['gust_out_ns'] * nnz_C
+    span_B = nnz_B * 8 + 4 * (K + 1)
+    start = nnz_A * m['gust_start_overlap'] * max(0.0, interp(m['lat'], span_B) - interp(m['lat'], m['l2_bytes']))
+    return core + start
