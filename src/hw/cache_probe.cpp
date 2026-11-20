@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <memory>
 #include <numeric>
+#include <utility>
 #include <random>
 
 #include <sys/mman.h>
@@ -49,7 +50,7 @@ double chase_latency_ns(std::size_t bytes, std::size_t hops, int trials) {
 }
 
 double chase_parallel_ns(std::size_t bytes, std::size_t hops, int chains, int trials, bool huge_pages) {
-    chains = std::clamp(chains, 1, 16);
+    chains = std::clamp(chains, 1, 32);
     const std::size_t n = std::max<std::size_t>(static_cast<std::size_t>(chains) * 2, bytes / sizeof(Node));
     const std::size_t huge = huge_pages ? (std::size_t(2) << 20) : std::size_t(4096);       // 4 KiB aligned and NOT advised: the default page backing of ordinary allocations
     void* raw = nullptr;
@@ -64,7 +65,7 @@ double chase_parallel_ns(std::size_t bytes, std::size_t hops, int chains, int tr
     std::mt19937_64 rng(42);
     for (std::size_t i = n - 1; i > 0; --i) std::swap(idx[i], idx[std::uniform_int_distribution<std::size_t>(0, i - 1)(rng)]);
     for (std::size_t i = 0; i < n; ++i) buf[idx[i]].next = &buf[idx[(i + 1) % n]];
-    Node* cur[16]; for (int c = 0; c < 16; ++c) cur[c] = &buf[idx[(static_cast<std::size_t>(c % chains) * n) / static_cast<std::size_t>(chains)]];
+    Node* cur[32]; for (int c = 0; c < 32; ++c) cur[c] = &buf[idx[(static_cast<std::size_t>(c % chains) * n) / static_cast<std::size_t>(chains)]];
     for (std::size_t i = 0; i < 2 * n / static_cast<std::size_t>(chains) + 1; ++i) for (int c = 0; c < chains; ++c) cur[c] = cur[c]->next;   // warm-up: every line touched about twice
     const std::size_t iters = std::max<std::size_t>(1, hops / static_cast<std::size_t>(chains));
     double best = 1e18;
@@ -77,6 +78,68 @@ double chase_parallel_ns(std::size_t bytes, std::size_t hops, int chains, int tr
         best = std::min(best, std::chrono::duration<double, std::nano>(t1 - t0).count() / static_cast<double>(iters * static_cast<std::size_t>(chains)));
     }
     return best;
+}
+
+MlpProfile probe_mlp(std::size_t bytes, int trials) {
+    MlpProfile p; const int cs[] = {1, 2, 4, 6, 8, 10, 12, 14, 16, 20, 24, 28, 32};
+    double best = 1e18;
+    for (int c : cs) { const double ns = chase_parallel_ns(bytes, 600000, c, std::max(1, trials), false); p.curve.push_back({static_cast<std::size_t>(c), ns}); best = std::min(best, ns); }
+    p.ns_per_hop = best;
+    for (const CachePoint& q : p.curve) if (q.ns <= 1.05 * best) { p.chains = static_cast<int>(q.bytes); break; }
+    return p;
+}
+
+namespace {
+// K NOPs between the loads of two independent chains (each chain is itself dependent from round to round).
+template <int K>
+double rob_round_ns(Node*& p0, Node*& p1, std::size_t iters) {
+    Node *a = p0, *b = p1;
+    const auto t0 = std::chrono::steady_clock::now();
+    for (std::size_t i = 0; i < iters; ++i) {
+        a = a->next;
+        if constexpr (K > 0) asm volatile(".rept %c0\n\tnop\n\t.endr\n\t" : : "i"(K) : "memory");
+        b = b->next;
+    }
+    const auto t1 = std::chrono::steady_clock::now();
+    p0 = a; p1 = b;
+    return std::chrono::duration<double, std::nano>(t1 - t0).count() / static_cast<double>(iters);
+}
+template <int... I>
+double rob_dispatch(int idx, Node*& p0, Node*& p1, std::size_t iters, std::integer_sequence<int, I...>) {
+    double r = 0; ((idx == I ? (r = rob_round_ns<(I == 0 ? 0 : 16 * I)>(p0, p1, iters), 0) : 0), ...); return r;
+}
+}  // namespace
+
+RobProfile probe_rob(int trials) {
+    RobProfile out;
+    constexpr int kSteps = 53;                                                                                              // K = 0, 16, 32, ... 832
+    const std::size_t n = (std::size_t(64) << 20) / sizeof(Node);
+    void* raw = nullptr; if (posix_memalign(&raw, 4096, n * sizeof(Node)) != 0) return out;
+    std::unique_ptr<void, FreeDeleter> own(raw);
+#ifdef MADV_HUGEPAGE
+    madvise(raw, n * sizeof(Node), MADV_NOHUGEPAGE);
+#endif
+    Node* buf = static_cast<Node*>(raw);
+    std::vector<std::size_t> idx(n); std::iota(idx.begin(), idx.end(), 0);
+    std::mt19937_64 rng(99);
+    for (std::size_t i = n - 1; i > 0; --i) std::swap(idx[i], idx[std::uniform_int_distribution<std::size_t>(0, i - 1)(rng)]);
+    for (std::size_t i = 0; i < n; ++i) buf[idx[i]].next = &buf[idx[(i + 1) % n]];
+    Node* p0 = &buf[idx[0]]; Node* p1 = &buf[idx[n / 2]];
+    const std::size_t iters = 40000;
+    std::vector<double> ns(kSteps, 1e18);
+    for (int t = 0; t < std::max(1, trials); ++t)
+        for (int s = 0; s < kSteps; ++s) ns[s] = std::min(ns[s], rob_dispatch(s, p0, p1, iters, std::make_integer_sequence<int, kSteps>{}));
+    for (int s = 0; s < kSteps; ++s) out.curve.push_back({static_cast<std::size_t>(16 * s), ns[s]});
+    {   // step detector: the largest rise from the mean of the 4 rounds before K to the mean of the 4 rounds from K on (robust to the slow drift of the plateau); accepted when it is above 6%
+        double best_d = 0, best_rel = 0; int best_s = 0;
+        for (int s = 4; s + 4 <= kSteps; ++s) {
+            double b = 0, a = 0; for (int u = 0; u < 4; ++u) { b += ns[s - 1 - u]; a += ns[s + u]; } b /= 4; a /= 4;
+            if (a - b > best_d) { best_d = a - b; best_rel = (a - b) / b; best_s = s; }
+        }
+        if (best_rel > 0.06) out.rob_uops = 16 * best_s;
+    }
+    asm volatile("" : : "r"(p0), "r"(p1) : "memory");
+    return out;
 }
 
 L3Estimate estimate_l3_hinge(const std::vector<CachePoint>& curve, double l2_bytes) {

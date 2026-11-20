@@ -40,16 +40,17 @@ def interp(curve, nbytes):
 
 
 P_OVERLAP = 2.0
-ROB_UOPS = 224          # reorder-buffer micro-ops of the core (Skylake-SP class): how many iterations of the enclosing loop can overlap a short carried-dependency chain. TODO: measure with a probe instead of assuming it
+ROB_UOPS = 224          # FALLBACK only (Skylake-SP class) for machine profiles without rob_uops: how many micro-ops of enclosing-loop iterations can be in flight to overlap a short carried-dependency chain
 # P_OVERLAP: fixed: T = sqrt(T_L1^2 + T_mem^2). The fitted exponent bounced between 1.8 and 2.5 across runs; over that range the prediction moves < 4% at the crossover and < 1% elsewhere.
 
 
-def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_bytes=None, exact=True, pages='4k', scale=1.0, extra_gathers=None, bw_mode='per_array', lat_span=True, add_starts=True, rob=ROB_UOPS):
+def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_bytes=None, exact=True, pages='4k', scale=1.0, extra_gathers=None, bw_mode='per_array', lat_span=True, add_starts=True, rob=None):
     """T = sqrt(T_L1^2 + T_mem^2),  T_mem = sum over arrays: sequential  bytes_a / B_stream(W)   |   gathered  jumps_a * max(L_par(W_eff,a), B_row,a / B_stream(W)).
     bytes_a: traffic of array a from the per-loop array_ops x trip counts (exact integer trips for concrete sizes when exact=True). jumps_a: random STARTS of contiguous runs (gather_by_array) x random_frac[a] (a data property:
     1.0 = every start random; sortedness of the index array lowers it); the non-random share streams. B_row,a = bytes_a / starts_a. W_eff,a = min(array_bytes[a], jumps_a * max(64, B_row,a)): the part of the array a run really touches
     (default array_bytes = ws_bytes). B_stream(W): bandwidth at the total touched footprint W = sum_a min(array_bytes[a], bytes_a). L_par: parallel-chase curve, 4 KiB pages (default allocator; pages='2m' for huge-page tensors).
     scale: the kernel is called `scale` times (a function the extractor does not inline); extra_gathers: {array: starts} added on top (the caller's row jumps)."""
+    if rob is None: rob = m.get('rob_uops', ROB_UOPS)          # measured reorder-buffer size (profile key rob_uops); the constant is only the fallback for profiles without it
     random_frac = random_frac or {}; array_bytes = array_bytes or {}; extra_gathers = extra_gathers or {}
     L = m['lanes']; e = dict(env); e.setdefault('lanes', L); ev = lambda x: evaluate(canonical(desc, roles, x)['flops'], e) if x else 1.0
     tk, gk = ('trips_exact', 'gather_by_array_exact') if exact else ('trips', 'gather_by_array')

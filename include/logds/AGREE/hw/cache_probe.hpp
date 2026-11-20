@@ -23,8 +23,15 @@ struct CacheProfile {
 // The walk is built once and timed `trials` times; the minimum is returned (interference only adds latency).
 double chase_latency_ns(std::size_t bytes, std::size_t hops, int trials = 1);
 // The same single random cycle walked by `chains` independent cursors (evenly spaced along it) in lock step: ns per HOP (total time / total hops) = latency under memory-level parallelism, i.e. the throughput
-// of random accesses. latency / this = the number of misses the core overlaps. chains <= 16.
+// of random accesses. latency / this = the number of misses the core overlaps. chains <= 32.
 double chase_parallel_ns(std::size_t bytes, std::size_t hops, int chains = 12, int trials = 1, bool huge_pages = true);   // huge_pages = false: ordinary 4 KiB pages (what std::vector / malloc buffers get): random jumps pay TLB misses and page walks
+// Memory-level parallelism of the core: ns per hop of chase_parallel_ns at `bytes` (4 KiB pages) for growing chain counts; `chains` = the smallest count within 5% of the best time (where the line-fill buffers saturate).
+struct MlpProfile { int chains = 12; double ns_per_hop = 0; std::vector<CachePoint> curve; /* bytes field = chain count */ };
+MlpProfile probe_mlp(std::size_t bytes = std::size_t(64) << 20, int trials = 3);
+// Reorder-buffer size in micro-ops: two independent dependent-load chains in a DRAM-sized ring with K filler NOPs between their loads. While K + 2 fits in the ROB the two misses overlap (time per round ~ 1 miss); beyond it the second
+// load cannot enter the window before the first retires and the round time jumps toward 2 misses. Returns the K of the largest step in the round time (mean of 4 rounds before vs from K on, accepted above +6%; on the VM measured here the step is ~+12-18%, not the textbook 2x, because the later miss is partly overlapped anyway; 0 = no step); `curve` (bytes = K, ns = per round) if given.
+struct RobProfile { int rob_uops = 0; std::vector<CachePoint> curve; };
+RobProfile probe_rob(int trials = 3);
 // L3 window from a hinge fit y = c + m*max(0, log2(W) - k) over the samples past L2 (>= max(2 MiB, 2*l2_bytes)) and below 92% of the largest latency: the knee is the fitted k (insensitive to how gradual the ramp is and to the DRAM latency),
 // the saturation is where the fitted ramp reaches the DRAM latency (mean of the last three samples), capped at twice the largest working set. `ok` = false (defaults returned) when there are too few samples.
 struct L3Estimate { double knee_bytes, saturation_bytes, midpoint_bytes; bool ok; };

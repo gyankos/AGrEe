@@ -75,7 +75,7 @@ bool latp4k_index(const std::string& n, int& i) {
     if (n.rfind("latp4k_ns_", 0) != 0) return false;
     i = std::atoi(n.c_str() + 10) - Machine::kLatMinLog2; return i >= 0 && i < Machine::kLatN;
 }
-bool is_machine_param(const std::string& n) { int i; bool rw; if (n == "overlap_p" || latp4k_index(n, i) || latp_index(n, i) || lat_index(n, i) || op_index(n, i) || bw_index(n, rw, i)) return true; for (const Field& f : kFields) if (n == f.name) return true; return false; }
+bool is_machine_param(const std::string& n) { int i; bool rw; if (n == "overlap_p" || n == "mlp_chains" || n == "rob_uops" || latp4k_index(n, i) || latp_index(n, i) || lat_index(n, i) || op_index(n, i) || bw_index(n, rw, i)) return true; for (const Field& f : kFields) if (n == f.name) return true; return false; }
 
 bool parse_text(const std::string& text, Machine& m) {
     std::istringstream in(text); std::string line; bool any = false;
@@ -87,6 +87,8 @@ bool parse_text(const std::string& text, Machine& m) {
         if (int li; lat_index(k, li)) { m.lat_ns[li] = v; any = true; continue; }
         if (int oi; op_index(k, oi)) { m.op_ns[oi] = v; any = true; continue; }
         if (k == "overlap_p") { m.overlap_p = v; any = true; continue; }
+        if (k == "mlp_chains") { m.mlp_chains = v; any = true; continue; }
+        if (k == "rob_uops") { m.rob_uops = v; any = true; continue; }
         if (int pi; latp_index(k, pi)) { m.latp_ns[pi] = v; any = true; continue; }
         if (int pk; latp4k_index(k, pk)) { m.latp4k_ns[pk] = v; any = true; continue; }
         { int bi = 0; bool rw = false; if (bw_index(k, rw, bi)) { (rw ? m.bw_rw : m.bw_rd)[bi] = v; any = true; continue; } }
@@ -247,7 +249,9 @@ Machine calibrate_machine(const std::string& path, std::string* note) {
     // memory-level parallelism: the same cycle walked by 12 chains; and the core-vs-stream overlap exponent from the FMA-per-load sweep. Pinned like the others.
     { cpu_set_t old; const bool pinned = sched_getaffinity(0, sizeof old, &old) == 0;
       if (const int cpu = sched_getcpu(); pinned && cpu >= 0) { cpu_set_t one; CPU_ZERO(&one); CPU_SET(cpu, &one); sched_setaffinity(0, sizeof one, &one); }
-      for (int i = 0; i < Machine::kLatN; ++i) { const std::size_t b = std::size_t(1) << (Machine::kLatMinLog2 + i); m.latp_ns[i] = chase_parallel_ns(b, b > (std::size_t(8) << 20) ? 600000 : 3000000, 12, 3, true); m.latp4k_ns[i] = chase_parallel_ns(b, b > (std::size_t(8) << 20) ? 600000 : 3000000, 12, 3, false); }
+      { const MlpProfile mp = probe_mlp(); m.mlp_chains = mp.chains; const RobProfile rp = probe_rob(); m.rob_uops = rp.rob_uops; }       // saturation chain count and reorder-buffer size first: the latency curves below are walked with that many chains
+      const int chains = m.mlp_chains >= 1 ? static_cast<int>(m.mlp_chains) : 12;
+      for (int i = 0; i < Machine::kLatN; ++i) { const std::size_t b = std::size_t(1) << (Machine::kLatMinLog2 + i); m.latp_ns[i] = chase_parallel_ns(b, b > (std::size_t(8) << 20) ? 600000 : 3000000, chains, 3, true); m.latp4k_ns[i] = chase_parallel_ns(b, b > (std::size_t(8) << 20) ? 600000 : 3000000, chains, 3, false); }
       m.overlap_p = fit_overlap_exponent(m);
       if (pinned) sched_setaffinity(0, sizeof old, &old);
       acc << "MLP chase 32K/32M: " << m.latp_ns[3] << "/" << m.latp_ns[13] << " ns, overlap p " << m.overlap_p << "; "; }
@@ -284,6 +288,8 @@ Machine calibrate_machine(const std::string& path, std::string* note) {
       for (int i = 0; i < Machine::kLatN; ++i) if (m.latp_ns[i] > 0) f << "param latp_ns_" << Machine::kLatMinLog2 + i << " " << m.latp_ns[i] << "\n";
       for (int i = 0; i < Machine::kLatN; ++i) if (m.latp4k_ns[i] > 0) f << "param latp4k_ns_" << Machine::kLatMinLog2 + i << " " << m.latp4k_ns[i] << "\n";
       if (m.overlap_p > 0) f << "param overlap_p " << m.overlap_p << "\n";
+      if (m.mlp_chains > 0) f << "param mlp_chains " << m.mlp_chains << "\n";
+      if (m.rob_uops > 0) f << "param rob_uops " << m.rob_uops << "\n";
       for (int i = 0; i < Machine::kBwN; ++i) { if (m.bw_rd[i] > 0) f << "param bw_rd_" << Machine::kBwMinLog2 + i << " " << m.bw_rd[i] << "\n"; if (m.bw_rw[i] > 0) f << "param bw_rw_" << Machine::kBwMinLog2 + i << " " << m.bw_rw[i] << "\n"; }
       for (int i = 0; i < kOpN; ++i) if (m.op_ns[i] > 0) f << "param op_" << magic_enum::enum_name(static_cast<OpKind>(i)) << " " << m.op_ns[i] << "\n";
       for (const Field& fl : kFields) { const std::string n = fl.name; if (n == "llc_cells" || n == "hp4_us" || n == "hp2_us" || n == "routes.min_dflops") continue; f << "param " << n << " " << m.*(fl.member) << "\n"; } }

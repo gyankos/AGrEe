@@ -7,7 +7,7 @@ timings, descf, machf = sys.argv[1:4]
 sys.argv = ['x', '--from-csv', timings, descf, machf, '/dev/null']
 here = os.path.dirname(os.path.abspath(__file__))
 exec(compile(open(os.path.join(here, 'validate_costs.py')).read().split("print(f'{len(rows)} timed")[0], 'v', 'exec'))
-ROB = 224            # reorder-buffer micro-ops (Skylake-SP class). TODO: measure it with a probe instead of assuming it
+ROB = int(m.get('rob_uops', 224))      # reorder-buffer micro-ops: measured by the ROB probe (profile key rob_uops)
 OFF = dict(bw_mode='total', lat_span=False, add_starts=False, rob=0)
 V = {'v3 (old defaults)': OFF, 'new default': {}, 'A: ROB overlap': dict(**OFF) | dict(rob=ROB), 'B: additive starts': dict(**OFF) | dict(add_starts=True, lat_span=True), 'A+B': dict(**OFF) | dict(rob=ROB, add_starts=True, lat_span=True),
      'A+B+per-array bw': dict(**OFF) | dict(rob=ROB, add_starts=True, lat_span=True, bw_mode='per_array'), 'B+per-array bw': dict(**OFF) | dict(add_starts=True, lat_span=True, bw_mode='per_array')}

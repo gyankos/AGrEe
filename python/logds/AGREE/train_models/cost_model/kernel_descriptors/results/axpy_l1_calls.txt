@@ -1,0 +1,4 @@
+# Axpy (l1_workspace) per call, 65536 calls, C=1 row (x and y one N*4-byte row each): ns/call, ns/16-lane vector, model
+N=16: 3.75 (3.75)   N=64: 5.35 (1.34)   N=256: 18.90 (1.18)   N=1024: 84.95 (1.33)   -> no fixed per-call overhead; ~1.2-1.34 ns per vector
+# model (port floor + start): 2.01 / 4.07 / 12.31 / 45.29 ns per call (0.54-0.76 of measured)
+# standalone noinline Axpy, y - x offset mod 4096 (see axpy_alias.cpp): 0 -> 0.70 ns/vec; 16 -> 0.98; 32 -> 0.97; 64 -> 0.74; 128 -> 0.75; 1024 -> 0.70; 2048 -> 0.70

@@ -36,6 +36,8 @@ struct Machine {
     double latp4k_ns[kLatN] = {};               // the 12-chain curve on ordinary 4 KiB pages (file keys latp4k_ns_<k>): includes the TLB-miss / page-walk cost of random jumps; use for default-allocated tensors
     double latency_par_ns(double bytes) const;
     double latency_par4k_ns(double bytes) const;
+    double mlp_chains = 0;                      // chains at which the parallel chase saturates the core's line-fill buffers (file key mlp_chains; 0 = not measured -> latp curves used 12); the latp curves are walked with this many
+    double rob_uops = 0;                        // reorder-buffer size in micro-ops from the two-miss NOP-filler probe (file key rob_uops; 0 = not measured): how many iterations of an outer loop can be in flight
     double overlap_p = 0;                       // exponent of T = (T_core^p + T_stream^p)^(1/p) fitted on the FMA-per-load sweep (file key overlap_p); 0 = not measured
     // streaming bandwidth (GB/s per core) at working sets 2^kBwMinLog2 .. 2^(kBwMinLog2+kBwN-1) bytes: bw_rd = read-only sum, bw_rw = y += a*x (2 reads + 1 write); 0 = not measured. File keys bw_rd_<k> / bw_rw_<k>.
     static constexpr int kBwMinLog2 = 12, kBwN = 16;   // 4 KiB .. 128 MiB
