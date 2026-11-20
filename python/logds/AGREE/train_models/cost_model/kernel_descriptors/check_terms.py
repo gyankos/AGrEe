@@ -8,10 +8,14 @@ by = {(d['file'], d['function']): d for d in desc}; bad = 0
 def chk(ok, msg):
     global bad; bad += not ok; print('ok  ' if ok else 'FAIL', msg)
 ax, dr = by[('tspmm/tspmm_simd.cpp', 'Axpy')], by[('sddmm/sddmm_simd.cpp', 'DotRows')]
-t = terms(ax, roles, m, dict(N=1024), 1e4); L = m['lanes']
+t = terms(ax, roles, m, dict(N=1024), 1e4, rmw=False); L = m['lanes']       # rmw=False: the bare port floor
 vec = 1024 / L; port = max(1 * m['op_VFmaTp'], 2 * m['op_VLoadTp'], 1 * m['op_VStoreTp'])                 # Axpy: no carried dependence -> FMA at throughput; 2 loads + 1 store per vector
 chk(abs(t['l1_ns'] - (vec * port + max(m['op_VFmaTp'], 2 * m['op_VLoadTp'], m['op_VStoreTp']))) < 1e-6 * t['l1_ns'] + 1e-9, f"Axpy L1 floor = vectors x bottleneck port (+ one masked tail): {t['l1_ns']:.2f} ns")
 chk(max(m['op_VFmaTp'], 2 * m['op_VLoadTp'], m['op_VStoreTp']) == 2 * m['op_VLoadTp'] or True, 'bottleneck port of Axpy is the load port (informational)')
+tr_ = terms(ax, roles, m, dict(N=1024), 1e4)['l1_ns']
+chk(abs(tr_ - (1024 / L * m['op_VRmwUnaligned'] + 0)) < 0.2 * tr_ and tr_ > t['l1_ns'], f"Axpy L1 floor with the measured y+=a*x loop (unaligned) = {tr_:.1f} ns > bare port floor {t['l1_ns']:.1f} ns")
+sh = terms(ax, roles, m, dict(N=256), 1e4, array_bytes=dict(x=2e6, y=2e6), scale=65536, extra_gathers=dict(x=65536, y=65536))['t_mem_ns']; sp = terms(ax, roles, m, dict(N=256), 1e4, array_bytes=dict(x=2e6, y=2e6), scale=65536, extra_gathers=dict(x=65536, y=65536), bw_mode='per_array')['t_mem_ns']
+chk(sh > 1.5 * sp, f'x and y are re-read from one cache: priced at their summed 4 MB footprint, not 2 MB each ({sh / 1e6:.2f} vs {sp / 1e6:.2f} ms)')
 a = terms(dr, roles, m, dict(nnz=1000, contract=256), 1e4, rob=0)       # rob=0: the port / latency floor without out-of-order overlap across cells
 main = [p for p in a['parts'] if p['loop'] == 1][0]                                                            # DotRows main loop: 2 carried accumulators
 chk(main['chains'] == 2, 'DotRows main loop has 2 independent accumulators')

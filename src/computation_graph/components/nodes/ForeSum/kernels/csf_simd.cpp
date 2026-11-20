@@ -4,6 +4,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <numeric>
+#include <random>
+#include <algorithm>
+#include <vector>
 #include <cstdlib>
 #include <sys/mman.h>
 #include <cstring>
@@ -231,6 +235,23 @@ double L1Mem(int what, std::int64_t iters) {
     }
     return best;
 }
+
+// y += a * x over a 256-float row, repeated, in L1 (two 16 KiB buffers): the real read-modify-write kernel loop (2 unaligned loads + FMA + unaligned store + induction), ns per vector. `unaligned`: x is 16 B and y 4096+32 B past a
+// 64 B boundary (what ordinary std::vector rows of odd length give; captures split-line accesses and 4 KiB-alias disambiguation); otherwise both are 64 B aligned with y - x = 8192 + 64.
+double RmwL1(bool unaligned, std::int64_t iters) {
+    const hn::ScalableTag<float> d; const std::size_t L = hn::Lanes(d); constexpr std::size_t kElems = 256;
+    auto buf = hwy::AllocateAligned<float>(16384 / sizeof(float) * 2 + 64);
+    for (std::size_t i = 0; i < 16384 / sizeof(float) * 2; ++i) buf[i] = 1.0f;
+    const float* x = buf.get() + (unaligned ? 4 : 0); float* y = buf.get() + (unaligned ? 1024 + 8 : 2048 + 16);
+    const auto alpha = hn::Set(d, 1.00001f); double best = 1e30; const std::int64_t rows = std::max<std::int64_t>(1, iters / 16);
+    for (int trial = 0; trial < 7; ++trial) {
+        const auto t0 = std::chrono::steady_clock::now();
+        for (std::int64_t r = 0; r < rows; ++r) { for (std::size_t i = 0; i + L <= kElems; i += L) hn::StoreU(hn::MulAdd(hn::LoadU(d, x + i), alpha, hn::LoadU(d, y + i)), d, y + i); }
+        const auto t1 = std::chrono::steady_clock::now(); hwy::PreventElision(*y);        // (not read inside the row loop: that would add a store-to-load dependency the real kernel does not have)
+        best = std::min(best, std::chrono::duration<double, std::nano>(t1 - t0).count() / (static_cast<double>(rows) * static_cast<double>(kElems / L)));
+    }
+    return best;
+}
 // Streaming bandwidth: GB/s over a working set of `bytes` (re-read repeatedly, so it lives in the cache level it fits). mode 0 = read-only sum (4 accumulators); mode 1 = axpy y += a*x on two buffers of bytes/2 (2 reads + 1 write per element,
 // bytes counted = 3/2 of the working set per sweep). The buffer is 2 MiB aligned with MADV_HUGEPAGE. min of 3 trials of >= 256 MiB moved.
 double StreamGBs(int mode, std::size_t bytes) {
@@ -253,6 +274,33 @@ double StreamGBs(int mode, std::size_t bytes) {
         }
         const auto t1 = std::chrono::steady_clock::now(); hwy::PreventElision(hn::GetLane(hn::Add(hn::Add(s0, s1), hn::Add(s2, s3)))); hwy::PreventElision(y[0]);
         best = std::max(best, moved * static_cast<double>(reps) / std::chrono::duration<double, std::nano>(t1 - t0).count());   // bytes per ns = GB/s
+    }
+    std::free(mem); return best;
+}
+
+// Effective bandwidth (GB/s of logical bytes) of visiting random `run_bytes`-long contiguous chunks of a `span_bytes` buffer in random order (default 4 KiB pages): the start-up latency of each chunk, the stream prefetcher's warm-up and the
+// sustained bandwidth in ONE number per (span, run). mode 0 = read (sum of the chunk), mode 1 = read-modify-write of the chunk (y = a*y; logical bytes = the chunk once, the write-allocate / write-back cost is inside the rate).
+double ChunkGBs(int mode, std::size_t span_bytes, std::size_t run_bytes) {
+    const hn::ScalableTag<float> d; const std::size_t L = hn::Lanes(d); const std::size_t vb = L * sizeof(float);
+    run_bytes = std::max<std::size_t>(vb, run_bytes / vb * vb); span_bytes = std::max(span_bytes, run_bytes);
+    const std::size_t chunks = std::max<std::size_t>(1, span_bytes / run_bytes), run_f = run_bytes / sizeof(float);
+    void* mem = nullptr; if (posix_memalign(&mem, 4096, chunks * run_bytes) != 0) return 0.0;
+#ifdef MADV_NOHUGEPAGE
+    madvise(mem, chunks * run_bytes, MADV_NOHUGEPAGE);
+#endif
+    float* buf = static_cast<float*>(mem); for (std::size_t i = 0; i < chunks * run_f; ++i) buf[i] = 1.0f;
+    std::vector<std::uint32_t> order(chunks); std::iota(order.begin(), order.end(), 0u); std::mt19937 rng(42); std::shuffle(order.begin(), order.end(), rng);
+    const std::size_t work = std::max<std::size_t>(chunks * run_bytes, std::size_t(24) << 20), visits = work / run_bytes; const auto alpha = hn::Set(d, 1.00001f); double best = 0.0;
+    for (int trial = 0; trial < 3; ++trial) {
+        auto s0 = hn::Zero(d), s1 = s0;
+        const auto t0 = std::chrono::steady_clock::now();
+        for (std::size_t v = 0; v < visits; ++v) {
+            float* c = buf + static_cast<std::size_t>(order[v % chunks]) * run_f; std::size_t i = 0;
+            if (mode == 0) { for (; i + 2 * L <= run_f; i += 2 * L) { s0 = hn::Add(s0, hn::LoadU(d, c + i)); s1 = hn::Add(s1, hn::LoadU(d, c + i + L)); } for (; i + L <= run_f; i += L) s0 = hn::Add(s0, hn::LoadU(d, c + i)); }
+            else for (; i + L <= run_f; i += L) hn::StoreU(hn::Mul(hn::LoadU(d, c + i), alpha), d, c + i);
+        }
+        const auto t1 = std::chrono::steady_clock::now(); hwy::PreventElision(hn::GetLane(hn::Add(s0, s1))); hwy::PreventElision(buf[0]);
+        best = std::max(best, static_cast<double>(visits * run_bytes) / std::chrono::duration<double, std::nano>(t1 - t0).count());
     }
     std::free(mem); return best;
 }
@@ -307,6 +355,8 @@ double OpNs(int which, std::int64_t iters) {
         case 14: return L1Mem(0, iters);                                                                                       // VLoadTp
         case 15: return L1Mem(1, iters);                                                                                       // VStoreTp
         case 16: return L1Mem(2, iters);                                                                                       // VGatherL1
+        case 17: return RmwL1(false, iters);                                                                                   // VRmwAligned
+        case 18: return RmwL1(true, iters);                                                                                    // VRmwUnaligned
         default: return 0.0;
     }
 }
@@ -327,6 +377,7 @@ HWY_EXPORT(LanesF32);
 HWY_EXPORT(LanesF64);
 HWY_EXPORT(OpNs);
 HWY_EXPORT(StreamGBs);
+HWY_EXPORT(ChunkGBs);
 HWY_EXPORT(StreamFma);
 HWY_EXPORT(IntersectBlocks);
 HWY_EXPORT(BitmapAndRank);
@@ -370,6 +421,7 @@ const char* target_name() { return hwy::TargetName(HWY_DYNAMIC_DISPATCH(TargetId
 std::size_t lanes_f32() { return HWY_DYNAMIC_DISPATCH(LanesF32)(); }
 std::size_t lanes_f64() { return HWY_DYNAMIC_DISPATCH(LanesF64)(); }
 double op_ns(int which, std::int64_t iters) { return HWY_DYNAMIC_DISPATCH(OpNs)(which, iters); }
+double chunk_gbs(int mode, std::size_t span_bytes, std::size_t run_bytes) { return HWY_DYNAMIC_DISPATCH(ChunkGBs)(mode, span_bytes, run_bytes); }
 double stream_gbs(int mode, std::size_t bytes) { return HWY_DYNAMIC_DISPATCH(StreamGBs)(mode, bytes); }
 double stream_fma_ns(int k, std::size_t bytes) { return HWY_DYNAMIC_DISPATCH(StreamFma)(k, bytes); }
 

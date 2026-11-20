@@ -9,8 +9,8 @@ here = os.path.dirname(os.path.abspath(__file__))
 exec(compile(open(os.path.join(here, 'validate_costs.py')).read().split("print(f'{len(rows)} timed")[0], 'v', 'exec'))
 ROB = int(m.get('rob_uops', 224))      # reorder-buffer micro-ops: measured by the ROB probe (profile key rob_uops)
 OFF = dict(bw_mode='total', lat_span=False, add_starts=False, rob=0)
-V = {'v3 (old defaults)': OFF, 'new default': {}, 'A: ROB overlap': dict(**OFF) | dict(rob=ROB), 'B: additive starts': dict(**OFF) | dict(add_starts=True, lat_span=True), 'A+B': dict(**OFF) | dict(rob=ROB, add_starts=True, lat_span=True),
-     'A+B+per-array bw': dict(**OFF) | dict(rob=ROB, add_starts=True, lat_span=True, bw_mode='per_array'), 'B+per-array bw': dict(**OFF) | dict(add_starts=True, lat_span=True, bw_mode='per_array')}
+V = {'v3 (old defaults)': OFF, 'v4 default (additive start)': {}, 'v4 + RMW floor (unaligned)': dict(rmw=True), 'v4 + RMW floor (aligned)': dict(rmw=True, aligned=True), 'v4 + shared bw': dict(bw_mode='shared'), 'v4 + shared bw + RMW': dict(bw_mode='shared', rmw=True), 'v4 + shared bw + RMW aligned': dict(bw_mode='shared', rmw=True, aligned=True), 'grid': dict(mem='grid'), 'grid + RMW': dict(mem='grid', rmw=True), 'grid, no sharing': dict(mem='grid', rmw=True, shared=False), 'grid_excess + RMW': dict(mem='grid_excess', rmw=True), 'grid_excess + RMW aligned': dict(mem='grid_excess', rmw=True, aligned=True), 'A: ROB overlap': dict(**OFF) | dict(rob=ROB), 'B: additive starts': dict(**OFF) | dict(add_starts=True, lat_span=True), 'A+B': dict(**OFF) | dict(rob=ROB, add_starts=True, lat_span=True),
+}
 def rowb(r):
     a = [int(x) for x in r['params'].split()]; return a[1] * 4 if r['kernel'].startswith('dot') else (a[2] * 4 if r['kernel'].startswith('csc') else 1e9)
 sl = np.array([rowb(r) <= 256 for r in rows]); bins = [(1, 1.25), (1.25, 2), (2, 5), (5, 1e9)]

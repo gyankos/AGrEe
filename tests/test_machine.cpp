@@ -100,6 +100,31 @@ TEST_CASE("op probe: every cost is positive and the orderings of the hardware ho
     CHECK(at(OpKind::VSqrtTp) >= at(OpKind::VAddTp));
 }
 
+TEST_CASE("chunked bandwidth grid: short random runs are slower than long ones out of cache; file round trip and interpolation", "[machine]") {
+    namespace S = logds::AGREE::csf::simd;
+    const double r64 = S::chunk_gbs(0, std::size_t(128) << 20, 64), r4k = S::chunk_gbs(0, std::size_t(128) << 20, 4096), r64k = S::chunk_gbs(0, std::size_t(128) << 20, 65536), l1 = S::chunk_gbs(0, 16384, 1024);
+    WARN("read GB/s at 128 MiB span: 64 B runs " << r64 << ", 4 KiB " << r4k << ", 64 KiB " << r64k << "; 16 KiB span 1 KiB runs " << l1);
+    CHECK(r64 > 0); CHECK(r64k > 0); CHECK(r64 < r64k);                       // a start per 64 B line cannot beat streaming
+    CHECK(l1 > r64k);                                                          // in L1 faster than DRAM
+    Machine m; std::fill(&m.bw2_rd[0][0], &m.bw2_rd[0][0] + Machine::kSpanN * Machine::kRunN, 0.0); std::fill(&m.bw2_rw[0][0], &m.bw2_rw[0][0] + Machine::kSpanN * Machine::kRunN, 0.0);
+    CHECK(m.chunk_gbs(false, 1e6, 1024) == 0.0);                               // nothing measured -> 0
+    for (int i = 0; i < Machine::kSpanN; ++i) for (int j = 0; j < Machine::kRunN; ++j) m.bw2_rd[i][j] = 10.0 + i + 0.1 * j;
+    CHECK(m.chunk_gbs(false, std::pow(2.0, 12), std::pow(2.0, 6)) == Catch::Approx(10.0));
+    CHECK(m.chunk_gbs(false, std::pow(2.0, 13), std::pow(2.0, 8)) == Catch::Approx(11.1));
+    CHECK(m.chunk_gbs(false, std::pow(2.0, 12.5), std::pow(2.0, 6)) == Catch::Approx(10.5));
+    CHECK(m.chunk_gbs(false, 1e12, 1e12) == Catch::Approx(10.0 + 15 + 0.4));   // flat outside the grid
+    CHECK(is_machine_param("bw2_rd_20_10")); CHECK(is_machine_param("bw2_rw_27_16")); CHECK_FALSE(is_machine_param("bw2_rd_20_11"));
+}
+
+TEST_CASE("op probe: the read-modify-write loop in L1 costs more than its load/store port floor, unaligned rows more than aligned ones", "[machine]") {
+    const double ld = logds::AGREE::csf::simd::op_ns(static_cast<int>(OpKind::VLoadTp), 200000), st = logds::AGREE::csf::simd::op_ns(static_cast<int>(OpKind::VStoreTp), 200000);
+    const double al = logds::AGREE::csf::simd::op_ns(static_cast<int>(OpKind::VRmwAligned), 400000), un = logds::AGREE::csf::simd::op_ns(static_cast<int>(OpKind::VRmwUnaligned), 400000);
+    WARN("y += a*x per vector: aligned " << al << " ns, unaligned " << un << " ns; port floor max(2 loads, 1 store) = " << std::max(2 * ld, st));
+    CHECK(al > 0); CHECK(un > 0); CHECK(al < 20.0); CHECK(un < 20.0);
+    CHECK(al >= 0.9 * std::max(2 * ld, st));                         // never faster than the port floor
+    CHECK(un >= 0.9 * al);                                            // split-line / 4K-alias accesses are not cheaper
+}
+
 TEST_CASE("op probe: L1 loads, stores and gathers; streaming bandwidth falls out of the cache and round-trips through the file", "[machine]") {
     const double ld = logds::AGREE::csf::simd::op_ns(static_cast<int>(OpKind::VLoadTp), 200000), st = logds::AGREE::csf::simd::op_ns(static_cast<int>(OpKind::VStoreTp), 200000), ga = logds::AGREE::csf::simd::op_ns(static_cast<int>(OpKind::VGatherL1), 200000);
     WARN("L1 ns per vector: load " << ld << ", store " << st << ", gather " << ga);
@@ -122,9 +147,9 @@ TEST_CASE("parallel chase: memory-level parallelism makes random accesses cheape
     WARN("32 MiB: serial " << serial << " ns/hop, 12 chains " << par << " ns/hop, 1 chain " << one << " ns/hop");
     CHECK(par > 0.0); CHECK(par < serial);                            // overlapped misses are cheaper per hop
     CHECK(one == Catch::Approx(serial).epsilon(0.5));                  // one chain is the serial chase
-    const double par4k = H::chase_parallel_ns(big, 600000, 12, 3, false);
-    WARN("32 MiB, 12 chains: huge pages " << par << " ns/hop, 4 KiB pages " << par4k << " ns/hop");
-    CHECK(par4k > 0.0); CHECK(par4k >= par * 0.9);                       // ordinary pages add TLB misses: never cheaper than huge pages (noise margin)
+    double par4k = 1e30, parh = par; for (int r = 0; r < 4; ++r) { par4k = std::min(par4k, H::chase_parallel_ns(big, 600000, 12, 3, false)); parh = std::min(parh, H::chase_parallel_ns(big, 600000, 12, 3, true)); }   // best of 4 each: a single sample of either is noisy on a VM
+    WARN("32 MiB, 12 chains: huge pages " << parh << " ns/hop, 4 KiB pages " << par4k << " ns/hop");
+    CHECK(par4k > 0.0); CHECK(par4k >= parh * 0.9);                       // ordinary pages add TLB misses: never cheaper than huge pages (noise margin)
     const double small_s = H::chase_latency_ns(16384, 2000000, 3), small_p = H::chase_parallel_ns(16384, 2000000, 12, 3);
     CHECK(small_p <= small_s * 1.2);                                   // never worse than serial, also inside L1
     std::ostringstream o; for (int k = 12; k <= 26; ++k) o << "param latp_ns_" << k << " " << 1.0 + 0.5 * (k - 12) << "\n"; o << "param overlap_p 3.2\n"; for (int k = 12; k <= 26; ++k) o << "param latp4k_ns_" << k << " " << 2.0 + (k - 12) << "\n";

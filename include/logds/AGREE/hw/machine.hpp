@@ -12,7 +12,7 @@ namespace logds::AGREE::coo::machine {
 
 // Arithmetic op costs of the active SIMD target (ns per ONE op; V = one full vector of the target, S = scalar; Lat = dependent chain, Tp = reciprocal throughput with 8 independent chains).
 // The file keys are "op_" + the enumerator's name (magic_enum): op_VFmaTp, op_SDivLat ...  T_compute = flops / lanes * op cost; compare with the memory terms (latency_ns).
-enum class OpKind : int { VAddLat, VAddTp, VMulTp, VFmaLat, VFmaTp, VDivLat, VDivTp, VSqrtTp, VFma64Tp, VDiv64Tp, SAddLat, SMulLat, SDivLat, SDiv64Lat, VLoadTp, VStoreTp, VGatherL1, Count };   // VLoadTp / VStoreTp: one vector load / store, L1-resident; VGatherL1: one gather instruction (index load included), L1-resident table
+enum class OpKind : int { VAddLat, VAddTp, VMulTp, VFmaLat, VFmaTp, VDivLat, VDivTp, VSqrtTp, VFma64Tp, VDiv64Tp, SAddLat, SMulLat, SDivLat, SDiv64Lat, VLoadTp, VStoreTp, VGatherL1, VRmwAligned, VRmwUnaligned, Count };   // VLoadTp / VStoreTp: one vector load / store, L1-resident; VGatherL1: one gather instruction (index load included), L1-resident table
 constexpr int kOpN = static_cast<int>(OpKind::Count);
 
 double fit_overlap_exponent(const struct Machine& m);   // see machine.cpp
@@ -42,6 +42,12 @@ struct Machine {
     // streaming bandwidth (GB/s per core) at working sets 2^kBwMinLog2 .. 2^(kBwMinLog2+kBwN-1) bytes: bw_rd = read-only sum, bw_rw = y += a*x (2 reads + 1 write); 0 = not measured. File keys bw_rd_<k> / bw_rw_<k>.
     static constexpr int kBwMinLog2 = 12, kBwN = 16;   // 4 KiB .. 128 MiB
     double bw_rd[kBwN] = {}, bw_rw[kBwN] = {};
+    // chunked bandwidth grid: GB/s of logical bytes for random contiguous runs of 2^(kRunMinLog2 + 2*j) bytes (64 B, 256 B, 1 KB, 4 KB, 64 KB at j = 0..3, 5 -> see kRunLog2) over spans 2^kSpanMinLog2 .. (4 KiB .. 128 MiB), default pages;
+    // bw2_rd = read, bw2_rw = read-modify-write of the chunk. File keys bw2_rd_<log2 span>_<log2 run> / bw2_rw_...; 0 = not measured.
+    static constexpr int kSpanMinLog2 = 12, kSpanN = 16, kRunN = 5;
+    static constexpr int kRunLog2[kRunN] = {6, 8, 10, 12, 16};
+    double bw2_rd[kSpanN][kRunN] = {}, bw2_rw[kSpanN][kRunN] = {};
+    double chunk_gbs(bool rw, double span_bytes, double run_bytes) const;   // bilinear in (log2 span, log2 run), flat outside the grid; 0 when nothing is measured
     double stream_gbs(bool rw, double bytes) const;     // interpolated log-log, flat outside; 0 when nothing is measured
     double op_ns[kOpN] = {};                    // 0 = not measured
     double op(OpKind k) const { return op_ns[static_cast<int>(k)]; }
