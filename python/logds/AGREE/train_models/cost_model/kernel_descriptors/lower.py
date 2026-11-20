@@ -107,7 +107,7 @@ def sym_eval(text, bindings):
     return ev(ast.parse(text.replace('(?)', '1').strip(), mode='eval'))
 
 
-def bind_operand(desc, array, bindings, elem=4):
+def bind_operand(desc, array, bindings, elem=4, table=None):
     """Descriptor (one function of extract.py output) + runtime symbol map -> operand for lower(): {'elem', 'modes': {loop_var: (extent, stride_elems)}} and the loop order (outermost -> innermost) of the loops
     enclosing the access.  A loop whose variable does not appear in the array's subscript is a broadcast (stride 0) and stays in the order but not in the modes.  Indirect / non-affine coefficients raise: they belong to
     the gather path, not to a dense lowering."""
@@ -117,15 +117,21 @@ def bind_operand(desc, array, bindings, elem=4):
     if deepest is None: raise KeyError(array)
     chain = []; k = deepest
     while k is not None: chain.append(loops[k]); k = loops[k]['parent']
-    chain.reverse(); modes = {}
+    chain.reverse(); modes = {}; starts = []
     for L in chain:
         a = L.get('access', {}).get(array)
         if a is None: continue
-        if a['cls'] in ('indirect', 'unknown', 'append'): raise ValueError('%s: %s access along %s is not a dense mode' % (array, a['cls'], L['var']))
+        if a.get('axes'):                       # chained brackets / accessor call: a tensor view only if the route table says so for this kernel (layout context), never from the syntax alone
+            key = desc['file'].split('kernels/')[-1] + '::' + desc['function']
+            if array not in ((table or {}).get('tensor_views', {}).get(key, [])): raise ValueError('%s in %s: axes-style access, but the route table does not declare it a tensor view (pointer-to-pointer or unknown layout)' % (array, key))
+        if a['cls'] == 'indirect':               # a gather start: the address along this loop comes from an index array -> not a dense mode; its trip count is the number of random starts
+            init = sym_eval(L['init'] or '0', bindings); bound = sym_eval(L['bound'], bindings); step = sym_eval(L['step'] or '1', bindings); starts.append((L['var'], -(-(bound - init) // step))); continue
+        if a['cls'] in ('unknown', 'append'): raise ValueError('%s: %s access along %s is not a dense mode' % (array, a['cls'], L['var']))
         init = sym_eval(L['init'], bindings); bound = sym_eval(L['bound'], bindings); step = sym_eval(L['step'], bindings)
         ext = -(-(bound - init) // step); stride = 1 if a['coef'] == '1' else sym_eval(a['coef'], bindings)
         modes[L['var']] = (ext, stride)
-    return dict(elem=elem, modes=modes), [L['var'] for L in chain]
+    if not modes and not starts: raise KeyError(array)
+    return dict(elem=elem, modes=modes, starts=starts), [L['var'] for L in chain]
 
 
 def plan_from_operand(m, interp, bw2, op, red_var):

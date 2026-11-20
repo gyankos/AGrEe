@@ -399,5 +399,8 @@
     }
    }
   ]
+ },
+ "tensor_views": {
+  "_about": "kernel key -> arrays that are dense tensor views addressed through per-axis runtime strides (A_s0, A_s1, ... symbols of the layout in force on the route). Context decides, not the syntax: chained brackets / accessor calls on any other array (CSF pointer tables, row-pointer arrays) are NOT tensor views and bind_operand refuses them."
  }
 }
