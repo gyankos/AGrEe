@@ -1,0 +1,17 @@
+gemm leaf2: n=125 median rel err 11%  within 1.25x 69%  within 2x 94%  max 8.6x
+gemm leaf4: n=125 median rel err 15%  within 1.25x 62%  within 2x 90%  max 10.8x
+gemm leaf8: n=125 median rel err 15%  within 1.25x 62%  within 2x 88%  max 21.1x
+  floor+constant efficiency: median err 66%  peak 191.7 flop/ns
+spmm mm leaf2: n=380 median rel err 19%  within 1.25x 55%  within 2x 93%  max 5.5x
+spmm mm leaf4: n=380 median rel err 21%  within 1.25x 52%  within 2x 90%  max 5.4x
+spmm mm leaf8: n=380 median rel err 25%  within 1.25x 46%  within 2x 88%  max 7.8x
+  floor+constant efficiency: median err 69%  peak 72.0 flop/ns
+create leaf2: n=380 median rel err 27%  within 1.25x 45%  within 2x 86%  max 4.1x
+create leaf4: n=380 median rel err 26%  within 1.25x 46%  within 2x 86%  max 4.0x
+create leaf8: n=380 median rel err 25%  within 1.25x 46%  within 2x 90%  max 3.7x
+  floor+constant efficiency: median err 86%  peak 2314.7 flop/ns
+optimize leaf2: n=380 median rel err 10%  within 1.25x 79%  within 2x 99%  max 2.6x
+optimize leaf4: n=380 median rel err 10%  within 1.25x 76%  within 2x 99%  max 2.2x
+optimize leaf8: n=380 median rel err 12%  within 1.25x 74%  within 2x 98%  max 2.8x
+  floor+constant efficiency: median err 26%  peak 6.0 flop/ns
+optimize+mm2 vs mm: median ratio 1.247968042604644  mm2/mm 1.002687120482029
