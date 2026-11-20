@@ -1,0 +1,26 @@
+{
+ "_about": "BLIND hold-out: hand-written from reading the sources AFTER the extractor had been tuned on expected.json; the extractor was NOT changed after seeing the score on these functions. Same format as expected.json.",
+ "functions": [
+  {"file": "star/star_simd.cpp", "function": "RunSum", "n_loops": 2, "max_depth": 1,
+   "leaves": [{"var": "i", "bound": "S", "step": "4*L", "streams": [["v", "r", "unit"]], "ops": {"LoadU": 4, "Add": 4}},
+              {"var": "i", "bound": "S", "step": "L", "streams": [["v", "r", "unit"]], "ops": {"LoadU": 1, "Add": 1}}]},
+  {"file": "star/star_simd.cpp", "function": "DenseReduce", "n_loops": 1, "max_depth": 1, "calls": ["RunSum"],
+   "leaves": [{"var": "g", "init": "0", "bound": "ngroups", "step": "1", "streams": [["out", "w", "unit"], ["v", "?", "strided", "stride"]]}]},
+  {"file": "star/star_simd.cpp", "function": "SumRun", "n_loops": 1, "max_depth": 1, "calls": ["RunSum"],
+   "leaves": [{"var": "i", "init": "0", "bound": "n", "streams": [["v", "?", "unit"]]}]},
+  {"file": "csf_simd.cpp", "function": "AxpyN", "n_loops": 2, "max_depth": 1,
+   "leaves": [{"var": "v", "bound": "nv", "streams": [["p", "r", "unit"], ["o", "rw", "unit"]], "ops": {"LoadU": 4, "Mul": 2, "Add": 1, "StoreU": 1}},
+              {"var": "v", "bound": "n", "step": "1", "streams": [["p", "r", "unit"], ["o", "rw", "unit"]]}]},
+  {"file": "csf_simd.cpp", "function": "AxpyDispatch", "n_loops": 0, "calls": ["AxpyN"]},
+  {"file": "spgemm/spgemm.cpp", "function": "emit_cols", "n_loops": 1, "max_depth": 1, "calls": ["std::sort"],
+   "leaves": [{"var": "j", "init": "0", "bound": "N", "step": "1", "streams": [["mark", "r", "unit"], ["list", "w", "append"]]}]},
+  {"file": "spgemm/spgemm.cpp", "function": "analyse", "n_loops": 2, "max_depth": 2, "calls": ["csr_of", "std::exp"],
+   "leaves": [{"var": "p", "init": "b", "bound": "e", "step": "1", "streams": [["ca->cols", "r", "unit"], ["cb->rp", "r", "indirect", "ca->cols"]]}]},
+  {"file": "spgemm/spgemm.cpp", "function": "csr_of", "n_loops": 2, "max_depth": 1,
+   "leaves": [{"var": "i", "init": "0", "bound": "S.nnz()", "step": "1", "streams": [["S.key", "r", "unit"], ["c->rp", "rw", "indirect", "S.key"], ["c->cols", "w", "unit"]]},
+              {"var": "i", "init": "0", "bound": "rows", "step": "1", "streams": [["c->rp", "rw", "unit"]]}]},
+  {"file": "sddmm/sddmm_simd.cpp", "function": "DotOneBlk", "n_loops": 2, "max_depth": 1,
+   "leaves": [{"var": "i", "bound": "n", "step": "2*L", "streams": [["a", "r", "unit"], ["b", "r", "unit"]], "ops": {"LoadU": 4, "MulAdd": 2}},
+              {"var": "i", "bound": "n", "step": "L", "streams": [["a", "r", "unit"], ["b", "r", "unit"]], "ops": {"LoadU": 2, "MulAdd": 1}}]}
+ ]
+}

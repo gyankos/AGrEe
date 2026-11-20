@@ -1,0 +1,31 @@
+{
+ "_about": "Normalised parameter roles: what each size symbol of a kernel stands for, in the vocabulary of the cost model's features. Names differ per kernel (n, N, S, nB, nrows ...); the canonical names below are the ones the model sees. defaults_by_name applies when a function has no entry; functions[...] overrides by exact symbol or by an expression pattern (data-dependent trips). Symbols that resolve to neither are reported as unresolved by features.py (the to-do list for annotation).",
+ "vocabulary": {
+  "N": "cells of one dense row run: the dense operand's / output's contiguous width",
+  "len": "length of a 1-D contiguous run handled by one call",
+  "nnz": "stored entries of the sparse operand (pattern size)",
+  "rows": "number of rows / output rows visited",
+  "groups": "number of independent equal-sized groups (rows of a dense reduction)",
+  "run": "length of one reduction run (contiguous)",
+  "stride": "distance in elements between consecutive groups",
+  "contract": "contraction length (the summed axis)",
+  "row_nnz": "stored entries of ONE sparse row/column (data dependent: nnz / rows on average)",
+  "batch": "number of batch blocks",
+  "lanes": "SIMD lanes of float32 on the active Highway target (hardware, machine.conf simd_f32_lanes)"
+ },
+ "defaults_by_name": {"N": "N", "L": "lanes", "nnz": "nnz", "nrows": "rows", "ngroups": "groups", "stride": "stride", "Bt": "batch", "M": "rows"},
+ "functions": {
+  "tspmm/tspmm_simd.cpp::Axpy": {"N": "N"},
+  "tspmm/tspmm_simd.cpp::Csc": {"nrows": "rows", "N": "N", "expr:(e1)-(e0)": "row_nnz"},
+  "tspmm/tspmm_simd.cpp::L1Workspace": {"Bt": "batch", "N": "N", "C": "rows", "expr:(hi)-(lo)": "row_nnz"},
+  "outer/outer_simd.cpp::Row": {"n": "len"},
+  "outer/outer_simd.cpp::OuterRows": {"nA": "rows", "nB": "len"},
+  "star/star_simd.cpp::RunSum": {"S": "run"},
+  "star/star_simd.cpp::DenseReduce": {"ngroups": "groups", "stride": "run"},
+  "star/star_simd.cpp::SumRun": {"n": "len"},
+  "sddmm/sddmm_simd.cpp::DotRows": {"nnz": "nnz", "n": "contract"},
+  "sddmm/sddmm_simd.cpp::DotOneBlk": {"n": "contract"},
+  "csf_simd.cpp::AxpyN": {"n": "len", "nv": "len"},
+  "dense/dense_simd.cpp::CountCapped": {"n": "len"}
+ }
+}
