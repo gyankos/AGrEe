@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <sched.h>
 #include <cstdint>
 #include <cstdlib>
 #include <memory>
@@ -17,7 +19,7 @@ struct alignas(64) Node { Node* next; std::uint8_t pad[56]; };
 struct FreeDeleter { void operator()(void* p) const { std::free(p); } };
 }  // namespace
 
-double chase_latency_ns(std::size_t bytes, std::size_t hops) {
+double chase_latency_ns(std::size_t bytes, std::size_t hops, int trials) {
     const std::size_t n = std::max<std::size_t>(2, bytes / sizeof(Node));
     const std::size_t huge = std::size_t(2) << 20;
     // 2 MiB aligned + MADV_HUGEPAGE: the walk is then limited by the caches, not by TLB misses (4 KiB pages make the TLB walks look like cache misses well below the real cliff)
@@ -35,11 +37,38 @@ double chase_latency_ns(std::size_t bytes, std::size_t hops) {
     Node* cur = &buf[0];
     for (std::size_t i = 0; i < 2 * n; ++i) cur = cur->next;                                                                       // warm-up: every line touched twice
     const std::size_t iters = std::max<std::size_t>(1, hops / 8);
-    const auto t0 = std::chrono::steady_clock::now();
-    for (std::size_t i = 0; i < iters; ++i) { cur = cur->next; cur = cur->next; cur = cur->next; cur = cur->next; cur = cur->next; cur = cur->next; cur = cur->next; cur = cur->next; }
-    const auto t1 = std::chrono::steady_clock::now();
-    asm volatile("" : : "r"(cur) : "memory");                                                                                      // keep the walk
-    return std::chrono::duration<double, std::nano>(t1 - t0).count() / static_cast<double>(iters * 8);
+    double best = 1e18;
+    for (int t = 0; t < std::max(1, trials); ++t) {
+        const auto t0 = std::chrono::steady_clock::now();
+        for (std::size_t i = 0; i < iters; ++i) { cur = cur->next; cur = cur->next; cur = cur->next; cur = cur->next; cur = cur->next; cur = cur->next; cur = cur->next; cur = cur->next; }
+        const auto t1 = std::chrono::steady_clock::now();
+        asm volatile("" : : "r"(cur) : "memory");                                                                                  // keep the walk
+        best = std::min(best, std::chrono::duration<double, std::nano>(t1 - t0).count() / static_cast<double>(iters * 8));
+    }
+    return best;
+}
+
+L3Estimate estimate_l3_hinge(const std::vector<CachePoint>& curve, double l2_bytes) {
+    L3Estimate d{8.0 * 1024 * 1024, 32.0 * 1024 * 1024, 16.0 * 1024 * 1024, false};
+    if (curve.size() < 4) return d;
+    const double max_ns = curve.back().ns, start = std::max(2.0 * 1024 * 1024, 2.0 * l2_bytes);
+    double dram = 0; { const std::size_t k = std::min<std::size_t>(3, curve.size()); for (std::size_t i = curve.size() - k; i < curve.size(); ++i) dram += curve[i].ns; dram /= static_cast<double>(k); }
+    std::vector<double> x, y;
+    for (const CachePoint& s : curve) if (static_cast<double>(s.bytes) >= start && s.ns <= 0.92 * max_ns) { x.push_back(std::log2(static_cast<double>(s.bytes))); y.push_back(s.ns); }
+    if (x.size() < 4) return d;
+    double best_sse = 1e18, best_k = x[x.size() / 2], best_c = y[0], best_m = 0;
+    for (std::size_t k = 1; k + 1 < x.size(); ++k) {
+        const double knot = x[k]; double c = 0; for (std::size_t i = 0; i <= k; ++i) c += y[i]; c /= static_cast<double>(k + 1);   // flat L3 plateau
+        double num = 0, den = 0; for (std::size_t i = k + 1; i < x.size(); ++i) { const double dx = x[i] - knot; num += dx * (y[i] - c); den += dx * dx; }
+        const double m = den > 0 ? std::max(0.0, num / den) : 0.0;                                                                    // ramp through (knot, c)
+        double sse = 0; for (std::size_t i = 0; i < x.size(); ++i) { const double e = y[i] - (c + m * std::max(0.0, x[i] - knot)); sse += e * e; }
+        if (sse < best_sse) { best_sse = sse; best_k = knot; best_c = c; best_m = m; }
+    }
+    const double knee = std::pow(2.0, best_k);
+    double sat_x = best_m > 0 ? best_k + (dram - best_c) / best_m : x.back();
+    sat_x = std::clamp(sat_x, best_k, std::log2(static_cast<double>(curve.back().bytes)) + 1.0);
+    const double sat = std::pow(2.0, sat_x);
+    return {knee, sat, std::sqrt(knee * sat), true};
 }
 
 // Step plateaus: the L1 / L2 / L3 capacity is the last working set whose latency is still below a level between two plateaus (2.5x the L1 latency, 8x, half the largest-set latency). A threshold on the LEVEL is robust to one noisy sample, unlike a jump between neighbours.
@@ -60,13 +89,16 @@ std::vector<std::size_t> find_cliffs(const std::vector<CachePoint>& c, double /*
 
 CacheProfile profile_caches(std::size_t max_bytes) {
     CacheProfile r;
-    for (std::size_t kb = 4; kb * 1024 <= max_bytes; kb = std::max(kb + 1, static_cast<std::size_t>(kb * 1.35))) {
-        const std::size_t bytes = kb * 1024;
-        const std::size_t hops = bytes > (8u << 20) ? 1'000'000 : 4'000'000;
-        double best = 1e18;                                                                      // interference (hypervisor, neighbours) only adds latency: the minimum of 5 trials
-        for (int k = 0; k < 5; ++k) { const double x = chase_latency_ns(bytes, hops); if (x > 0) best = std::min(best, x); }
-        if (best < 1e17) r.curve.push_back({bytes, best});
+    cpu_set_t old; const bool pinned = sched_getaffinity(0, sizeof old, &old) == 0;       // pin the thread to the CPU it runs on (no migration between L3 slices / vCPUs mid-sweep), restored at the end
+    if (const int cpu = sched_getcpu(); pinned && cpu >= 0) { cpu_set_t one; CPU_ZERO(&one); CPU_SET(cpu, &one); sched_setaffinity(0, sizeof one, &one); }
+    const std::size_t dense_from = std::size_t(4) << 20;                                  // L3 spills here: steps of 1.10 instead of 1.35
+    for (std::size_t bytes = 4096; bytes <= max_bytes; bytes = std::max(bytes + 4096, static_cast<std::size_t>(bytes * (bytes >= dense_from ? 1.10 : 1.35)))) {
+        bytes &= ~std::size_t(63);
+        const std::size_t hops = bytes > (8u << 20) ? 400'000 : 4'000'000;
+        const double best = chase_latency_ns(bytes, hops, 5);                              // interference (hypervisor, neighbours) only adds latency: the minimum of 5 trials
+        if (best > 0 && best < 1e17) r.curve.push_back({bytes, best});
     }
+    if (pinned) sched_setaffinity(0, sizeof old, &old);
     if (r.curve.empty()) return r;
     r.l1_ns = r.curve.front().ns; for (const CachePoint& p : r.curve) r.l1_ns = std::min(r.l1_ns, p.ns);
     r.dram_ns = r.curve.back().ns;
@@ -87,6 +119,9 @@ CacheProfile profile_caches(std::size_t max_bytes) {
         if (static_cast<std::size_t>(i) < cl.size()) *dst[i] = static_cast<double>(cl[i]);
         else if (sys[i] > 0) *dst[i] = sys[i];
     }
+    // L3 is not a wall but a ramp: the hinge fit gives its window; the capacity is the geometric mean of the window
+    const L3Estimate e = estimate_l3_hinge(r.curve, r.l2_bytes);
+    if (e.ok) { r.l3_knee_bytes = e.knee_bytes; r.l3_sat_bytes = e.saturation_bytes; r.l3_bytes = e.midpoint_bytes; if (r.cliffs_found < 3) r.cliffs_found = 3; }
     return r;
 }
 

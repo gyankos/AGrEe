@@ -1,5 +1,7 @@
 // test_machine.cpp - the machine file (hw/machine.hpp) and the cache probe (hw/cache_probe.hpp).
 #include <catch2/catch_test_macros.hpp>
+#include <algorithm>
+#include <cmath>
 #include <sstream>
 
 #include "logds/AGREE/hw/cache_probe.hpp"
@@ -38,4 +40,19 @@ TEST_CASE("cache probe: a short real sweep gives increasing capacities and laten
     REQUIRE(p.curve.size() > 8);
     CHECK(p.l1_ns > 0); CHECK(p.dram_ns >= p.l1_ns * 0.5);
     CHECK(p.l1_bytes <= p.l2_bytes); CHECK(p.l2_bytes <= p.l3_bytes);
+}
+
+TEST_CASE("cache probe: L3 hinge fit finds the knee of a gradual ramp and is not moved by a wobble", "[machine]") {
+    // L3 plateau at 50 ns up to 16 MiB, then a ramp of 40 ns per doubling up to a 170 ns DRAM plateau at ~2^27.2 (log2 knee = 24)
+    std::vector<CachePoint> c;
+    for (std::size_t b = std::size_t(2) << 20; b <= (std::size_t(256) << 20); b = static_cast<std::size_t>(b * 1.10)) {
+        const double lx = std::log2(static_cast<double>(b)); double ns = 50.0 + 40.0 * std::max(0.0, lx - 24.0); ns = std::min(ns, 170.0);
+        c.push_back({b, ns * (1.0 + 0.02 * ((b / 4096) % 3 - 1))});          // +-2% wobble
+    }
+    const L3Estimate e = estimate_l3_hinge(c, 1.4e6);
+    REQUIRE(e.ok);
+    CHECK(e.knee_bytes > 12e6); CHECK(e.knee_bytes < 24e6);                   // true knee 2^24 = 16.8 MB
+    CHECK(e.saturation_bytes > e.knee_bytes);
+    CHECK(e.midpoint_bytes > e.knee_bytes); CHECK(e.midpoint_bytes < e.saturation_bytes);
+    CHECK_FALSE(estimate_l3_hinge({{4096, 1.0}, {8192, 1.0}}, 1e6).ok);
 }

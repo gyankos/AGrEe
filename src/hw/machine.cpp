@@ -42,7 +42,7 @@ namespace {
 struct Field { const char* name; double Machine::* member; };
 constexpr Field kFields[] = {
     {"llc_cells", &Machine::llc_cells}, {"hp4_us", &Machine::hp4_us}, {"hp2_us", &Machine::hp2_us}, {"routes.min_dflops", &Machine::min_dflops},
-    {"l1_bytes", &Machine::l1_bytes}, {"l2_bytes", &Machine::l2_bytes}, {"l3_bytes", &Machine::l3_bytes}, {"l1_ns", &Machine::l1_ns}, {"dram_ns", &Machine::dram_ns},
+    {"l1_bytes", &Machine::l1_bytes}, {"l2_bytes", &Machine::l2_bytes}, {"l3_bytes", &Machine::l3_bytes}, {"l3_knee_bytes", &Machine::l3_knee_bytes}, {"l3_sat_bytes", &Machine::l3_sat_bytes}, {"l1_ns", &Machine::l1_ns}, {"dram_ns", &Machine::dram_ns},
     {"simd_f32_lanes", &Machine::simd_f32_lanes}, {"simd_f64_lanes", &Machine::simd_f64_lanes}};
 }  // namespace
 
@@ -142,8 +142,8 @@ Machine calibrate_machine(const std::string& path, std::string* note) {
     acc << "simd " << csf::simd::target_name() << " (" << m.simd_f32_lanes << " f32 lanes); ";
     // effective cache capacities and latencies: a pointer-chase sweep (cache_probe.hpp)
     { const CacheProfile cp = profile_caches();
-      m.l1_bytes = cp.l1_bytes; m.l2_bytes = cp.l2_bytes; m.l3_bytes = cp.l3_bytes; m.l1_ns = cp.l1_ns; m.dram_ns = cp.dram_ns;
-      acc << "caches: " << cp.cliffs_found << " of 3 cliffs measured (L1 " << cp.l1_bytes / 1024 << " KiB, L2 " << cp.l2_bytes / 1024 << " KiB, L3 " << cp.l3_bytes / 1024 / 1024 << " MiB; " << cp.l1_ns << " ns -> " << cp.dram_ns << " ns); "; }
+      m.l1_bytes = cp.l1_bytes; m.l2_bytes = cp.l2_bytes; m.l3_bytes = cp.l3_bytes; m.l3_knee_bytes = cp.l3_knee_bytes; m.l3_sat_bytes = cp.l3_sat_bytes; m.l1_ns = cp.l1_ns; m.dram_ns = cp.dram_ns;
+      acc << "caches: " << cp.cliffs_found << " of 3 cliffs measured (L1 " << cp.l1_bytes / 1024 << " KiB, L2 " << cp.l2_bytes / 1024 << " KiB, L3 " << cp.l3_bytes / 1024 / 1024 << " MiB (window " << cp.l3_knee_bytes / 1024 / 1024 << " - " << cp.l3_sat_bytes / 1024 / 1024 << " MiB); " << cp.l1_ns << " ns -> " << cp.dram_ns << " ns); "; }
     std::error_code ec; std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
     const std::string tmp = path + ".tmp";
     { std::ofstream f(tmp); const std::time_t t = std::time(nullptr);
