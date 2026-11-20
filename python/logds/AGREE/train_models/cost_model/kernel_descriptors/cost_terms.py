@@ -89,7 +89,7 @@ ROB_UOPS = 224          # FALLBACK only (Skylake-SP class) for machine profiles 
 # P_OVERLAP: fixed: T = sqrt(T_L1^2 + T_mem^2). The fitted exponent bounced between 1.8 and 2.5 across runs; over that range the prediction moves < 4% at the crossover and < 1% elsewhere.
 
 
-def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_bytes=None, exact=True, pages='4k', scale=1.0, extra_gathers=None, bw_mode='shared', lat_span=True, add_starts=True, rob=None, mem='v4', aligned=False, shared=True, rmw=True, rows='maxg'):
+def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_bytes=None, exact=True, pages='4k', scale=1.0, extra_gathers=None, bw_mode='shared', lat_span=True, add_starts=True, rob=None, mem='v4', aligned=False, shared=True, rmw=True, rows='maxg', share_all=False):
     """T = sqrt(T_L1^2 + T_mem^2),  T_mem = sum over arrays: sequential  bytes_a / B_stream(W)   |   gathered  jumps_a * max(L_par(W_eff,a), B_row,a / B_stream(W)).
     bytes_a: traffic of array a from the per-loop array_ops x trip counts (exact integer trips for concrete sizes when exact=True). jumps_a: random STARTS of contiguous runs (gather_by_array) x random_frac[a] (a data property:
     1.0 = every start random; sortedness of the index array lowers it); the non-random share streams. B_row,a = bytes_a / starts_a. W_eff,a = min(array_bytes[a], jumps_a * max(64, B_row,a)): the part of the array a run really touches
@@ -157,7 +157,7 @@ def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_byte
     for a_, b_ in bytes_a.items():
         g_ = gcount.get(a_, 0.0); f_ = random_frac.get(a_, 1.0) if g_ > 0 else 0.0
         tch[a_] = min(array_bytes.get(a_, ws_bytes), f_ * g_ * max(64.0, b_ / g_)) if g_ * f_ > 0 else foot_a[a_]       # distinct bytes the array's random rows touch (cache footprint); a sequential array: its footprint
-    share_t = sum(tch[a_] for a_ in reused_set)
+    share_t = sum(tch[a_] for a_ in (bytes_a if share_all else reused_set))          # share_all: every concurrently touched operand (index / value streams, output) competes for the same cache, not only the re-read ones
     def bw_of(w):
         return (interp(m['bw_rd'], w) or 1.0) * (1 - wmix) + (interp(m['bw_rw'], w) or 1.0) * wmix
     latc = m['latp4k'] if pages == '4k' else m['latp']; t_seq = t_row = 0.0; detail = {}; t_start = 0.0
@@ -170,7 +170,7 @@ def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_byte
             jr = f * g; brow = b / g; weff = min(ab, jr * max(64.0, brow))
             tr = jr * max(interp(latc, ab if lat_span else weff), brow / bw)
             if rows in ('max', 'maxg'):       # the larger of the additive-start cost and the footprint-vs-span grid: the grid's per-visit loop overhead (L1) is already inside T_L1, but out of cache its page-walk / miss cost is not
-                tt = max(tch[arr], share_t) if arr in reused_set else tch[arr]; g3 = jr * brow / bw3(m, tt, max(ab, tt), brow); v4 = jr * brow / bw + jr * interp(latc, ab)
+                tt = max(tch[arr], share_t) if (share_all or arr in reused_set) else tch[arr]; g3 = jr * brow / bw3(m, tt, max(ab, tt), brow); v4 = jr * brow / bw + jr * interp(latc, ab)
                 if g3 > v4 and (rows == 'max' or tt >= cache_edge(m)): ts = (1 - f) * b / bw; t_row += g3; t_seq += ts; detail[arr] = dict(bytes=b, starts=jr, row_bytes=brow, w_eff=tt, t_row=g3, t_seq=ts); continue
             if rows in ('grid3', 'grid3x'):       # one lookup: cache level from the touched bytes (shared by re-read arrays), page reach from the array span, run = bytes per start; start latency and page walks are inside
                 tt = max(tch[arr], share_t) if arr in reused_set else tch[arr]; trr = jr * brow / bw3(m, tt, max(ab, tt), brow)
