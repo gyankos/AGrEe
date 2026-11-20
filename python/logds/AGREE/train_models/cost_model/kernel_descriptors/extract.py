@@ -87,6 +87,20 @@ class Func:
                 while d is not None and d.type in ('pointer_declarator', 'reference_declarator'): d = d.child_by_field_name('declarator')
                 if d is not None and d.type == 'identifier' and v is not None and txt(d) not in assigned and txt(d) not in self.defs: self.defs[txt(d)] = v
 
+    def axes_aff(self, idxs, v, arr):
+        """Address of a tensor accessor as a function of loop variable v: sum over axes m of coeff_m(v) * <arr>_s<m> (the axis stride is a runtime symbol bound at lower() time); indirect / non-affine axis -> that class."""
+        parts = [self.aff(ix, v) for ix in idxs]; bad = [p for p in parts if p.kind != 'lin']
+        if any(p.kind in ('nonlin', 'cnt') for p in bad): return Aff('?', 'nonlin')
+        if bad:
+            r = bad[0]
+            for p in bad[1:]: r = ind(r, p)
+            return r
+        terms = []
+        for m, p in enumerate(parts):
+            if p.coef == '0': continue
+            sym = '%s_s%d' % (arr, m); terms.append(sym if p.coef == '1' else '(%s)*%s' % (p.coef, sym))
+        return Aff('+'.join(terms)) if terms else Aff()
+
     INT_RE = re.compile(r'\b(u?int\d*_t|size_t|ptrdiff_t|int|unsigned|long|short|bool|char|MKL_INT|Key|Dims)\b')
     def _type_class(self, tnode, decl_text=''):
         t = txt(tnode) if tnode is not None else ''
@@ -329,6 +343,7 @@ def analyse_function(fn, file):
         for n in walk(node.child_by_field_name('body')):
             if n.type == 'update_expression': a_ = strip(n.child_by_field_name('argument')); cnt.add(txt(a_)) if a_ is not None and a_.type == 'identifier' else None
             elif n.type == 'assignment_expression' and op_of(n) in ('+=', '-='): a_ = strip(n.child_by_field_name('left')); cnt.add(txt(a_)) if a_ is not None and a_.type == 'identifier' else None
+        axes_acc = {}
         nested = set()                                           # variables of loops nested inside this one: invariants from this loop's point of view, not counters advanced by it
         for M in loops:
             k3 = M['parent']
@@ -345,10 +360,17 @@ def analyse_function(fn, file):
         body = node.child_by_field_name('body')
         for n in walk(body):
             if n.type == 'subscript_expression':
+                p_ = n.parent
+                if not (p_ is not None and p_.type == 'subscript_expression' and strip(p_.child_by_field_name('argument')) == n):      # outermost link of a chain A[i][j]: tensor-axes view (access map only; pricing keeps its own classes)
+                    chain = []; b_ = n
+                    while b_ is not None and b_.type == 'subscript_expression': chain.append(subscript_index(b_)); b_ = strip(b_.child_by_field_name('argument'))
+                    chain.reverse()
+                    if len(chain) >= 2 and b_ is not None and b_.type == 'identifier': axes_acc[txt(b_)] = F.axes_aff(chain, v, txt(b_))
                 arr = F.base_and_offset(n.child_by_field_name('argument')); a = F.aff(subscript_index(n), v)
                 add(arr, role_of(n), a if a.kind != 'lin' or a.coef != '0' else Aff())
             elif n.type == 'call_expression':
                 c = callee(n); s = short(c); args = n.child_by_field_name('arguments').named_children
+                if '::' not in c and F.types.get(c) == 'unk' and len(args) >= 2 and not c.startswith('hn'): axes_acc[c] = F.axes_aff(args, v, c)      # accessor call A(i, j, k) on a class-typed (tensor / view) parameter or local
                 if c.startswith('hn::') or c.startswith('hwy::'):
                     ops[s] = ops.get(s, 0) + 1
                     if s in LOAD_PTR or s in STORE_PTR:
@@ -368,7 +390,10 @@ def analyse_function(fn, file):
             r = e['role'] - {'?'} if (e['role'] - {'?'}) else e['role']; role = 'rw' if ('rw' in r or ('r' in r and 'w' in r)) else (sorted(r)[0] if len(r) == 1 else '?')
             if not arr or arr in ('d', 'L'): continue
             streams.append(dict(array=arr, role=role, stride=e['stride'], coef=e['coef'], via=sorted(e['via'])))
-        L['access'] = {st['array']: dict(cls=st['stride'], coef=st['coef']) for st in streams if st['stride'] != 'invariant'}   # per array: the address's coefficient on THIS loop's variable (symbolic, loop-invariant factors kept as text); absent = invariant (stride 0)
+        L['access'] = {st['array']: dict(cls=st['stride'], coef=st['coef']) for st in streams if st['stride'] != 'invariant'}
+        for arr_, a_ in axes_acc.items():
+            if a_.dep: L['access'][arr_] = dict(cls=a_.cls(), coef=a_.coef, axes=True)
+            else: L['access'].pop(arr_, None)   # per array: the address's coefficient on THIS loop's variable (symbolic, loop-invariant factors kept as text); absent = invariant (stride 0)
         L['_sc'] = {st['array']: st['stride'] for st in streams}                       # class of every array w.r.t. this loop's variable
         L['_ind'] = {st['array'] for st in streams if st['stride'] == 'indirect'}      # arrays whose address goes through an index array w.r.t. THIS loop's variable (anywhere in its body)
         if L['leaf']: leaves.append(dict(loop=L['id'], fp=None, var=v, init=L['init'], bound=L['bound'], step=L['step'], depth=L['depth'], streams=streams, ops=dict(sorted(ops.items()))))
