@@ -16,10 +16,24 @@ a = terms(dr, roles, m, dict(nnz=1000, contract=256), 1e4)
 main = [p for p in a['parts'] if p['loop'] == 1][0]                                                            # DotRows main loop: 2 carried accumulators
 chk(main['chains'] == 2, 'DotRows main loop has 2 independent accumulators')
 chk(abs(main['iter_ns'] - max(2 * max(m['op_VFmaTp'], m['op_VFmaLat'] / 2), 4 * m['op_VLoadTp'])) < 1e-9, f"DotRows main iteration = max(2 FMA at latency/2, 4 loads) = {main['iter_ns']:.3f} ns")
-prev = 0.0
-for ws in (4e3, 3e4, 5e5, 8e6, 1.3e8):
-    s = terms(ax, roles, m, dict(N=1024), ws)['t_stream_ns']; chk(s >= prev * 0.999, f'stream term non-decreasing with the working set ({ws:.0e} B -> {s:.1f} ns)'); prev = s
-chk(a['gathers'] == 2 * 1000, 'DotRows: 2 row gathers (A and B) per cell')
-c = terms(by[('tspmm/tspmm_simd.cpp', 'Csc')], roles, m, dict(rows=100, row_nnz=10, N=256), 1e5)
-chk(c['gathers'] > 0 and c['l1_ns'] > 0, 'Csc has gathers and a positive L1 floor')
+# --- regime 1, high reuse: a small array hit many times -> W_eff == array size (latency pinned at the small-array level, never at the traffic or DRAM level)
+for ab in (32e3, 256e3):
+    r = terms(dr, roles, m, dict(nnz=100000, contract=256), 1e9, random_frac=dict(A=0.0, B=1.0), array_bytes=dict(A=1e9, B=ab))['arrays']['B']
+    chk(abs(r['w_eff'] - ab) < 1.0, f"high reuse: W_eff == array_bytes ({r['w_eff']:.0f} == {ab:.0f})")
+# --- regime 2, sparse touch: huge array, few rows -> W_eff == traffic (starts * max(64, row)), never the full array
+r = terms(dr, roles, m, dict(nnz=100, contract=256), 1e9, random_frac=dict(A=0.0, B=1.0), array_bytes=dict(A=128e6, B=128e6))['arrays']['B']
+chk(abs(r['w_eff'] - r['starts'] * max(64.0, r['row_bytes'])) < 1.0 and r['w_eff'] < 1e6, f"sparse touch: W_eff == starts*row ({r['w_eff']:.0f} B of a 128 MB array)")
+# --- strict monotonicity across the cache cliffs with identical FLOPs / traffic: only the array size changes
+def tB(ab): return terms(dr, roles, m, dict(nnz=200000, contract=64), ab, random_frac=dict(A=0.0, B=1.0), array_bytes=dict(A=ab, B=ab))['pred_ns']
+for lo, hi, step, name in ((16e3, 4e6, 1.5, 'L1->L2/L3'), (2e5, 128e6, 1.5, 'L2->DRAM'), (4e6, 256e6, 1.2, 'L3->DRAM')):
+    a, b = tB(lo), tB(hi); chk(b / a >= step, f'{name}: T(W2)/T(W1) = {b / a:.2f} >= {step}')
+w = [4e3, 3e4, 5e5, 8e6, 1.3e8]; t = [tB(x) for x in w]; chk(all(t[i + 1] >= t[i] * 0.999 for i in range(4)), 'T non-decreasing over 5 working-set sizes')
+dd = terms(dr, roles, m, dict(nnz=1000, contract=256), 1e6, array_bytes=dict(A=4e6, B=4e6))
+chk(abs(dd['arrays']['B']['starts'] - 1000) < 1e-9 and abs(dd['arrays']['A']['starts'] - 1000) < 1e-9, 'DotRows: one random row start per cell for each of A and B')
+chk(abs(dd['arrays']['B']['row_bytes'] - 256 * 4) <= 0.1 * 1024, f"DotRows B run is one row: {dd['arrays']['B']['row_bytes']:.0f} B")
+one = terms(dr, roles, m, dict(nnz=1000, contract=16), 1e8, random_frac=dict(A=0.0, B=1.0), array_bytes=dict(A=1e8, B=1e8))['arrays']['B']
+chk(one['t_row'] >= one['starts'] * min(m['latp4k'].values()) * 0.9 and one['t_row'] <= one['starts'] * max(m['latp4k'].values()) * 1.1, f"64 B row ~ one start latency, no extra bandwidth term (t_row {one['t_row']:.0f} ns, {one['starts']:.0f} starts)")
+rc = terms(by[('tspmm/tspmm_simd.cpp', 'Csc')], roles, m, dict(rows=100, row_nnz=10, N=64), 1e5)
+chk(abs(rc['arrays']['G']['starts'] - 1000) < 1e-9, f"Csc N=64: exactly one random start of G per entry: {rc['arrays']['G']['starts']:.0f}")
+chk(rc['t_row_ns'] > 0 and rc['l1_ns'] > 0, 'Csc has random-row time and a positive L1 floor')
 print('all invariants hold' if not bad else f'{bad} violated'); sys.exit(1 if bad else 0)

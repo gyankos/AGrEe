@@ -48,15 +48,16 @@ double chase_latency_ns(std::size_t bytes, std::size_t hops, int trials) {
     return best;
 }
 
-double chase_parallel_ns(std::size_t bytes, std::size_t hops, int chains, int trials) {
+double chase_parallel_ns(std::size_t bytes, std::size_t hops, int chains, int trials, bool huge_pages) {
     chains = std::clamp(chains, 1, 16);
     const std::size_t n = std::max<std::size_t>(static_cast<std::size_t>(chains) * 2, bytes / sizeof(Node));
-    const std::size_t huge = std::size_t(2) << 20;
+    const std::size_t huge = huge_pages ? (std::size_t(2) << 20) : std::size_t(4096);       // 4 KiB aligned and NOT advised: the default page backing of ordinary allocations
     void* raw = nullptr;
     if (posix_memalign(&raw, huge, ((n * sizeof(Node) + huge - 1) / huge) * huge) != 0) return 0.0;
     std::unique_ptr<void, FreeDeleter> own(raw);
 #ifdef MADV_HUGEPAGE
-    madvise(raw, n * sizeof(Node), MADV_HUGEPAGE);
+    if (huge_pages) madvise(raw, n * sizeof(Node), MADV_HUGEPAGE);
+    else madvise(raw, n * sizeof(Node), MADV_NOHUGEPAGE);
 #endif
     Node* buf = static_cast<Node*>(raw);
     std::vector<std::size_t> idx(n); std::iota(idx.begin(), idx.end(), 0);

@@ -13,14 +13,14 @@ from features import canonical, evaluate
 
 
 def read_machine(path):
-    m = {'lat': {}, 'latp': {}, 'bw_rd': {}, 'bw_rw': {}}
+    m = {'lat': {}, 'latp': {}, 'latp4k': {}, 'bw_rd': {}, 'bw_rw': {}}
     for line in open(path):
         p = line.split('#')[0].split()
         if len(p) == 3 and p[0] == 'param':
             try: v = float(p[2])
             except ValueError: continue
-            k = p[1]; mm = re.fullmatch(r'(lat_ns|latp_ns|bw_rd|bw_rw)_(\d+)', k)
-            if mm: m[{'lat_ns': 'lat', 'latp_ns': 'latp'}.get(mm.group(1), mm.group(1))][int(mm.group(2))] = v
+            k = p[1]; mm = re.fullmatch(r'(lat_ns|latp_ns|latp4k_ns|bw_rd|bw_rw)_(\d+)', k)
+            if mm: m[{'lat_ns': 'lat', 'latp_ns': 'latp', 'latp4k_ns': 'latp4k'}.get(mm.group(1), mm.group(1))][int(mm.group(2))] = v
             else: m[k] = v
     m['lanes'] = m.get('simd_f32_lanes', 8.0)
     for key in ('bw_rd', 'bw_rw'):                               # bandwidth cannot rise with the working set: a rise inside one plateau is measurement noise -> running minimum from the small sizes up
@@ -39,31 +39,48 @@ def interp(curve, nbytes):
     return math.exp(math.log(curve[i]) + t * (math.log(curve[j]) - math.log(curve[i])))
 
 
-def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None):
-    """random_frac: {array name: fraction of its gathers that are really random starts} (default 1.0 = every gather random, the worst case). It is a DATA property (sortedness / locality of the index array), not derivable from the source."""
-    random_frac = random_frac or {}
+P_OVERLAP = 2.0       # fixed: T = sqrt(T_L1^2 + T_mem^2). The fitted exponent bounced between 1.8 and 2.5 across runs; over that range the prediction moves < 4% at the crossover and < 1% elsewhere.
+
+
+def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_bytes=None, exact=True, pages='4k', scale=1.0, extra_gathers=None, bw_mode='total', lat_span=False):
+    """T = sqrt(T_L1^2 + T_mem^2),  T_mem = sum over arrays: sequential  bytes_a / B_stream(W)   |   gathered  jumps_a * max(L_par(W_eff,a), B_row,a / B_stream(W)).
+    bytes_a: traffic of array a from the per-loop array_ops x trip counts (exact integer trips for concrete sizes when exact=True). jumps_a: random STARTS of contiguous runs (gather_by_array) x random_frac[a] (a data property:
+    1.0 = every start random; sortedness of the index array lowers it); the non-random share streams. B_row,a = bytes_a / starts_a. W_eff,a = min(array_bytes[a], jumps_a * max(64, B_row,a)): the part of the array a run really touches
+    (default array_bytes = ws_bytes). B_stream(W): bandwidth at the total touched footprint W = sum_a min(array_bytes[a], bytes_a). L_par: parallel-chase curve, 4 KiB pages (default allocator; pages='2m' for huge-page tensors).
+    scale: the kernel is called `scale` times (a function the extractor does not inline); extra_gathers: {array: starts} added on top (the caller's row jumps)."""
+    random_frac = random_frac or {}; array_bytes = array_bytes or {}; extra_gathers = extra_gathers or {}
     L = m['lanes']; e = dict(env); e.setdefault('lanes', L); ev = lambda x: evaluate(canonical(desc, roles, x)['flops'], e) if x else 1.0
-    tp, lat = m['op_VFmaTp'], m['op_VFmaLat']; l1 = 0.0; sbytes = 0.0; gathers = 0.0; wbytes = 0.0; parts = []
-    pseudo = [dict(id=-1, classes=desc['fp_outside'].get('classes') or {}, trips='', chains=0, n_gathers=0)]     # straight-line code outside every loop: once
+    tk, gk = ('trips_exact', 'gather_by_array_exact') if exact else ('trips', 'gather_by_array')
+    tp, lat = m['op_VFmaTp'], m['op_VFmaLat']; l1 = 0.0; parts = []; bytes_a = {}; gcount = {}; wbytes = 0.0
+    pseudo = [{'id': -1, 'classes': desc['fp_outside'].get('classes') or {}, 'trips': '', 'trips_exact': '', 'chains': 0, 'array_ops': desc.get('array_ops_outside') or {}, 'gather_by_array': {}, 'gather_by_array_exact': {}}]     # straight-line code outside every loop: once
     for lp in desc['loops'] + pseudo:
-        c = lp.get('classes') or {}; trips = ev(lp['trips']) if lp.get('trips') else 1.0
+        c = lp.get('classes') or {}; trips = (ev(lp[tk]) if lp.get(tk) else 1.0) * scale
         k = lp.get('chains', 0); eff = max(tp, lat / k) if k else tp
         arith = c.get('arith', 0) * eff; load = (c.get('load', 0) + c.get('sload', 0)) * m['op_VLoadTp']; store = (c.get('store', 0) + c.get('sstore', 0)) * m['op_VStoreTp']
-        other = c.get('div', 0) * m['op_VDivTp'] + c.get('sqrt', 0) * m['op_VSqrtTp'] + c.get('reduce', 0) * w_red * m['op_VAddTp'] * math.log2(max(L, 2)) + c.get('gather', 0) * m['op_VGatherL1'] + c.get('scatter', 0) * m['op_VGatherL1']
-        it = max(arith, load, store) + other; l1 += trips * it
-        sbytes += trips * ((c.get('load', 0) + c.get('store', 0)) * L * 4 + (c.get('sload', 0) + c.get('sstore', 0)) * 4); wbytes += trips * c.get('store', 0) * L * 4
-        gathers += sum(random_frac.get(arr, 1.0) * ev(x) for arr, x in (lp.get('gather_by_array') or {}).items()); parts.append(dict(loop=lp['id'], trips=trips, iter_ns=it, chains=k))
-    wfrac = wbytes / sbytes if sbytes else 0.0                                              # share of the vector traffic that is stores: a lone scalar store (out[e] = ..) does not make a kernel a read+write stream
-    bw_rd, bw_rw = interp(m['bw_rd'], ws_bytes) or 1.0, interp(m['bw_rw'], ws_bytes) or 1.0
-    bw = bw_rd * (1 - min(1.0, 3 * wfrac)) + bw_rw * min(1.0, 3 * wfrac)                     # read-only -> read curve; Axpy-like (store share 1/3) -> the measured read+write curve   (GB/s = bytes per ns)
-    t_stream = sbytes / bw
-    return dict(l1_ns=l1, stream_bytes=sbytes, t_stream_ns=t_stream, gathers=gathers, t_gather_ns=gathers * interp(m['lat'], ws_bytes), t_gather_par_ns=gathers * interp(m['latp'], ws_bytes), parts=parts)
-
-
-def predict_zero_fit(t, m):
-    """No fitted parameter: T = (T_L1^p + T_stream^p)^(1/p) + gathers * L_parallel(W), p = the measured overlap exponent (machine.conf overlap_p)."""
-    p = m.get('overlap_p', 3.0)
-    return (t['l1_ns'] ** p + t['t_stream_ns'] ** p) ** (1.0 / p) + t['t_gather_par_ns']
+        other = c.get('div', 0) * m['op_VDivTp'] + c.get('sqrt', 0) * m['op_VSqrtTp'] + c.get('reduce', 0) * w_red * m['op_VAddTp'] * math.log2(max(L, 2)) + (c.get('gather', 0) + c.get('scatter', 0)) * m['op_VGatherL1']
+        it = max(arith, load, store) + other; l1 += trips * it; parts.append(dict(loop=lp['id'], trips=trips, iter_ns=it, chains=k))
+        for arr, o in (lp.get('array_ops') or {}).items():
+            b = (o['vload'] + o['vstore'] + o['vgather']) * L * 4 + (o['sload'] + o['sstore']) * 4; bytes_a[arr] = bytes_a.get(arr, 0.0) + trips * b; wbytes += trips * o['vstore'] * L * 4
+        for arr, x in (lp.get(gk) or {}).items(): gcount[arr] = gcount.get(arr, 0.0) + min(ev(x) * scale, trips)      # a loop that does not run (empty remainder) starts no row run: starts <= its own trips
+    for arr, g in extra_gathers.items(): gcount[arr] = gcount.get(arr, 0.0) + g
+    tot = sum(bytes_a.values()); wfrac = wbytes / tot if tot else 0.0
+    touched = sum(min(array_bytes.get(a, ws_bytes), b) for a, b in bytes_a.items()) or ws_bytes          # unique footprint: an array is never touched beyond its size
+    wmix = min(1.0, 3 * wfrac); bw_all = (interp(m['bw_rd'], touched) or 1.0) * (1 - wmix) + (interp(m['bw_rw'], touched) or 1.0) * wmix    # read-only -> read curve; Axpy-like (store share 1/3) -> read+write curve (GB/s = bytes per ns)
+    def bw_of(w):
+        return (interp(m['bw_rd'], w) or 1.0) * (1 - wmix) + (interp(m['bw_rw'], w) or 1.0) * wmix
+    latc = m['latp4k'] if pages == '4k' else m['latp']; t_seq = t_row = 0.0; detail = {}
+    for arr, b in bytes_a.items():
+        g = gcount.get(arr, 0.0); f = random_frac.get(arr, 1.0) if g > 0 else 0.0; ab = array_bytes.get(arr, ws_bytes)
+        bw = bw_of(min(ab, b)) if bw_mode == 'per_array' else bw_all      # per_array: each array streams at the bandwidth of ITS OWN footprint (a 32 KB array re-read from L1 while another one streams from DRAM)
+        if g > 0 and f > 0:
+            # lat_span: look the latency up at the array's address span instead of the touched volume (TLB / page-walk reach)
+            jr = f * g; brow = b / g; weff = min(ab, jr * max(64.0, brow))
+            tr = jr * max(interp(latc, ab if lat_span else weff), brow / bw); ts = (1 - f) * b / bw; t_row += tr; t_seq += ts; detail[arr] = dict(bytes=b, starts=jr, row_bytes=brow, w_eff=weff, t_row=tr, t_seq=ts)
+        else: ts = b / bw; t_seq += ts; detail[arr] = dict(bytes=b, starts=0.0, t_seq=ts)
+    for arr, g in extra_gathers.items():
+        if arr not in bytes_a: t_row += g * interp(latc, array_bytes.get(arr, ws_bytes))
+    t_mem = t_seq + t_row
+    return dict(l1_ns=l1, t_mem_ns=t_mem, t_seq_ns=t_seq, t_row_ns=t_row, touched_bytes=touched, pred_ns=(l1 ** P_OVERLAP + t_mem ** P_OVERLAP) ** (1.0 / P_OVERLAP), arrays=detail, parts=parts)
 
 
 if __name__ == '__main__':
@@ -72,4 +89,5 @@ if __name__ == '__main__':
     env = {k: float(v) for k, v in (a.split('=') for a in sys.argv[4:])}; ws = env.pop('ws_bytes', 1e5)
     f, fn = key.split('::'); d = next(x for x in desc if x['file'] == f and x['function'] == fn)
     t = terms(d, roles, m, env, ws)
-    print(f"{key}: L1 floor {t['l1_ns']:.1f} ns | stream {t['stream_bytes']:.0f} B -> {t['t_stream_ns']:.1f} ns | gathers {t['gathers']:.0f} -> {t['t_gather_ns']:.1f} ns (all at weight 1)")
+    print(f"{key}: L1 floor {t['l1_ns']:.1f} ns | memory {t['t_mem_ns']:.1f} ns (sequential {t['t_seq_ns']:.1f}, random rows {t['t_row_ns']:.1f}) | predicted {t['pred_ns']:.1f} ns")
+    for a, d_ in t['arrays'].items(): print('   ', a, {k: round(v, 1) for k, v in d_.items()})

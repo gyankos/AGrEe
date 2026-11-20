@@ -51,7 +51,7 @@ int main(int argc, char** argv) {
         for (int i = 0; i < M::Machine::kBwN; ++i) { const std::size_t b = std::size_t(1) << (M::Machine::kBwMinLog2 + i);
             std::vector<double> a, c; for (int r = 0; r < 5; ++r) { a.push_back(S::stream_gbs(0, b)); c.push_back(S::stream_gbs(1, b)); }
             std::printf("param bw_rd_%d %.6g\nparam bw_rw_%d %.6g\n", M::Machine::kBwMinLog2 + i, med(a), M::Machine::kBwMinLog2 + i, med(c)); }
-        for (int i = 0; i < M::Machine::kLatN; ++i) { const std::size_t b = std::size_t(1) << (M::Machine::kLatMinLog2 + i); std::vector<double> v; for (int r = 0; r < 5; ++r) v.push_back(logds::AGREE::coo::machine::chase_parallel_ns(b, b > (std::size_t(8) << 20) ? 600000 : 3000000, 12, 3)); std::printf("param latp_ns_%d %.6g\n", M::Machine::kLatMinLog2 + i, med(v)); }
+        for (int i = 0; i < M::Machine::kLatN; ++i) { const std::size_t b = std::size_t(1) << (M::Machine::kLatMinLog2 + i); std::vector<double> v; for (int r = 0; r < 5; ++r) v.push_back(logds::AGREE::coo::machine::chase_parallel_ns(b, b > (std::size_t(8) << 20) ? 600000 : 3000000, 12, 3)); std::printf("param latp_ns_%d %.6g\n", M::Machine::kLatMinLog2 + i, med(v)); std::vector<double> w; for (int r = 0; r < 5; ++r) w.push_back(logds::AGREE::coo::machine::chase_parallel_ns(b, b > (std::size_t(8) << 20) ? 600000 : 3000000, 12, 3, false)); std::printf("param latp4k_ns_%d %.6g\n", M::Machine::kLatMinLog2 + i, med(w)); }
         { M::Machine mm; for (int i = 0; i < M::kOpN; ++i) { std::vector<double> v; for (int r = 0; r < 5; ++r) v.push_back(S::op_ns(i, 2000000)); mm.op_ns[i] = med(v); } std::printf("param overlap_p %.3g\n", M::fit_overlap_exponent(mm)); }
         return 0;
     }

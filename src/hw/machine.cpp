@@ -71,7 +71,11 @@ bool latp_index(const std::string& n, int& i) {
     if (n.rfind("latp_ns_", 0) != 0) return false;
     i = std::atoi(n.c_str() + 8) - Machine::kLatMinLog2; return i >= 0 && i < Machine::kLatN;
 }
-bool is_machine_param(const std::string& n) { int i; bool rw; if (n == "overlap_p" || latp_index(n, i) || lat_index(n, i) || op_index(n, i) || bw_index(n, rw, i)) return true; for (const Field& f : kFields) if (n == f.name) return true; return false; }
+bool latp4k_index(const std::string& n, int& i) {
+    if (n.rfind("latp4k_ns_", 0) != 0) return false;
+    i = std::atoi(n.c_str() + 10) - Machine::kLatMinLog2; return i >= 0 && i < Machine::kLatN;
+}
+bool is_machine_param(const std::string& n) { int i; bool rw; if (n == "overlap_p" || latp4k_index(n, i) || latp_index(n, i) || lat_index(n, i) || op_index(n, i) || bw_index(n, rw, i)) return true; for (const Field& f : kFields) if (n == f.name) return true; return false; }
 
 bool parse_text(const std::string& text, Machine& m) {
     std::istringstream in(text); std::string line; bool any = false;
@@ -84,6 +88,7 @@ bool parse_text(const std::string& text, Machine& m) {
         if (int oi; op_index(k, oi)) { m.op_ns[oi] = v; any = true; continue; }
         if (k == "overlap_p") { m.overlap_p = v; any = true; continue; }
         if (int pi; latp_index(k, pi)) { m.latp_ns[pi] = v; any = true; continue; }
+        if (int pk; latp4k_index(k, pk)) { m.latp4k_ns[pk] = v; any = true; continue; }
         { int bi = 0; bool rw = false; if (bw_index(k, rw, bi)) { (rw ? m.bw_rw : m.bw_rd)[bi] = v; any = true; continue; } }
         for (const Field& f : kFields) if (k == f.name) { m.*(f.member) = v; known = true; break; }
         if (!known) continue;
@@ -126,6 +131,17 @@ double fit_overlap_exponent(const Machine& m) {
     for (double p = 1.0; p <= 8.0001; p += 0.1) { double e = 0; for (const Pt& q : pts) { const double d = std::log(std::pow(std::pow(q.core, p) + std::pow(q.stream, p), 1.0 / p) / q.meas); e += d * d; } if (!pts.empty() && e < be) { be = e; bp = p; } }
     return pts.empty() ? 0.0 : bp;
 }
+static double interp_par(const double* a, double bytes) {
+    int first = -1, last = -1; for (int i = 0; i < Machine::kLatN; ++i) if (a[i] > 0) { if (first < 0) first = i; last = i; }
+    if (first < 0) return 0.0; if (first == last) return a[first];
+    const double x = std::clamp(std::log2(std::max(bytes, 1.0)) - Machine::kLatMinLog2, static_cast<double>(first), static_cast<double>(last));
+    int i = std::min(static_cast<int>(x), last - 1); while (i < last - 1 && a[i + 1] <= 0) ++i;
+    int j = i + 1; while (j < last && a[j] <= 0) ++j;
+    if (a[i] <= 0) return a[j];
+    const double t = std::clamp((x - i) / static_cast<double>(j - i), 0.0, 1.0);
+    return std::exp(std::log(a[i]) + t * (std::log(a[j]) - std::log(a[i])));
+}
+double Machine::latency_par4k_ns(double bytes) const { return interp_par(latp4k_ns, bytes); }
 double Machine::latency_par_ns(double bytes) const {
     int first = -1, last = -1; for (int i = 0; i < kLatN; ++i) if (latp_ns[i] > 0) { if (first < 0) first = i; last = i; }
     if (first < 0) return 0.0; if (first == last) return latp_ns[first];
@@ -231,7 +247,7 @@ Machine calibrate_machine(const std::string& path, std::string* note) {
     // memory-level parallelism: the same cycle walked by 12 chains; and the core-vs-stream overlap exponent from the FMA-per-load sweep. Pinned like the others.
     { cpu_set_t old; const bool pinned = sched_getaffinity(0, sizeof old, &old) == 0;
       if (const int cpu = sched_getcpu(); pinned && cpu >= 0) { cpu_set_t one; CPU_ZERO(&one); CPU_SET(cpu, &one); sched_setaffinity(0, sizeof one, &one); }
-      for (int i = 0; i < Machine::kLatN; ++i) { const std::size_t b = std::size_t(1) << (Machine::kLatMinLog2 + i); m.latp_ns[i] = chase_parallel_ns(b, b > (std::size_t(8) << 20) ? 600000 : 3000000, 12, 3); }
+      for (int i = 0; i < Machine::kLatN; ++i) { const std::size_t b = std::size_t(1) << (Machine::kLatMinLog2 + i); m.latp_ns[i] = chase_parallel_ns(b, b > (std::size_t(8) << 20) ? 600000 : 3000000, 12, 3, true); m.latp4k_ns[i] = chase_parallel_ns(b, b > (std::size_t(8) << 20) ? 600000 : 3000000, 12, 3, false); }
       m.overlap_p = fit_overlap_exponent(m);
       if (pinned) sched_setaffinity(0, sizeof old, &old);
       acc << "MLP chase 32K/32M: " << m.latp_ns[3] << "/" << m.latp_ns[13] << " ns, overlap p " << m.overlap_p << "; "; }
@@ -266,6 +282,7 @@ Machine calibrate_machine(const std::string& path, std::string* note) {
         << "param routes.min_dflops " << m.min_dflops << "\n";
       for (int i = 0; i < Machine::kLatN; ++i) if (m.lat_ns[i] > 0) f << "param lat_ns_" << Machine::kLatMinLog2 + i << " " << m.lat_ns[i] << "\n";
       for (int i = 0; i < Machine::kLatN; ++i) if (m.latp_ns[i] > 0) f << "param latp_ns_" << Machine::kLatMinLog2 + i << " " << m.latp_ns[i] << "\n";
+      for (int i = 0; i < Machine::kLatN; ++i) if (m.latp4k_ns[i] > 0) f << "param latp4k_ns_" << Machine::kLatMinLog2 + i << " " << m.latp4k_ns[i] << "\n";
       if (m.overlap_p > 0) f << "param overlap_p " << m.overlap_p << "\n";
       for (int i = 0; i < Machine::kBwN; ++i) { if (m.bw_rd[i] > 0) f << "param bw_rd_" << Machine::kBwMinLog2 + i << " " << m.bw_rd[i] << "\n"; if (m.bw_rw[i] > 0) f << "param bw_rw_" << Machine::kBwMinLog2 + i << " " << m.bw_rw[i] << "\n"; }
       for (int i = 0; i < kOpN; ++i) if (m.op_ns[i] > 0) f << "param op_" << magic_enum::enum_name(static_cast<OpKind>(i)) << " " << m.op_ns[i] << "\n";

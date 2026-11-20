@@ -391,19 +391,19 @@ def analyse_function(fn, file):
     # flops: every loop's OWN body times the trip counts of its enclosing nest; straight-line code outside any loop once
     fl = []; cx = {}
     for L in loops:
-        c = fp_count(F, L['_node'].child_by_field_name('body')); chain = []; k = L['id']
-        while k is not None: chain.append(trip_expr(loops[k])); k = loops[k]['parent']
-        L['fp'] = c; L['trips'] = '*'.join(f'({t})' for t in reversed(chain))
+        c = fp_count(F, L['_node'].child_by_field_name('body')); chain = []; chain_ids = []; k = L['id']
+        while k is not None: chain.append(trip_expr(loops[k])); chain_ids.append(k); k = loops[k]['parent']
+        L['trips_exact'] = '*'.join(f'({trip_expr(loops[q], True)})' for q in reversed(chain_ids)); L['fp'] = c; L['trips'] = '*'.join(f'({t})' for t in reversed(chain)); L['array_ops'] = array_ops(F, L['_node'].child_by_field_name('body'))
         # random STARTS of contiguous runs: a gathered array costs one latency per start, not per vector. An enclosing loop along which the array advances at unit stride only walks further along the same run
         # (adjacent cache lines, prefetched), so it does not multiply the count; any enclosing loop along which the address changes otherwise (indirect, strided, append) starts a new run per iteration; one along which it does not change (invariant) re-reads cached data.
-        gt = []; gba = {}
+        gt = []; gba = {}; gbe = {}
         for g_ in L.get('gathers', []):
-            fac = [trip_expr(L)]; k2 = L['parent']
+            fac = [trip_expr(L)]; fax = [trip_expr(L, True)]; k2 = L['parent']
             while k2 is not None:
-                if loops[k2].get('_sc', {}).get(g_) not in ('unit', 'invariant'): fac.append(trip_expr(loops[k2]))      # unit: the same run, further along; invariant: the same addresses again (cached)
+                if loops[k2].get('_sc', {}).get(g_) not in ('unit', 'invariant'): fac.append(trip_expr(loops[k2])); fax.append(trip_expr(loops[k2], True))      # unit: the same run, further along; invariant: the same addresses again (cached)
                 k2 = loops[k2]['parent']
-            gt.append('*'.join(f'({t})' for t in reversed(fac))); gba[g_] = gt[-1]
-        L['gather_trips'] = ' + '.join(gt) if gt else '0'; L['gather_by_array'] = gba     # random STARTS per array; how random they really are is a property of the data (see cost_terms: random_frac)
+            gt.append('*'.join(f'({t})' for t in reversed(fac))); gba[g_] = gt[-1]; gbe[g_] = '*'.join(f'({t})' for t in reversed(fax))
+        L['gather_trips'] = ' + '.join(gt) if gt else '0'; L['gather_by_array'] = gba; L['gather_by_array_exact'] = gbe     # random STARTS per array; how random they really are is a property of the data (see cost_terms: random_frac)
         per = '+'.join(x for x in (str(c['scalar_flops']) if c['scalar_flops'] else '', f"{c['vec_flops_per_lane']:g}*L" if c['vec_flops_per_lane'] else '') if x) or '0'
         L['flops_per_iter'] = per
         if per != '0': fl.append(f"({per})*{L['trips']}")
@@ -424,7 +424,7 @@ def analyse_function(fn, file):
             if nm: params.append(dict(name=nm, type=norm(txt(n_.child_by_field_name('type'))) + ('*' if ptr else ''), pointer=bool(ptr)))
     locals_ = {k: norm(txt(v_)) for k, v_ in F.defs.items()}      # alias / local definitions (e0 = optr[j]): what a loop bound symbol stands for
     return dict(file=file, function=name, params=params, locals=locals_, line=fn.start_point[0] + 1, loops=loops, n_loops=len(loops), max_depth=max([l['depth'] for l in loops], default=-1) + 1 if loops else 0,
-                leaves=leaves, flops_expr=' + '.join(fl) if fl else '0', counts_expr={k_: ' + '.join(v_) for k_, v_ in cx.items()}, fp_outside=oc, unknown_arith=sum(l['fp']['unknown_arith'] for l in loops) + oc['unknown_arith'], special={k: v for l in loops for k, v in l['fp']['special'].items()}, calls=dict(sorted(calls.items())), highway=hwy, mkl=any(c.startswith(('mkl_', 'cblas_')) for c in calls))
+                leaves=leaves, flops_expr=' + '.join(fl) if fl else '0', array_ops_outside=array_ops(F, F.body), counts_expr={k_: ' + '.join(v_) for k_, v_ in cx.items()}, fp_outside=oc, unknown_arith=sum(l['fp']['unknown_arith'] for l in loops) + oc['unknown_arith'], special={k: v for l in loops for k, v in l['fp']['special'].items()}, calls=dict(sorted(calls.items())), highway=hwy, mkl=any(c.startswith(('mkl_', 'cblas_')) for c in calls))
 
 
 VEC_CLASS = {'arith': {'Add', 'Sub', 'Mul', 'MulAdd', 'MulSub', 'NegMulAdd', 'NegMulSub', 'MulFixedPoint15'}, 'div': {'Div'}, 'sqrt': {'Sqrt'}, 'reduce': {'ReduceSum', 'SumOfLanes', 'ReduceMax', 'ReduceMin'},
@@ -453,6 +453,22 @@ def in_index(n, stop):
     return False
 
 
+def array_ops(F, root):
+    """Memory operations of a loop's OWN body per array: vector loads / stores (instructions), gathers (instructions, L elements each), scalar element reads / writes. Pointer aliases are resolved to the base array."""
+    out = {}
+    def bump(arr, k): out.setdefault(arr, dict(vload=0, vstore=0, vgather=0, sload=0, sstore=0))[k] += 1
+    for n in own_nodes(root):
+        if n.type == 'subscript_expression' and not (n.parent is not None and n.parent.type == 'subscript_expression' and n.parent.child_by_field_name('argument') == n) and F.fp(n) != 'ptr':
+            p_ = n.parent; bump(F.base_and_offset(n.child_by_field_name('argument')), 'sstore' if (p_ is not None and p_.type == 'assignment_expression' and p_.child_by_field_name('left') == n) else 'sload')
+        elif n.type == 'call_expression':
+            c = callee(n)
+            if c.startswith('hn::'):
+                s_ = short(c); args = n.child_by_field_name('arguments').named_children
+                k = LOAD_PTR.get(s_, STORE_PTR.get(s_))
+                if k is not None and k < len(args): bump(F.base_and_offset(args[k]), 'vgather' if s_ in GATHER_SCATTER else ('vload' if s_ in LOAD_PTR else 'vstore'))
+    return out
+
+
 UNK_LOG = []   # (function line, expression text) of arithmetic whose operand types are not known: the to-do list of the type table
 def fp_count(F, root):
     """Floating-point work of a statement list (own level): scalar ops by kind (certain = operand types known), unknown-typed arithmetic, math-library calls, Highway ops -> flops per lane."""
@@ -479,8 +495,13 @@ def fp_count(F, root):
     return dict(scalar={k: v for k, v in sorted(sc.items())}, scalar_flops=sum(sc.values()), unknown_arith=unk, special=special, vec_flops_per_lane=vec, classes=cls)
 
 
-def trip_expr(L):
+def trip_expr(L, exact=False):
+    """Iterations of one loop. exact=True: integer arithmetic for CONCRETE sizes (floor division; a remainder loop runs ceil((bound mod previous step) / step) times) instead of the expectation over unknown sizes."""
     b, i, st = L['bound'] or '?', L['init'] or '0', L['step'] or '?'
+    if exact:
+        if L.get('carry'): return f"((({b}) % ({L['carry']})) + ({st}) - 1)//({st})"
+        num = b if i in ('0', '') else f'({b})-({i})'
+        return num if st == '1' else f'(({num})//({st}))'
     if L.get('carry'):                                         # continues the induction variable of the previous loop (`for (; i + L <= n; i += L)` after the 2L loop): it only runs on the remainder,
         return f"(({L['carry']})-1)/2" if st == '1' else f"(({L['carry']})/({st})-1)/2"   # uniformly distributed in [0, previous step): (P/s - 1)/2 iterations on average
     num = b if i in ('0', '') else f'({b})-({i})'

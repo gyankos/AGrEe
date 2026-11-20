@@ -122,14 +122,18 @@ TEST_CASE("parallel chase: memory-level parallelism makes random accesses cheape
     WARN("32 MiB: serial " << serial << " ns/hop, 12 chains " << par << " ns/hop, 1 chain " << one << " ns/hop");
     CHECK(par > 0.0); CHECK(par < serial);                            // overlapped misses are cheaper per hop
     CHECK(one == Catch::Approx(serial).epsilon(0.5));                  // one chain is the serial chase
+    const double par4k = H::chase_parallel_ns(big, 600000, 12, 3, false);
+    WARN("32 MiB, 12 chains: huge pages " << par << " ns/hop, 4 KiB pages " << par4k << " ns/hop");
+    CHECK(par4k > 0.0); CHECK(par4k >= par * 0.9);                       // ordinary pages add TLB misses: never cheaper than huge pages (noise margin)
     const double small_s = H::chase_latency_ns(16384, 2000000, 3), small_p = H::chase_parallel_ns(16384, 2000000, 12, 3);
     CHECK(small_p <= small_s * 1.2);                                   // never worse than serial, also inside L1
-    std::ostringstream o; for (int k = 12; k <= 26; ++k) o << "param latp_ns_" << k << " " << 1.0 + 0.5 * (k - 12) << "\n"; o << "param overlap_p 3.2\n";
+    std::ostringstream o; for (int k = 12; k <= 26; ++k) o << "param latp_ns_" << k << " " << 1.0 + 0.5 * (k - 12) << "\n"; o << "param overlap_p 3.2\n"; for (int k = 12; k <= 26; ++k) o << "param latp4k_ns_" << k << " " << 2.0 + (k - 12) << "\n";
     Machine m; REQUIRE(parse_text(o.str(), m));
     CHECK(is_machine_param("latp_ns_20")); CHECK_FALSE(is_machine_param("latp_ns_99")); CHECK(is_machine_param("overlap_p"));
+    CHECK(is_machine_param("latp4k_ns_20")); CHECK(m.latency_par4k_ns(std::pow(2.0, 12)) == Catch::Approx(2.0)); CHECK(m.latency_par4k_ns(std::pow(2.0, 26)) == Catch::Approx(16.0));
     CHECK(m.overlap_p == Catch::Approx(3.2)); CHECK(m.latency_par_ns(std::pow(2.0, 12)) == Catch::Approx(1.0)); CHECK(m.latency_par_ns(std::pow(2.0, 26)) == Catch::Approx(8.0));
     const double mid = m.latency_par_ns(std::pow(2.0, 19)); CHECK(mid > 1.0); CHECK(mid < 8.0);
-    Machine none; std::fill(std::begin(none.latp_ns), std::end(none.latp_ns), 0.0); CHECK(none.latency_par_ns(1e6) == 0.0);
+    Machine none; std::fill(std::begin(none.latp_ns), std::end(none.latp_ns), 0.0); std::fill(std::begin(none.latp4k_ns), std::end(none.latp4k_ns), 0.0); CHECK(none.latency_par_ns(1e6) == 0.0); CHECK(none.latency_par4k_ns(1e6) == 0.0);
 }
 
 TEST_CASE("overlap sweep: more FMAs per loaded vector never get cheaper; the fitted exponent is in range", "[machine]") {
