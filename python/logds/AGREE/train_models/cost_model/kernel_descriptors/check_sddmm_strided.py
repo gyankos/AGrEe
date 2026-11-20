@@ -2,7 +2,7 @@
 Plan A (CellVec) = terms(DotCellsVec); plan B (Dot) = 2 x copy_ns (the tiled transpose, calibrated clean / L1-conflict per-element cost) + terms(DotRows); both + the fresh dense output (cost_terms.fresh_output_ns).  usage: python3 check_sddmm_strided.py descriptors.json machine.conf"""
 import json, math, os, re, sys
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
-import numpy as np, cost_terms as ct
+import numpy as np, cost_terms as ct, lower as lw
 desc = json.load(open(sys.argv[1])); m = ct.read_machine(sys.argv[2]); roles = json.load(open(os.path.join(HERE, 'param_roles.json')))
 pick = lambda f, fn: next(x for x in desc if x['file'].endswith(f) and x['function'] == fn)
 dA, dB, dM = pick('sddmm/sddmm_simd.cpp', 'DotCellsVec'), pick('sddmm/sddmm_simd.cpp', 'DotRows'), pick('sddmm/sddmm.cpp', 'move_last')
@@ -14,12 +14,14 @@ res = []
 for B, H, K, ppm, nnz, dot, cv in rows:
     xb, gb = B * H * 4.0, B * K * 4.0; ws = xb + gb
     pa = ct.terms(dA, roles, m, dict(nnz=nnz, contract=B), ws)['pred_ns']
-    copy = ct.copy_ns(m, 1, B, H) + ct.copy_ns(m, 1, B, K)      # move_last of X[B,H] and G[B,K] (label b = axis 0: A=1, L=B)
-    will_copy = (B * H + B * K) <= nnz * B                       # the guard of einsum_at_pattern_impl (ops sizes <= nnz*B)
-    if will_copy: pb = copy + ct.terms(dB, roles, m, dict(nnz=nnz, contract=B), ws)['pred_ns']
-    else: pb = nnz * B * math.hypot(m['op_SAddLat'], 2 * ct.interp(m['latp'], ws))      # fall-through: scalar odometer loop, per element two independent strided loads (parallel-chase latency at the operand span) into one serial add chain
+    if xb / 4 + gb / 4 <= nnz * B:        # the code's guard: both operands (cells) <= nnz*B -> one copy of each (label stride != 1), then the contiguous dot
+        copy = ct.copy_ns(m, 1, B, H) + ct.copy_ns(m, 1, B, K)      # move_last of X[B,H] and G[B,K] (label b = axis 0: A=1, L=B)
+        pb = copy + ct.terms(dB, roles, m, dict(nnz=nnz, contract=B), ws)['pred_ns']
+    else:                                # fall-through: the odometer loop of einsum_at_pattern_impl: per cell a scalar strided walk of length B over both operands (strides 4H and 4K bytes), no copy
+        fs = lambda st, tb: lw.strided2_ns(m, ct.interp, nnz * B, B, st, tb, ct.bw2(m, False, tb, 65536), m['l1_ways'])
+        pb = max(fs(H * 4, xb), fs(K * 4, gb))
     host = ct.fresh_output_ns(m, H * K * 4.0, nnz); pa += host; pb += host
-    res.append((B, H, K, ppm, nnz, dot, cv, pb, pa, will_copy))
+    res.append((B, H, K, ppm, nnz, dot, cv, pb, pa, xb / 4 + gb / 4 <= nnz * B))
     print(f'B={B:5d} H=K={H:4d} dens={ppm:6d}ppm nnz={nnz:7d} | Dot meas {dot / 1e3:9.1f} pred {pb / 1e3:9.1f} ({pb / dot:5.2f}) | CellVec meas {cv / 1e3:9.1f} pred {pa / 1e3:9.1f} ({pa / cv:5.2f}) | best meas {"Dot" if dot < cv else "CellVec"} pred {"Dot" if pb < pa else "CellVec"}')
 r = np.array([[x[7] / x[5], x[8] / x[6]] for x in res]); ok = sum((x[5] < x[6]) == (x[7] < x[8]) for x in res)
 reg = [(x[5] if x[7] < x[8] else x[6]) / min(x[5], x[6]) for x in res]
