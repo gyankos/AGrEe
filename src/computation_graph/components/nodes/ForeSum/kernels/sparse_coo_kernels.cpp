@@ -57,6 +57,20 @@ csf::View nc_view(const NcCoo& c, const std::vector<int>& level_axis, std::share
 
 namespace {
 // One multiway join over the given operands (the building block of every plan).
+using Label = std::uint8_t;   // a label is the Equation's id (first appearance), never a char
+// Label ids in the order of their letters (what a std::set<char> iterated): ties of the planner break on it, so the picks stay those of the text version.
+struct LetterOrder {
+    std::array<Label, kEqMaxLabels> id{};
+    int n = 0;
+    explicit LetterOrder(const Equation& E) {
+        n = E.nlab;
+        for (int i = 0; i < n; ++i) id[static_cast<std::size_t>(i)] = static_cast<Label>(i);
+        std::sort(id.begin(), id.begin() + n, [&](Label x, Label y) { return E.chr[x] < E.chr[y]; });
+    }
+    template <class F> void each(std::uint64_t mask, F&& f) const { for (int i = 0; i < n; ++i) if ((mask >> id[static_cast<std::size_t>(i)]) & 1u) f(id[static_cast<std::size_t>(i)]); }
+};
+// dump only (trace / report)
+std::string order_text(const LabelOrder& o, const Equation& E) { std::string s; for (int i = 0; i < o.n; ++i) s += E.chr[o.a[static_cast<std::size_t>(i)]]; return s; }
 // Everything a join needs after planning and conversion (views of the sparse operands, the loop nest, the output strides); filled instead of running the join when a streaming
 // cursor takes over. The vectors are moved, not copied: the addresses the operands point to stay valid.
 struct JoinPrep {
@@ -77,36 +91,46 @@ struct JoinPrep {
     bool dry = false;       // in: plan only (loop order and predictions), execute nothing, mutate nothing but the statistics caches
     double pred_scan = 0, pred_visits = 0, pred_leaves = 0, pred_out_cells = 0, pred_inner = 0, pred_leaf_sp = 0;
     int pred_inner_nd = 0;   // out: dense operands that carry the inner row (1 = grouped SIMD kernel, >= 2 = generic multi-factor kernel)   // out: predicted visits (sum over depths of the tuple count), leaves, distinct output cells
-    std::string order;      // out: the loop order used
+    LabelOrder order;       // out: the loop order used (label ids)
 };
 
-Coo join_once(const ParsedEq& P, const std::vector<Arg>& args, EinsumStats* stats, SortAlgo algo, float* dense_out = nullptr, JoinPrep* prep = nullptr, bool allow_free = true) {
+Coo join_once(const Equation& J, const std::vector<Arg>& args, EinsumStats* stats, SortAlgo algo, float* dense_out = nullptr, JoinPrep* prep = nullptr, bool allow_free = true) {
     const std::size_t nops = args.size();
     if (nops == 0 || nops > static_cast<std::size_t>(csf::kMaxOps)) throw std::invalid_argument("coo::einsum: unsupported operand count");
-    std::map<char, std::int64_t> size;
+    // Labels are the Equation's ids (uint8_t, first appearance); label sets are 64-bit masks; the loop order is an array of ids (no text anywhere on this path).
+    // Iteration "by letter" (the order a set of chars gave before) is kept where it breaks ties, so the picks are identical to the string version.
+    const LetterOrder LO(J);
+    std::array<std::int64_t, kEqMaxLabels> size{};
+    std::uint64_t known = 0;
     auto dims_of = [&](const Arg& a) -> const Dims& { return a.sparse ? a.sparse->dims : a.nc_sparse ? a.nc_sparse->dims : a.dense_dims; };
+    auto lab = [&](std::size_t k, std::size_t a) { return static_cast<Label>(J.lab[k][a]); };
     for (std::size_t k = 0; k < nops; ++k) {
         const Dims& d = dims_of(args[k]);
-        if (d.size() != P.in[k].size()) throw std::invalid_argument("coo::einsum: operand rank does not match its labels");
+        if (d.size() != J.rank[k]) throw std::invalid_argument("coo::einsum: operand rank does not match its labels");
         for (std::size_t a = 0; a < d.size(); ++a) {
-            auto [it, fresh] = size.emplace(P.in[k][a], d[a]);
-            if (!fresh && it->second != d[a]) throw std::invalid_argument("coo::einsum: inconsistent extent for a label");
+            const Label l = lab(k, a);
+            if (!((known >> l) & 1u)) { known |= std::uint64_t{1} << l; size[l] = d[a]; }
+            else if (size[l] != d[a]) throw std::invalid_argument("coo::einsum: inconsistent extent for a label");
         }
     }
-    for (char ch : P.out)
-        if (!size.count(ch)) throw std::invalid_argument("coo::einsum: output label not in any input");
-    std::set<char> outset(P.out.begin(), P.out.end());
-    if (outset.size() != P.out.size()) throw std::invalid_argument("coo::einsum: repeated output label");
+    std::uint64_t outset = 0;
+    for (int i = 0; i < J.nout; ++i) if (!((known >> J.out[static_cast<std::size_t>(i)]) & 1u)) throw std::invalid_argument("coo::einsum: output label not in any input");
+    for (int i = 0; i < J.nout; ++i) {
+        const std::uint64_t b = std::uint64_t{1} << J.out[static_cast<std::size_t>(i)];
+        if (outset & b) throw std::invalid_argument("coo::einsum: repeated output label");
+        outset |= b;
+    }
+    auto outl = [&](int i) { return static_cast<Label>(J.out[static_cast<std::size_t>(i)]); };
 
     // ---- loop order ------------------------------------------------------------------------------------------------------------------
     // Classes (fixed by the join): OUTER = output labels owned by a sparse operand, then the contracted labels, then INNER = output labels owned by
     // dense operands only. Inside a class the order follows the STORED orders of the sparse operands (largest first), so that as few tensors as possible
     // have to be re-stored; the alternative that lists the outer labels in OUTPUT order (the join then emits sorted keys) is taken when it costs no
     // in-place sort of an operand. No copies are ever made: a conflict is resolved by one in-place reorder() of that tensor.
-    std::set<char> sparse_owned;
-    for (std::size_t k = 0; k < nops; ++k)
-        if (args[k].sparse || args[k].nc_sparse) sparse_owned.insert(P.in[k].begin(), P.in[k].end());
-    std::map<char, int> rank;
+    std::uint64_t sparse_owned = 0, all_in = 0;
+    for (std::size_t k = 0; k < nops; ++k) { all_in |= J.in_mask[k]; if (args[k].sparse || args[k].nc_sparse) sparse_owned |= J.in_mask[k]; }
+    std::array<int, kEqMaxLabels> rank;
+    rank.fill(-1);
     {
         std::vector<std::size_t> idx;
         for (std::size_t k = 0; k < nops; ++k)
@@ -115,46 +139,56 @@ Coo join_once(const ParsedEq& P, const std::vector<Arg>& args, EinsumStats* stat
             if (args[x].derived != args[y].derived) return !args[x].derived;  // operands that will be reordered in place decide first
             return args[x].sparse->nnz() > args[y].sparse->nnz();
         });
+        int cnt = 0;
         for (std::size_t k : idx) {
             const auto ord = args[k].sparse->order();
-            for (std::size_t l = 0; l < ord.size(); ++l) rank.emplace(P.in[k][static_cast<std::size_t>(ord[l])], static_cast<int>(rank.size()));
+            for (std::size_t l = 0; l < ord.size(); ++l) { const Label id = lab(k, static_cast<std::size_t>(ord[l])); if (rank[id] < 0) rank[id] = cnt++; }
         }
     }
-    auto rk = [&](char ch, int fallback) { auto it = rank.find(ch); return it == rank.end() ? 1000 + fallback : it->second; };
-    std::set<char> contr_set;
-    for (auto& t : P.in)
-        for (char ch : t)
-            if (!outset.count(ch)) contr_set.insert(ch);
+    auto rk = [&](Label l, int fallback) { return rank[l] < 0 ? 1000 + fallback : rank[l]; };
+    const std::uint64_t contr_set = all_in & ~outset;
+    int n_outer = 0, n_outer_b = 0;
     auto make_order = [&](bool outer_by_output, int& n_outer_out) {
-        std::string A, Bc, I;
-        for (std::size_t i = 0; i < P.out.size(); ++i) (sparse_owned.count(P.out[i]) ? A : I) += P.out[i];
-        if (!outer_by_output) std::stable_sort(A.begin(), A.end(), [&](char x, char y) { return rk(x, 0) < rk(y, 0); });
-        for (char ch : contr_set) Bc += ch;
-        std::stable_sort(Bc.begin(), Bc.end(), [&](char x, char y) { return rk(x, 0) < rk(y, 0); });
-        n_outer_out = static_cast<int>(A.size());
-        return A + Bc + I;
+        std::array<Label, kEqMaxLabels> A, Bc, I;
+        int na = 0, nb = 0, ni = 0;
+        for (int i = 0; i < J.nout; ++i) ((sparse_owned >> outl(i)) & 1u ? A[static_cast<std::size_t>(na++)] : I[static_cast<std::size_t>(ni++)]) = outl(i);
+        if (!outer_by_output) std::stable_sort(A.begin(), A.begin() + na, [&](Label x, Label y) { return rk(x, 0) < rk(y, 0); });
+        LO.each(contr_set, [&](Label l) { Bc[static_cast<std::size_t>(nb++)] = l; });
+        std::stable_sort(Bc.begin(), Bc.begin() + nb, [&](Label x, Label y) { return rk(x, 0) < rk(y, 0); });
+        n_outer_out = na;
+        LabelOrder o;
+        for (int i = 0; i < na; ++i) o.push(A[static_cast<std::size_t>(i)]);
+        for (int i = 0; i < nb; ++i) o.push(Bc[static_cast<std::size_t>(i)]);
+        for (int i = 0; i < ni; ++i) o.push(I[static_cast<std::size_t>(i)]);
+        return o;
     };
-    auto plan_cost = [&](const std::string& ord) {
+    // does the loop order `ord` need operand k re-stored? (levels = axes sorted by their depth in the order)
+    auto needs_restore = [&](std::size_t k, const LabelOrder& ord) {
+        const int r = J.rank[k];
+        std::array<int, kEqMaxRank> la;
+        for (int x = 0; x < r; ++x) la[static_cast<std::size_t>(x)] = x;
+        std::sort(la.begin(), la.begin() + r, [&](int x, int y) { return ord.find(lab(k, static_cast<std::size_t>(x))) < ord.find(lab(k, static_cast<std::size_t>(y))); });
+        const std::vector<int> so = args[k].sparse->order();
+        return !(so.size() == static_cast<std::size_t>(r) && std::equal(la.begin(), la.begin() + r, so.begin()));
+    };
+    auto plan_cost = [&](const LabelOrder& ord) {
         double c = 0;
         for (std::size_t k = 0; k < nops; ++k) {
             if (!args[k].sparse) continue;
-            const std::string& l = P.in[k];
-            std::vector<int> la(l.size());
-            std::iota(la.begin(), la.end(), 0);
-            std::sort(la.begin(), la.end(), [&](int x, int y) { return ord.find(l[static_cast<std::size_t>(x)]) < ord.find(l[static_cast<std::size_t>(y)]); });
-            if (la != args[k].sparse->order()) c += args[k].derived ? 3 : 10;
+            if (needs_restore(k, ord)) c += args[k].derived ? 3 : 10;
         }
         std::int64_t prev = -1, st = 1;  // is the emitted key order the output's row-major order?
-        std::map<char, std::int64_t> os;
-        for (std::size_t i = P.out.size(); i-- > 0;) { os[P.out[i]] = st; st *= size.at(P.out[i]); }
-        for (char ch : ord)
-            if (outset.count(ch)) { if (prev >= 0 && os[ch] > prev) { c += 1; break; } prev = os[ch]; }
+        std::array<std::int64_t, kEqMaxLabels> os{};
+        for (int i = J.nout; i-- > 0;) { os[outl(i)] = st; st *= size[outl(i)]; }
+        for (int q = 0; q < ord.n; ++q) {
+            const Label ch = ord.a[static_cast<std::size_t>(q)];
+            if ((outset >> ch) & 1u) { if (prev >= 0 && os[ch] > prev) { c += 1; break; } prev = os[ch]; }
+        }
         return c;
     };
-    int n_outer = 0, n_outer_b = 0;
-    std::string order = make_order(true, n_outer);
+    LabelOrder order = make_order(true, n_outer);
     {
-        const std::string alt = make_order(false, n_outer_b);
+        const LabelOrder alt = make_order(false, n_outer_b);
         if (plan_cost(alt) < plan_cost(order)) { order = alt; n_outer = n_outer_b; }
     }
     // ---- free loop order (worst-case-optimal variable ordering) -----------------------------------------------------------------------
@@ -164,147 +198,147 @@ Coo join_once(const ParsedEq& P, const std::vector<Arg>& args, EinsumStats* stat
     // fraction of occupied projections of operand k onto the labels bound so far); the work of an order is  sum_d T(first d labels).  A greedy order that binds
     // the label with the smallest T first is compared with the class order; the free order pays one sort + sum of its leaves (output keys come out unsorted with
     // duplicates), so it is taken only when it is clearly cheaper. Everything is exact either way (the duplicates are summed).
+    // occupied projections of sparse operand k onto the labels of mask Lm (cells = product of their extents; axes = those axes); statistics above stats_min_nnz
+    auto projection = [&](std::size_t k, std::uint64_t Lm, double& cells, std::array<int, kEqMaxRank>& axes, int& na) {
+        cells = 1; na = 0;
+        for (int a = 0; a < J.rank[k]; ++a) { const Label l = lab(k, static_cast<std::size_t>(a)); if ((Lm >> l) & 1u) { cells *= static_cast<double>(size[l]); axes[static_cast<std::size_t>(na++)] = a; } }
+        if (na == 0) return 0.0;
+        const Coo& S = *args[k].sparse;
+        double occ = std::min(cells, static_cast<double>(S.nnz()));   // independence bound: occupied projections <= min(cells, nnz)
+        if (S.nnz() >= stats_min_nnz()) {   // statistics pay back only above this size (the ingest pass costs ~1 ns/nnz, see bench_stats)
+            const std::vector<int> ord = S.order();
+            bool prefix = static_cast<std::size_t>(na) <= ord.size();
+            for (int q = 0; prefix && q < na; ++q) prefix = std::find(axes.begin(), axes.begin() + na, ord[static_cast<std::size_t>(q)]) != axes.begin() + na;
+            if (prefix) occ = static_cast<double>(S.prefix_counts()[static_cast<std::size_t>(na) - 1]);   // measured: the node count of CSF level |S|-1 of the stored order
+            else {                                                                                       // product of the per-axis distinct counts, capped by nnz
+                const std::vector<double>& d = S.axis_distinct();
+                double prod = 1;
+                for (int q = 0; q < na; ++q) prod *= d[static_cast<std::size_t>(axes[static_cast<std::size_t>(q)])];
+                occ = std::min(occ, prod);
+            }
+        }
+        return occ;
+    };
     // tuple count T(L) of a set of bound labels (independence model, with measured prefix counts / distinct counts for large operands); Sum_d T(first d labels) predicts the visits
-    auto tuples = [&](const std::set<char>& L) {
+    auto tuples = [&](std::uint64_t Lm) {
         double t = 1;
-        for (char ch : L) t *= static_cast<double>(size.at(ch));
+        LO.each(Lm, [&](Label l) { t *= static_cast<double>(size[l]); });
         for (std::size_t k = 0; k < nops; ++k) {
             if (!args[k].sparse) continue;
-            double cells = 1;
-            bool any = false;
-            std::vector<int> axes;   // axes of operand k bound so far
-            for (std::size_t a = 0; a < P.in[k].size(); ++a) if (L.count(P.in[k][a])) { cells *= static_cast<double>(size.at(P.in[k][a])); any = true; axes.push_back(static_cast<int>(a)); }
-            if (!any) continue;
-            const Coo& S = *args[k].sparse;
-            double occ = std::min(cells, static_cast<double>(S.nnz()));   // independence bound: occupied projections <= min(cells, nnz)
-            if (S.nnz() >= stats_min_nnz()) {   // statistics pay back only above this size (the ingest pass costs ~1 ns/nnz, see bench_stats)
-                const std::vector<int> ord = S.order();
-                bool prefix = axes.size() <= ord.size();
-                for (std::size_t q = 0; prefix && q < axes.size(); ++q) prefix = std::find(axes.begin(), axes.end(), ord[q]) != axes.end();
-                if (prefix) occ = static_cast<double>(S.prefix_counts()[axes.size() - 1]);   // measured: the node count of CSF level |S|-1 of the stored order
-                else {                                                                         // product of the per-axis distinct counts, capped by nnz
-                    const std::vector<double>& d = S.axis_distinct();
-                    double prod = 1;
-                    for (int a : axes) prod *= d[static_cast<std::size_t>(a)];
-                    occ = std::min(occ, prod);
-                }
-            }
+            double cells;
+            std::array<int, kEqMaxRank> axes;
+            int na;
+            const double occ = projection(k, Lm, cells, axes, na);
+            if (na == 0) continue;
             t *= std::min(1.0, occ / cells);
         }
         return t;
     };
+    const std::uint64_t order_mask = all_in;   // every label is in the order (outer + contracted + inner)
     [[maybe_unused]] bool free_order = false;
     if (allow_free) {
-        bool ok = !order.empty() && !contr_set.empty();
+        bool ok = order.n > 0 && contr_set != 0;
         std::size_t nsp = 0;
         for (std::size_t k = 0; k < nops; ++k) {
             if (args[k].nc_sparse) ok = false;
             if (args[k].sparse) { ++nsp; if (args[k].derived || args[k].ones) ok = false; }
         }
-        for (char ch : order) if (!sparse_owned.count(ch)) ok = false;   // dense-only labels use the inner-row kernels of the class order
+        for (int q = 0; q < order.n; ++q) if (!((sparse_owned >> order.a[static_cast<std::size_t>(q)]) & 1u)) ok = false;   // dense-only labels use the inner-row kernels of the class order
         if (ok && nsp >= 1) {
-            auto work = [&](const std::string& ord, double& leaves) {
-                std::set<char> L;
+            auto work = [&](const LabelOrder& ord, double& leaves) {
+                std::uint64_t Lm = 0;
                 double w = 0;
-                for (char ch : ord) { L.insert(ch); leaves = tuples(L); w += leaves; }
+                for (int q = 0; q < ord.n; ++q) { Lm |= std::uint64_t{1} << ord.a[static_cast<std::size_t>(q)]; leaves = tuples(Lm); w += leaves; }
                 return w;
             };
-            auto reorder_cost = [&](const std::string& ord) {   // visit-equivalents of the in-place re-stores the order triggers
+            auto reorder_cost = [&](const LabelOrder& ord) {   // visit-equivalents of the in-place re-stores the order triggers
                 double c = 0;
                 for (std::size_t k = 0; k < nops; ++k) {
                     if (!args[k].sparse) continue;
-                    const std::string& l = P.in[k];
-                    std::vector<int> la(l.size());
-                    std::iota(la.begin(), la.end(), 0);
-                    std::sort(la.begin(), la.end(), [&](int x, int y) { return ord.find(l[static_cast<std::size_t>(x)]) < ord.find(l[static_cast<std::size_t>(y)]); });
-                    if (la != args[k].sparse->order()) c += 4.0 * static_cast<double>(args[k].sparse->nnz());
+                    if (needs_restore(k, ord)) c += 4.0 * static_cast<double>(args[k].sparse->nnz());
                 }
                 return c;
             };
-            std::string g;   // greedy: bind the label that keeps the tuple count smallest; ties follow the stored order
+            LabelOrder g;   // greedy: bind the label that keeps the tuple count smallest; ties follow the stored order
             {
-                std::set<char> L, rest(order.begin(), order.end());
-                while (!rest.empty()) {
-                    char best = 0;
+                std::uint64_t Lg = 0, rest = order_mask;
+                while (rest) {
+                    int best = -1;
                     double bt = 0;
-                    for (char ch : rest) {
-                        auto L2 = L;
-                        L2.insert(ch);
-                        const double t = tuples(L2);
-                        if (!best || t < bt * (1 - 1e-9) || (t <= bt * (1 + 1e-9) && rk(ch, 0) < rk(best, 0))) { best = ch; bt = t; }
-                    }
-                    g.push_back(best);
-                    L.insert(best);
-                    rest.erase(best);
+                    LO.each(rest, [&](Label ch) {
+                        const double t = tuples(Lg | (std::uint64_t{1} << ch));
+                        if (best < 0 || t < bt * (1 - 1e-9) || (t <= bt * (1 + 1e-9) && rk(ch, 0) < rk(static_cast<Label>(best), 0))) { best = ch; bt = t; }
+                    });
+                    g.push(static_cast<Label>(best));
+                    Lg |= std::uint64_t{1} << best;
+                    rest &= ~(std::uint64_t{1} << best);
                 }
             }
             double leaves_c = 0, leaves_f = 0;
             const double w_class = work(order, leaves_c) + reorder_cost(order);
-            const double merge = (dense_out != nullptr || (prep != nullptr && prep->partial)) ? 1.0 : dispatch_constants().merge_sorted;   // a stream pays no sort here: the consumer adds the partial sums   // visit-equivalents per leaf of the sort + sum (radix) / of the scatter-add
+            const double merge = (dense_out != nullptr || (prep != nullptr && prep->partial)) ? 1.0 : dispatch_constants().merge_sorted;   // a stream pays no sort here: the consumer adds the partial sums
             const double w_free = work(g, leaves_f) + merge * leaves_f + reorder_cost(g);
             // the class order's own emission cost is its (sorted) output; the free order's leaves are all terms
-            if (g != order && 1.5 * w_free < w_class) { free_order = true; order = g; n_outer = -1; }
-            if (prep != nullptr && !prep->partial && !prep->no_runs && contr_set.size() == 1 && !P.out.empty()) {   // sorted unique stream: lazy sorted runs (single contracted label first, outputs in output order) merged by a heap
-                const std::string ro = std::string(1, *contr_set.begin()) + std::string(P.out.begin(), P.out.end());
+            if (!(g == order) && 1.5 * w_free < w_class) { free_order = true; order = g; n_outer = -1; }
+            if (prep != nullptr && !prep->partial && !prep->no_runs && std::popcount(contr_set) == 1 && J.nout > 0) {   // sorted unique stream: lazy sorted runs (single contracted label first, outputs in output order)
+                LabelOrder ro;
+                ro.push(static_cast<Label>(std::countr_zero(contr_set)));
+                for (int i = 0; i < J.nout; ++i) ro.push(outl(i));
                 double leaves_r = 0;
-                const double kHeap = dispatch_constants().heap_visit;   // visit-equivalents per leaf of the heap merge: fitted on hd6_x_sparse and hd6_huge (class order 27 ns, runs 21 ns per visit incl. the merge); the visit COUNT model is exact there (786M/286M predicted = measured)
+                const double kHeap = dispatch_constants().heap_visit;   // visit-equivalents per leaf of the heap merge: fitted on hd6_x_sparse and hd6_huge
                 const double w_r = work(ro, leaves_r) + kHeap * leaves_r + reorder_cost(ro);
                 if (std::getenv("LOGDS_DEBUG_PLAN")) std::fprintf(stderr, "plan: w_class %.4g w_free %.4g w_runs %.4g (leaves_r %.4g)\n", w_class, w_free, w_r, leaves_r);
                 if (1.5 * w_r < std::min(w_class, w_free)) prep->want_runs = true;
             }
         }
     }
-    if (prep && prep->want_runs && contr_set.size() == 1 && !P.out.empty()) {
-        order = std::string(1, *contr_set.begin()) + std::string(P.out.begin(), P.out.end());
+    if (prep && prep->want_runs && std::popcount(contr_set) == 1 && J.nout > 0) {
+        order = LabelOrder{};
+        order.push(static_cast<Label>(std::countr_zero(contr_set)));
+        for (int i = 0; i < J.nout; ++i) order.push(outl(i));
         n_outer = -1; free_order = true; prep->runs_ok = true;
     }
     if (prep != nullptr) {
-        std::set<char> L;
+        std::uint64_t Lm = 0;
         double w = 0, lv = 0, lv_sp = 1;
-        std::size_t n_in = order.size();   // trailing labels owned by no sparse operand: dense inner rows (SIMD row kernel), priced per element and not per visit
-        while (n_in > 0 && !sparse_owned.count(order[n_in - 1])) --n_in;
+        int n_in = order.n;   // trailing labels owned by no sparse operand: dense inner rows (SIMD row kernel), priced per element and not per visit
+        while (n_in > 0 && !((sparse_owned >> order.a[static_cast<std::size_t>(n_in) - 1]) & 1u)) --n_in;
         double inner = 1;
-        for (std::size_t q = 0; q < order.size(); ++q) {
-            L.insert(order[q]); lv = tuples(L);
-            if (q < n_in) { w += lv; lv_sp = lv; } else inner *= static_cast<double>(size.at(order[q]));
+        for (int q = 0; q < order.n; ++q) {
+            const Label ol = order.a[static_cast<std::size_t>(q)];
+            Lm |= std::uint64_t{1} << ol; lv = tuples(Lm);
+            if (q < n_in) { w += lv; lv_sp = lv; } else inner *= static_cast<double>(size[ol]);
         }
-        if (n_in == order.size()) inner = 1;
+        if (n_in == order.n) inner = 1;
         {
             int nd = 0;
             for (std::size_t k = 0; k < nops; ++k) {
                 if (args[k].sparse || args[k].nc_sparse) continue;
                 bool touches = false;
-                for (std::size_t q = n_in; q < order.size(); ++q) if (P.in[k].find(order[q]) != std::string::npos) touches = true;
+                for (int q = n_in; q < order.n; ++q) if ((J.in_mask[k] >> order.a[static_cast<std::size_t>(q)]) & 1u) touches = true;
                 nd += touches ? 1 : 0;
             }
             prep->pred_inner_nd = nd;
         }
         {   // per-depth candidates at depths where >= 2 sparse operands own the label: the intersection iterates the shortest fibre (per parent) and probes/merges the others, so the
             // candidates scanned are  N_d * min_k f_k  with f_k = occupied(k, L_{d+1}) / occupied(k, L_d); matched ones are already in `visits`, the rest is priced by join_scan_ns
-            auto proj = [&](std::size_t k, const std::set<char>& Ls) {
-                double cells = 1;
-                std::vector<int> axes;
-                for (std::size_t a = 0; a < P.in[k].size(); ++a) if (Ls.count(P.in[k][a])) { cells *= static_cast<double>(size.at(P.in[k][a])); axes.push_back(static_cast<int>(a)); }
-                if (axes.empty()) return 1.0;
-                const Coo& S = *args[k].sparse;
-                double occ = std::min(cells, static_cast<double>(S.nnz()));
-                if (S.nnz() >= stats_min_nnz()) {
-                    const std::vector<int> ord = S.order();
-                    bool prefix = axes.size() <= ord.size();
-                    for (std::size_t q = 0; prefix && q < axes.size(); ++q) prefix = std::find(axes.begin(), axes.end(), ord[q]) != axes.end();
-                    if (prefix) occ = static_cast<double>(S.prefix_counts()[axes.size() - 1]);
-                    else { const std::vector<double>& d = S.axis_distinct(); double prod = 1; for (int a : axes) prod *= d[static_cast<std::size_t>(a)]; occ = std::min(occ, prod); }
-                }
+            auto proj = [&](std::size_t k, std::uint64_t Ls) {
+                double cells;
+                std::array<int, kEqMaxRank> axes;
+                int na;
+                const double occ = projection(k, Ls, cells, axes, na);
+                if (na == 0) return 1.0;
                 return std::max(1.0, occ);
             };
-            std::set<char> Lp;
+            std::uint64_t Lp = 0;
             double scan = 0;
-            for (std::size_t q = 0; q < n_in; ++q) {
-                std::set<char> Ln = Lp; Ln.insert(order[q]);
+            for (int q = 0; q < n_in; ++q) {
+                const Label ol = order.a[static_cast<std::size_t>(q)];
+                const std::uint64_t Ln = Lp | (std::uint64_t{1} << ol);
                 int owners = 0;
                 double fmin = 1e300;
                 for (std::size_t k = 0; k < nops; ++k) {
-                    if (!args[k].sparse || P.in[k].find(order[q]) == std::string::npos) continue;
+                    if (!args[k].sparse || !((J.in_mask[k] >> ol) & 1u)) continue;
                     ++owners;
                     fmin = std::min(fmin, proj(k, Ln) / proj(k, Lp));
                 }
@@ -313,32 +347,31 @@ Coo join_once(const ParsedEq& P, const std::vector<Arg>& args, EinsumStats* stat
             }
             prep->pred_scan = scan;
         }
-        prep->pred_leaf_sp = lv_sp; prep->pred_visits = w; prep->pred_leaves = lv; prep->pred_inner = n_in == order.size() ? 0 : lv_sp * inner; prep->order = order;
+        prep->pred_leaf_sp = lv_sp; prep->pred_visits = w; prep->pred_leaves = lv; prep->pred_inner = n_in == order.n ? 0 : lv_sp * inner; prep->order = order;
         double oc = 1;
-        for (char ch : outset) oc *= static_cast<double>(size.at(ch));
+        LO.each(outset, [&](Label l) { oc *= static_cast<double>(size[l]); });
         prep->pred_out_cells = std::min({oc, tuples(outset), lv});   // distinct cells <= terms (leaves)
         if (prep->dry) return Coo();
     }
-    const int D = static_cast<int>(order.size());
+    const int D = order.n;
     if (D > csf::kMaxDepth) throw std::invalid_argument("coo::einsum: too many labels");
     std::vector<std::int64_t> sz(static_cast<std::size_t>(D));
-    for (int d = 0; d < D; ++d) sz[static_cast<std::size_t>(d)] = size.at(order[static_cast<std::size_t>(d)]);
+    for (int d = 0; d < D; ++d) sz[static_cast<std::size_t>(d)] = size[order.a[static_cast<std::size_t>(d)]];
     std::vector<std::int64_t> ostride(static_cast<std::size_t>(D), 0);
     Dims odims;
     {
         std::int64_t st = 1;
-        for (std::size_t i = P.out.size(); i-- > 0;) { ostride[order.find(P.out[i])] = st; st *= size.at(P.out[i]); }
-        for (char ch : P.out) odims.push_back(size.at(ch));
+        for (int i = J.nout; i-- > 0;) { ostride[static_cast<std::size_t>(order.find(outl(i)))] = st; st *= size[outl(i)]; }
+        for (int i = 0; i < J.nout; ++i) odims.push_back(size[outl(i)]);
     }
 
     // automatic accumulation precision: fast float rows keep the error proportional to the sum of |terms| (it does NOT shrink with the number of terms, unlike a blocked/double
     // accumulation), so from ~64 terms per output cell the balanced mode (float blocks flushed to double, ~+12% on MTTKRP) is more accurate than a float GEMM; below that fast is as accurate.
     struct PrecGuard { bool on = false; ~PrecGuard() { if (on) csf::set_precision_override(-1); } } prec_guard;
     if (csf::tuning().precision == 3) {
-        std::set<char> all(order.begin(), order.end());
-        const double leaves = tuples(all);
+        const double leaves = tuples(order_mask);
         double oc = 1;
-        for (char ch : outset) oc *= static_cast<double>(size.at(ch));
+        LO.each(outset, [&](Label l) { oc *= static_cast<double>(size[l]); });
         const double cells = std::max(1.0, std::min({oc, tuples(outset), leaves}));
         csf::set_precision_override(leaves / cells >= static_cast<double>(csf::precision_threshold_terms()) ? 1 : 0);
         prec_guard.on = true;
@@ -355,14 +388,15 @@ Coo join_once(const ParsedEq& P, const std::vector<Arg>& args, EinsumStats* stat
         if (args[k].sparse) reorders_before += args[k].sparse->reorders();
     std::vector<const Coo*> seen_coo;
     for (std::size_t k = 0; k < nops; ++k) {
-        const std::string& l = P.in[k];
+        const int r = J.rank[k];
         const Arg& a = args[k];
         if (a.sparse || a.nc_sparse) {
-            std::set<char> uniq(l.begin(), l.end());
-            if (uniq.size() != l.size()) throw std::invalid_argument("coo::einsum: repeated label inside a sparse operand is not supported");
-            std::vector<int> level_axis(l.size());
+            std::uint64_t uniq = 0;
+            for (int q = 0; q < r; ++q) uniq |= std::uint64_t{1} << lab(k, static_cast<std::size_t>(q));
+            if (std::popcount(uniq) != r) throw std::invalid_argument("coo::einsum: repeated label inside a sparse operand is not supported");
+            std::vector<int> level_axis(static_cast<std::size_t>(r));
             std::iota(level_axis.begin(), level_axis.end(), 0);
-            std::sort(level_axis.begin(), level_axis.end(), [&](int x, int y) { return order.find(l[static_cast<std::size_t>(x)]) < order.find(l[static_cast<std::size_t>(y)]); });
+            std::sort(level_axis.begin(), level_axis.end(), [&](int x, int y) { return order.find(lab(k, static_cast<std::size_t>(x))) < order.find(lab(k, static_cast<std::size_t>(y))); });
             if (a.sparse) {
                 const Coo& C = *a.sparse;
                 // the same tensor bound to two operands (a fixed-mask parameter used twice in one merged equation): the first operand may re-store it in place, a later one
@@ -388,13 +422,13 @@ Coo join_once(const ParsedEq& P, const std::vector<Arg>& args, EinsumStats* stat
             }
             jo[k].sparse = &views[k];
             jo[k].level_of_depth.assign(static_cast<std::size_t>(D), -1);
-            for (std::size_t lv = 0; lv < level_axis.size(); ++lv) jo[k].level_of_depth[order.find(l[static_cast<std::size_t>(level_axis[lv])])] = static_cast<int>(lv);
+            for (std::size_t lv = 0; lv < level_axis.size(); ++lv) jo[k].level_of_depth[static_cast<std::size_t>(order.find(lab(k, static_cast<std::size_t>(level_axis[lv]))))] = static_cast<int>(lv);
         } else {
             jo[k].dense = a.dense;
             jo[k].stride_of_depth.assign(static_cast<std::size_t>(D), 0);
             std::int64_t st = 1;
-            for (std::size_t q = l.size(); q-- > 0;) {
-                jo[k].stride_of_depth[order.find(l[q])] += st;  // a repeated label in a dense operand reads its diagonal
+            for (std::size_t q = static_cast<std::size_t>(r); q-- > 0;) {
+                jo[k].stride_of_depth[static_cast<std::size_t>(order.find(lab(k, q)))] += st;  // a repeated label in a dense operand reads its diagonal
                 st *= a.dense_dims[q];
             }
         }
@@ -405,7 +439,7 @@ Coo join_once(const ParsedEq& P, const std::vector<Arg>& args, EinsumStats* stat
     if (prep) {   // a cursor runs the join: hand over the plan
         prep->keep = std::move(keep); prep->ones_store = std::move(ones_store); prep->views = std::move(views); prep->jo = std::move(jo);
         prep->sz = std::move(sz); prep->ostride = std::move(ostride); prep->odims = std::move(odims); prep->n_outer = n_outer; prep->convert_ms = convert_ms;
-        prep->lead = P.out.empty() ? -1 : static_cast<int>(order.find(P.out[0]));
+        prep->lead = J.nout == 0 ? -1 : order.find(outl(0));
         return Coo();
     }
 
@@ -437,7 +471,7 @@ Coo join_once(const ParsedEq& P, const std::vector<Arg>& args, EinsumStats* stat
         stats->join_ms = join_ms;
         stats->finish_ms = ms_since(t2);
         stats->visits = visits;
-        if (std::getenv("LOGDS_TRACE_ORDER")) std::fprintf(stderr, "order %s visits %zu\n", order.c_str(), visits);
+        if (std::getenv("LOGDS_TRACE_ORDER")) std::fprintf(stderr, "order %s visits %zu\n", order_text(order, J).c_str(), visits);
         stats->out_nnz = out.key.size();
         stats->out_sorted_for_free = so.sorted;
         stats->bitmap_fibres = bm_fibres;
@@ -451,7 +485,7 @@ Coo join_once(const ParsedEq& P, const std::vector<Arg>& args, EinsumStats* stat
 namespace {
 // ---- planning: a single multiway join when it is the right tool, otherwise pairwise steps whose intermediates stay COO ---------------------------
 struct Item {
-    std::string labels;
+    LabSeq labels;   // label ids of the PARENT equation, in axis order
     Dims dims;
     const Coo* sparse = nullptr;
     const NcCoo* nc_sparse = nullptr;
@@ -475,45 +509,46 @@ struct Item {
 
 namespace {
 Coo einsum_core(const Equation& E, const std::vector<Arg>& args, EinsumStats* stats, SortAlgo algo, JoinPrep* last_prep, std::vector<Item>* keepalive, bool allow_free_last = false) {
-    ParsedEq own_P; const ParsedEq& P = parsed(E, args.size(), own_P);
     const std::size_t nops = args.size();
+    if (E.valid == false) throw std::invalid_argument("coo::einsum: unsupported equation");
+    if (E.nin != nops) throw std::invalid_argument("coo::einsum: operand count does not match the equation");
     if (nops == 0 || nops > static_cast<std::size_t>(csf::kMaxOps)) throw std::invalid_argument("coo::einsum: unsupported operand count");
     std::size_t n_sparse = 0;
     for (auto& a : args) n_sparse += (a.sparse || a.nc_sparse) ? 1 : 0;
     if (n_sparse == 0) throw std::invalid_argument("coo::einsum: at least one operand must be sparse (use the dense einsum otherwise)");
+    const LabSeq outl = labels_of_output(E);
     // one join: <= 2 operands, or every operand sparse (worst-case-optimal multiway join: star, triangle, ...), or every dense operand only
     // carries labels that a sparse operand owns or that are output labels (MTTKRP / SPLATT: the dense factors are indexed, never looped over a
     // contracted label the sparse operands do not bind - such a label would multiply the work by its extent, e.g. the "ac" of bi,ia,ac->bc)
     {
-        std::set<char> sparse_owned, outset(P.out.begin(), P.out.end());
+        std::uint64_t sparse_owned = 0;
         for (std::size_t k = 0; k < nops; ++k)
-            if (args[k].sparse || args[k].nc_sparse) sparse_owned.insert(P.in[k].begin(), P.in[k].end());
+            if (args[k].sparse || args[k].nc_sparse) sparse_owned |= E.in_mask[k];
         bool single = nops <= 2 || n_sparse == nops;
         if (!single) {
             single = true;
             for (std::size_t k = 0; k < nops; ++k)
-                if (!(args[k].sparse || args[k].nc_sparse))
-                    for (char ch : P.in[k])
-                        if (!sparse_owned.count(ch) && !outset.count(ch)) single = false;
+                if (!(args[k].sparse || args[k].nc_sparse) && (E.in_mask[k] & ~sparse_owned & ~outl.mask)) single = false;
         }
         if (single) {
             if (last_prep != nullptr && last_prep->dry) last_prep->single = true;
-            return join_once(P, args, stats, algo, nullptr, last_prep, last_prep == nullptr || allow_free_last);
+            return join_once(E, args, stats, algo, nullptr, last_prep, last_prep == nullptr || allow_free_last);
         }
     }
     if (last_prep != nullptr && last_prep->dry) return Coo();
 
+    const LetterOrder LO(E);
     std::vector<Item> items(nops);
-    std::map<char, std::int64_t> size;
+    std::array<std::int64_t, kEqMaxLabels> size{};
     for (std::size_t k = 0; k < nops; ++k) {
-        items[k].labels = P.in[k];
+        items[k].labels = labels_of_operand(E, k);
         items[k].sparse = args[k].sparse;
         items[k].nc_sparse = args[k].nc_sparse;
         items[k].dense = args[k].dense;
         items[k].derived = args[k].derived;
         items[k].ones = args[k].ones;
         items[k].dims = args[k].sparse ? args[k].sparse->dims : args[k].nc_sparse ? args[k].nc_sparse->dims : args[k].dense_dims;
-        for (std::size_t a = 0; a < items[k].dims.size(); ++a) size[P.in[k][a]] = items[k].dims[a];
+        for (std::size_t a = 0; a < items[k].dims.size(); ++a) size[static_cast<std::size_t>(E.lab[k][a])] = items[k].dims[a];
     }
     EinsumStats acc;
     while (items.size() > 1) {
@@ -523,45 +558,40 @@ Coo einsum_core(const Equation& E, const std::vector<Arg>& args, EinsumStats* st
         for (std::size_t i = 0; i < items.size(); ++i)
             for (std::size_t j = i + 1; j < items.size(); ++j) {
                 if (!items[i].is_sparse() && !items[j].is_sparse()) continue;  // dense x dense pairs wait until a sparse item has been absorbed
-                bool shared = false;
-                for (char ch : items[i].labels) shared = shared || items[j].labels.find(ch) != std::string::npos;
-                std::set<char> keep_all(P.out.begin(), P.out.end());
+                const bool shared = (items[i].labels.mask & items[j].labels.mask) != 0;
+                std::uint64_t keep_all = outl.mask;
                 for (std::size_t q = 0; q < items.size(); ++q)
-                    if (q != i && q != j) keep_all.insert(items[q].labels.begin(), items[q].labels.end());
-                std::set<char> uni(items[i].labels.begin(), items[i].labels.end());
-                uni.insert(items[j].labels.begin(), items[j].labels.end());
+                    if (q != i && q != j) keep_all |= items[q].labels.mask;
                 double res = 1;
-                for (char ch : uni)
-                    if (keep_all.count(ch)) res *= static_cast<double>(size.at(ch));
+                LO.each((items[i].labels.mask | items[j].labels.mask) & keep_all, [&](Label ch) { res *= static_cast<double>(size[ch]); });
                 const double score = res * (shared ? 1.0 : 1e6) * ((items[i].is_sparse() || items[j].is_sparse()) ? 1.0 : 4.0);
                 if (score < best) { best = score; bi = static_cast<int>(i); bj = static_cast<int>(j); }
             }
         const Item A = items[static_cast<std::size_t>(bi)], B = items[static_cast<std::size_t>(bj)];
         const bool last = items.size() == 2;
-        std::set<char> keep(P.out.begin(), P.out.end());
+        std::uint64_t keep = outl.mask;
         for (std::size_t q = 0; q < items.size(); ++q)
-            if (static_cast<int>(q) != bi && static_cast<int>(q) != bj) keep.insert(items[q].labels.begin(), items[q].labels.end());
-        std::string out_labels;
-        if (last) out_labels = P.out;
+            if (static_cast<int>(q) != bi && static_cast<int>(q) != bj) keep |= items[q].labels.mask;
+        LabSeq out_labels;
+        if (last) out_labels = outl;
         else {
-            for (char ch : P.out)
-                if ((A.labels.find(ch) != std::string::npos || B.labels.find(ch) != std::string::npos) && out_labels.find(ch) == std::string::npos) out_labels += ch;
-            std::set<char> rest;
-            for (char ch : A.labels + B.labels)
-                if (keep.count(ch) && out_labels.find(ch) == std::string::npos) rest.insert(ch);
-            out_labels.append(rest.begin(), rest.end());
+            for (int i = 0; i < outl.n; ++i) { const int ch = outl.v[static_cast<std::size_t>(i)]; if (((A.labels.mask | B.labels.mask) >> ch & 1u) && !out_labels.has(ch)) out_labels.add(ch); }
+            LO.each((A.labels.mask | B.labels.mask) & keep & ~out_labels.mask, [&](Label ch) { out_labels.add(ch); });   // letter order, as the set of chars gave
         }
         Item R;
         R.labels = out_labels;
-        for (char ch : out_labels) R.dims.push_back(size.at(ch));
+        for (int i = 0; i < out_labels.n; ++i) R.dims.push_back(size[out_labels.v[static_cast<std::size_t>(i)]]);
         EinsumStats st;
+        const LabelList ins2[2] = {A.labels.list(), B.labels.list()};
+        Equation step;   // the pair's own compiled equation (label ids renumbered by first appearance, text only in its own buffer)
+        if (!derive_equation(E, ins2, out_labels.list(), step)) throw std::invalid_argument("coo::einsum: pairwise step too large");
         if (last && last_prep) {   // the last step is handed to a cursor; the intermediates it reads are kept alive with it
-            join_once(ParsedEq{{A.labels, B.labels}, out_labels}, {A.arg(), B.arg()}, &st, algo, nullptr, last_prep, allow_free_last);
+            join_once(step, {A.arg(), B.arg()}, &st, algo, nullptr, last_prep, allow_free_last);
             keepalive->push_back(A);
             keepalive->push_back(B);
             return Coo();
         }
-        R.own_sparse = std::make_shared<Coo>(join_once(ParsedEq{{A.labels, B.labels}, out_labels}, {A.arg(), B.arg()}, &st, algo));
+        R.own_sparse = std::make_shared<Coo>(join_once(step, {A.arg(), B.arg()}, &st, algo));
         R.sparse = R.own_sparse.get();
         acc.convert_ms += st.convert_ms;
         acc.join_ms += st.join_ms;
@@ -817,7 +847,7 @@ bool einsum_into(const Equation& E, const std::vector<Arg>& args, float* out, Ei
                     if (!sparse_owned.count(ch) && !outset.count(ch)) single = false;
     }
     if (!single) return false;   // a pairwise plan has sparse intermediates: the caller takes the COO path and scatters
-    join_once(P, args, stats, SortAlgo::InPlace, out);
+    join_once(E, args, stats, SortAlgo::InPlace, out);
     return true;
 }
 

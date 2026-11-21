@@ -1,6 +1,8 @@
 // sparse_coo_kernels.hpp - the OPERATIONS on COO tensors: the einsum on COO / dense operands (one worst-case-optimal multiway join or pairwise steps), its plan, the pull-driven stream,
 // the row-compressed block result and the backward pass. The representation (Coo, NcCoo, lazy CSF views) is operands/intermediate/sparse_coo.hpp.
 #pragma once
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -41,7 +43,17 @@ struct EinsumStats {
 };
 // Plan-only prediction for the single multiway join of an einsum (no views built, nothing executed): the loop order and the predicted visits (sum over depths of
 // the tuple count), leaves and distinct output cells. `single` is false when the executor would run pairwise steps instead (then the numbers are zero).
-struct JoinPlan { bool single = false, pairwise = false; double scan = 0, visits = 0, leaves = 0, out_cells = 0, inner = 0, interm_cells = 0, leaf = 0, out_elems = 0; int steps = 0, inner_nd = 0; std::string order; };   // inner: elements of dense inner rows (SIMD row kernel); interm_cells: cells of the pairwise intermediates
+// A loop order as label ids (uint8_t, the Equation's first-appearance numbering) + count; pos[] is the inverse (-1 = absent). No text: dump it with the Equation's chr table.
+struct LabelOrder {
+    std::array<std::uint8_t, kEqMaxLabels> a{};
+    std::array<std::int8_t, kEqMaxLabels> pos;
+    int n = 0;
+    LabelOrder() { pos.fill(-1); }
+    void push(std::uint8_t l) { pos[l] = static_cast<std::int8_t>(n); a[static_cast<std::size_t>(n++)] = l; }
+    int find(std::uint8_t l) const { return pos[l]; }
+    bool operator==(const LabelOrder& o) const { return n == o.n && std::equal(a.begin(), a.begin() + n, o.a.begin()); }
+};
+struct JoinPlan { bool single = false, pairwise = false; double scan = 0, visits = 0, leaves = 0, out_cells = 0, inner = 0, interm_cells = 0, leaf = 0, out_elems = 0; int steps = 0, inner_nd = 0; LabelOrder order; };   // inner: elements of dense inner rows (SIMD row kernel); interm_cells: cells of the pairwise intermediates
 JoinPlan plan_einsum(const Equation& E, const std::vector<Arg>& args);
 inline JoinPlan plan_einsum(std::string_view equation, const std::vector<Arg>& args) { const Equation* Ec = compile_equation(equation); if (!Ec || !Ec->valid) throw std::invalid_argument("coo::plan_einsum: unsupported equation"); return plan_einsum(*Ec, args); }   // edge adapter: compiles once
 // Sparse-output einsum (explicit "->" or implicit output). All operands go through ONE worst-case-optimal multiway join; the result is a sorted
