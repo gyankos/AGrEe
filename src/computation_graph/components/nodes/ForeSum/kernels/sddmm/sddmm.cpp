@@ -3,44 +3,37 @@
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/sddmm/sddmm.hpp"
 #include <algorithm>
 #include <stdexcept>
+#include <array>
+#include <span>
 #include <string>
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/dense_einsum.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/maths/dense_kernels.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/sddmm/sddmm_simd.hpp"
 namespace logds::AGREE::coo {
 namespace {
 constexpr std::size_t kMaxOps = 16;
-struct Parsed { std::vector<std::string> in; std::string out; };
-Parsed parse(std::string_view eq) {
-    Parsed p; const auto arrow = eq.find("->");
-    if (arrow == std::string_view::npos) throw std::invalid_argument("einsum_at_pattern: an explicit '->' output is required");
-    p.out = std::string(eq.substr(arrow + 2)); std::string cur;
-    for (char c : eq.substr(0, arrow)) { if (c == ',') { p.in.push_back(cur); cur.clear(); } else if (c != ' ') cur += c; }
-    p.in.push_back(cur);
-    return p;
-}
-
-struct Decomp { std::size_t carrier = 0; std::string t_labels; double t_cells = 0; double t_flops = 0; };
+struct Decomp { std::size_t carrier = 0; LabSeq t_labels; double t_cells = 0; double t_flops = 0; };
 // K >= 3: the carrier is the operand left for the binary pattern stage; the others are contracted into T first. T keeps the labels the others share with the output or the carrier, output labels first
 // (output order), the label shared with the carrier but not in the output LAST so the binary stage reads it contiguously. The carrier is the one that makes T smallest.
-Decomp plan_decomposition(const Parsed& P, const std::vector<IntShape>& shapes) {
-    const std::size_t K = P.in.size(); Decomp best; best.t_cells = 1e300;
-    auto ext = [&](char ch, std::size_t skip) { for (std::size_t k = 0; k < K; ++k) if (k != skip) { const auto pos = P.in[k].find(ch); if (pos != std::string::npos) return static_cast<double>(shapes[k][pos]); } return 1.0; };
+Decomp plan_decomposition(const Equation& E, const std::vector<IntShape>& shapes) {
+    const std::size_t K = E.nin; Decomp best; best.t_cells = 1e300;
+    auto ext = [&](int l, std::size_t skip) { for (std::size_t k = 0; k < K; ++k) if (k != skip) for (int a = 0; a < E.rank[k]; ++a) if (E.lab[k][static_cast<std::size_t>(a)] == l) return static_cast<double>(shapes[k][static_cast<std::size_t>(a)]); return 1.0; };
     for (std::size_t c = 0; c < K; ++c) {
-        std::string tl;
-        for (std::size_t k = 0; k < K; ++k) if (k != c) for (char ch : P.in[k]) if (tl.find(ch) == std::string::npos && (P.out.find(ch) != std::string::npos || P.in[c].find(ch) != std::string::npos)) tl += ch;
-        std::string ord; for (char ch : P.out) if (tl.find(ch) != std::string::npos) ord += ch;
-        for (char ch : tl) if (ord.find(ch) == std::string::npos) ord += ch;
-        double cells = 1; for (char ch : ord) cells *= ext(ch, c);
-        std::string all; double flops = 1;                    // the dense work of forming T: product of the extents of every label of the other operands
-        for (std::size_t k = 0; k < K; ++k) if (k != c) for (char ch : P.in[k]) if (all.find(ch) == std::string::npos) { all += ch; flops *= ext(ch, c); }
+        LabSeq tl;
+        for (std::size_t k = 0; k < K; ++k) if (k != c) for (int a = 0; a < E.rank[k]; ++a) { const int ch = E.lab[k][static_cast<std::size_t>(a)]; if (!tl.has(ch) && (E.kept(ch) || E.in(static_cast<int>(c), ch))) tl.add(ch); }
+        LabSeq ord; for (int q = 0; q < E.nout; ++q) { const int ch = E.out[static_cast<std::size_t>(q)]; if (tl.has(ch)) ord.add(ch); }
+        for (int i = 0; i < tl.n; ++i) { const int ch = tl.v[static_cast<std::size_t>(i)]; if (!ord.has(ch)) ord.add(ch); }
+        double cells = 1; for (int i = 0; i < ord.n; ++i) cells *= ext(ord.v[static_cast<std::size_t>(i)], c);
+        LabSeq all; double flops = 1;                    // the dense work of forming T: product of the extents of every label of the other operands
+        for (std::size_t k = 0; k < K; ++k) if (k != c) for (int a = 0; a < E.rank[k]; ++a) { const int ch = E.lab[k][static_cast<std::size_t>(a)]; if (!all.has(ch)) { all.add(ch); flops *= ext(ch, c); } }
         if (cells < best.t_cells) { best.carrier = c; best.t_labels = ord; best.t_cells = cells; best.t_flops = flops; }
     }
     return best;
 }
 // copy of `v` (labels `lab`) with `label` moved to the last axis; `lab` is updated. The tensor is viewed as [A, L, Bq] (A = axes before the label, Bq = axes after it) and every [L, Bq] slab is transposed
 // in 16x16 tiles, so the copy streams instead of gathering.
-NdVec move_last(const NdVec& v, std::string& lab, char label) {
-    const std::size_t r = lab.size(), pos = lab.find(label);
+NdVec move_last(const NdVec& v, LabSeq& lab, int label) {
+    const std::size_t r = static_cast<std::size_t>(lab.n), pos = static_cast<std::size_t>(lab.find(label));
     std::size_t A = 1, Bq = 1; const std::size_t L = static_cast<std::size_t>(v.shape()[pos]);
     for (std::size_t a = 0; a < pos; ++a) A *= static_cast<std::size_t>(v.shape()[a]);
     for (std::size_t a = pos + 1; a < r; ++a) Bq *= static_cast<std::size_t>(v.shape()[a]);
@@ -54,56 +47,62 @@ NdVec move_last(const NdVec& v, std::string& lab, char label) {
             for (std::size_t l = l0; l < l1; ++l) for (std::size_t q = q0; q < q1; ++q) dst[q * L + l] = src[l * Bq + q];
         }
     }
-    std::string nl; for (std::size_t a = 0; a < r; ++a) if (a != pos) nl += lab[a]; nl += lab[pos]; lab = nl;
+    LabSeq nl; for (std::size_t a = 0; a < r; ++a) if (a != pos) nl.add(lab.v[a]); nl.add(lab.v[pos]); lab = nl;
     return out;
 }
 }  // namespace
 
-static NdVec einsum_at_pattern_impl(std::string_view equation, const std::vector<NdVec>& ops, const Coo& pattern, PatKernel kern, std::vector<float>* cv, std::vector<std::uint64_t>* ckeys) {
-    const Parsed P = parse(equation);
-    if (P.in.size() != ops.size()) throw std::invalid_argument("einsum_at_pattern: operand count does not match the equation");
-    const std::size_t K = ops.size(), R = P.out.size();
+static NdVec einsum_at_pattern_impl(const Equation& E, const std::vector<NdVec>& ops, const Coo& pattern, PatKernel kern, std::vector<float>* cv, std::vector<std::uint64_t>* ckeys) {
+    if (!E.valid) throw std::invalid_argument("einsum_at_pattern: the equation is not supported");
+    if (E.nin != ops.size()) throw std::invalid_argument("einsum_at_pattern: operand count does not match the equation");
+    const std::size_t K = ops.size(), R = E.nout;
     if (K > kMaxOps) throw std::invalid_argument("einsum_at_pattern: too many operands");
+    if (E.has_repeat) throw std::invalid_argument("einsum_at_pattern: repeated labels inside one operand are not supported");
     if (kern != PatKernel::Dot && K >= 3) {   // ones-vector elimination (the new kernels only): a 1-D operand that is all ones and whose label is carried by another operand or the output multiplies by 1 - drop it (the star backward carries one per summed label)
         for (std::size_t k = 0; k < K; ++k) {
             if (ops[k].shape().size() != 1) continue;
-            const char lab = P.in[k][0]; bool carried = P.out.find(lab) != std::string::npos;
-            for (std::size_t q = 0; q < K && !carried; ++q) if (q != k && P.in[q].find(lab) != std::string::npos) carried = true;
+            const int lab = E.lab[k][0]; bool carried = E.kept(lab);
+            for (std::size_t q = 0; q < K && !carried; ++q) if (q != k && E.in(static_cast<int>(q), lab)) carried = true;
             if (!carried) continue;
             const float* v = ops[k].values().data(); const std::size_t n = ops[k].size(); bool ones = true; for (std::size_t i = 0; i < n && ones; ++i) ones = v[i] == 1.f;
             if (!ones) continue;
-            std::string eq; std::vector<NdVec> rest;
-            for (std::size_t q = 0; q < K; ++q) if (q != k) { if (!rest.empty()) eq += ','; eq += P.in[q]; rest.push_back(ops[q]); }
-            return einsum_at_pattern_impl(eq + "->" + P.out, rest, pattern, kern, cv, ckeys);
+            std::array<LabSeq, kEqMaxOps> keep; std::array<LabelList, kEqMaxOps> ins; std::size_t m = 0; std::vector<NdVec> rest;
+            for (std::size_t q = 0; q < K; ++q) if (q != k) { keep[m] = labels_of_operand(E, q); ins[m] = keep[m].list(); ++m; rest.push_back(ops[q]); }
+            const LabSeq ol = labels_of_output(E); Equation R2;
+            if (!derive_equation(E, std::span<const LabelList>(ins.data(), m), ol.list(), R2)) throw std::invalid_argument("einsum_at_pattern: derived equation not representable");
+            return einsum_at_pattern_impl(R2, rest, pattern, kern, cv, ckeys);
         }
     }
     if (K >= 3 && kern != PatKernel::Fused) {   // decompose: contract the dense operands into one dense intermediate T first, then one binary pattern product (SDDMM) with the remaining "carrier" operand
         std::vector<IntShape> shapes; for (const NdVec& o : ops) shapes.push_back(o.shape());
-        const Decomp D = plan_decomposition(P, shapes);
-        std::string eq_t; std::vector<NdVec> others;
-        for (std::size_t k = 0; k < K; ++k) if (k != D.carrier) { if (!others.empty()) eq_t += ','; eq_t += P.in[k]; others.push_back(ops[k]); }
-        const NdVec T = NdVec::einsum(eq_t + "->" + D.t_labels, others);
-        return einsum_at_pattern_impl(P.in[D.carrier] + "," + D.t_labels + "->" + P.out, {ops[D.carrier], T}, pattern, kern, cv, ckeys);
+        const Decomp D = plan_decomposition(E, shapes);
+        std::array<LabSeq, kEqMaxOps> keep; std::array<LabelList, kEqMaxOps> ins; std::size_t m = 0; std::vector<NdVec> others;
+        for (std::size_t k = 0; k < K; ++k) if (k != D.carrier) { keep[m] = labels_of_operand(E, k); ins[m] = keep[m].list(); ++m; others.push_back(ops[k]); }
+        Equation Rt; if (!derive_equation(E, std::span<const LabelList>(ins.data(), m), D.t_labels.list(), Rt)) throw std::invalid_argument("einsum_at_pattern: derived equation not representable");
+        const NdVec T = dense_einsum(Rt, others);
+        const LabSeq cl = labels_of_operand(E, D.carrier), ol = labels_of_output(E); const LabelList two[2] = {cl.list(), D.t_labels.list()}; Equation R2;
+        if (!derive_equation(E, two, ol.list(), R2)) throw std::invalid_argument("einsum_at_pattern: derived equation not representable");
+        return einsum_at_pattern_impl(R2, {ops[D.carrier], T}, pattern, kern, cv, ckeys);
     }
     if (pattern.dims.size() != R) throw std::invalid_argument("einsum_at_pattern: pattern rank does not match the output labels");
-    std::string labels = P.out;                                  // output labels first, then the contracted ones
+    LabSeq labels = labels_of_output(E);                        // output labels first, then the contracted ones
     std::vector<std::int64_t> ext(R); for (std::size_t a = 0; a < R; ++a) ext[a] = pattern.dims[a];
     for (std::size_t k = 0; k < K; ++k) {
-        if (P.in[k].size() != ops[k].shape().size()) throw std::invalid_argument("einsum_at_pattern: operand rank does not match its labels");
-        for (std::size_t a = 0; a < P.in[k].size(); ++a) {
-            const char c = P.in[k][a]; const std::int64_t e = ops[k].shape()[a];
-            if (P.in[k].find(c) != a) throw std::invalid_argument("einsum_at_pattern: repeated labels inside one operand are not supported");
-            const auto pos = labels.find(c);
-            if (pos == std::string::npos) { labels += c; ext.push_back(e); }
-            else if (ext[pos] != e) throw std::invalid_argument(std::string("einsum_at_pattern: extent mismatch on label ") + c);
+        if (static_cast<std::size_t>(E.rank[k]) != ops[k].shape().size()) throw std::invalid_argument("einsum_at_pattern: operand rank does not match its labels");
+        for (std::size_t a = 0; a < static_cast<std::size_t>(E.rank[k]); ++a) {
+            const int c = E.lab[k][a]; const std::int64_t e = ops[k].shape()[a];
+            const int pos = labels.find(c);
+            if (pos < 0) { labels.add(c); ext.push_back(e); }
+            else if (ext[static_cast<std::size_t>(pos)] != e) throw std::invalid_argument(std::string("einsum_at_pattern: extent mismatch on label ") + E.chr[static_cast<std::size_t>(c)]);
         }
     }
-    const std::size_t Lb = labels.size(), C = Lb - R;            // C contracted labels
+    const std::size_t Lb = static_cast<std::size_t>(labels.n), C = Lb - R;            // C contracted labels
+    std::array<std::uint8_t, kEqMaxLabels> posof{}; for (int i = 0; i < labels.n; ++i) posof[labels.v[static_cast<std::size_t>(i)]] = static_cast<std::uint8_t>(i);
     std::vector<std::vector<std::uint64_t>> stride(K, std::vector<std::uint64_t>(Lb, 0));   // 0 = the operand does not carry the label
     std::vector<std::vector<bool>> has(K, std::vector<bool>(Lb, false));
     for (std::size_t k = 0; k < K; ++k) {
         std::uint64_t s = 1;
-        for (std::size_t a = P.in[k].size(); a-- > 0;) { const auto pos = labels.find(P.in[k][a]); stride[k][pos] = s; has[k][pos] = true; s *= static_cast<std::uint64_t>(ops[k].shape()[a]); }
+        for (std::size_t a = E.rank[k]; a-- > 0;) { const std::size_t pos = posof[E.lab[k][a]]; stride[k][pos] = s; has[k][pos] = true; s *= static_cast<std::uint64_t>(ops[k].shape()[a]); }
     }
     IntShape oshape(pattern.dims.begin(), pattern.dims.end());
     // cv != nullptr: COMPACT output - only the stored values (in storage order) go to *cv, and the original keys to *ckeys; no dense result, no zero fill, no scatter
@@ -119,7 +118,7 @@ static NdVec einsum_at_pattern_impl(std::string_view equation, const std::vector
                     std::vector<std::uint32_t> t_row, t_col; std::vector<std::uint64_t> t_flat, t_ptr, t_e; bool t_ready = false;
                     std::vector<std::uint64_t> c_a, c_b, c_e; bool c_ready = false; };   // c_*: the cells in B-row order (sddmm.colsorted.*): the two offsets and the storage index   // t_*: the cells sorted by A row (sddmm.tiled.dense), built on first use
     thread_local std::vector<Struct> cache; thread_local std::uint64_t tick = 0;
-    std::uint64_t ck = pattern.pattern_hash() * 0x9E3779B97F4A7C15ull ^ nnz; for (char ch : equation) ck = (ck ^ static_cast<unsigned char>(ch)) * 0x100000001B3ull;
+    std::uint64_t ck = pattern.pattern_hash() * 0x9E3779B97F4A7C15ull ^ nnz; ck = (ck ^ structure_hash(E)) * 0x100000001B3ull;
     // pattern_hash() is independent of the stored order (it is carried through reorder()), but the offsets below are indexed by STORAGE position and the compact result is delivered in storage order:
     // a planner that re-stored the same pattern in another loop order (the forward SpMM of a pinned parameter) must not hit an entry built for the old order
     ck = (ck ^ static_cast<std::uint64_t>(pattern.reorders())) * 0x100000001B3ull;
@@ -162,9 +161,11 @@ static NdVec einsum_at_pattern_impl(std::string_view equation, const std::vector
     if (K == 2 && C == 1 && (stride[0][R] != 1 || stride[1][R] != 1) && has[0][R] && has[1][R]) {   // strided contraction (bh,bk->kh): one copy of each operand puts the label last
         const double work = static_cast<double>(nnz) * static_cast<double>(ext[R]);
         if (static_cast<double>(ops[0].size() + ops[1].size()) <= work) {
-            std::string l0 = P.in[0], l1 = P.in[1]; const char lab = labels[R];
+            LabSeq l0 = labels_of_operand(E, 0), l1 = labels_of_operand(E, 1); const int lab = labels.v[R];
             NdVec a = stride[0][R] == 1 ? ops[0] : move_last(ops[0], l0, lab), b = stride[1][R] == 1 ? ops[1] : move_last(ops[1], l1, lab);
-            return einsum_at_pattern_impl(l0 + "," + l1 + "->" + P.out, {a, b}, pattern, kern, cv, ckeys);
+            const LabelList two[2] = {l0.list(), l1.list()}; const LabSeq ol = labels_of_output(E); Equation R2;
+            if (!derive_equation(E, two, ol.list(), R2)) throw std::invalid_argument("einsum_at_pattern: derived equation not representable");
+            return einsum_at_pattern_impl(R2, {a, b}, pattern, kern, cv, ckeys);
         }
     }
     if (K == 2 && C == 1 && stride[0][R] == 1 && stride[1][R] == 1) {   // g[.., n] D[.., n]: a dot product per stored cell
@@ -279,32 +280,32 @@ static NdVec einsum_at_pattern_impl(std::string_view equation, const std::vector
     return result;
 }
 
-NdVec einsum_at_pattern(std::string_view equation, const std::vector<NdVec>& ops, const Coo& pattern) { return einsum_at_pattern_impl(equation, ops, pattern, PatKernel::Dot, nullptr, nullptr); }
-NdVec einsum_at_pattern_kernel(PatKernel k, std::string_view equation, const std::vector<NdVec>& ops, const Coo& pattern) { return einsum_at_pattern_impl(equation, ops, pattern, k, nullptr, nullptr); }
-Coo einsum_at_pattern_compact(PatKernel k, std::string_view equation, const std::vector<NdVec>& ops, const Coo& pattern) {
+NdVec einsum_at_pattern(const Equation& E, const std::vector<NdVec>& ops, const Coo& pattern) { return einsum_at_pattern_impl(E, ops, pattern, PatKernel::Dot, nullptr, nullptr); }
+NdVec einsum_at_pattern_kernel(PatKernel k, const Equation& E, const std::vector<NdVec>& ops, const Coo& pattern) { return einsum_at_pattern_impl(E, ops, pattern, k, nullptr, nullptr); }
+Coo einsum_at_pattern_compact(PatKernel k, const Equation& E, const std::vector<NdVec>& ops, const Coo& pattern) {
     std::vector<float> vals; std::vector<std::uint64_t> keys;
-    einsum_at_pattern_impl(equation, ops, pattern, k, &vals, &keys);
+    einsum_at_pattern_impl(E, ops, pattern, k, &vals, &keys);
     Coo r(pattern);                                   // same keys, same storage order (the values below are indexed by storage position)
     std::copy(vals.begin(), vals.end(), r.val.begin());
     return r;
 }
-std::vector<float> einsum_at_pattern_values(PatKernel k, std::string_view equation, const std::vector<NdVec>& ops, const Coo& pattern) {
-    std::vector<float> vals; einsum_at_pattern_impl(equation, ops, pattern, k, &vals, nullptr); return vals;
+std::vector<float> einsum_at_pattern_values(PatKernel k, const Equation& E, const std::vector<NdVec>& ops, const Coo& pattern) {
+    std::vector<float> vals; einsum_at_pattern_impl(E, ops, pattern, k, &vals, nullptr); return vals;
 }
 
-bool pattern_cost(std::string_view equation, const std::vector<IntShape>& shapes, const Coo& pattern, PatternCost& pc) {
-    Parsed P; try { P = parse(equation); } catch (const std::exception&) { return false; }
-    const std::size_t K = P.in.size();
-    if (K != shapes.size() || K < 2 || P.out.size() != pattern.dims.size()) return false;
-    std::string labels = P.out; std::vector<std::int64_t> ext(pattern.dims.begin(), pattern.dims.end());
+bool pattern_cost(const Equation& E, const std::vector<IntShape>& shapes, const Coo& pattern, PatternCost& pc) {
+    if (!E.valid || E.has_repeat) return false;
+    const std::size_t K = E.nin;
+    if (K != shapes.size() || K < 2 || static_cast<std::size_t>(E.nout) != pattern.dims.size()) return false;
+    LabSeq labels = labels_of_output(E); std::vector<std::int64_t> ext(pattern.dims.begin(), pattern.dims.end());
     for (std::size_t k = 0; k < K; ++k) {
-        if (P.in[k].size() != shapes[k].size()) return false;
-        for (std::size_t a = 0; a < P.in[k].size(); ++a) { const char c = P.in[k][a]; if (P.in[k].find(c) != a) return false; const auto pos = labels.find(c); if (pos == std::string::npos) { labels += c; ext.push_back(shapes[k][a]); } else if (ext[pos] != shapes[k][a]) return false; }
+        if (static_cast<std::size_t>(E.rank[k]) != shapes[k].size()) return false;
+        for (std::size_t a = 0; a < shapes[k].size(); ++a) { const int c = E.lab[k][a]; const int pos = labels.find(c); if (pos < 0) { labels.add(c); ext.push_back(shapes[k][a]); } else if (ext[static_cast<std::size_t>(pos)] != shapes[k][a]) return false; }
     }
-    double kc = 1; for (std::size_t l = P.out.size(); l < labels.size(); ++l) kc *= static_cast<double>(ext[l]);
+    double kc = 1; for (int l = E.nout; l < labels.n; ++l) kc *= static_cast<double>(ext[static_cast<std::size_t>(l)]);
     pc.fused_work = static_cast<double>(pattern.nnz()) * kc;   // all contracted extents: the work of the fused walk (no dense intermediate)
     pc.nnz = static_cast<double>(pattern.nnz()); pc.cells = static_cast<double>(pattern.numel()); pc.contracted = kc; pc.t_flops = 0; pc.t_cells = 0;
-    if (K >= 3) { const Decomp D = plan_decomposition(P, shapes); pc.t_flops = D.t_flops; pc.t_cells = D.t_cells; pc.contracted = 1; for (char ch : P.in[D.carrier]) if (P.out.find(ch) == std::string::npos) pc.contracted *= static_cast<double>(ext[labels.find(ch)]); }
+    if (K >= 3) { const Decomp D = plan_decomposition(E, shapes); pc.t_flops = D.t_flops; pc.t_cells = D.t_cells; pc.contracted = 1; for (int a = 0; a < E.rank[D.carrier]; ++a) { const int ch = E.lab[D.carrier][static_cast<std::size_t>(a)]; if (!E.kept(ch)) pc.contracted *= static_cast<double>(ext[static_cast<std::size_t>(labels.find(ch))]); } }
     return true;
 }
 }  // namespace logds::AGREE::coo

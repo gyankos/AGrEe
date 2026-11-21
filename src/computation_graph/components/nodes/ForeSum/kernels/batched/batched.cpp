@@ -69,21 +69,32 @@ LOGDS_CLONES3 void own_kernel(const std::uint64_t* key, const float* val, std::s
     }
 }
 }  // namespace
-bool shape(const std::string& eq, const std::vector<Arg>& args, Shape& sh) {
-    if (args.size() != 2) return false;
-    const auto arrow = eq.find("->"), comma = eq.find(',');
-    if (arrow == std::string::npos || comma == std::string::npos) return false;
-    sh.si = args[0].sparse ? 0 : 1;
-    const Arg& sa = args[static_cast<std::size_t>(sh.si)]; const Arg& da = args[static_cast<std::size_t>(1 - sh.si)];
-    if (!sa.sparse || !da.dense || sa.derived || sa.ones) return false;
-    const std::string l0 = eq.substr(0, comma), l1 = eq.substr(comma + 1, arrow - comma - 1);
-    sh.lo = eq.substr(arrow + 2); sh.ls = sh.si == 0 ? l0 : l1; sh.ld = sh.si == 0 ? l1 : l0;
-    if (!mkl::matricise_batched(sh.ls, sh.ld, sh.lo, sa.sparse->dims, da.dense_dims, sh.Bt, sh.M, sh.K, sh.N)) return false;
+namespace {
+// S = batch|M|K, D = batch|K|N, C = batch|M|N from the compiled equation (the pair classifier of equation.hpp); the sparse operand must be stored in identity order
+bool classify(const Equation& E, const std::vector<Arg>& args, int si, Shape& sh) {
+    if (!E.valid || E.nin != 2 || args.size() != 2) return false;
+    const Arg& sa = args[static_cast<std::size_t>(si)]; const Arg& da = args[static_cast<std::size_t>(1 - si)];
+    if (!sa.sparse || !da.dense) return false;
+    PairCls R;
+    if (!classify_pair(E, si, 1 - si, -1, sa.sparse->dims, da.dense_dims, R) || !pair_out_matches(E, R)) return false;
     const std::vector<int> ord = sa.sparse->order();
     for (std::size_t l = 0; l < ord.size(); ++l) if (ord[l] != static_cast<int>(l)) return false;
+    sh.si = si; sh.Bt = R.Bt; sh.M = R.M; sh.K = R.K; sh.N = R.N;
     sh.out_dims.clear(); sh.nprefix = 0;
-    for (char ch : sh.lo) { const auto ps = sh.ls.find(ch); if (ps != std::string::npos) { sh.out_dims.push_back(sa.sparse->dims[ps]); ++sh.nprefix; } else sh.out_dims.push_back(da.dense_dims[sh.ld.find(ch)]); }
+    const auto axis_of = [&](int k, int l) { for (int a2 = 0; a2 < E.rank[static_cast<std::size_t>(k)]; ++a2) if (E.lab[static_cast<std::size_t>(k)][static_cast<std::size_t>(a2)] == l) return static_cast<std::size_t>(a2); return std::size_t{0}; };
+    for (int q = 0; q < E.nout; ++q) {
+        const int l = E.out[static_cast<std::size_t>(q)];
+        if (E.in(si, l)) { sh.out_dims.push_back(sa.sparse->dims[axis_of(si, l)]); ++sh.nprefix; } else sh.out_dims.push_back(da.dense_dims[axis_of(1 - si, l)]);
+    }
     return true;
+}
+}  // namespace
+bool shape(const Equation& E, const std::vector<Arg>& args, Shape& sh) {
+    if (args.size() != 2) return false;
+    const int si = args[0].sparse ? 0 : 1;
+    const Arg& sa = args[static_cast<std::size_t>(si)]; const Arg& da = args[static_cast<std::size_t>(1 - si)];
+    if (!sa.sparse || !da.dense || sa.derived || sa.ones) return false;
+    return classify(E, args, si, sh);
 }
 std::size_t live_rows(const Coo& S, std::int64_t M, std::int64_t K) { return live_of(S, M, K, false)->rows.size(); }
 bool prefer_huge(double live, double rows, double N, double c4, double c2) {
@@ -93,18 +104,13 @@ bool prefer_huge(double live, double rows, double N, double c4, double c2) {
     const double t4 = P * (1.0 - std::exp(-live / P)) * c4, t2 = H * (1.0 - std::exp(-live / H)) * c2;
     return t2 < t4;
 }
-bool run(const std::string& eq, const std::vector<Arg>& args, bool mkl_kernel, RowSparse* rs, float* dense_out, Stats* st, int threads) {
+bool run(const Equation& E, const std::vector<Arg>& args, bool mkl_kernel, RowSparse* rs, float* dense_out, Stats* st, int threads) {
     if (args.size() != 2 || (rs == nullptr) == (dense_out == nullptr)) return false;
-    const auto arrow = eq.find("->"), comma = eq.find(',');
-    if (arrow == std::string::npos || comma == std::string::npos) return false;
     const int si = args[0].sparse ? 0 : 1;
     if (!args[static_cast<std::size_t>(si)].sparse || !args[static_cast<std::size_t>(1 - si)].dense) return false;
-    const std::string l0 = eq.substr(0, comma), l1 = eq.substr(comma + 1, arrow - comma - 1), lo = eq.substr(arrow + 2);
     const Coo& S = *args[static_cast<std::size_t>(si)].sparse;
-    std::int64_t Bt, M, K, N;
-    if (!mkl::matricise_batched(si == 0 ? l0 : l1, si == 0 ? l1 : l0, lo, S.dims, args[static_cast<std::size_t>(1 - si)].dense_dims, Bt, M, K, N)) return false;
-    const std::vector<int> ord = S.order();
-    for (std::size_t l = 0; l < ord.size(); ++l) if (ord[l] != static_cast<int>(l)) return false;
+    Shape sh; if (!classify(E, args, si, sh)) return false;
+    const std::int64_t Bt = sh.Bt, M = sh.M, K = sh.K, N = sh.N;
     const float* D = args[static_cast<std::size_t>(1 - si)].dense;
     const std::size_t nnz = S.nnz(), uN = static_cast<std::size_t>(N);
     const std::uint64_t uK = static_cast<std::uint64_t>(K), uM = static_cast<std::uint64_t>(M);
@@ -112,9 +118,7 @@ bool run(const std::string& eq, const std::vector<Arg>& args, bool mkl_kernel, R
     const std::size_t nl = L->rows.size();
     if (st) { st->live_rows = static_cast<double>(nl); st->nnz = static_cast<double>(nnz); st->N = static_cast<double>(N); st->rows_total = static_cast<double>(Bt * M); }
     if (rs) {
-        const std::string& lsp = si == 0 ? l0 : l1; const std::string& ldn = si == 0 ? l1 : l0;
-        rs->dims.clear(); rs->nprefix = 0;
-        for (char ch : lo) { const auto ps = lsp.find(ch); if (ps != std::string::npos) { rs->dims.push_back(S.dims[ps]); ++rs->nprefix; } else rs->dims.push_back(args[static_cast<std::size_t>(1 - si)].dense_dims[ldn.find(ch)]); }
+        rs->dims = sh.out_dims; rs->nprefix = sh.nprefix;
         rs->tail = N; rs->row = L->rows;
         rs->data = FloatBuf::uninitialised(nl * uN);
     }
@@ -160,8 +164,8 @@ bool run(const std::string& eq, const std::vector<Arg>& args, bool mkl_kernel, R
     return false;
 #endif
 }
-bool run_stream(const std::string& eq, const std::vector<Arg>& args, bool mkl_kernel, const BlockSink& sink, Stats* st, std::size_t block_rows) {
-    Shape sh; if (!shape(eq, args, sh)) return false;
+bool run_stream(const Equation& E, const std::vector<Arg>& args, bool mkl_kernel, const BlockSink& sink, Stats* st, std::size_t block_rows) {
+    Shape sh; if (!shape(E, args, sh)) return false;
     const Coo& S = *args[static_cast<std::size_t>(sh.si)].sparse;
     const float* D = args[static_cast<std::size_t>(1 - sh.si)].dense;
     const std::size_t nnz = S.nnz(), uN = static_cast<std::size_t>(sh.N);

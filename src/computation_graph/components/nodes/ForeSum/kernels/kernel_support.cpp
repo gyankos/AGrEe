@@ -33,7 +33,7 @@ const Ids& I() { static const Ids i; return i; }
 // ---- probes -----------------------------------------------------------------------------------------------------------------------------------
 bool probe_batched(const Equation& E, const std::vector<Arg>& a, Feat& f) {
     batched::Shape sh;
-    if (!E.valid || !batched::shape(text_of(E), a, sh) || sh.Bt <= 1) return false;
+    if (!E.valid || !batched::shape(E, a, sh) || sh.Bt <= 1) return false;
     const double rows = static_cast<double>(sh.Bt * sh.M), N = static_cast<double>(sh.N);
     const double live = static_cast<double>(batched::live_rows(*a[static_cast<std::size_t>(sh.si)].sparse, sh.M, sh.K)), nnz = static_cast<double>(a[static_cast<std::size_t>(sh.si)].sparse->nnz());
     const double P = std::max(1.0, rows * N * 4.0 / 4096.0), H = std::max(1.0, P / 512.0);
@@ -44,7 +44,7 @@ bool probe_batched(const Equation& E, const std::vector<Arg>& a, Feat& f) {
 }
 bool probe_tspmm(const Equation& E, const std::vector<Arg>& a, Feat& f) {
     tspmm::Shape sh;
-    if (!E.valid || !tspmm::shape(text_of(E), a, sh)) { if (std::getenv("LOGDS_DEBUG_TSPMM")) std::fprintf(stderr, "tspmm probe: no (%s)\n", text_of(E).c_str()); return false; }
+    if (!E.valid || !tspmm::shape(E, a, sh)) { if (std::getenv("LOGDS_DEBUG_TSPMM")) std::fprintf(stderr, "tspmm probe: no (%s)\n", text_of(E).c_str()); return false; }
     const double nnz = static_cast<double>(a[static_cast<std::size_t>(sh.si)].sparse->nnz()), N = static_cast<double>(sh.N), rows = static_cast<double>(sh.Bt) * static_cast<double>(sh.C);
     const double live = std::min(nnz, rows);
     f.v[I().nnz] = nnz; f.v[I().N] = N; f.v[I().nnzN] = nnz * N; f.v[I().live] = live; f.v[I().liveN] = live * N; f.v[I().cells] = rows * N;
@@ -58,7 +58,7 @@ bool probe_sddmm(const Equation& E, const std::vector<Arg>& a, Feat& f) {
     const Coo* pat = request_pattern();
     if (!pat || !E.valid || a.size() < 2) return false;
     for (const Arg& x : a) if (x.sparse || !x.dense) return false;
-    PatternCost pc; if (!pattern_cost(text_of(E), dense_shapes(a), *pat, pc)) return false;
+    PatternCost pc; if (!pattern_cost(E, dense_shapes(a), *pat, pc)) return false;
     f.v[feature_id("pat_nnz")] = pc.nnz; f.v[feature_id("pat_work")] = pc.nnz * pc.contracted; f.v[feature_id("pat_fwork")] = pc.fused_work; f.v[feature_id("pat_tflops")] = pc.t_flops; f.v[feature_id("pat_tcells")] = pc.t_cells;
     { double oc = 0; for (const Arg& x : a) { double n = 1; for (auto d : x.dense_dims) n *= static_cast<double>(d); oc += n; } f.v[feature_id("pat_opcells")] = oc; }   // operand cells: what the operand transposes of the strided contraction copy
     f.v[feature_id("pat_dflops")] = pc.cells * pc.contracted;                       // work of the dense product of the binary stage (the tiled route does it per row panel)
@@ -73,7 +73,7 @@ bool run_sddmm(const Equation& E, const std::vector<Arg>& a, Output& o) {
     const Coo* pat = request_pattern(); if (!pat) return false;
     std::vector<NdVec> ops;
     for (const Arg& x : a) { IntShape sh(x.dense_dims.begin(), x.dense_dims.end()); std::size_t n = 1; for (auto d : sh) n *= static_cast<std::size_t>(d); ops.emplace_back(sh, FloatBuf::view(x.dense, n, nullptr)); }
-    NdVec r = einsum_at_pattern(text_of(E), ops, *pat);
+    NdVec r = einsum_at_pattern(E, ops, *pat);
     o.format = Format::Dense; o.dims = pat->dims; o.dense = r.values();
     return true;
 }
@@ -81,7 +81,7 @@ static bool run_sddmm_k(PatKernel k, const Equation& E, const std::vector<Arg>& 
     const Coo* pat = request_pattern(); if (!pat) return false;
     std::vector<NdVec> ops;
     for (const Arg& x : a) { IntShape sh(x.dense_dims.begin(), x.dense_dims.end()); std::size_t n = 1; for (auto d : sh) n *= static_cast<std::size_t>(d); ops.emplace_back(sh, FloatBuf::view(x.dense, n, nullptr)); }
-    NdVec r = einsum_at_pattern_kernel(k, text_of(E), ops, *pat);
+    NdVec r = einsum_at_pattern_kernel(k, E, ops, *pat);
     o.format = Format::Dense; o.dims = pat->dims; o.dense = r.values();
     return true;
 }
@@ -89,7 +89,7 @@ static bool run_sddmm_c(PatKernel k, const Equation& E, const std::vector<Arg>& 
     const Coo* pat = request_pattern(); if (!pat) return false;
     std::vector<NdVec> ops;
     for (const Arg& x : a) { IntShape sh(x.dense_dims.begin(), x.dense_dims.end()); std::size_t n = 1; for (auto d : sh) n *= static_cast<std::size_t>(d); ops.emplace_back(sh, FloatBuf::view(x.dense, n, nullptr)); }
-    o.coo = einsum_at_pattern_compact(k, text_of(E), ops, *pat); o.format = Format::Coo; o.dims = pat->dims;
+    o.coo = einsum_at_pattern_compact(k, E, ops, *pat); o.format = Format::Coo; o.dims = pat->dims;
     return true;
 }
 bool run_sddmm_coo(const Equation& E, const std::vector<Arg>& a, Output& o) { return run_sddmm_c(PatKernel::Dot, E, a, o); }
@@ -109,20 +109,20 @@ bool run_sddmm_tiled(const Equation& E, const std::vector<Arg>& a, Output& o) { 
 bool run_sddmm_cellvec(const Equation& E, const std::vector<Arg>& a, Output& o) { return run_sddmm_k(PatKernel::CellVec, E, a, o); }
 std::function<bool(const Equation&, const std::vector<Arg>&, Output&)> run_tspmm(tspmm::Kernel k) {
     return [k](const Equation& E, const std::vector<Arg>& a, Output& o) {
-        tspmm::Shape sh; const std::string eq = text_of(E);
-        if (!tspmm::shape(eq, a, sh)) return false;
+        tspmm::Shape sh;
+        if (!tspmm::shape(E, a, sh)) return false;
         o.dims = sh.out_dims; o.format = Format::Dense;
         const double rows = static_cast<double>(sh.Bt) * static_cast<double>(sh.C), N = static_cast<double>(sh.N);
         const double live = std::min(static_cast<double>(a[static_cast<std::size_t>(sh.si)].sparse->nnz()), rows);
         o.dense = FloatBuf::zeroed(static_cast<std::size_t>(rows * N), batched::prefer_huge(live, rows, N));
-        return tspmm::run(eq, a, k, o.dense.data());
+        return tspmm::run(E, a, k, o.dense.data());
     };
 }
 // dense star (forward "sbx,sby,sbz->s" and the gradient of one star input): operands read from their dense buffers (a sparse operand through its dense twin), nothing of size S*B*X written
 static bool dfstar_plan(const Equation& E, const std::vector<Arg>& a, std::vector<const float*>& p, std::vector<std::vector<std::int64_t>>& sh, dense_fused::Kernel& k, std::vector<std::int64_t>& os) {
     if (!E.valid || a.size() < 2 || a.size() > 5) return false;
     for (const Arg& x : a) { const float* q = x.sparse ? x.twin : x.dense; if (!q || x.ones) return false; p.push_back(q); const Dims& d = x.sparse ? x.sparse->dims : x.dense_dims; sh.emplace_back(d.begin(), d.end()); }
-    if (!dense_fused::plan(text_of(E), sh, k, os)) return false;
+    if (!dense_fused::plan(E, sh, k, os)) return false;
     return k == dense_fused::Kernel::StarFused || k == dense_fused::Kernel::StarPresum || k == dense_fused::Kernel::StarBwd;
 }
 bool probe_dfstar(const Equation& E, const std::vector<Arg>& a, Feat& f) {
@@ -137,7 +137,7 @@ bool run_dfstar(const Equation& E, const std::vector<Arg>& a, Output& o) {
     if (!dfstar_plan(E, a, p, sh, k, os)) return false;
     std::size_t n = 1; for (auto d : os) n *= static_cast<std::size_t>(d);
     o.format = Format::Dense; o.dims.assign(os.begin(), os.end()); o.dense = FloatBuf::uninitialised(n);
-    dense_fused::run_into(k, text_of(E), sh, p.data(), o.dense.data());
+    dense_fused::run_into(k, E, sh, p.data(), o.dense.data());
     return true;
 }
 // ---- the universal tape (tape.hpp): every operand through its dense buffer (a sparse one through its twin, else densified into a thread-local buffer) ----
@@ -183,21 +183,21 @@ bool run_tape(const Equation& E, const std::vector<Arg>& a, Output& o) {
 }
 bool probe_chainsp(const Equation& E, const std::vector<Arg>& a, Feat& f) {
     chainsp::Plan pl;
-    if (!E.valid || E.has_repeat || !chainsp::plan(text_of(E), a, pl)) return false;
+    if (!chainsp::plan(E, a, pl)) return false;
     const double nnz = static_cast<double>(a[static_cast<std::size_t>(pl.si)].sparse->nnz()); double oc = 1; for (auto d : pl.out_dims) oc *= static_cast<double>(d);
     f.v[I().nnz] = nnz; f.v[I().nnzN] = pl.sparse_flops; f.v[I().cells] = oc; f.v[I().out_cells] = oc; f.v[I().out_stored] = oc;
     f.v[feature_id("chain_dflops")] = pl.dense_flops; f.v[feature_id("chain_sflops")] = pl.sparse_flops;
     return true;
 }
 bool run_chainsp(const Equation& E, const std::vector<Arg>& a, Output& o) {
-    chainsp::Plan pl; const std::string eq = text_of(E);
-    if (!E.valid || !chainsp::plan(eq, a, pl)) return false;
+    chainsp::Plan pl;
+    if (!chainsp::plan(E, a, pl)) return false;
     o.format = Format::Dense; o.dims = pl.out_dims;
-    return chainsp::run(eq, a, pl, o.dense);
+    return chainsp::run(E, a, pl, o.dense);
 }
 bool probe_star(const Equation& E, const std::vector<Arg>& a, Feat& f) {
     star::Shape sh;
-    if (!E.valid || !star::shape(text_of(E), a, sh)) return false;
+    if (!E.valid || !star::shape(E, a, sh)) return false;
     f.v[I().k] = sh.k; f.v[I().nnz] = sh.nnz; f.v[I().tcells] = sh.cells; f.v[I().nsh] = sh.nsh; f.v[I().red] = sh.red_est;
     f.v[I().out_cells] = sh.outer; f.v[I().out_stored] = sh.outer;
     return true;
@@ -290,32 +290,32 @@ bool run_ndvec(const Equation& E, const std::vector<Arg>& a, Output& o) {
 // ---- runs -------------------------------------------------------------------------------------------------------------------------------------
 std::function<bool(const Equation&, const std::vector<Arg>&, Output&)> run_batched(bool mkl_kernel, bool dense) {
     return [=](const Equation& E, const std::vector<Arg>& a, Output& o) {
-        batched::Shape sh; const std::string eq = text_of(E);
-        if (!batched::shape(eq, a, sh)) return false;
+        batched::Shape sh;
+        if (!batched::shape(E, a, sh)) return false;
         batched::Stats st;
         o.dims = sh.out_dims;
-        if (!dense) { o.format = Format::RowSparse; return batched::run(eq, a, mkl_kernel, &o.rs, nullptr, &st, current_threads()); }
+        if (!dense) { o.format = Format::RowSparse; return batched::run(E, a, mkl_kernel, &o.rs, nullptr, &st, current_threads()); }
         const double rows = static_cast<double>(sh.Bt * sh.M), N = static_cast<double>(sh.N);
         const double live = static_cast<double>(batched::live_rows(*a[static_cast<std::size_t>(sh.si)].sparse, sh.M, sh.K));
         o.format = Format::Dense;
         o.dense = FloatBuf::zeroed(static_cast<std::size_t>(rows * N), batched::prefer_huge(live, rows, N));
-        return batched::run(eq, a, mkl_kernel, nullptr, o.dense.data(), &st, current_threads());
+        return batched::run(E, a, mkl_kernel, nullptr, o.dense.data(), &st, current_threads());
     };
 }
 // stream routes: the product is produced block by block (cache-resident) and delivered straight into the exit - no RowSparse intermediate, no full-size compact buffer
 std::function<bool(const Equation&, const std::vector<Arg>&, Output&)> run_batched_stream(bool mkl_kernel, bool dense) {
     return [=](const Equation& E, const std::vector<Arg>& a, Output& o) {
-        batched::Shape sh; const std::string eq = text_of(E);
-        if (!batched::shape(eq, a, sh)) return false;
+        batched::Shape sh;
+        if (!batched::shape(E, a, sh)) return false;
         o.dims = sh.out_dims; const std::size_t N = static_cast<std::size_t>(sh.N);
         if (dense) {
             const double rows = static_cast<double>(sh.Bt * sh.M), live = static_cast<double>(batched::live_rows(*a[static_cast<std::size_t>(sh.si)].sparse, sh.M, sh.K));
             o.format = Format::Dense; o.dense = FloatBuf::zeroed(static_cast<std::size_t>(rows) * N, batched::prefer_huge(live, rows, static_cast<double>(N)));
             float* out = o.dense.data();
-            return batched::run_stream(eq, a, mkl_kernel, [&](const std::uint64_t* rows_id, std::size_t nr, const float* blk) { for (std::size_t i = 0; i < nr; ++i) std::memcpy(out + static_cast<std::size_t>(rows_id[i]) * N, blk + i * N, N * sizeof(float)); });
+            return batched::run_stream(E, a, mkl_kernel, [&](const std::uint64_t* rows_id, std::size_t nr, const float* blk) { for (std::size_t i = 0; i < nr; ++i) std::memcpy(out + static_cast<std::size_t>(rows_id[i]) * N, blk + i * N, N * sizeof(float)); });
         }
         std::vector<std::uint64_t> keys; std::vector<float> vals;
-        const bool ok = batched::run_stream(eq, a, mkl_kernel, [&](const std::uint64_t* rows_id, std::size_t nr, const float* blk) {
+        const bool ok = batched::run_stream(E, a, mkl_kernel, [&](const std::uint64_t* rows_id, std::size_t nr, const float* blk) {
             for (std::size_t i = 0; i < nr; ++i) { const std::uint64_t base = rows_id[i] * N; const float* row = blk + i * N; for (std::size_t n = 0; n < N; ++n) if (row[n] != 0.f) { keys.push_back(base + n); vals.push_back(row[n]); } }
         });
         if (!ok) return false;
@@ -325,7 +325,7 @@ std::function<bool(const Equation&, const std::vector<Arg>&, Output&)> run_batch
 }
 bool run_star(const Equation& E, const std::vector<Arg>& a, Output& o, bool mirror, bool bitmap) {
     std::vector<float> y; std::vector<std::int64_t> od;
-    if (!star::run(text_of(E), a, y, &od, nullptr, mirror, bitmap)) return false;
+    if (!star::run(E, a, y, &od, nullptr, mirror, bitmap)) return false;
     o.format = Format::Dense; o.dims = od; o.dense = FloatBuf::adopt(std::move(y));
     return true;
 }

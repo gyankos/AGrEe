@@ -1,6 +1,7 @@
 #include "logds/AGREE/sync.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/star/star.hpp"
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <map>
@@ -76,74 +77,63 @@ inline std::size_t gallop(const std::uint64_t* a, std::size_t lo, std::size_t n,
     return static_cast<std::size_t>(std::lower_bound(a + lo, a + std::min(hi + 1, n), t) - a);
 }
 }  // namespace
-bool shape(const std::string& eq, const std::vector<Arg>& args, Shape& sh) {
-    std::vector<float> out; std::vector<std::int64_t>* out_dims = &sh.out_dims;
-
-    const auto arrow = eq.find("->");
-    if (arrow == std::string::npos || args.size() < 2 || args.size() > 8) return false;
-    std::vector<std::string> ls; { std::size_t p = 0; const std::string lhs = eq.substr(0, arrow); while (true) { const auto c = lhs.find(',', p); ls.push_back(lhs.substr(p, c == std::string::npos ? c : c - p)); if (c == std::string::npos) break; p = c + 1; } }
-    const std::string lo = eq.substr(arrow + 2);
-    if (ls.size() != args.size()) return false;
+namespace {
+// The layout of a factorised star: the shared labels (in more than one operand, in operand 0's order, identical in every operand), each operand's private-extent product (`stride`)
+// and the split of the shared key space into out index (outer) and rest (inner). Everything is label ids and bit tests of the compiled equation: no text.
+struct Layout {
+    int k = 0, ns = 0, no = 0;
+    std::array<std::uint8_t, kEqMaxLabels> shared{};
+    std::array<std::int64_t, kEqMaxLabels> sdims{};
+    std::array<std::uint64_t, kEqMaxOps> stride{};
+    std::uint64_t outer = 1, inner = 1;
+};
+bool analyse(const Equation& E, const std::vector<Arg>& args, Layout& L) {
+    const std::size_t K = E.nin;
+    if (!E.valid || E.has_repeat || K < 2 || args.size() != K) return false;
     for (const auto& a : args) if (!a.sparse) return false;
-    // shared labels: in more than one operand; private: in exactly one and not in the output
-    auto count = [&](char c) { int n = 0; for (const auto& l : ls) if (l.find(c) != std::string::npos) ++n; return n; };
-    std::string shared; std::vector<std::int64_t> sdims;
-    for (char c : ls[0]) if (count(c) > 1) { shared += c; sdims.push_back(args[0].sparse->dims[ls[0].find(c)]); }
-    if (shared.empty()) return false;
-    std::vector<std::uint64_t> stride(ls.size());
-    for (std::size_t i = 0; i < ls.size(); ++i) {
-        const std::string& l = ls[i]; const Coo& S = *args[i].sparse;
-        const std::vector<int> ord = S.order(); for (std::size_t q = 0; q < ord.size(); ++q) if (ord[q] != static_cast<int>(q)) return false;
-        std::string sh; std::uint64_t pr = 1; bool in_private = false;
-        for (std::size_t q = 0; q < l.size(); ++q) {
-            const char c = l[q];
-            if (count(c) > 1) { if (in_private) return false; sh += c; if (S.dims[q] != sdims[shared.find(c)]) return false; }
-            else { if (lo.find(c) != std::string::npos) return false; in_private = true; pr *= static_cast<std::uint64_t>(S.dims[q]); }
-        }
-        if (sh != shared) return false;   // same shared labels, same order, in every operand
-        stride[i] = pr;
+    std::uint64_t in_two = 0, seen = 0;            // labels that occur in more than one operand
+    for (std::size_t i = 0; i < K; ++i) { in_two |= seen & E.in_mask[i]; seen |= E.in_mask[i]; }
+    const auto is_shared = [&](int l) { return (in_two >> l) & 1u; };
+    L.k = static_cast<int>(K); L.ns = 0; L.no = E.nout;
+    for (int a = 0; a < E.rank[0]; ++a) {
+        const int l = E.lab[0][static_cast<std::size_t>(a)];
+        if (is_shared(l)) { L.shared[static_cast<std::size_t>(L.ns)] = static_cast<std::uint8_t>(l); L.sdims[static_cast<std::size_t>(L.ns++)] = args[0].sparse->dims[static_cast<std::size_t>(a)]; }
     }
-    if (lo.size() > shared.size() || shared.compare(0, lo.size(), lo) != 0) return false;
-    std::uint64_t outer = 1, inner = 1;   // shared key = out index * inner + rest
-    for (std::size_t q = 0; q < shared.size(); ++q) (q < lo.size() ? outer : inner) *= static_cast<std::uint64_t>(sdims[q]);
-    if (out_dims) { out_dims->assign(sdims.begin(), sdims.begin() + static_cast<std::ptrdiff_t>(lo.size())); }
-    sh.k = static_cast<int>(ls.size()); sh.nsh = static_cast<double>(outer * inner); sh.outer = static_cast<double>(outer);
-    sh.nnz = 0; sh.cells = 0; sh.red_est = 0;
-    for (std::size_t i = 0; i < ls.size(); ++i) { const double n = static_cast<double>(args[i].sparse->nnz()); sh.nnz += n; sh.cells += static_cast<double>(args[i].sparse->numel()); sh.red_est += sh.nsh * (1.0 - std::exp(-n / sh.nsh)); }
+    if (L.ns == 0) return false;
+    for (std::size_t i = 0; i < K; ++i) {
+        const Coo& S = *args[i].sparse;
+        if (S.dims.size() != E.rank[i]) return false;
+        const std::vector<int> ord = S.order(); for (std::size_t q = 0; q < ord.size(); ++q) if (ord[q] != static_cast<int>(q)) return false;
+        int ish = 0; std::uint64_t pr = 1; bool in_private = false;
+        for (std::size_t q = 0; q < E.rank[i]; ++q) {
+            const int l = E.lab[i][q];
+            if (is_shared(l)) { if (in_private || ish >= L.ns || L.shared[static_cast<std::size_t>(ish)] != l || S.dims[q] != L.sdims[static_cast<std::size_t>(ish)]) return false; ++ish; }   // same shared labels, same order, in every operand
+            else { if (E.kept(l)) return false; in_private = true; pr *= static_cast<std::uint64_t>(S.dims[q]); }
+        }
+        if (ish != L.ns) return false;
+        L.stride[i] = pr;
+    }
+    if (L.no > L.ns) return false;
+    for (int q = 0; q < L.no; ++q) if (E.out[static_cast<std::size_t>(q)] != L.shared[static_cast<std::size_t>(q)]) return false;   // the output is a leading prefix of the shared labels
+    for (int q = 0; q < L.ns; ++q) (q < L.no ? L.outer : L.inner) *= static_cast<std::uint64_t>(L.sdims[static_cast<std::size_t>(q)]);   // shared key = out index * inner + rest
     return true;
 }
-bool run(const std::string& eq, const std::vector<Arg>& args, std::vector<float>& out, std::vector<std::int64_t>* out_dims, Stats* st, bool dense_mirror, bool bitmap) {
-    const auto arrow = eq.find("->");
-    if (arrow == std::string::npos || args.size() < 2 || args.size() > 8) return false;
-    std::vector<std::string> ls; { std::size_t p = 0; const std::string lhs = eq.substr(0, arrow); while (true) { const auto c = lhs.find(',', p); ls.push_back(lhs.substr(p, c == std::string::npos ? c : c - p)); if (c == std::string::npos) break; p = c + 1; } }
-    const std::string lo = eq.substr(arrow + 2);
-    if (ls.size() != args.size()) return false;
-    for (const auto& a : args) if (!a.sparse) return false;
-    // shared labels: in more than one operand; private: in exactly one and not in the output
-    auto count = [&](char c) { int n = 0; for (const auto& l : ls) if (l.find(c) != std::string::npos) ++n; return n; };
-    std::string shared; std::vector<std::int64_t> sdims;
-    for (char c : ls[0]) if (count(c) > 1) { shared += c; sdims.push_back(args[0].sparse->dims[ls[0].find(c)]); }
-    if (shared.empty()) return false;
-    std::vector<std::uint64_t> stride(ls.size());
-    for (std::size_t i = 0; i < ls.size(); ++i) {
-        const std::string& l = ls[i]; const Coo& S = *args[i].sparse;
-        const std::vector<int> ord = S.order(); for (std::size_t q = 0; q < ord.size(); ++q) if (ord[q] != static_cast<int>(q)) return false;
-        std::string sh; std::uint64_t pr = 1; bool in_private = false;
-        for (std::size_t q = 0; q < l.size(); ++q) {
-            const char c = l[q];
-            if (count(c) > 1) { if (in_private) return false; sh += c; if (S.dims[q] != sdims[shared.find(c)]) return false; }
-            else { if (lo.find(c) != std::string::npos) return false; in_private = true; pr *= static_cast<std::uint64_t>(S.dims[q]); }
-        }
-        if (sh != shared) return false;   // same shared labels, same order, in every operand
-        stride[i] = pr;
-    }
-    if (lo.size() > shared.size() || shared.compare(0, lo.size(), lo) != 0) return false;
-    std::uint64_t outer = 1, inner = 1;   // shared key = out index * inner + rest
-    for (std::size_t q = 0; q < shared.size(); ++q) (q < lo.size() ? outer : inner) *= static_cast<std::uint64_t>(sdims[q]);
-    if (out_dims) { out_dims->assign(sdims.begin(), sdims.begin() + static_cast<std::ptrdiff_t>(lo.size())); }
+}  // namespace
+bool shape(const Equation& E, const std::vector<Arg>& args, Shape& sh) {
+    Layout L; if (!analyse(E, args, L)) return false;
+    sh.out_dims.assign(L.sdims.begin(), L.sdims.begin() + L.no);
+    sh.k = L.k; sh.nsh = static_cast<double>(L.outer * L.inner); sh.outer = static_cast<double>(L.outer);
+    sh.nnz = 0; sh.cells = 0; sh.red_est = 0;
+    for (std::size_t i = 0; i < args.size(); ++i) { const double n = static_cast<double>(args[i].sparse->nnz()); sh.nnz += n; sh.cells += static_cast<double>(args[i].sparse->numel()); sh.red_est += sh.nsh * (1.0 - std::exp(-n / sh.nsh)); }
+    return true;
+}
+bool run(const Equation& E, const std::vector<Arg>& args, std::vector<float>& out, std::vector<std::int64_t>* out_dims, Stats* st, bool dense_mirror, bool bitmap) {
+    Layout L; if (!analyse(E, args, L)) return false;
+    const std::uint64_t outer = L.outer, inner = L.inner; const auto& stride = L.stride;
+    if (out_dims) out_dims->assign(L.sdims.begin(), L.sdims.begin() + L.no);
     out.assign(static_cast<std::size_t>(outer), 0.f);
     const auto t0 = clk::now();
-    const std::size_t k = ls.size();
+    const std::size_t k = args.size();
     std::vector<Red> R(k);
     if (bitmap) {   // dense reduced vectors over the shared space, values read as contiguous packed runs
         const std::size_t nsh = static_cast<std::size_t>(outer * inner);

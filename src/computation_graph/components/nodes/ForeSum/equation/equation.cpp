@@ -1,7 +1,7 @@
 #include "logds/AGREE/sync.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/equation/equation.hpp"
 #include <cstring>
-#include <deque>
+#include <memory>
 #include <mutex>
 #include <vector>
 namespace logds::AGREE::coo {
@@ -9,7 +9,7 @@ namespace {
 std::uint64_t fnv(std::string_view s) { std::uint64_t h = 1469598103934665603ull; for (char c : s) { h ^= static_cast<unsigned char>(c); h *= 1099511628211ull; } return h; }
 struct Table {
     logds::sync::Mutex mu;
-    std::deque<Equation> eqs;                       // stable addresses
+    std::vector<std::unique_ptr<Equation>> eqs;     // stable addresses, append only
     std::vector<std::pair<std::uint64_t, const Equation*>> index;   // small: a model has a few dozen equations
 };
 Table& table() { static Table t; return t; }
@@ -27,8 +27,8 @@ const Equation* compile_equation(std::string_view text) {
     Equation E = parse_equation(text);
     if (!E.valid) return nullptr;
     E.id = static_cast<std::uint32_t>(t.eqs.size() + 1);
-    t.eqs.push_back(E);
-    const Equation* p = &t.eqs.back();
+    t.eqs.push_back(std::make_unique<Equation>(E));
+    const Equation* p = t.eqs.back().get();
     t.index.emplace_back(h, p);
     sl = {h, p};
     return p;

@@ -1,6 +1,5 @@
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/equation/canon.hpp"
 #include <algorithm>
-#include <list>
 #include <mutex>
 #include <numeric>
 #include <cstdlib>
@@ -11,7 +10,7 @@ namespace logds::AGREE::coo::canon {
 namespace {
 struct Entry { std::uint64_t hash = 0; std::size_t nnz = 0; std::vector<int> perm, src_order;   // src_order: stored loop order of the SOURCE when the gather was built (a planner may re-store the source in place: the gather is then stale)
     std::shared_ptr<Coo> view; std::shared_ptr<std::vector<std::uint32_t>> idx; };
-thread_local std::list<Entry> g_cache;   // thread-local: the view's values are refreshed in place, which must not race with another thread's call
+thread_local std::vector<Entry> g_cache;   // thread-local: the view's values are refreshed in place, which must not race with another thread's call
 constexpr std::size_t kCacheMax = 8;
 }  // namespace
 
@@ -43,23 +42,21 @@ bool canonicalise(const Equation& E, const std::vector<Arg>& args, Result& out) 
     if (!da.dense || sa.derived || sa.ones || sa.nc_sparse) return false;
     const std::size_t r = sa.sparse->dims.size();
     if (r < 2 || r > 6) return false;
-    auto lab = [&](int k) { std::string s; for (int a = 0; a < E.rank[static_cast<std::size_t>(k)]; ++a) s += E.chr[E.lab[static_cast<std::size_t>(k)][static_cast<std::size_t>(a)]]; return s; };
-    std::string lo; for (int a = 0; a < E.nout; ++a) lo += E.chr[E.out[static_cast<std::size_t>(a)]];
-    const std::string ls = lab(si), ld = lab(1 - si);
-    if (ls.size() != r) return false;
-    std::int64_t Bt, M, K, N;
-    if (mkl::matricise_batched(ls, ld, lo, sa.sparse->dims, da.dense_dims, Bt, M, K, N)) return false;   // the forward kernels take it as written
+    const LabSeq ls = labels_of_operand(E, static_cast<std::size_t>(si)), ld = labels_of_operand(E, static_cast<std::size_t>(1 - si)), lo = labels_of_output(E);
+    if (ls.n != static_cast<int>(r)) return false;
+    PairCls cls;
+    if (classify_pair(E, si, 1 - si, -1, sa.sparse->dims, da.dense_dims, cls) && pair_out_matches(E, cls)) return false;   // the forward kernels take it as written
     std::vector<int> perm(r); std::iota(perm.begin(), perm.end(), 0);
-    bool found = false;
+    bool found = false; Equation Ep;
     do {
-        std::string pl(r, ' '); Dims pd(r);
-        for (std::size_t a = 0; a < r; ++a) { pl[a] = ls[static_cast<std::size_t>(perm[a])]; pd[a] = sa.sparse->dims[static_cast<std::size_t>(perm[a])]; }
-        if (mkl::matricise_batched(pl, ld, lo, pd, da.dense_dims, Bt, M, K, N)) { found = true; break; }
+        LabSeq pl; Dims pd(r);
+        for (std::size_t a = 0; a < r; ++a) { pl.add(ls.v[static_cast<std::size_t>(perm[a])]); pd[a] = sa.sparse->dims[static_cast<std::size_t>(perm[a])]; }
+        const LabelList two[2] = {si == 0 ? pl.list() : ld.list(), si == 0 ? ld.list() : pl.list()};
+        if (!derive_equation(E, two, lo.list(), Ep)) return false;
+        if (classify_pair(Ep, si, 1 - si, -1, pd, da.dense_dims, cls) && pair_out_matches(Ep, cls)) { found = true; break; }
     } while (std::next_permutation(perm.begin(), perm.end()));
     if (!found) return false;
-    std::string pl(r, ' '); for (std::size_t a = 0; a < r; ++a) pl[a] = ls[static_cast<std::size_t>(perm[a])];
-    const std::string text = si == 0 ? pl + "," + ld + "->" + lo : ld + "," + pl + "->" + lo;
-    const Equation* E2 = compile_equation(text);
+    const Equation* E2 = intern_equation(Ep);
     if (!E2 || !E2->valid) return false;
     // the permuted view: sorted keys cached per (pattern, permutation); values re-gathered now
     const std::uint64_t h = sa.sparse->pattern_hash(); const std::size_t n = sa.sparse->nnz();
@@ -71,9 +68,9 @@ bool canonicalise(const Equation& E, const std::vector<Arg>& args, Result& out) 
     }
     if (!hit) {
         std::vector<std::uint32_t> idx; auto view = std::make_shared<Coo>(permuted(*sa.sparse, perm, idx));
-        g_cache.push_front(Entry{h, n, perm, sorder, view, std::make_shared<std::vector<std::uint32_t>>(std::move(idx))});
-        if (g_cache.size() > kCacheMax) g_cache.pop_back();
-        hit = &g_cache.front();
+        g_cache.push_back(Entry{h, n, perm, sorder, view, std::make_shared<std::vector<std::uint32_t>>(std::move(idx))});
+        if (g_cache.size() > kCacheMax) g_cache.erase(g_cache.begin());   // the oldest
+        hit = &g_cache.back();
     } else {
         { const std::uint32_t* ix = hit->idx->data(); float* dv = hit->view->val.data(); const float* sv = sa.sparse->val.data();
         for (std::size_t i = 0; i < n; ++i) dv[i] = sv[ix[i]]; }

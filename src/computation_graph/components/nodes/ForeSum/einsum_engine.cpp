@@ -133,7 +133,7 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
             gate_meta::Inputs in; in.rho = 0; in.rho_max = 0; in.rho_min = 1; int nf = 0;
             for (std::size_t k = 0; k < ops.size(); ++k) if (cand[k]) { in.rho += rho[k]; in.rho_max = std::max(in.rho_max, rho[k]); in.rho_min = std::min(in.rho_min, rho[k]); in.numel_flag += static_cast<double>(numel_of(k)); ++nf; }
             in.rho /= std::max(nf, 1); in.dense_ns = std::min(c.dense_ns, 1e299); in.sparse_ns = std::min(c.sparse_ns, 1e299); in.fact_ns = std::min(c.factorised_ns, 1e299); in.out_elems = c.out_elems; in.nops = static_cast<double>(ops.size()); in.bwd = coo::routes::current_default_phase() == 1 ? 1.0 : 0.0; for (std::size_t k = 0; k < ops.size(); ++k) if (cand[k]) if (OperandCache* c2 = cache_of(k); c2 && c2->pinned && c2->pinned->numel() == numel_of(k)) in.bound = 1.0;
-            { std::vector<std::vector<std::int64_t>> sh; for (const auto& s2 : shapes) sh.emplace_back(s2.begin(), s2.end()); dense_fused::StarShape ss; in.star = dense_fused::parse_star(std::string(equation), sh, ss); }
+            { std::vector<std::vector<std::int64_t>> sh; for (const auto& s2 : shapes) sh.emplace_back(s2.begin(), s2.end()); dense_fused::StarShape ss; const Equation* Es = compile_equation(equation); in.star = Es && dense_fused::parse_star(*Es, sh, ss); }
             double gmargin = 0; const gate_meta::C d = gate_meta::decide(in, &gmargin);
             static const bool dbg = std::getenv("LOGDS_DEBUG_GATE") != nullptr;   // read once, never on the decision path afterwards
             if (dbg) std::fprintf(stderr, "gate: %.*s rho=%.4g numel=%.3g dense_ms=%.4g sparse_ms=%.4g fact_ms=%.4g out=%.3g nops=%g bwd=%g bound=%g star=%d -> %s (margin %.3g)\n", static_cast<int>(equation.size()), equation.data(), in.rho, in.numel_flag, in.dense_ns * 1e-6, in.sparse_ns * 1e-6, in.fact_ns * 1e-6, in.out_elems, in.nops, in.bwd, in.bound, in.star ? 1 : 0, d == gate_meta::C::Dense ? "DENSE" : d == gate_meta::C::Legacy ? "LEGACY" : "ROUTES", gmargin);
@@ -231,8 +231,9 @@ bool dense_fused_run(std::string_view equation, const std::vector<NdVec>& ops, N
     if (!einsum_engine_params().dense_fused || ops.size() < 2 || ops.size() > 5) return false;
     std::vector<std::vector<std::int64_t>> shapes; const float* p[5];
     for (std::size_t i = 0; i < ops.size(); ++i) { shapes.emplace_back(ops[i].shape().begin(), ops[i].shape().end()); p[i] = ops[i].values().data(); }
-    const std::string eq(equation); dense_fused::Kernel k = dense_fused::Kernel::None; std::vector<std::int64_t> os;
-    if (!dense_fused::plan(eq, shapes, k, os) || k == dense_fused::Kernel::None) return false;
+    const Equation* Eq = compile_equation(equation); if (!Eq) return false;
+    dense_fused::Kernel k = dense_fused::Kernel::None; std::vector<std::int64_t> os;
+    if (!dense_fused::plan(*Eq, shapes, k, os) || k == dense_fused::Kernel::None) return false;
     out = NdVec::uninitialised(IntShape(os.begin(), os.end()));
     auto cache_of = [&](std::size_t i) -> OperandCache* { return caches && i < caches->size() ? (*caches)[i] : nullptr; };
     bool shared = false;
@@ -240,19 +241,19 @@ bool dense_fused_run(std::string_view equation, const std::vector<NdVec>& ops, N
         std::shared_ptr<std::vector<float>> hold[4]; const float* rs[4];
         if (k == dense_fused::Kernel::StarBwd) {
             dense_fused::StarBwdShape bs;
-            if (dense_fused::parse_star_bwd(eq, shapes, bs)) {
+            if (dense_fused::parse_star_bwd(*Eq, shapes, bs)) {
                 for (int j = 0; j < bs.m; ++j) rs[j] = cached_rowsums(ops[static_cast<std::size_t>(j) + 1], bs.S * bs.B, bs.n[j], cache_of(static_cast<std::size_t>(j) + 1), hold[j]);
                 dense_fused::star_bwd_from_rowsums(bs, p[0], rs, p[bs.m + 1], out.values().data_for_overwrite()); shared = true;
             }
         } else if (k == dense_fused::Kernel::StarFused || k == dense_fused::Kernel::StarPresum) {
             dense_fused::StarShape ss;
-            if (dense_fused::parse_star(eq, shapes, ss) && ss.S) {
+            if (dense_fused::parse_star(*Eq, shapes, ss) && ss.S) {
                 for (int j = 0; j < ss.k; ++j) rs[j] = cached_rowsums(ops[static_cast<std::size_t>(j)], ss.S * ss.B, ss.n[j], cache_of(static_cast<std::size_t>(j)), hold[j]);
                 dense_fused::star_from_rowsums(ss, rs, out.values().data_for_overwrite()); shared = true;
             }
         }
     }
-    if (!shared) dense_fused::run_into(k, eq, shapes, p, out.values().data_for_overwrite());
+    if (!shared) dense_fused::run_into(k, *Eq, shapes, p, out.values().data_for_overwrite());
     logds::sync::Guard<logds::sync::Mutex> lk(g_smu); g_stats.dense_fused++;
     return true;
 }
