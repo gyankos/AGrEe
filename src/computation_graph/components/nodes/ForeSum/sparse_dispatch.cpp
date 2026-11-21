@@ -937,6 +937,9 @@ AutoResult run_auto(const Equation& E, const std::vector<Arg>& args, PlanInfo* i
     for (std::size_t k = 0; k < n; ++k) { if (k) eq_used += ','; eq_used += ops[k].lab; }
     eq_used += "->" + P.out;
     I.equation = eq_used;
+    // the compiled equation the join runs: the caller's own unless pre-reduction relabelled an operand (then the reduced one, interned once)
+    const Equation* Eu = &E;
+    if (I.prereduced_operands) { Eu = compile_equation(eq_used); if (!Eu || !Eu->valid) throw std::invalid_argument("einsum_auto: unsupported reduced equation"); }
 
     std::vector<IntShape> sh;
     unsigned long long resident = 0;
@@ -1011,7 +1014,7 @@ AutoResult run_auto(const Equation& E, const std::vector<Arg>& args, PlanInfo* i
             try {
                 std::vector<coo::Arg> ar(n);
                 for (std::size_t k = 0; k < n; ++k) { if (ops[k].sp) ar[k].sparse = ops[k].sp; else { ar[k].dense = ops[k].dn; ar[k].dense_dims = ops[k].dims; } }
-                const coo::JoinPlan jp = coo::plan_einsum(eq_used, ar);
+                const coo::JoinPlan jp = coo::plan_einsum(*Eu, ar);
                 pl.jplan = jp;
                 if (jp.single || jp.pairwise) {   // t = alpha*steps + beta_v*visits + beta_m*inner elements + beta_c*intermediate cells (the output term is added by sparse_total)
                     est.sparse_ns = K.join_fixed_us * 1e3 * jp.steps + K.join_visit_ns * jp.visits + (jp.inner_nd >= 2 ? K.join_mac_multi_ns * jp.inner_nd : K.join_mac_ns) * jp.inner + K.join_cell_ns * jp.interm_cells;   // >= 2 dense factors in the inner row: generic multi-factor kernel, one multiply and one strided load per factor and element
@@ -1224,7 +1227,7 @@ AutoResult run_auto(const Equation& E, const std::vector<Arg>& args, PlanInfo* i
         }
         if (sc) {   // streaming: the join runs lazily, pulled by the consumer
             auto jc = std::make_unique<JoinCursor>();
-            jc->es = einsum_stream(eq_used, ar, pl.est_out_cells, sc->partial);
+            jc->es = einsum_stream(*Eu, ar, pl.est_out_cells, sc->partial);
             jc->ops = std::move(ops);
             jc->cap = sc->cap;
             jc->dims = jc->es->dims();
@@ -1241,9 +1244,9 @@ AutoResult run_auto(const Equation& E, const std::vector<Arg>& args, PlanInfo* i
             IntShape osh;
             for (char c : P.out) osh.push_back(ext.at(c));
             NdVec y(osh);
-            if (einsum_into(eq_used, ar, y.values().data())) { result.dense = std::move(y); done = true; }
+            if (einsum_into(*Eu, ar, y.values().data())) { result.dense = std::move(y); done = true; }
         }
-        if (!done) result.coo = einsum(eq_used, ar);
+        if (!done) result.coo = einsum(*Eu, ar);
         if (opt.dense_out && !done) {
             IntShape osh(result.coo.dims.begin(), result.coo.dims.end());
             result.dense = NdVec(osh);
