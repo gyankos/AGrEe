@@ -15,6 +15,7 @@
 #include <map>
 #include <numeric>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <string>
 
@@ -25,29 +26,6 @@ namespace logds::AGREE::coo {
 namespace {
 using Clock = std::chrono::steady_clock;
 double ms_since(Clock::time_point t0) { return std::chrono::duration<double, std::milli>(Clock::now() - t0).count(); }
-
-struct ParsedEq {
-    std::vector<std::string> in;
-    std::string out;
-};
-// The label strings of the compiled Equation (letters of the interned label ids): no text, commas or arrow are parsed; cached per thread by the interned id.
-// Entries are never moved or evicted (interned equations are immutable and bounded), so a reference stays valid across the nested einsums of the backward pass.
-// `own` holds the strings of an un-interned equation (id 0).
-const ParsedEq& parsed(const Equation& E, std::size_t nargs, ParsedEq& own) {
-    if (!E.valid) throw std::invalid_argument("coo::einsum: unsupported equation");
-    if (E.nin != nargs) throw std::invalid_argument("coo::einsum: operand count does not match the equation");
-    thread_local std::vector<std::uint32_t> ids;
-    thread_local std::vector<std::unique_ptr<ParsedEq>> store;
-    if (E.id) for (std::size_t i = 0; i < ids.size(); ++i) if (ids[i] == E.id) return *store[i];
-    ParsedEq fresh;
-    fresh.in.assign(E.nin, std::string());
-    for (int k = 0; k < E.nin; ++k) for (int a = 0; a < E.rank[static_cast<std::size_t>(k)]; ++a) fresh.in[static_cast<std::size_t>(k)] += E.chr[E.lab[static_cast<std::size_t>(k)][static_cast<std::size_t>(a)]];
-    for (int a = 0; a < E.nout; ++a) fresh.out += E.chr[E.out[static_cast<std::size_t>(a)]];
-    if (!E.id) { own = std::move(fresh); return own; }
-    ids.push_back(E.id);
-    store.push_back(std::make_unique<ParsedEq>(std::move(fresh)));
-    return *store.back();
-}
 }  // namespace
 
 namespace detail {
@@ -56,7 +34,6 @@ csf::View nc_view(const NcCoo& c, const std::vector<int>& level_axis, std::share
 }
 
 namespace {
-// One multiway join over the given operands (the building block of every plan).
 using Label = std::uint8_t;   // a label is the Equation's id (first appearance), never a char
 // Label ids in the order of their letters (what a std::set<char> iterated): ties of the planner break on it, so the picks stay those of the text version.
 struct LetterOrder {
@@ -612,76 +589,80 @@ Coo einsum_core(const Equation& E, const std::vector<Arg>& args, EinsumStats* st
 
 namespace {
 // Virtual operand of the pairwise predictor: a real input (statistics from the Coo) or an intermediate (only its label set and an expected nnz).
-struct VItem { std::string labels; bool sparse = false; double nnz = 0; const Coo* real = nullptr; };
+struct VItem { LabSeq labels; bool sparse = false; double nnz = 0; const Coo* real = nullptr; };   // labels: ids of the parent equation
 // Visits / inner-row elements / output cells of one two-operand step under the executor's class order (sparse-owned labels, output labels first; dense-only labels last
 // as inner rows), independence model; real operands above stats_min_nnz use the measured per-axis distinct counts.
-struct StepPred { double visits = 0, inner = 0, cells = 0, nnz = 0, leaf = 0; std::string labels; };
-StepPred predict_step(const VItem& A, const VItem& B, const std::string& out_labels, const std::map<char, std::int64_t>& size) {
+struct StepPred { double visits = 0, inner = 0, cells = 0, nnz = 0, leaf = 0; };
+StepPred predict_step(const VItem& A, const VItem& B, const LabSeq& out_labels, const std::array<std::int64_t, kEqMaxLabels>& size, const LetterOrder& LO) {
     const VItem* it[2] = {&A, &B};
-    std::set<char> outset(out_labels.begin(), out_labels.end()), owned;
-    for (const VItem* v : it) if (v->sparse) owned.insert(v->labels.begin(), v->labels.end());
-    std::string uni;
-    for (const VItem* v : it) for (char ch : v->labels) if (uni.find(ch) == std::string::npos) uni += ch;
-    std::string order;   // sparse-owned output labels, then sparse-owned contracted labels, then the dense-only (inner) ones
-    for (char ch : out_labels) if (owned.count(ch) && order.find(ch) == std::string::npos) order += ch;
-    for (char ch : uni) if (owned.count(ch) && order.find(ch) == std::string::npos) order += ch;
-    const std::size_t n_sp = order.size();
-    for (char ch : out_labels) if (order.find(ch) == std::string::npos) order += ch;
-    for (char ch : uni) if (order.find(ch) == std::string::npos) order += ch;
-    auto tuples = [&](const std::set<char>& L) {
+    std::uint64_t owned = 0;
+    for (const VItem* v : it) if (v->sparse) owned |= v->labels.mask;
+    LabSeq uni;   // the labels of A then B, first occurrence
+    for (const VItem* v : it) for (int q = 0; q < v->labels.n; ++q) if (!uni.has(v->labels.v[static_cast<std::size_t>(q)])) uni.add(v->labels.v[static_cast<std::size_t>(q)]);
+    LabSeq order;   // sparse-owned output labels, then sparse-owned contracted labels, then the dense-only (inner) ones
+    for (int q = 0; q < out_labels.n; ++q) { const int ch = out_labels.v[static_cast<std::size_t>(q)]; if (((owned >> ch) & 1u) && !order.has(ch)) order.add(ch); }
+    for (int q = 0; q < uni.n; ++q) { const int ch = uni.v[static_cast<std::size_t>(q)]; if (((owned >> ch) & 1u) && !order.has(ch)) order.add(ch); }
+    const int n_sp = order.n;
+    for (int q = 0; q < out_labels.n; ++q) { const int ch = out_labels.v[static_cast<std::size_t>(q)]; if (!order.has(ch)) order.add(ch); }
+    for (int q = 0; q < uni.n; ++q) { const int ch = uni.v[static_cast<std::size_t>(q)]; if (!order.has(ch)) order.add(ch); }
+    auto tuples = [&](std::uint64_t Lm) {
         double t = 1;
-        for (char ch : L) t *= static_cast<double>(size.at(ch));
+        LO.each(Lm, [&](Label l) { t *= static_cast<double>(size[l]); });
         for (const VItem* v : it) {
             if (!v->sparse) continue;
             double cells = 1, dprod = 1;
             bool any = false;
-            for (std::size_t a = 0; a < v->labels.size(); ++a)
-                if (L.count(v->labels[a])) {
-                    const double e = static_cast<double>(size.at(v->labels[a]));
+            for (int a = 0; a < v->labels.n; ++a) {
+                const int l = v->labels.v[static_cast<std::size_t>(a)];
+                if ((Lm >> l) & 1u) {
+                    const double e = static_cast<double>(size[static_cast<std::size_t>(l)]);
                     cells *= e; any = true;
-                    if (v->real && v->real->nnz() >= static_cast<std::size_t>(stats_min_nnz())) dprod *= std::min(e, v->real->axis_distinct()[a]);
+                    if (v->real && v->real->nnz() >= static_cast<std::size_t>(stats_min_nnz())) dprod *= std::min(e, v->real->axis_distinct()[static_cast<std::size_t>(a)]);
                     else dprod *= e;
                 }
+            }
             if (!any) continue;
             t *= std::min(1.0, std::min({cells, v->nnz, dprod}) / cells);
         }
         return t;
     };
     StepPred r;
-    std::set<char> L;
+    std::uint64_t Lm = 0;
     double lv_sp = 1, lv = 1;
-    for (std::size_t q = 0; q < order.size(); ++q) {
-        L.insert(order[q]);
-        lv = tuples(L);
+    for (int q = 0; q < order.n; ++q) {
+        Lm |= std::uint64_t{1} << order.v[static_cast<std::size_t>(q)];
+        lv = tuples(Lm);
         if (q < n_sp) { r.visits += lv; lv_sp = lv; }
     }
     if (n_sp == 0) lv_sp = 1;
     r.leaf = lv_sp;
     double inner_ext = 1;
-    for (std::size_t q = n_sp; q < order.size(); ++q) inner_ext *= static_cast<double>(size.at(order[q]));
-    r.inner = order.size() > n_sp ? lv_sp * inner_ext : 0;
+    for (int q = n_sp; q < order.n; ++q) inner_ext *= static_cast<double>(size[order.v[static_cast<std::size_t>(q)]]);
+    r.inner = order.n > n_sp ? lv_sp * inner_ext : 0;
     // distinct output rows (sparse-owned output labels): occupancy of the leaves over the row space; the inner output labels are dense rows
     double rows_space = 1, inner_out = 1;
-    for (char ch : out_labels) { if (owned.count(ch)) rows_space *= static_cast<double>(size.at(ch)); else inner_out *= static_cast<double>(size.at(ch)); }
+    for (int q = 0; q < out_labels.n; ++q) { const int ch = out_labels.v[static_cast<std::size_t>(q)]; if ((owned >> ch) & 1u) rows_space *= static_cast<double>(size[static_cast<std::size_t>(ch)]); else inner_out *= static_cast<double>(size[static_cast<std::size_t>(ch)]); }
     const double rows = rows_space * (1.0 - std::exp(-lv_sp / std::max(1.0, rows_space)));
     r.cells = rows * inner_out;
     r.nnz = r.cells;
-    r.labels = out_labels;
     return r;
 }
 }  // namespace
 
 JoinPlan plan_einsum(const Equation& E, const std::vector<Arg>& args) {
     JoinPlan r;
+    if (!E.valid) throw std::invalid_argument("coo::einsum: unsupported equation");
+    if (E.nin != args.size()) throw std::invalid_argument("coo::einsum: operand count does not match the equation");
+    std::array<std::int64_t, kEqMaxLabels> size{};
+    std::array<double, kEqMaxLabels> ext;
+    ext.fill(1.0);
+    for (std::size_t k = 0; k < args.size(); ++k) {
+        const Dims& dims = args[k].sparse ? args[k].sparse->dims : args[k].nc_sparse ? args[k].nc_sparse->dims : args[k].dense_dims;
+        for (std::size_t a = 0; a < dims.size() && a < E.rank[k]; ++a) { size[E.lab[k][a]] = dims[a]; ext[E.lab[k][a]] = static_cast<double>(dims[a]); }
+    }
     {   // dense image of the output (what a dense delivery zero-fills): product of the output extents
-        ParsedEq own_P0; const ParsedEq& P0 = parsed(E, args.size(), own_P0);
-        std::map<char, double> ext;
-        for (std::size_t k = 0; k < args.size(); ++k) {
-            const Dims& dims = args[k].sparse ? args[k].sparse->dims : args[k].nc_sparse ? args[k].nc_sparse->dims : args[k].dense_dims;
-            for (std::size_t a = 0; a < dims.size() && a < P0.in[k].size(); ++a) ext[P0.in[k][a]] = static_cast<double>(dims[a]);
-        }
         double e = 1;
-        for (char ch : P0.out) e *= ext.count(ch) ? ext[ch] : 1.0;
+        for (int i = 0; i < E.nout; ++i) e *= ext[E.out[static_cast<std::size_t>(i)]];
         r.out_elems = e;
     }
     {
@@ -691,17 +672,15 @@ JoinPlan plan_einsum(const Equation& E, const std::vector<Arg>& args) {
         if (prep.single) { r.visits = prep.pred_visits; r.scan = prep.pred_scan; r.leaves = prep.pred_leaves; r.out_cells = prep.pred_out_cells; r.inner = prep.pred_inner; r.inner_nd = prep.pred_inner_nd; r.leaf = prep.pred_leaf_sp; r.order = prep.order; r.steps = 1; return r; }
     }
     // pairwise: mirror the executor's greedy loop on virtual items
-    ParsedEq own_P; const ParsedEq& P = parsed(E, args.size(), own_P);
+    const LetterOrder LO(E);
+    const LabSeq outl = labels_of_output(E);
     std::vector<VItem> items(args.size());
-    std::map<char, std::int64_t> size;
     for (std::size_t k = 0; k < args.size(); ++k) {
-        items[k].labels = P.in[k];
-        const Dims& dims = args[k].sparse ? args[k].sparse->dims : args[k].nc_sparse ? args[k].nc_sparse->dims : args[k].dense_dims;
+        items[k].labels = labels_of_operand(E, k);
         if (args[k].nc_sparse) return r;   // not modelled
         items[k].sparse = args[k].sparse != nullptr;
         items[k].real = args[k].sparse;
         items[k].nnz = args[k].sparse ? static_cast<double>(args[k].sparse->nnz()) : 0;
-        for (std::size_t a = 0; a < dims.size(); ++a) size[P.in[k][a]] = dims[a];
     }
     while (items.size() > 1) {
         int bi = -1, bj = -1;
@@ -709,31 +688,26 @@ JoinPlan plan_einsum(const Equation& E, const std::vector<Arg>& args) {
         for (std::size_t i = 0; i < items.size(); ++i)
             for (std::size_t j = i + 1; j < items.size(); ++j) {
                 if (!items[i].sparse && !items[j].sparse) continue;
-                bool shared = false;
-                for (char ch : items[i].labels) shared = shared || items[j].labels.find(ch) != std::string::npos;
-                std::set<char> keep_all(P.out.begin(), P.out.end());
-                for (std::size_t q = 0; q < items.size(); ++q) if (q != i && q != j) keep_all.insert(items[q].labels.begin(), items[q].labels.end());
-                std::set<char> uni(items[i].labels.begin(), items[i].labels.end());
-                uni.insert(items[j].labels.begin(), items[j].labels.end());
+                const bool shared = (items[i].labels.mask & items[j].labels.mask) != 0;
+                std::uint64_t keep_all = outl.mask;
+                for (std::size_t q = 0; q < items.size(); ++q) if (q != i && q != j) keep_all |= items[q].labels.mask;
                 double res = 1;
-                for (char ch : uni) if (keep_all.count(ch)) res *= static_cast<double>(size.at(ch));
+                LO.each((items[i].labels.mask | items[j].labels.mask) & keep_all, [&](Label ch) { res *= static_cast<double>(size[ch]); });
                 const double score = res * (shared ? 1.0 : 1e6) * ((items[i].sparse || items[j].sparse) ? 1.0 : 4.0);
                 if (score < best) { best = score; bi = static_cast<int>(i); bj = static_cast<int>(j); }
             }
         if (bi < 0) return r;
         const VItem A = items[static_cast<std::size_t>(bi)], B = items[static_cast<std::size_t>(bj)];
         const bool last = items.size() == 2;
-        std::set<char> keep(P.out.begin(), P.out.end());
-        for (std::size_t q = 0; q < items.size(); ++q) if (static_cast<int>(q) != bi && static_cast<int>(q) != bj) keep.insert(items[q].labels.begin(), items[q].labels.end());
-        std::string out_labels;
-        if (last) out_labels = P.out;
+        std::uint64_t keep = outl.mask;
+        for (std::size_t q = 0; q < items.size(); ++q) if (static_cast<int>(q) != bi && static_cast<int>(q) != bj) keep |= items[q].labels.mask;
+        LabSeq out_labels;
+        if (last) out_labels = outl;
         else {
-            for (char ch : P.out) if ((A.labels.find(ch) != std::string::npos || B.labels.find(ch) != std::string::npos) && out_labels.find(ch) == std::string::npos) out_labels += ch;
-            std::set<char> rest;
-            for (char ch : A.labels + B.labels) if (keep.count(ch) && out_labels.find(ch) == std::string::npos) rest.insert(ch);
-            out_labels.append(rest.begin(), rest.end());
+            for (int i = 0; i < outl.n; ++i) { const int ch = outl.v[static_cast<std::size_t>(i)]; if (((A.labels.mask | B.labels.mask) >> ch & 1u) && !out_labels.has(ch)) out_labels.add(ch); }
+            LO.each((A.labels.mask | B.labels.mask) & keep & ~out_labels.mask, [&](Label ch) { out_labels.add(ch); });   // letter order, as the set of chars gave
         }
-        const StepPred sp = predict_step(A, B, out_labels, size);
+        const StepPred sp = predict_step(A, B, out_labels, size, LO);
         r.visits += sp.visits; r.inner += sp.inner; r.leaf += sp.leaf; if (sp.inner > 0) r.inner_nd = std::max(r.inner_nd, 1); ++r.steps;
         if (last) r.out_cells = sp.cells; else r.interm_cells += sp.cells;
         VItem R; R.labels = out_labels; R.sparse = true; R.nnz = std::max(1.0, sp.nnz);
@@ -828,23 +802,21 @@ std::unique_ptr<EinsumStream> einsum_stream(const Equation& E, const std::vector
 }
 
 bool einsum_into(const Equation& E, const std::vector<Arg>& args, float* out, EinsumStats* stats) {
-    ParsedEq own_P; const ParsedEq& P = parsed(E, args.size(), own_P);
+    if (!E.valid || E.nin != args.size()) throw std::invalid_argument("coo::einsum: unsupported equation / operand count does not match the equation");
     const std::size_t nops = args.size();
     if (nops == 0 || nops > static_cast<std::size_t>(csf::kMaxOps)) return false;
     std::size_t n_sparse = 0;
-    std::set<char> sparse_owned, outset(P.out.begin(), P.out.end());
+    std::uint64_t sparse_owned = 0;
     for (std::size_t k = 0; k < nops; ++k) {
         if (args[k].derived || args[k].ones || args[k].nc_sparse) return false;
-        if (args[k].sparse) { ++n_sparse; sparse_owned.insert(P.in[k].begin(), P.in[k].end()); }
+        if (args[k].sparse) { ++n_sparse; sparse_owned |= E.in_mask[k]; }
     }
     if (n_sparse == 0) return false;
     bool single = nops <= 2 || n_sparse == nops;
     if (!single) {
         single = true;
         for (std::size_t k = 0; k < nops; ++k)
-            if (!args[k].sparse)
-                for (char ch : P.in[k])
-                    if (!sparse_owned.count(ch) && !outset.count(ch)) single = false;
+            if (!args[k].sparse && (E.in_mask[k] & ~sparse_owned & ~E.out_mask)) single = false;
     }
     if (!single) return false;   // a pairwise plan has sparse intermediates: the caller takes the COO path and scatters
     join_once(E, args, stats, SortAlgo::InPlace, out);
@@ -867,7 +839,7 @@ NdVec einsum_dense_out(const Equation& E, const std::vector<Arg>& args, EinsumSt
 
 
 GradResult einsum_backward(const Equation& E, const std::vector<Arg>& args, const Arg& dY, const std::vector<bool>& need, EinsumStats* stats) {
-    ParsedEq own_P; const ParsedEq& P = parsed(E, args.size(), own_P);
+    if (!E.valid || E.nin != args.size()) throw std::invalid_argument("coo::einsum: unsupported equation / operand count does not match the equation");
     const std::size_t nops = args.size();
     if (need.size() != nops) throw std::invalid_argument("coo::einsum_backward: `need` must have one flag per operand");
     GradResult R;
@@ -878,15 +850,20 @@ GradResult einsum_backward(const Equation& E, const std::vector<Arg>& args, cons
         return nullptr;
     };
     auto dims_of = [&](const Arg& a) -> const Dims& { return a.sparse ? a.sparse->dims : a.nc_sparse ? a.nc_sparse->dims : a.dense_dims; };
-    std::map<char, std::int64_t> size;
+    std::array<std::int64_t, kEqMaxLabels> size{};
     for (std::size_t k = 0; k < nops; ++k)
-        for (std::size_t a = 0; a < dims_of(args[k]).size(); ++a) size[P.in[k][a]] = dims_of(args[k])[a];
+        for (std::size_t a = 0; a < dims_of(args[k]).size(); ++a) size[E.lab[k][a]] = dims_of(args[k])[a];
+    const LabSeq outl = labels_of_output(E);
     EinsumStats acc;
     for (std::size_t k = 0; k < nops; ++k) {
         if (!need[k]) continue;
-        std::vector<std::string> in;
+        // the gradient's own equation, assembled as label-id lists of the parent (no text): dY, the other operands, then the indicator / ones vectors -> the labels of operand k
+        std::array<LabSeq, kEqMaxOps> ins;
+        std::array<LabelList, kEqMaxOps> lists;
+        std::size_t nin = 0;
+        auto put = [&](const LabSeq& s) { if (nin >= static_cast<std::size_t>(kEqMaxOps)) throw std::invalid_argument("coo::einsum_backward: too many operands"); ins[nin] = s; lists[nin] = ins[nin].list(); ++nin; };
         std::vector<Arg> ar;
-        in.push_back(P.out);
+        put(outl);
         {
             Arg d = dY;
             if (d.sparse) d.derived = true;  // the backward never re-stores a tensor of the forward pass
@@ -896,44 +873,44 @@ GradResult einsum_backward(const Equation& E, const std::vector<Arg>& args, cons
             if (m != k) {
                 Arg a = args[m];
                 if (a.sparse) a.derived = true;
-                in.push_back(P.in[m]);
+                put(labels_of_operand(E, m));
                 ar.push_back(a);
             }
         Coo tmp;
         const Coo* own = sparse_of(args[k], tmp);
         std::vector<std::vector<float>> ones_store;
-        const std::string& lk = P.in[k];
+        const LabSeq lk = labels_of_operand(E, k);
         if (own) {
-            in.push_back(lk);  // the indicator of Omega_k: its pattern with every value 1 (no copy of the keys)
+            put(lk);  // the indicator of Omega_k: its pattern with every value 1 (no copy of the keys)
             Arg a;
             a.sparse = own;
             a.derived = true;
             a.ones = true;
             ar.push_back(a);
         } else {
-            std::set<char> uniq(lk.begin(), lk.end());
-            if (uniq.size() != lk.size()) throw std::invalid_argument("coo::einsum_backward: repeated label in a dense operand is not supported");
+            if (std::popcount(lk.mask) != lk.n) throw std::invalid_argument("coo::einsum_backward: repeated label in a dense operand is not supported");
             // labels that occur nowhere else get a vector of ones (the gradient is broadcast along them)
-            for (char ch : lk) {
-                bool elsewhere = P.out.find(ch) != std::string::npos;
+            for (int q = 0; q < lk.n; ++q) {
+                const int ch = lk.v[static_cast<std::size_t>(q)];
+                bool elsewhere = outl.has(ch);
                 for (std::size_t m = 0; m < nops && !elsewhere; ++m)
-                    if (m != k && P.in[m].find(ch) != std::string::npos) elsewhere = true;
+                    if (m != k && ((E.in_mask[m] >> ch) & 1u)) elsewhere = true;
                 if (!elsewhere) {
-                    ones_store.emplace_back(static_cast<std::size_t>(size.at(ch)), 1.f);
-                    in.push_back(std::string(1, ch));
+                    ones_store.emplace_back(static_cast<std::size_t>(size[static_cast<std::size_t>(ch)]), 1.f);
+                    LabSeq one; one.add(ch);
+                    put(one);
                     Arg a;
                     a.dense = ones_store.back().data();
-                    a.dense_dims = {size.at(ch)};
+                    a.dense_dims = {size[static_cast<std::size_t>(ch)]};
                     ar.push_back(a);
                 }
             }
         }
-        std::string eq;
-        for (std::size_t i = 0; i < in.size(); ++i) eq += (i ? "," : "") + in[i];
-        eq += "->" + lk;
+        Equation step;
+        if (!derive_equation(E, std::span<const LabelList>(lists.data(), nin), lk.list(), step)) throw std::invalid_argument("coo::einsum_backward: gradient equation too large");
         // (ones_store reallocation would invalidate earlier pointers: the vectors above were pushed whole, their buffers do not move)
         EinsumStats st;
-        const Coo res = einsum(eq, ar, &st);
+        const Coo res = einsum(step, ar, &st);
         acc.convert_ms += st.convert_ms; acc.join_ms += st.join_ms; acc.finish_ms += st.finish_ms; acc.visits += st.visits;
         if (own) {
             // `res` is sorted over the ORIGINAL axes of operand k; the gradient is returned aligned with the STORED order of the tensor

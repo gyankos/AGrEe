@@ -14,7 +14,7 @@
 
 namespace logds::AGREE::coo {
 
-inline constexpr int kEqMaxOps = 8, kEqMaxRank = 16, kEqMaxLabels = 52, kEqMaxText = 47;
+inline constexpr int kEqMaxOps = 8, kEqMaxRank = 16, kEqMaxLabels = 52, kEqMaxText = 191;
 
 struct Equation {
     bool valid = false;
