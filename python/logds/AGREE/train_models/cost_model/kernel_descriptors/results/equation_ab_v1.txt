@@ -1,0 +1,27 @@
+# bench_equation_ab: warm us per call, min over 25 batches x 3 alternating rounds, core 0, single-threaded build (LOGDS_CONCURRENCY=0)
+# base = ee1dc86 (strings), new_text = HEAD via the text API (edge adapter), new_eq = HEAD via the pre-compiled Equation API
+case             variant            auto auto_noroute   auto_dense         join  plan_einsum
+spmm small       base               6.06         5.68         1.37         4.78         1.36
+spmm small       new_text           4.85         4.86         1.23         4.07         0.32
+spmm small       new_eq             5.66         6.20         1.27         4.29         0.33
+spmm 8k nnz      base              61.46        61.27         7.99        59.39         1.37
+spmm 8k nnz      new_text          61.16        62.17         9.67        63.05         0.34
+spmm 8k nnz      new_eq            60.68        59.33         7.27        57.25         0.31
+spgemm           base              11.81        11.62         9.40       159.00         3.77
+spgemm           new_text          11.05        10.87         8.78       154.80         0.69
+spgemm           new_eq            11.01        12.00         9.35       157.05         0.65
+mttkrp           base              10.25        11.02         9.49        10.03         1.98
+mttkrp           new_text           8.46         8.35         7.88         8.62         0.39
+mttkrp           new_eq             8.30         8.05         8.87         8.73         0.37
+chain sp,d,d     base               7.32         7.37         4.47        16.04         2.04
+chain sp,d,d     new_text           7.02         7.26         4.18        14.04         0.29
+chain sp,d,d     new_eq             6.69         6.55         4.12        13.98         0.22
+private label    base              10.53        10.83         9.53         7.79         1.85
+private label    new_text          10.17         9.35         9.51         8.11         0.47
+private label    new_eq             7.75         7.18         7.03         7.11         0.37
+4-op pairwise    base             226.26        12.32       224.95        94.36         4.08
+4-op pairwise    new_text         222.26         9.04       220.20        85.74         0.41
+4-op pairwise    new_eq           278.74        11.63       218.22        84.80         0.40
+dense NdVec      base                  -            -            -         0.82            -
+dense NdVec      new_text              -            -            -         0.81            -
+dense NdVec      new_eq                -            -            -         0.79            -

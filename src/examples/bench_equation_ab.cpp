@@ -1,5 +1,5 @@
 // bench_equation_ab.cpp - A/B timing of the einsum entry points: text API (compiles/looks up the equation per call) vs the pre-compiled Equation API (new tree only: -DAB_EQ).
-// Warm calls (plan cache on); per case the median of 7 batches of N calls, microseconds per call. Build the same file against the old and the new tree.
+// Warm calls (plan cache on); per case the minimum of 25 batches of N calls, microseconds per call. Build the same file against the old and the new tree.
 // Usage: bench_equation_ab [N]   (run pinned: taskset -c 0)
 #include <algorithm>
 #include <chrono>
@@ -18,13 +18,13 @@ using clk = std::chrono::steady_clock;
 template <class F> static double per_call_us(int N, F&& f) {
     for (int i = 0; i < 20; ++i) f();   // warm: plan cache, program cache, CSF index
     std::vector<double> t;
-    for (int b = 0; b < 7; ++b) {
+    for (int b = 0; b < 25; ++b) {
         const auto a = clk::now();
         for (int i = 0; i < N; ++i) f();
         t.push_back(std::chrono::duration<double, std::micro>(clk::now() - a).count() / N);
     }
     std::sort(t.begin(), t.end());
-    return t[3];
+    return t[0];   // the minimum over batches: scheduler / VM noise only ever adds time
 }
 static coo::Coo rand_coo(const coo::Dims& dims, std::size_t nnz, std::mt19937& g) {
     std::uint64_t numel = 1;
@@ -40,7 +40,7 @@ static std::vector<float> rand_dense(std::size_t n, std::mt19937& g) { std::vect
 struct Case { std::string name, eq; std::vector<coo::Arg> args; };
 
 int main(int argc, char** argv) {
-    const int N = argc > 1 ? std::atoi(argv[1]) : 2000;
+    const int N = argc > 1 ? std::atoi(argv[1]) : 300;
     std::mt19937 g(11);
     // operands (kept alive for the whole run)
     coo::Coo X = rand_coo({64, 64}, 256, g), Y = rand_coo({64, 64}, 256, g);
