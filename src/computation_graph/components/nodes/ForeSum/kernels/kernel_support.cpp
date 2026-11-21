@@ -258,7 +258,7 @@ bool probe_ndvec(const Equation& E, const std::vector<Arg>& a, Feat& f) { return
 bool probe_ndvec_twin(const Equation& E, const std::vector<Arg>& a, Feat& f) { return probe_ndvec_impl(E, a, f, true); }
 bool run_stream(const Equation& E, const std::vector<Arg>& a, Output& o) {   // the result consumed through the cursor, batch by batch, nothing kept (what a streaming consumer pays)
     try {
-        auto cur = einsum_auto_stream(text_of(E), a);
+        auto cur = einsum_auto_stream(E, a);
         Batch b; std::size_t cells = 0;
         if (param("stream_verify") > 0) {   // correctness check (witnesses): every batch is scattered into a dense result, which is then compared with the reference like any other route
             std::size_t n = 1; for (auto d : cur->dims) n *= static_cast<std::size_t>(d);

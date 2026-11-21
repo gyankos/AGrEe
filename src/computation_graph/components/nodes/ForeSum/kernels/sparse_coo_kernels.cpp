@@ -30,33 +30,23 @@ struct ParsedEq {
     std::vector<std::string> in;
     std::string out;
 };
-ParsedEq parse(std::string_view eq, std::size_t nargs) {
-    std::string s;
-    for (char ch : eq)
-        if (ch != ' ') s += ch;
-    ParsedEq P;
-    const auto arrow = s.find("->");
-    std::string lhs = arrow == std::string::npos ? s : s.substr(0, arrow);
-    std::size_t b = 0;
-    while (true) {
-        const auto c = lhs.find(',', b);
-        P.in.push_back(lhs.substr(b, c == std::string::npos ? std::string::npos : c - b));
-        if (c == std::string::npos) break;
-        b = c + 1;
-    }
-    if (P.in.size() != nargs) throw std::invalid_argument("coo::einsum: operand count does not match the equation");
-    for (auto& t : P.in)
-        for (char ch : t)
-            if (!std::isalpha(static_cast<unsigned char>(ch))) throw std::invalid_argument("coo::einsum: only letter labels are supported");
-    if (arrow != std::string::npos) P.out = s.substr(arrow + 2);
-    else {
-        std::map<char, int> cnt;
-        for (auto& t : P.in)
-            for (char ch : t) ++cnt[ch];
-        for (auto& [ch, c] : cnt)
-            if (c == 1) P.out += ch;
-    }
-    return P;
+// The label strings of the compiled Equation (letters of the interned label ids): no text, commas or arrow are parsed; cached per thread by the interned id.
+// Entries are never moved or evicted (interned equations are immutable and bounded), so a reference stays valid across the nested einsums of the backward pass.
+// `own` holds the strings of an un-interned equation (id 0).
+const ParsedEq& parsed(const Equation& E, std::size_t nargs, ParsedEq& own) {
+    if (!E.valid) throw std::invalid_argument("coo::einsum: unsupported equation");
+    if (E.nin != nargs) throw std::invalid_argument("coo::einsum: operand count does not match the equation");
+    thread_local std::vector<std::uint32_t> ids;
+    thread_local std::vector<std::unique_ptr<ParsedEq>> store;
+    if (E.id) for (std::size_t i = 0; i < ids.size(); ++i) if (ids[i] == E.id) return *store[i];
+    ParsedEq fresh;
+    fresh.in.assign(E.nin, std::string());
+    for (int k = 0; k < E.nin; ++k) for (int a = 0; a < E.rank[static_cast<std::size_t>(k)]; ++a) fresh.in[static_cast<std::size_t>(k)] += E.chr[E.lab[static_cast<std::size_t>(k)][static_cast<std::size_t>(a)]];
+    for (int a = 0; a < E.nout; ++a) fresh.out += E.chr[E.out[static_cast<std::size_t>(a)]];
+    if (!E.id) { own = std::move(fresh); return own; }
+    ids.push_back(E.id);
+    store.push_back(std::make_unique<ParsedEq>(std::move(fresh)));
+    return *store.back();
 }
 }  // namespace
 
@@ -484,8 +474,8 @@ struct Item {
 }  // namespace
 
 namespace {
-Coo einsum_core(std::string_view equation, const std::vector<Arg>& args, EinsumStats* stats, SortAlgo algo, JoinPrep* last_prep, std::vector<Item>* keepalive, bool allow_free_last = false) {
-    const ParsedEq P = parse(equation, args.size());
+Coo einsum_core(const Equation& E, const std::vector<Arg>& args, EinsumStats* stats, SortAlgo algo, JoinPrep* last_prep, std::vector<Item>* keepalive, bool allow_free_last = false) {
+    ParsedEq own_P; const ParsedEq& P = parsed(E, args.size(), own_P);
     const std::size_t nops = args.size();
     if (nops == 0 || nops > static_cast<std::size_t>(csf::kMaxOps)) throw std::invalid_argument("coo::einsum: unsupported operand count");
     std::size_t n_sparse = 0;
@@ -651,10 +641,10 @@ StepPred predict_step(const VItem& A, const VItem& B, const std::string& out_lab
 }
 }  // namespace
 
-JoinPlan plan_einsum(std::string_view equation, const std::vector<Arg>& args) {
+JoinPlan plan_einsum(const Equation& E, const std::vector<Arg>& args) {
     JoinPlan r;
     {   // dense image of the output (what a dense delivery zero-fills): product of the output extents
-        const ParsedEq P0 = parse(equation, args.size());
+        ParsedEq own_P0; const ParsedEq& P0 = parsed(E, args.size(), own_P0);
         std::map<char, double> ext;
         for (std::size_t k = 0; k < args.size(); ++k) {
             const Dims& dims = args[k].sparse ? args[k].sparse->dims : args[k].nc_sparse ? args[k].nc_sparse->dims : args[k].dense_dims;
@@ -666,12 +656,12 @@ JoinPlan plan_einsum(std::string_view equation, const std::vector<Arg>& args) {
     }
     {
         JoinPrep prep; prep.dry = true; prep.no_runs = true;
-        (void)einsum_core(equation, args, nullptr, SortAlgo::InPlace, &prep, nullptr, true);
+        (void)einsum_core(E, args, nullptr, SortAlgo::InPlace, &prep, nullptr, true);
         r.single = prep.single;
         if (prep.single) { r.visits = prep.pred_visits; r.scan = prep.pred_scan; r.leaves = prep.pred_leaves; r.out_cells = prep.pred_out_cells; r.inner = prep.pred_inner; r.inner_nd = prep.pred_inner_nd; r.leaf = prep.pred_leaf_sp; r.order = prep.order; r.steps = 1; return r; }
     }
     // pairwise: mirror the executor's greedy loop on virtual items
-    const ParsedEq P = parse(equation, args.size());
+    ParsedEq own_P; const ParsedEq& P = parsed(E, args.size(), own_P);
     std::vector<VItem> items(args.size());
     std::map<char, std::int64_t> size;
     for (std::size_t k = 0; k < args.size(); ++k) {
@@ -725,7 +715,7 @@ JoinPlan plan_einsum(std::string_view equation, const std::vector<Arg>& args) {
     r.pairwise = true;
     return r;
 }
-Coo einsum(std::string_view equation, const std::vector<Arg>& args, EinsumStats* stats, SortAlgo algo) { return einsum_core(equation, args, stats, algo, nullptr, nullptr); }
+Coo einsum(const Equation& E, const std::vector<Arg>& args, EinsumStats* stats, SortAlgo algo) { return einsum_core(E, args, stats, algo, nullptr, nullptr); }
 
 
 void BlockCoo::to_dense(float* out, std::size_t numel) const {
@@ -751,13 +741,13 @@ BlockCoo BlockCoo::from_coo(const Coo& c) {
     return b;
 }
 
-BlockCoo einsum_blocks(std::string_view equation, const std::vector<Arg>& args) {
+BlockCoo einsum_blocks(const Equation& E, const std::vector<Arg>& args) {
     bool any_dense = false;
     for (const Arg& a : args) if (!a.sparse && !a.nc_sparse) any_dense = true;
-    if (!any_dense) return BlockCoo::from_coo(einsum(equation, args));   // no dense operand: no dense row block in the plan
+    if (!any_dense) return BlockCoo::from_coo(einsum(E, args));   // no dense operand: no dense row block in the plan
     JoinPrep prep;
     std::vector<Item> keepalive;
-    einsum_core(equation, args, nullptr, SortAlgo::InPlace, &prep, &keepalive, false);   // class order: sorted unique rows
+    einsum_core(E, args, nullptr, SortAlgo::InPlace, &prep, &keepalive, false);   // class order: sorted unique rows
     csf::SparseOut so;
     csf::join_blocks(prep.sz, prep.jo, prep.ostride, prep.n_outer, so);
     BlockCoo b;
@@ -792,12 +782,12 @@ std::size_t EinsumStream::peak_cells() const { return p_->js->peak_cells(); }
 std::size_t EinsumStream::visits() const { return p_->js->visits(); }
 std::size_t EinsumStream::passes() const { return p_->js->passes(); }
 
-std::unique_ptr<EinsumStream> einsum_stream(std::string_view equation, const std::vector<Arg>& args, double expected_cells, bool allow_partial_sums, std::size_t slab_leaves, bool runs) {
+std::unique_ptr<EinsumStream> einsum_stream(const Equation& E, const std::vector<Arg>& args, double expected_cells, bool allow_partial_sums, std::size_t slab_leaves, bool runs) {
     std::unique_ptr<EinsumStream> st(new EinsumStream);
     auto& I = *st->p_;
     I.prep.partial = allow_partial_sums;
     I.prep.want_runs = runs && !allow_partial_sums;
-    einsum_core(equation, args, nullptr, SortAlgo::InPlace, &I.prep, &I.keepalive, true);
+    einsum_core(E, args, nullptr, SortAlgo::InPlace, &I.prep, &I.keepalive, true);
     I.dims = I.prep.odims;
     csf::StreamAgg agg;
     agg.lead_depth = I.prep.lead;
@@ -807,8 +797,8 @@ std::unique_ptr<EinsumStream> einsum_stream(std::string_view equation, const std
     return st;
 }
 
-bool einsum_into(std::string_view equation, const std::vector<Arg>& args, float* out, EinsumStats* stats) {
-    const ParsedEq P = parse(equation, args.size());
+bool einsum_into(const Equation& E, const std::vector<Arg>& args, float* out, EinsumStats* stats) {
+    ParsedEq own_P; const ParsedEq& P = parsed(E, args.size(), own_P);
     const std::size_t nops = args.size();
     if (nops == 0 || nops > static_cast<std::size_t>(csf::kMaxOps)) return false;
     std::size_t n_sparse = 0;
@@ -831,8 +821,9 @@ bool einsum_into(std::string_view equation, const std::vector<Arg>& args, float*
     return true;
 }
 
-NdVec einsum_dense_out(std::string_view equation, const std::vector<Arg>& args, EinsumStats* stats) {
-    Coo c = einsum(equation, args, stats);
+NdVec einsum_dense_out(std::string_view equation, const std::vector<Arg>& args, EinsumStats* stats) { const Equation* Ec = compile_equation(equation); if (!Ec || !Ec->valid) throw std::invalid_argument("coo::einsum_dense_out: unsupported equation"); return einsum_dense_out(*Ec, args, stats); }
+NdVec einsum_dense_out(const Equation& E, const std::vector<Arg>& args, EinsumStats* stats) {
+    Coo c = einsum(E, args, stats);
     IntShape sh(c.dims.begin(), c.dims.end());
     // refuse (OutOfBudget) rather than let the allocation take the machine down; the sparse result `c` is still available through coo::einsum
     memory::require(c.dense_bytes(), c.bytes(), "coo::einsum_dense_out");
@@ -845,8 +836,8 @@ NdVec einsum_dense_out(std::string_view equation, const std::vector<Arg>& args, 
 }
 
 
-GradResult einsum_backward(std::string_view equation, const std::vector<Arg>& args, const Arg& dY, const std::vector<bool>& need, EinsumStats* stats) {
-    const ParsedEq P = parse(equation, args.size());
+GradResult einsum_backward(const Equation& E, const std::vector<Arg>& args, const Arg& dY, const std::vector<bool>& need, EinsumStats* stats) {
+    ParsedEq own_P; const ParsedEq& P = parsed(E, args.size(), own_P);
     const std::size_t nops = args.size();
     if (need.size() != nops) throw std::invalid_argument("coo::einsum_backward: `need` must have one flag per operand");
     GradResult R;

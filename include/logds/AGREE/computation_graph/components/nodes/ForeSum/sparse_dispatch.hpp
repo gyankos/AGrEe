@@ -136,7 +136,8 @@ void clear_plan_cache();
 std::size_t plan_cache_size();
 
 // Operands as in coo::einsum (sparse, NumCpp sparse or dense; `derived` / `ones` are for the backward pass and are rejected here).
-Coo einsum_auto(std::string_view equation, const std::vector<Arg>& args, PlanInfo* info = nullptr, const AutoOptions& opt = {});
+Coo einsum_auto(const Equation& E, const std::vector<Arg>& args, PlanInfo* info = nullptr, const AutoOptions& opt = {});   // the compiled form (no text handled)
+Coo einsum_auto(std::string_view equation, const std::vector<Arg>& args, PlanInfo* info = nullptr, const AutoOptions& opt = {});   // edge adapter: compiles once
 
 // Same query, the result delivered as a DENSE tensor (the right format when the next consumer is dense, or the result is dense anyway): the dense routes skip the
 // extraction pass (a GEMM result is returned as it is), the join scatters its cells. Costs are priced for this format; throws memory::OutOfBudget when the
@@ -181,6 +182,7 @@ struct StreamOptions {
     bool allow_partial_sums = false;   // let the join use the free loop order (a contracted label first: orders of magnitude fewer visits on sparse x sparse joins with a late contracted label);
                                        // the stream then carries one (key, value) per term and the consumer sums repeated keys (drain() does)
 };
+std::unique_ptr<Cursor> einsum_auto_stream(const Equation& E, const std::vector<Arg>& args, const AutoOptions& opt = {}, const StreamOptions& sopt = {});
 std::unique_ptr<Cursor> einsum_auto_stream(std::string_view equation, const std::vector<Arg>& args, const AutoOptions& opt = {}, const StreamOptions& sopt = {});
 // Drains a cursor into one COO tensor. Throws memory::OutOfBudget when the cells actually delivered (measured, not estimated) would not fit in the free memory.
 Coo drain(Cursor& c);

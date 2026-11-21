@@ -75,7 +75,7 @@ void legacy(const std::string& family, Probe probe, Model dense_m, Model coo_m, 
     d.run = [](const Equation& E, const std::vector<Arg>& a, Output& o) { AutoOptions op; op.routes = false; PlanInfo pi; NdVec y = einsum_auto_dense(E, a, &pi, op); if (std::getenv("LOGDS_DEBUG_PLAN")) { std::fprintf(stderr, "legacy planner: %s ran %s (sparse args:", text_of(E).c_str(), strategy_name(pi.strategy)); for (const Arg& x : a) std::fprintf(stderr, " %d", x.sparse ? 1 : 0); std::fprintf(stderr, ")\n"); } o.format = Format::Dense; o.dims = y.shape(); o.dense = y.values(); return true; };
     set_strategy_meta(d, "", "any equation of the " + family + " family; operands sparse or dense"); register_route(std::move(d));
     Route c; c.name = "legacy." + family + ".coo"; c.family = family; c.native = Format::Coo; c.probe = probe; c.model = std::move(coo_m); c.library = lib;
-    c.run = [](const Equation& E, const std::vector<Arg>& a, Output& o) { AutoOptions op; op.routes = false; o.coo = einsum_auto(text_of(E), a, nullptr, op); o.format = Format::Coo; o.dims = o.coo.dims; return true; };
+    c.run = [](const Equation& E, const std::vector<Arg>& a, Output& o) { AutoOptions op; op.routes = false; o.coo = einsum_auto(E, a, nullptr, op); o.format = Format::Coo; o.dims = o.coo.dims; return true; };
     set_strategy_meta(c, "", "any equation of the " + family + " family; operands sparse or dense"); register_route(std::move(c));
     // the planner's own strategies as separate routes: each one gets its own fitted model instead of hiding inside the legacy mixture. Forced through AutoOptions::force; a strategy that does not apply to the
     // query (or does not fit the memory budget) makes the run return false, so it simply has no measurement there.
@@ -89,7 +89,7 @@ void legacy(const std::string& family, Probe probe, Model dense_m, Model coo_m, 
             AutoOptions op; op.routes = false; op.force = static_cast<int>(S); PlanInfo pi;
             try {
                 if (dense) { NdVec y = einsum_auto_dense(E, a, &pi, op); if (pi.strategy != S) { if (std::getenv("LOGDS_DEBUG_PLAN")) std::fprintf(stderr, "plan route: forced %s ran %s\n", strategy_name(S), strategy_name(pi.strategy)); return false; } o.format = Format::Dense; o.dims = y.shape(); o.dense = y.values(); }
-                else { o.coo = einsum_auto(text_of(E), a, &pi, op); if (pi.strategy != S) return false; o.format = Format::Coo; o.dims = o.coo.dims; }
+                else { o.coo = einsum_auto(E, a, &pi, op); if (pi.strategy != S) return false; o.format = Format::Coo; o.dims = o.coo.dims; }
             } catch (const std::exception& ex) { if (std::getenv("LOGDS_DEBUG_PLAN")) std::fprintf(stderr, "plan route: %s\n", ex.what()); return false; }
             return true;
         };

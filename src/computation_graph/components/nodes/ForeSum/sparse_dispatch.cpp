@@ -55,27 +55,14 @@ struct Eq {
     std::vector<std::string> in;
     std::string out;
 };
-Eq parse_eq(std::string_view eq, std::size_t nargs) {
-    std::string s;
-    for (char ch : eq) if (ch != ' ') s += ch;
+// The operand / output label strings from the compiled Equation: no text, no commas, no arrow to parse (letters of the interned label ids).
+Eq eq_from(const Equation& E, std::size_t nargs) {
+    if (!E.valid) throw std::invalid_argument("einsum_auto: unsupported equation");
+    if (E.nin != nargs) throw std::invalid_argument("einsum_auto: operand count does not match the equation");
     Eq P;
-    const auto arrow = s.find("->");
-    const std::string lhs = arrow == std::string::npos ? s : s.substr(0, arrow);
-    std::size_t b = 0;
-    while (true) {
-        const auto c = lhs.find(',', b);
-        P.in.push_back(lhs.substr(b, c == std::string::npos ? std::string::npos : c - b));
-        if (c == std::string::npos) break;
-        b = c + 1;
-    }
-    if (P.in.size() != nargs) throw std::invalid_argument("einsum_auto: operand count does not match the equation");
-    for (auto& t : P.in) for (char ch : t) if (!std::isalpha(static_cast<unsigned char>(ch))) throw std::invalid_argument("einsum_auto: only letter labels are supported");
-    if (arrow != std::string::npos) P.out = s.substr(arrow + 2);
-    else {
-        std::map<char, int> cnt;
-        for (auto& t : P.in) for (char ch : t) ++cnt[ch];
-        for (auto& [ch, c] : cnt) if (c == 1) P.out += ch;
-    }
+    P.in.resize(E.nin);
+    for (int k = 0; k < E.nin; ++k) for (int a = 0; a < E.rank[static_cast<std::size_t>(k)]; ++a) P.in[static_cast<std::size_t>(k)] += E.chr[E.lab[static_cast<std::size_t>(k)][static_cast<std::size_t>(a)]];
+    for (int a = 0; a < E.nout; ++a) P.out += E.chr[E.out[static_cast<std::size_t>(a)]];
     return P;
 }
 
@@ -452,23 +439,30 @@ std::size_t plan_cache_size() {   // distinct plans: a pattern-independent plan 
 namespace {
 struct AutoResult { Coo coo; NdVec dense; std::unique_ptr<Cursor> cursor; };
 struct StreamCfg { std::size_t cap = 65536; bool partial = false; };
-AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, PlanInfo* info, const AutoOptions& opt, const StreamCfg* sc = nullptr);
+AutoResult run_auto(const Equation& E, const std::vector<Arg>& args, PlanInfo* info, const AutoOptions& opt, const StreamCfg* sc = nullptr);
 }  // namespace
 Coo einsum_auto(std::string_view equation, const std::vector<Arg>& args, PlanInfo* info, const AutoOptions& opt) {
+    const Equation* Ec = compile_equation(equation);   // compiled ONCE at the edge: everything below takes the Equation
+    if (!Ec || !Ec->valid) throw std::invalid_argument("einsum_auto: unsupported equation");
+    return einsum_auto(*Ec, args, info, opt);
+}
+Coo einsum_auto(const Equation& E, const std::vector<Arg>& args, PlanInfo* info, const AutoOptions& opt) {
     ensure_profile_loaded();
     AutoOptions o = opt; o.dense_out = false;
+    const Equation* Ec = &E;
+    if (!E.valid) throw std::invalid_argument("einsum_auto: unsupported equation");
     if (opt.routes && opt.force < 0) {   // the route registry: a specialised kernel when its modelled time (+ the conversion to COO) beats the planner's
-        if (const Equation* Ec = compile_equation(equation)) {
+        {
             routes::Output ro; routes::Request rq; rq.want = routes::Format::Coo; routes::RouteInfo ri;
-            if (routes::run_routed(*Ec, args, rq, ro, &ri)) { if (info) { *info = PlanInfo{}; info->strategy = Strategy::Routed; info->route = ri.route; info->equation = std::string(equation); info->exec_ms = ri.ran_ms; info->why = "route " + routes::route_name(ri.route); } return std::move(ro.coo); }
+            if (routes::run_routed(*Ec, args, rq, ro, &ri)) { if (info) { *info = PlanInfo{}; info->strategy = Strategy::Routed; info->route = ri.route; info->equation = std::string(E.text.data(), E.text_len); info->exec_ms = ri.ran_ms; info->why = "route " + routes::route_name(ri.route); } return std::move(ro.coo); }
             if (ri.route != 0) {   // the registry ranked the planner first (or is exploring it): run it and feed its measured time back
                 const auto t0 = std::chrono::steady_clock::now();
-                try { Coo r = std::move(run_auto(equation, args, info, o).coo); routes::record(ri.qkey, ri.route, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()); return r; }
+                try { Coo r = std::move(run_auto(*Ec, args, info, o).coo); routes::record(ri.qkey, ri.route, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()); return r; }
                 catch (const std::bad_alloc&) { throw memory::OutOfBudget("einsum_auto: the allocation for the result failed (the estimate undershot); consume the result with einsum_auto_stream"); }
             }
         }
     }
-    try { return std::move(run_auto(equation, args, info, o).coo); }
+    try { return std::move(run_auto(*Ec, args, info, o).coo); }
     catch (const std::bad_alloc&) {   // an estimate can undershoot: report the failed allocation as what it is, with the way out
         throw memory::OutOfBudget("einsum_auto: the allocation for the result failed (the estimate undershot); consume the result with einsum_auto_stream");
     }
@@ -747,7 +741,7 @@ NdVec einsum_auto_dense(const Equation& E, const std::vector<Arg>& args, PlanInf
             const auto t0 = std::chrono::steady_clock::now();
             if (dense_mp(E, args, info, opt, nullptr, 0, false, r) || chain_route(E, args, info, opt, nullptr, 0, false, r)) { routes::record(ri.qkey, ri.route, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()); return r; }
             AutoOptions o = opt; o.dense_out = true;
-            NdVec y = std::move(run_auto(eq_text(E), args, info, o).dense);
+            NdVec y = std::move(run_auto(E, args, info, o).dense);
             routes::record(ri.qkey, ri.route, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
             return y;
         }
@@ -755,12 +749,12 @@ NdVec einsum_auto_dense(const Equation& E, const std::vector<Arg>& args, PlanInf
     if (E.valid && dense_mp(E, args, info, opt, nullptr, 0, false, r)) return r;
     if (E.valid && chain_route(E, args, info, opt, nullptr, 0, false, r)) return r;
     AutoOptions o = opt; o.dense_out = true;
-    return std::move(run_auto(eq_text(E), args, info, o).dense);
+    return std::move(run_auto(E, args, info, o).dense);
 }
 NdVec einsum_auto_dense(std::string_view equation, const std::vector<Arg>& args, PlanInfo* info, const AutoOptions& opt) {
-    if (const Equation* E = compile_equation(equation)) return einsum_auto_dense(*E, args, info, opt);
-    AutoOptions o = opt; o.dense_out = true;   // an equation the compiler cannot represent: the general planner (it also reports malformed input)
-    return std::move(run_auto(equation, args, info, o).dense);
+    const Equation* E = compile_equation(equation);
+    if (!E || !E->valid) throw std::invalid_argument("einsum_auto: unsupported equation");
+    return einsum_auto_dense(*E, args, info, opt);
 }
 void einsum_auto_dense_into(const Equation& E, const std::vector<Arg>& args, float* out, std::size_t out_n, bool accumulate, PlanInfo* info, const AutoOptions& opt) {
     if (!out) throw std::invalid_argument("einsum_auto_dense_into: null output");
@@ -778,22 +772,21 @@ void einsum_auto_dense_into(const Equation& E, const std::vector<Arg>& args, flo
     if (accumulate) for (std::size_t i = 0; i < out_n; ++i) out[i] += yv[i]; else std::memcpy(out, yv, out_n * sizeof(float));
 }
 void einsum_auto_dense_into(std::string_view equation, const std::vector<Arg>& args, float* out, std::size_t out_n, bool accumulate, PlanInfo* info, const AutoOptions& opt) {
-    if (const Equation* E = compile_equation(equation)) { einsum_auto_dense_into(*E, args, out, out_n, accumulate, info, opt); return; }
-    NdVec y = einsum_auto_dense(equation, args, info, opt);
-    if (!out || y.size() != out_n) throw std::invalid_argument("einsum_auto_dense_into: the output buffer has the wrong size");
-    const float* yv = y.values().data();
-    if (accumulate) for (std::size_t i = 0; i < out_n; ++i) out[i] += yv[i]; else std::memcpy(out, yv, out_n * sizeof(float));
+    const Equation* E = compile_equation(equation);
+    if (!E || !E->valid) throw std::invalid_argument("einsum_auto: unsupported equation");
+    einsum_auto_dense_into(*E, args, out, out_n, accumulate, info, opt);
 }
 namespace {
-AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, PlanInfo* info, const AutoOptions& opt, const StreamCfg* sc) {
+AutoResult run_auto(const Equation& E, const std::vector<Arg>& args, PlanInfo* info, const AutoOptions& opt, const StreamCfg* sc) {
+    const std::string_view equation = eq_text(E);   // text only for the dumps (PlanInfo) and the join edge
     PlanInfo local;
     PlanInfo& I = info ? *info : local;
     I = PlanInfo{};
     const DispatchConstants& K = dispatch_constants();
-    thread_local std::string tl_eq;
+    thread_local std::uint32_t tl_id = 0;   // the parsed label strings, keyed by the interned equation id (a number compare)
     thread_local Eq tl_P;
-    thread_local std::size_t tl_n = ~std::size_t{0};
-    if (tl_n != args.size() || tl_eq != equation) { tl_P = parse_eq(equation, args.size()); tl_eq.assign(equation); tl_n = args.size(); }
+    if (E.id == 0 || tl_id != E.id) { tl_P = eq_from(E, args.size()); tl_id = E.id; }
+    else if (E.nin != args.size()) throw std::invalid_argument("einsum_auto: operand count does not match the equation");
     const Eq& P = tl_P;
     const std::size_t n = args.size();
     if (n == 0 || n > static_cast<std::size_t>(csf::kMaxOps)) throw std::invalid_argument("einsum_auto: unsupported operand count");
@@ -844,7 +837,7 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
     // 128-bit key from two independent mixes of the same fields (no allocation on the hot path)
     std::uint64_t h1 = 0x9E3779B97F4A7C15ull, h2 = 0xC2B2AE3D27D4EB4Full;
     auto feed = [&](std::uint64_t v) { h1 = (h1 ^ v) * 0xFF51AFD7ED558CCDull; h1 ^= h1 >> 29; h2 = (h2 + v + 0x165667B19E3779F9ull) * 0xC4CEB9FE1A85EC53ull; h2 ^= h2 >> 31; };
-    for (char ch : equation) feed(static_cast<unsigned char>(ch));
+    if (E.id) feed(E.id); else for (char ch : equation) feed(static_cast<unsigned char>(ch));
     feed(static_cast<std::uint64_t>(opt.force + 2)); feed(opt.prereduce); feed(opt.prefilter); feed(static_cast<std::uint64_t>(opt.page));
     feed(static_cast<std::uint64_t>(opt.tile_extent)); feed(bucket); feed(static_cast<std::uint64_t>(opt.explore_after)); feed(opt.dense_out); feed(opt.mirror);
     // ---- header key: everything the cost model reads below the statistics threshold is in the tensors' HEADERS (dims, nnz, stored order, mirror), so a small problem is keyed
@@ -1311,13 +1304,19 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
 }  // namespace
 
 std::unique_ptr<Cursor> einsum_auto_stream(std::string_view equation, const std::vector<Arg>& args, const AutoOptions& opt, const StreamOptions& sopt) {
+    const Equation* Ec = compile_equation(equation);   // once, at the edge
+    if (!Ec || !Ec->valid) throw std::invalid_argument("einsum_auto_stream: unsupported equation");
+    return einsum_auto_stream(*Ec, args, opt, sopt);
+}
+std::unique_ptr<Cursor> einsum_auto_stream(const Equation& E, const std::vector<Arg>& args, const AutoOptions& opt, const StreamOptions& sopt) {
     ensure_profile_loaded();
+    if (!E.valid) throw std::invalid_argument("einsum_auto_stream: unsupported equation");
     AutoOptions o = opt; o.dense_out = false;
     StreamCfg sc;
     sc.cap = std::max<std::size_t>(1, sopt.batch_cells);
     sc.partial = sopt.allow_partial_sums;
     PlanInfo info;
-    AutoResult r = run_auto(equation, args, &info, o, &sc);
+    AutoResult r = run_auto(E, args, &info, o, &sc);
     std::unique_ptr<Cursor> c = std::move(r.cursor);
     if (!c) {   // a materialised special case (repeated label inside an operand): chunk it
         auto cc = std::make_unique<CooCursor>();
