@@ -32,6 +32,7 @@
 #include "logds/AGREE/computation_graph/components/nodes/maths/dense_kernels.hpp"
 #include "logds/AGREE/computation_graph/operands/backends/std/nd_vec_tensor.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/equation/einsum_path.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/equation/equation.hpp"
 
 namespace logds::AGREE {
 namespace {
@@ -882,8 +883,8 @@ void NdVec::set_einsum_cost_constants(const std::vector<double>& c) {
     for (std::size_t i = 0; i < c.size() && i < 9; ++i) *f[i] = c[i];
 }
 
-NdVec::EinsumCost NdVec::estimate_einsum_cost(std::string_view equation, const std::vector<IntShape>& shapes, const std::vector<double>& density, const std::vector<bool>& sparse_mask, bool coo, const std::vector<bool>& indexed) {
-    EinsumCost R;
+static NdVec::EinsumCost estimate_parsed(const Parsed& Pin, const std::vector<IntShape>& shapes, const std::vector<double>& density, const std::vector<bool>& sparse_mask, bool coo, const std::vector<bool>& indexed) {
+    NdVec::EinsumCost R;
     R.sparse_ns = R.factorised_ns = 1e300;
     logds::sync::Guard<logds::sync::Mutex> lk(cost_mutex());
     struct Swap {  // price this estimate with the COO model, then put the legacy constants back
@@ -892,7 +893,7 @@ NdVec::EinsumCost NdVec::estimate_einsum_cost(std::string_view equation, const s
         Swap(bool use) : saved(cost_model()), on(use) { if (on) cost_model() = coo_model(); }
         ~Swap() { if (on) cost_model() = saved; }
     } swap(coo);
-    const Parsed P = parse_shapes(equation, shapes);
+    const Parsed& P = Pin;
     if (!P.ok) { R.dense_ns = 1e300; return R; }
     const std::size_t n = shapes.size();
     std::vector<double> numels(n, 1.0), rho(density), scan_numel(n, 1.0);
@@ -963,6 +964,10 @@ NdVec::EinsumCost NdVec::estimate_einsum_cost(std::string_view equation, const s
         R.factorised_ns = factorised_cost_ns(P, plan, rho, cl, numels, OccVec(n, nullptr));
     }
     return R;
+}
+
+NdVec::EinsumCost NdVec::estimate_einsum_cost(std::string_view equation, const std::vector<IntShape>& shapes, const std::vector<double>& density, const std::vector<bool>& sparse_mask, bool coo, const std::vector<bool>& indexed) {
+    return estimate_parsed(parse_shapes(equation, shapes), shapes, density, sparse_mask, coo, indexed);
 }
 
 NdVec NdVec::einsum(std::string_view equation, const std::vector<NdVec>& ops, std::uint32_t cand) {
@@ -1149,6 +1154,75 @@ NdVec NdVec::einsum(std::string_view equation, const std::vector<NdVec>& ops, st
         acc = permute_fast(acc, ax);
     }
     return acc;
+}
+
+
+// ---- the compiled-Equation entry points ----------------------------------------------------------------------------------------------------------
+// No equation text is parsed, hashed or compared: the label tables come from the Equation, the program cache is keyed by two numeric hashes (the equation's STRUCTURE - ranks,
+// label numbering, output - and the shapes; letters do not matter to a contraction), and a hit executes the cached program straight away.
+namespace {
+template <class ShapeOf>
+Parsed parsed_from(const coo::Equation& E, std::size_t nops, ShapeOf shape_of) {
+    Parsed P;
+    if (!E.valid || E.nin != nops || E.has_repeat) return P;   // diagonals / repeated output labels -> reference
+    std::array<std::int64_t, coo::kEqMaxLabels> sz{};
+    std::array<bool, coo::kEqMaxLabels> known{};
+    P.in.resize(nops);
+    for (std::size_t o = 0; o < nops; ++o) {
+        const IntShape& sh = shape_of(o);
+        if (sh.size() != E.rank[o]) { P.in.clear(); return P; }
+        for (std::size_t a = 0; a < sh.size(); ++a) {
+            const std::size_t l = E.lab[o][a];
+            P.in[o] += E.chr[l];
+            if (!known[l]) { known[l] = true; sz[l] = sh[a]; P.size.emplace(E.chr[l], sh[a]); }
+            else if (sz[l] != sh[a]) { P.in.clear(); return P; }
+        }
+    }
+    for (int a = 0; a < E.nout; ++a) { if (!known[E.out[static_cast<std::size_t>(a)]]) { P.in.clear(); return P; } P.out += E.chr[E.out[static_cast<std::size_t>(a)]]; }
+    P.ok = true;
+    return P;
+}
+struct ProgKey { std::uint64_t a, b; bool operator==(const ProgKey& o) const { return a == o.a && b == o.b; } };
+struct ProgKeyHash { std::size_t operator()(const ProgKey& k) const { return static_cast<std::size_t>(k.a ^ (k.b * 0x9E3779B97F4A7C15ull)); } };
+std::shared_ptr<const DenseProg> dense_prog(const coo::Equation& E, const std::vector<NdVec>& ops) {
+    static logds::sync::Mutex mu;
+    static std::unordered_map<ProgKey, std::shared_ptr<const DenseProg>, ProgKeyHash> cache;
+    ProgKey key{coo::structure_hash(E), 0x9E3779B97F4A7C15ull};
+    for (const auto& x : ops) {
+        key.b = (key.b ^ x.rank()) * 0xFF51AFD7ED558CCDull; key.b ^= key.b >> 29;
+        for (auto d : x.shape()) { key.a = (key.a ^ static_cast<std::uint64_t>(d)) * 0x100000001B3ull; key.b = (key.b + static_cast<std::uint64_t>(d) + 0x165667B19E3779F9ull) * 0xC4CEB9FE1A85EC53ull; key.b ^= key.b >> 31; }
+    }
+    {
+        logds::sync::Guard<logds::sync::Mutex> g(mu);
+        const auto it = cache.find(key);
+        if (it != cache.end()) return it->second;
+    }
+    const Parsed P = parsed_from(E, ops.size(), [&](std::size_t o) -> const IntShape& { return ops[o].shape(); });
+    if (!P.ok) return nullptr;
+    auto prog = compile_dense(P, ops);
+    logds::sync::Guard<logds::sync::Mutex> g(mu);
+    if (cache.size() > 1024) cache.clear();
+    cache.emplace(key, prog);
+    return prog;
+}
+}  // namespace
+
+NdVec NdVec::einsum(const coo::Equation& E, const std::vector<NdVec>& ops, std::uint32_t cand) {
+    g_report = EinsumReport{};
+    if (cand == 0 && ops.size() >= 2 && g_dense_program.load(std::memory_order_relaxed) && mode() != Mode::Reference && mode() != Mode::Sparse) {
+        if (const auto prog = dense_prog(E, ops)) {
+            g_report.path = "dense"; g_report.strategy = "dense";
+            return exec_dense(*prog, ops);
+        }
+    }
+    if (ops.size() == 1 && mode() != Mode::Reference) {
+        const Parsed P = parsed_from(E, 1, [&](std::size_t o) -> const IntShape& { return ops[o].shape(); });
+        if (P.ok) { g_report.strategy = "dense"; return unary_fast(P.in[0], ops[0], P.out); }
+    }
+    return einsum(std::string_view(E.text.data(), E.text_len), ops, cand);   // the measuring / reference paths of the text API (sparse candidates, diagonals)
+}
+NdVec::EinsumCost NdVec::estimate_einsum_cost(const coo::Equation& E, const std::vector<IntShape>& shapes, const std::vector<double>& density, const std::vector<bool>& sparse_mask, bool coo_model_on, const std::vector<bool>& indexed) {
+    return estimate_parsed(parsed_from(E, shapes.size(), [&](std::size_t o) -> const IntShape& { return shapes[o]; }), shapes, density, sparse_mask, coo_model_on, indexed);
 }
 
 }  // namespace logds::AGREE
