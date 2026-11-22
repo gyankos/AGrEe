@@ -40,8 +40,8 @@ def evaluate(expr, env):
 
 
 class Ctx:
-    def __init__(self, callee, caller, line, env, scale, gathers, array_bytes):
-        self.callee, self.caller, self.line, self.env, self.scale, self.gathers, self.array_bytes = callee, caller, line, env, scale, gathers, array_bytes
+    def __init__(self, callee, caller, line, env, scale, gathers, array_bytes, array_frac=None):
+        self.callee, self.caller, self.line, self.env, self.scale, self.gathers, self.array_bytes, self.array_frac = callee, caller, line, env, scale, gathers, array_bytes, array_frac or {}
     def key(self): return (self.caller, self.line, self.callee)
 
 
@@ -56,11 +56,11 @@ def base_name(arg):
     m = re.match(r'\(?([A-Za-z_]\w*)', arg.replace('static_cast<std::size_t>', '')); return m.group(1) if m else None
 
 
-def forward(g, roles, sites_of_id, root, env, array_bytes=None, scale=1.0, store=None):
+def forward(g, roles, sites_of_id, root, env, array_bytes=None, scale=1.0, store=None, array_frac=None):
     """root: node id; env: canonical-name -> float | Sketch; array_bytes: {array param name of root: bytes}. Returns {callee id: [Ctx]} (all call sites reachable from root, callers before callees)."""
     store = {} if store is None else store; seen = set()
 
-    def go(node, env, scale, ab, depth):
+    def go(node, env, scale, ab, depth, af):
         if depth > 8: return
         d = g.node[node]; key = g.name[node]; rm = role_map(roles, key)
         for callee, s in g.edges[node]:
@@ -69,7 +69,7 @@ def forward(g, roles, sites_of_id, root, env, array_bytes=None, scale=1.0, store
             for (var, init, bound, step) in s['loops']:
                 tr = canonical(d, roles, X.trip_expr(dict(bound=bound, init=init, step=step)))['flops']; t = evaluate(tr, env); trips *= t.mean() if isinstance(t, Sketch) else t
             mult = trips
-            cenv = {}; gath = {}; cab = {}
+            cenv = {}; gath = {}; cab = {}; caf = {}
             for p, a in zip(cd['params'], s['args']):
                 role = crm.get(p['name'])
                 if role and not p['pointer']:
@@ -79,13 +79,14 @@ def forward(g, roles, sites_of_id, root, env, array_bytes=None, scale=1.0, store
                     if is_indirect(a): gath[p['name']] = scale * mult
                     b = base_name(a)
                     if b in ab: cab[p['name']] = ab[b]
-            c = Ctx(callee, node, s['line'], cenv, scale * mult, gath, cab)
+                    if b in af: caf[p['name']] = af[b]
+            c = Ctx(callee, node, s['line'], cenv, scale * mult, gath, cab, caf)
             store.setdefault(callee, {})
             k = c.key()
             if k in store[callee]:                                # same call site seen before: merge the distributions (update, not retrain)
                 o = store[callee][k]; o.scale += c.scale
                 for r, v in c.env.items(): o.env[r] = o.env[r].merge(v) if isinstance(v, Sketch) and isinstance(o.env.get(r), Sketch) else v
             else: store[callee][k] = c
-            go(callee, {**cenv, 'lanes': env.get('lanes', 1)}, scale * mult, cab, depth + 1)
-    go(root, env, scale, array_bytes or {}, 0)
+            go(callee, {**cenv, 'lanes': env.get('lanes', 1)}, scale * mult, cab, depth + 1, caf)
+    go(root, env, scale, array_bytes or {}, 0, array_frac or {})
     return {k: list(v.values()) for k, v in store.items()}

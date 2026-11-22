@@ -1,0 +1,9 @@
+# Derived (source analysis + IndexSketch) vs hand-fed array spans / random-start fractions, 76 timed cases. window = 64 B (default)
+kernel           n    hand med/max |err|   derived med/max |err|   derived/hand pred   span derived/hand (med)
+dot_rows        16     22.8% /  47.6%       22.8% /  43.7%  0.828..1.000                     1.000
+dot_rows_rand    8     13.6% /  25.9%       13.6% /  26.0%  0.999..1.000                     1.000
+csc_shuf        16     19.0% /  56.4%       19.0% /  56.4%  0.999..1.000                     1.000
+csc             24     19.4% /  59.7%       19.4% /  59.7%  0.999..1.000                     1.000
+axpy            12     17.0% /  48.3%       17.0% /  48.3%  0.998..1.000                     1.000
+ALL             76     18.7% /  59.7%       18.9% /  59.7%
+# window 0 B (sensitivity)
