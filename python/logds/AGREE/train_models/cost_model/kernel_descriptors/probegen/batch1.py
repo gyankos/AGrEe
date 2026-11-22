@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Batch 1 of the uncovered kernels: DotRowsBlocked, DotCellsVec, OuterRows. Grids timed one process per case (core 0), contexts/footprints DERIVED from the sources (spans.py) + the C++ sketches/arrays of probe_kernel_cost, scored with cost_terms.terms and the ranking metrics.
+usage: batch1.py run <out csv>            time the grids (nothing may be building meanwhile)
+       batch1.py score <timings csv>      derive + score (no timing)"""
+import csv, json, os, subprocess, sys
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0, HERE)
+import numpy as np
+PROBE = '/tmp/cfg_new/probe_kernel_cost'; KD = HERE
+GRID = [('dot_blocked', [20000, n, rows, sh]) for n in (16, 64, 256) for rows in (256, 8192, 65536) for sh in (1, 4)] + \
+       [('dot_cells', [20000, n, W, r]) for n in (16, 64, 256) for W in (1024, 32768, 262144) for r in (0, 1)] + \
+       [('outer', [a, b]) for a, b in ((64, 64), (256, 1024), (1024, 1024), (4096, 1024), (1024, 16384), (256, 65536), (2048, 4096), (16384, 256), (8, 262144), (65536, 16))]
+if sys.argv[1] == 'run':
+    with open(sys.argv[2], 'w', newline='') as f:
+        w = csv.writer(f); w.writerow(['kernel', 'params', 'ws_bytes', 'measured_ns', 'arrays'])
+        for k, a in GRID:
+            r = subprocess.run(['taskset', '-c', '0', PROBE, k] + [str(x) for x in a] + (['x'] if k == 'outer' else []), capture_output=True, text=True)
+            if r.returncode: print('FAIL', k, a, r.stderr[-200:]); continue
+            line = [l for l in r.stdout.splitlines() if l.startswith(k + ',')][-1].split(','); arrays = ';'.join(f'{l.split()[1]}={l.split()[2]}' for l in r.stderr.splitlines() if l.startswith('array '))
+            w.writerow([k, ' '.join(str(x) for x in a), line[-1], line[-3], arrays]); f.flush()
+            print(k, a, flush=True)
+    sys.exit(0)
+
+# ---- score ----
+CLI = list(sys.argv); VERB = '--verbose' in sys.argv; sys.argv = ['x', '/tmp/pg_desc.json', '/home/claude/agree/src/computation_graph/components/nodes/ForeSum/kernels', '/home/claude/agree/config/machine.conf', sys.argv[2]]
+src = open(os.path.join(KD, 'probegen/compare_derived.py')).read().split("PAT = {")[0]
+exec(src)
+from probegen.spans import passthrough
+full = open(os.path.join(KD, 'probegen/compare_derived.py')).read(); exec(full[full.index('def sketches'):full.index('FRAC = ')])
+KEYS = dict(dot_blocked='sddmm/sddmm_simd.cpp::DotRowsBlocked', dot_cells='sddmm/sddmm_simd.cpp::DotCellsVec', outer='outer/outer_simd.cpp::OuterRows')
+ROW = 'outer/outer_simd.cpp::Row'
+PAT = {k: patterns(nodes[v], D(v)) for k, v in KEYS.items()}; ROWPAT = patterns(nodes[ROW], D(ROW))
+sites = extract_dir(kdir); SITES = {k: sites[next(i for i in sites if f'{i[0]}::{i[1]}' == v)] for k, v in KEYS.items()}
+PAT['outer'].update(passthrough(D(KEYS['outer']), PAT['outer'], SITES['outer'], ROWPAT, D(ROW)))
+SW = SeqW(m); ROWCV = {}; FEAT = {}; BLOCKEQ = {}; BASEK = {'dot_blocked': 'dot_blocked', 'dot_cells': 'dot_cells', 'outer': 'outer'}
+
+
+def envof(k, a):
+    if k == 'dot_blocked': return dict(nnz=a[0], contract=a[1], lanes=m['lanes'])
+    if k == 'dot_cells': return dict(nnz=a[0], contract=a[1], stride=a[2], lanes=m['lanes'])
+    return dict(rows=a[0], len=a[1], lanes=m['lanes'])
+
+
+verbose = VERB; res = {}
+for r in csv.DictReader(open(timf)):
+    k = r['kernel']; a = [int(x) for x in r['params'].split()]; y = float(r['measured_ns']); real = {p.split('=')[0]: float(p.split('=')[1]) for p in r['arrays'].split(';')}
+    st = sketches(k, a) if k != 'outer' else {}; env = envof(k, a); d = D(KEYS[k])
+    ab, fr, pg = footprint(d, roles, PAT[k], env, st, SW)
+    P = BLOCKEQ.get((k, tuple(a)), 1.0) if k == 'dot_blocked' else None       # guarded path (offA[e+1..e+3] == offA[e]): its measured frequency on the real offA (C++ blockeq line)
+    ctx = forward(g, roles, None, nid[KEYS[k]], {**env, 'lanes': m['lanes']}, array_bytes=ab, array_frac=fr)
+    Ts = [terms(g.node[c], roles, m, x.env, float(r['ws_bytes']), array_bytes=x.array_bytes, random_frac=x.array_frac, scale=x.scale, extra_gathers=x.gathers) for c, xs in ctx.items() for x in xs]; pred = sum(T['pred_ns'] * ((1.0 - P) if (P is not None and x.scale > 100) else 1.0) for T, x in zip(Ts, [x for c, xs in ctx.items() for x in xs]))
+    if P is None: pred += terms(d, roles, m, env, float(r['ws_bytes']), array_bytes=ab, random_frac=fr)['pred_ns']      # the root's own work (zero for a pure dispatcher like OuterRows)
+    else: pred += terms(d, roles, m, {**env, 'nnz': env['nnz'] * P}, float(r['ws_bytes']), array_bytes=ab, random_frac=fr)['pred_ns']          # the blocked path of the root runs for the share P of the cells
+    res.setdefault(k, []).append((y, pred, ab, real, fr))
+    if '--cases' in CLI: print(f'{k:12s} {r["params"]:22s} meas {y:11.0f} pred {pred:11.0f} {100*(pred/y-1):+6.0f}%')
+    if verbose and len(res[k]) == 1: print(k, a, {p: (int(ab[p]), int(real[p])) for p in ab if p in real}, {p: round(v, 2) for p, v in fr.items()}, 'pred', int(pred), 'meas', int(y))
+print(f'{"kernel":12s} {"n":>3s} {"med/max |err|":>16s}  {"span derived/real (med)":>24s}')
+for k, v in res.items():
+    y = np.array([x[0] for x in v]); p = np.array([x[1] for x in v]); e = abs(p / y - 1)
+    sr = [x[2][q] / x[3][q] for x in v for q in x[2] if q in x[3] and x[3][q] > 0]
+    print(f'{k:12s} {len(y):3d} {100*np.median(e):7.1f}% /{100*e.max():6.1f}%  {np.median(sr):24.3f}  (min {min(sr):.3f} max {max(sr):.3f})')

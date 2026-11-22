@@ -61,7 +61,9 @@ def distinct_trips(F, desc, var):
     """iterations that move `var`'s index: its own loop times the ancestors its bounds depend on (not loops that only re-walk the same elements, e.g. the column-block loop around a row walk)"""
     byid = {l['id']: l for l in desc['loops']}; own = next((l for l in desc['loops'] if l['var'] == var), None)
     if own is None: return None
-    dep = idents(F, f"{own['bound']} {own['init']}"); out = [X.trip_expr(own)]; a = own['parent']
+    dep = idents(F, f"{own['bound']} {own['init']}"); a = own['parent']
+    st = own['step'] or '1'; stepped = st not in ('1', '?') and not own.get('carry')
+    out = [(own['bound'] if own['init'] in ('0', '') else f"({own['bound']})-({own['init']})") if stepped else X.trip_expr(own)]   # a step-s loop touches every element of each chunk [e, e+s)
     while a is not None:
         L = byid[a]
         if L['var'] and L['var'] in dep: out.append(X.trip_expr(L))
@@ -69,40 +71,75 @@ def distinct_trips(F, desc, var):
     return '*'.join(f'({t})' for t in out)
 
 
+def loopvar_term(F, t, var_bound):
+    """term -> (loop variable, scale text) for `var * scale` / `scale * var` (a strided walk of a loop variable), (var, '1') for a bare loop variable; else None"""
+    t = X.strip(t)
+    if t.type == 'identifier' and X.txt(t) in var_bound: return X.txt(t), '1'
+    if t.type == 'binary_expression' and X.op_of(t) == '*':
+        l, r = X.strip(t.child_by_field_name('left')), X.strip(t.child_by_field_name('right'))
+        for a, b in ((l, r), (r, l)):
+            if a.type == 'identifier' and X.txt(a) in var_bound and X.txt(a) not in F.defs: return X.txt(a), CAST.sub('', X.norm(X.txt(b)))
+    return None
+
+
 def patterns(fn_node, desc):
+    """access pattern of every pointer parameter: dict(kind, idx, iscale, ext, run, elem[, var, trips, offset])
+       kind 'ptr_ind' : P + idx[e]*iscale + (loop-variable terms)           elements = max(idx)*iscale + sum(ext) + run
+            'sub_ind' : P[idx[e]]                                           elements = max(idx) + 1
+            'affine'  : P + var*scale + var2 (no index array)               elements = sum(ext) + run
+            'direct'  : P[e (+ k)]                                          elements = distinct iterations of the loops that move e (+ k)
+       ext = one text per loop-variable term: (bound(var) - 1) * scale (the largest offset the variable reaches); run = contiguous elements at the end of the walk: 1 if a bare loop variable is already a term,
+       otherwise the largest scale (a row handed to a callee / a stored row); subscripts keep run 1 (single elements)."""
     F = X.Func(fn_node); ptr = {p['name']: p for p in desc['params'] if p['pointer']}; var_bound = {l['var']: l['bound'] for l in desc['loops'] if l['var']}
-    found = {}
+    var_depth = {l['var']: l['depth'] for l in reversed(desc['loops']) if l['var']}
+    found = {}; rank = {'ptr_ind': 4, 'sub_ind': 3, 'affine': 2, 'direct': 1}
+
     def note(p, pat):
-        rank = {'ptr_ind': 3, 'sub_ind': 2, 'direct': 1}
-        if p not in found or rank[pat['kind']] > rank[found[p]['kind']]: found[p] = pat
-        elif pat['kind'] == found[p]['kind'] == 'direct': found[p]['offset'] = max(found[p]['offset'], pat['offset'])      # optr[j] and optr[j + 1]: the footprint is nrows + 1 elements
-        else:                                                       # same kind: keep the widest run
-            cur = found[p]
-            if pat['kind'] == cur['kind'] == 'ptr_ind' and pat['run'] != '1' and cur['run'] == '1': found[p] = pat
+        cur = found.get(p)
+        if cur is None or rank[pat['kind']] > rank[cur['kind']]: found[p] = pat
+        elif pat['kind'] == cur['kind'] == 'direct': cur['offset'] = max(cur['offset'], pat['offset'])      # optr[j] and optr[j + 1]: the footprint is nrows + 1 elements
+        elif pat['kind'] == cur['kind'] and (len(pat['ext']), pat['run'] != '1') > (len(cur['ext']), cur['run'] != '1'): found[p] = pat    # the fullest description of the walk
+
+    def terms_of(terms, origin):
+        idx = None; ext = []; bare = None; scales = []; barevar = None
+        for t in terms:
+            it = index_term(F, t, ptr)
+            if it: idx = it; continue
+            lv = loopvar_term(F, t, var_bound)
+            if lv:
+                var, sc = lv
+                if sc == '1':
+                    if barevar is None or var_depth[var] < var_depth[barevar]: bare = f'({var_bound[var]})'; barevar = var      # several bare variables (e + q): the outermost one owns the walk
+                else: ext.append(f'(({var_bound[var]})-1)*({sc})'); scales.append(sc)
+        run = bare or ('1' if origin == 'sub' else (scales[0] if scales else '1'))
+        if run == '1' and not bare and idx and idx[1] != '1' and origin != 'sub': run = idx[1]            # no loop-variable term: one row (the index moves in row units)
+        terms_of.bare = barevar
+        return idx, ext, run
+
     for n in X.walk(F.body):
         if n.type == 'subscript_expression':
             parent = n.parent
             if parent is not None and parent.type == 'subscript_expression' and X.strip(parent.child_by_field_name('argument')) == n: continue
             base = F.base_and_offset(n.child_by_field_name('argument'))
             if base not in ptr: continue
-            ix = X.norm(X.txt(X.subscript_index(n))); it = index_term(F, X.subscript_index(n), ptr)
-            if it: note(base, dict(kind='sub_ind', idx=it[0], scale='1', run='1', offset=0, elem=elem_bytes(ptr[base]['type'])))
-            else:
-                m = re.fullmatch(r'(\w+)(?:\+(\d+))?', ix)
-                note(base, dict(kind='direct', var=m.group(1) if m else ix, trips=distinct_trips(F, desc, m.group(1) if m else ix), offset=int(m.group(2) or 0) if m else 0, idx=None, scale='1', run='1', elem=elem_bytes(ptr[base]['type'])))
-        elif n.type == 'binary_expression' and X.op_of(n) == '+' and not (n.parent is not None and n.parent.type == 'binary_expression' and X.op_of(n.parent) == '+') or n.type == 'init_declarator':
+            e = elem_bytes(ptr[base]['type']); terms = flatten(F, X.subscript_index(n)); idx, ext, run = terms_of(terms, 'sub')
+            if idx and not ext and idx[1] == '1': note(base, dict(kind='sub_ind', idx=idx[0], iscale='1', ext=[], run='1', elem=e)); continue
+            if idx: note(base, dict(kind='ptr_ind', idx=idx[0], iscale=idx[1], ext=ext, run='1', elem=e)); continue
+            ix = X.norm(X.txt(X.subscript_index(n))); m = re.fullmatch(r'(\w+)(?:\+(\d+))?', ix)
+            if terms_of.bare and not ext and not m and distinct_trips(F, desc, terms_of.bare): note(base, dict(kind='direct', var=terms_of.bare, trips=distinct_trips(F, desc, terms_of.bare), offset=0, idx=None, iscale='1', ext=[], run='1', elem=e))
+            elif m and len(terms) <= 2: note(base, dict(kind='direct', var=m.group(1), trips=distinct_trips(F, desc, m.group(1)), offset=int(m.group(2) or 0), idx=None, iscale='1', ext=[], run='1', elem=e))
+            elif ext or run != '1': note(base, dict(kind='affine', idx=None, iscale='1', ext=ext, run=run, elem=e))
+        elif (n.type == 'binary_expression' and X.op_of(n) == '+' and not (n.parent is not None and n.parent.type == 'binary_expression' and X.op_of(n.parent) == '+')) or n.type == 'init_declarator':
             node = n.child_by_field_name('value') if n.type == 'init_declarator' else n
             if node is None: continue
             terms = flatten(F, node)
             base = next((X.txt(X.strip(t)) for t in terms if X.strip(t).type == 'identifier' and X.txt(X.strip(t)) in ptr), None)   # the base is a plain pointer: a subscript term is an index term, never the base
             if base is None: continue
-            idx = None; run = '1'
-            for t in terms:
-                it = index_term(F, t, ptr)
-                if it: idx = it
-                elif X.strip(t).type == 'identifier' and X.txt(X.strip(t)) in var_bound: run = var_bound[X.txt(X.strip(t))]
-            if run == '1' and idx and idx[1] != '1': run = idx[1]      # no loop-variable run: one row (the index moves in row units)
-            if idx: note(base, dict(kind='ptr_ind', idx=idx[0], scale=idx[1], run=run, offset=0, elem=elem_bytes(ptr[base]['type'])))
+            idx, ext, run = terms_of(terms, 'chain'); e = elem_bytes(ptr[base]['type'])
+            if idx: note(base, dict(kind='ptr_ind', idx=idx[0], iscale=idx[1], ext=ext, run=run, elem=e))
+            elif terms_of.bare and not ext and distinct_trips(F, desc, terms_of.bare) and (len(terms) <= 2 or not X.strip(terms[0]).type != 'identifier'):    # P + e (+ k): the loop that owns `e` walks the array once
+                note(base, dict(kind='direct', var=terms_of.bare, trips=distinct_trips(F, desc, terms_of.bare), offset=0, idx=None, iscale='1', ext=[], run='1', elem=e))
+            elif ext or run != '1': note(base, dict(kind='affine', idx=None, iscale='1', ext=ext, run=run, elem=e))
     return found
 
 
@@ -171,8 +208,24 @@ def footprint(desc, roles, pats, env, stats, sw):
         e = pt['elem']
         if pt['kind'] == 'direct':
             trips = ev(pt['trips']) if pt.get('trips') else 0.0; ab[p] = (trips + pt['offset']) * e; fr[p] = 0.0; pg[p] = 0.0
+        elif pt['kind'] == 'affine':
+            ab[p] = (sum(ev(x) for x in pt['ext']) + (ev(pt['run']) if pt['run'] != '1' else 1.0)) * e; fr[p] = 0.0; pg[p] = 0.0
         else:
-            s = stats[pt['idx']]; scale = ev(pt['scale']) if pt['scale'] != '1' else 1.0; run = ev(pt['run']) if pt['run'] != '1' else 1.0
-            ab[p] = (s.max * scale + run) * e if pt['kind'] == 'ptr_ind' else (s.max + 1) * e
+            s = stats[pt['idx']]; scale = ev(pt['iscale']) if pt['iscale'] != '1' else 1.0; run = ev(pt['run']) if pt['run'] != '1' else 1.0
+            ab[p] = ((s.max * scale + sum(ev(x) for x in pt['ext']) + run) if pt['kind'] == 'ptr_ind' else (s.max + 1)) * e
             fr[p] = s.frac(scale * e, run * e, sw, ab[p]); pg[p] = s.page_frac(scale * e, page)
     return ab, fr, pg
+
+
+def passthrough(caller_desc, pats, sites, callee_pats, callee_desc):
+    """pointer parameters the caller only HANDS to a callee (OuterRows: b -> Row): take the callee's pattern of the matching parameter with the callee's size symbols replaced by the caller's argument expressions.
+       Only 'direct' callee patterns (a walk over the callee's own loops) are carried; returns {caller param: pattern}"""
+    out = {}; cps = [p['name'] for p in callee_desc['params']]
+    for s in sites:
+        for i, a in enumerate(s['args']):
+            if i >= len(cps) or a not in {p['name'] for p in caller_desc['params'] if p['pointer']} or a in pats or a in out: continue
+            cp = callee_pats.get(cps[i])
+            if cp is None or cp['kind'] != 'direct' or not cp.get('trips'): continue
+            sub = {cps[j]: f'({s["args"][j]})' for j in range(min(len(cps), len(s['args'])))}
+            out[a] = dict(cp, trips=re.sub(r'\b(\w+)\b', lambda mm: sub.get(mm.group(1), mm.group(1)), cp['trips']), var=None)
+    return out

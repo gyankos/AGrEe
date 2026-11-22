@@ -66,8 +66,8 @@ def forward(g, roles, sites_of_id, root, env, array_bytes=None, scale=1.0, store
         for callee, s in g.edges[node]:
             cd = g.node[callee]; ckey = g.name[callee]; crm = role_map(roles, ckey)
             trips = 1.0
-            for (var, init, bound, step) in s['loops']:
-                tr = canonical(d, roles, X.trip_expr(dict(bound=bound, init=init, step=step)))['flops']; t = evaluate(tr, env); trips *= t.mean() if isinstance(t, Sketch) else t
+            for (var, init, bound, step, carry) in s['loops']:
+                tr = canonical(d, roles, X.trip_expr(dict(bound=bound, init=init, step=step, carry=carry)))['flops']; t = evaluate(tr, env); trips *= t.mean() if isinstance(t, Sketch) else t
             mult = trips
             cenv = {}; gath = {}; cab = {}; caf = {}
             for p, a in zip(cd['params'], s['args']):

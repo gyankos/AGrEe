@@ -109,7 +109,7 @@ def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_byte
     random_frac = random_frac or {}; array_bytes = array_bytes or {}; extra_gathers = extra_gathers or {}
     L = m['lanes']; e = dict(env); e.setdefault('lanes', L); ev = lambda x: evaluate(canonical(desc, roles, x)['flops'], e) if x else 1.0
     tk, gk = ('trips_exact', 'gather_by_array_exact') if exact else ('trips', 'gather_by_array')
-    tp, lat = m['op_VFmaTp'], m['op_VFmaLat']; l1 = 0.0; parts = []; bytes_a = {}; gcount = {}; wbytes = 0.0; has_ld = {}; has_st = {}
+    tp, lat = m['op_VFmaTp'], m['op_VFmaLat']; l1 = 0.0; parts = []; bytes_a = {}; gcount = {}; lane_gather = set(); wbytes = 0.0; has_ld = {}; has_st = {}
     pseudo = [{'id': -1, 'classes': desc['fp_outside'].get('classes') or {}, 'trips': '', 'trips_exact': '', 'chains': 0, 'array_ops': desc.get('array_ops_outside') or {}, 'gather_by_array': {}, 'gather_by_array_exact': {}}]     # straight-line code outside every loop: once
     # out-of-order overlap of a loop's carried-dependency chain across iterations of the enclosing loop: in flight = ROB / micro-ops per enclosing iteration (rob=0: no overlap, chains are charged at full latency)
     loops = desc['loops']; byid = {l['id']: l for l in loops}; ent = {}; U = {}
@@ -137,7 +137,10 @@ def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_byte
         for arr, o in (lp.get('array_ops') or {}).items():
             has_ld[arr] = has_ld.get(arr, 0) + o['vload']; has_st[arr] = has_st.get(arr, 0) + o['vstore']
             b = (o['vload'] + o['vstore'] + o['vgather']) * L * 4 + (o['sload'] + o['sstore']) * 4; bytes_a[arr] = bytes_a.get(arr, 0.0) + trips * b; wbytes += trips * o['vstore'] * L * 4
-        for arr, x in (lp.get(gk) or {}).items(): gcount[arr] = gcount.get(arr, 0.0) + min(ev(x) * scale, trips)      # a loop that does not run (empty remainder) starts no row run: starts <= its own trips
+        for arr, x in (lp.get(gk) or {}).items():
+            lanes_per = L if ((lp.get('array_ops') or {}).get(arr) or {}).get('vgather', 0) > 0 else 1
+            if lanes_per > 1: lane_gather.add(arr)        # a vector gather (hn::GatherIndex) is L independent element starts, a row gather one run start
+            gcount[arr] = gcount.get(arr, 0.0) + min(ev(x) * scale, trips) * lanes_per      # a loop that does not run (empty remainder) starts no row run: starts <= its own trips
     for arr, g in extra_gathers.items(): gcount[arr] = gcount.get(arr, 0.0) + g
     if mem in ('grid', 'grid_excess'):
         # one chunked-bandwidth lookup per array: B(span, run) already holds the start latency, the prefetcher warm-up and the sustained rate (mem='grid_excess' subtracts the same lookup at an L1-resident span, which T_L1 already pays).
@@ -186,7 +189,7 @@ def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_byte
                 tt = max(tch[arr], share_t) if arr in reused_set else tch[arr]; trr = jr * brow / bw3(m, tt, max(ab, tt), brow)
                 if rows == 'grid3x': trr = max(0.0, trr - jr * brow / bw3(m, 2.0 ** 15, 2.0 ** 15, brow))      # minus the same chunks in L1 (the probe's own loop cost, already inside T_L1)
                 ts = (1 - f) * b / bw; t_row += trr; t_seq += ts; detail[arr] = dict(bytes=b, starts=jr, row_bytes=brow, w_eff=tt, t_row=trr, t_seq=ts); continue
-            if add_starts: t_start += jr * interp(latc, ab); tr = jr * brow / bw      # additive: the jump stall is not hidden behind compute; the run's bytes stream at bandwidth
+            if add_starts: t_start += jr * (max(0.0, interp(latc, ab) - interp(latc, 2.0 ** 15)) if arr in lane_gather else interp(latc, ab)); tr = jr * brow / bw      # a lane gather's L1-resident latency is already inside T_L1 (op_VGatherL1)      # additive: the jump stall is not hidden behind compute; the run's bytes stream at bandwidth
             ts = (1 - f) * b / bw; t_row += tr; t_seq += ts; detail[arr] = dict(bytes=b, starts=jr, row_bytes=brow, w_eff=weff, t_row=tr, t_seq=ts)
         else: ts = b / bw; t_seq += ts; detail[arr] = dict(bytes=b, starts=0.0, t_seq=ts)
     for arr, g in extra_gathers.items():

@@ -249,7 +249,9 @@
    "n": "contract"
   },
   "sddmm/sddmm_simd.cpp::DotCellsVec": {
-   "n": "contract"
+   "n": "contract",
+   "sA": "stride",
+   "sB": "stride"
   },
   "csf_simd.cpp::OpNs": {
    "_host": true

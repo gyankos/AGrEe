@@ -29,7 +29,7 @@ KEY = dict(dot='sddmm/sddmm_simd.cpp::DotRows', csc='tspmm/tspmm_simd.cpp::Csc',
 PAT = {k: patterns(nodes[v], D(v)) for k, v in KEY.items() if v in nodes}
 if verbose:
     for k, p in PAT.items(): print(k, {a: {x: y for x, y in v.items() if x != 'elem'} for a, v in p.items()})
-SW = SeqW(m); ROWCV = {}; FEAT = {}
+SW = SeqW(m); ROWCV = {}; FEAT = {}; BLOCKEQ = {}
 BASEK = {'dot_rows': 'dot_rows', 'dot_rows_rand': 'dot_rows', 'csc': 'csc', 'csc_shuf': 'csc', 'axpy': 'axpy'}
 
 
@@ -38,6 +38,8 @@ def sketches(k, a):
     r = subprocess.run(['taskset', '-c', '1', probe, BASEK[k]] + [str(x) for x in a] + ['--sketch-only'], capture_output=True, text=True, check=True)
     for l in r.stderr.splitlines():
         if l.startswith('rowlen '): f = l.split(); ROWCV[(k, tuple(a))] = float(f[5]) / float(f[4]) if float(f[4]) > 0 else 0.0      # std / mean of the row lengths (sampled rows)
+    for l in r.stderr.splitlines():
+        if l.startswith('blockeq '): BLOCKEQ[(k, tuple(a))] = float(l.split()[3])
     return {l.split()[1]: IndexSketch.from_probe(l) for l in r.stderr.splitlines() if l.startswith('sketch ')}
 
 
