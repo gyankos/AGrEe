@@ -21,11 +21,21 @@
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/csf_simd.hpp"
 #include "logds/AGREE/hw/machine.hpp"
 #include "logds/AGREE/hw/cache_probe.hpp"
+#include "logds/AGREE/hw/index_sketch.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/sddmm/sddmm_simd.hpp"
 #include <magic_enum/magic_enum.hpp>
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/tspmm/tspmm_simd.hpp"
 
 using Clock = std::chrono::steady_clock;
+// the locality sketch of every index array of the case, measured on the REAL arrays this process times (stderr, one line each): `sketch <name> <n> <min> <max> <pairs> <delta...>`.
+// `--sketch-only` as the LAST argument skips the timing (the data recipe is seeded, so the arrays are the ones of the timed runs).
+static bool g_sketch_only = false;
+template <class T> static void emit_sketch(const char* name, const T* p, std::size_t n) {
+    const auto s = logds::AGREE::hw::IndexSketch::of(p, n);
+    std::fprintf(stderr, "sketch %s %zu %lld %lld %zu", name, s.n, static_cast<long long>(s.min), static_cast<long long>(s.max), s.np);
+    for (std::size_t i = 0; i < s.np; ++i) std::fprintf(stderr, " %lld", static_cast<long long>(s.delta[i]));
+    std::fprintf(stderr, "\n");
+}
 // PROBE_HUGE=1: allocate the big arrays 2 MiB aligned with MADV_HUGEPAGE (like the hardware probes do) instead of the default allocator; to test whether the gap between the probes and the kernels is TLB misses.
 template <class T> struct HugeAlloc {
     using value_type = T; HugeAlloc() = default; template <class U> HugeAlloc(const HugeAlloc<U>&) {}
@@ -43,7 +53,7 @@ static std::vector<float, HugeAlloc<float>> rnd(std::size_t n, std::mt19937& g) 
 
 int main(int argc, char** argv) {
     if (argc < 5) { std::fprintf(stderr, "usage: see the header of probe_kernel_cost.cpp\n"); return 2; }
-    const std::string k = argv[1]; std::mt19937 g(7);
+    const std::string k = argv[1]; std::mt19937 g(7); g_sketch_only = std::string(argv[argc - 1]) == "--sketch-only";
     if (k == "profile") {
         namespace M = logds::AGREE::coo::machine; namespace S = logds::AGREE::csf::simd;
         auto med = [](std::vector<double> v) { std::sort(v.begin(), v.end()); return v[v.size() / 2]; };
@@ -64,6 +74,7 @@ int main(int argc, char** argv) {
         const std::size_t nnz = arg(2), n = arg(3), rows = arg(4); const bool arand = argc > 5 && arg(5) == 1;
         const auto A = rnd(rows * n, g), B = rnd(rows * n, g); std::vector<std::uint64_t> oa(nnz), ob(nnz); std::vector<float> out(nnz);
         for (std::size_t e = 0; e < nnz; ++e) { oa[e] = (arand ? g() % rows : e % rows) * n; ob[e] = (g() % rows) * n; }
+        emit_sketch("offA", oa.data(), nnz); emit_sketch("offB", ob.data(), nnz); if (g_sketch_only) return 0;
         const double ns = min_ns([&] { logds::AGREE::coo::sddmm_simd::dot_rows(oa.data(), ob.data(), nnz, A.data(), B.data(), n, out.data()); });
         std::printf("dot_rows,%zu,%zu,%zu,%.1f,%.0f,%zu\n", nnz, n, rows, ns, 2.0 * nnz * n, 2 * rows * n * 4);
     } else if (k == "csc") {
@@ -72,12 +83,14 @@ int main(int argc, char** argv) {
         for (std::size_t e = 0; e < nnz; ++e) { grow[e] = static_cast<std::uint32_t>(g() % grows); src[e] = static_cast<std::uint32_t>(e); }
         if (srand_) std::shuffle(src.begin(), src.end(), g);
         for (std::size_t j = 0; j <= nrows; ++j) optr[j] = static_cast<std::uint32_t>(j * rnnz); for (std::size_t j = 0; j < nrows; ++j) orow[j] = j;
+        emit_sketch("grow", grow.data(), nnz); emit_sketch("src", src.data(), nnz); emit_sketch("orow", orow.data(), nrows); if (g_sketch_only) return 0;
         const double ns = min_ns([&] { logds::AGREE::coo::tspmm_simd::csc(orow.data(), optr.data(), nrows, grow.data(), src.data(), val.data(), G.data(), N, out.data()); });
         std::printf("csc,%zu,%zu,%zu,%zu,%.1f,%.0f,%zu\n", nrows, rnnz, N, grows, ns, 2.0 * nnz * N, grows * N * 4);
     } else if (k == "axpy") {
         const std::size_t R = arg(2), N = arg(3), C = arg(4);
         const auto G = rnd(C * N, g), val = rnd(R, g); std::vector<std::uint32_t> grow(R), ccol(R); std::vector<float> W(C * N), out(C * N); const std::size_t bptr[2] = {0, R};
         for (std::size_t i = 0; i < R; ++i) { grow[i] = static_cast<std::uint32_t>(g() % C); ccol[i] = static_cast<std::uint32_t>(g() % C); }
+        emit_sketch("grow", grow.data(), R); emit_sketch("ccol", ccol.data(), R); if (g_sketch_only) return 0;
         const double ns = min_ns([&] { logds::AGREE::coo::tspmm_simd::l1_workspace(grow.data(), ccol.data(), val.data(), bptr, 1, G.data(), N, C, W.data(), out.data()); });
         std::printf("axpy,%zu,%zu,%zu,%.1f,%.0f,%zu\n", R, N, C, ns, 2.0 * R * N, 2 * C * N * 4);
     } else { std::fprintf(stderr, "unknown kernel %s\n", k.c_str()); return 2; }

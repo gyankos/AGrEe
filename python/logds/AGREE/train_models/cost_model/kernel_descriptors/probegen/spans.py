@@ -4,7 +4,7 @@
           'sub_ind' : P[idx[e]]                           an element gather                              span = (max(idx) + 1) * elem
           'direct'  : P[e (+ k)]                          unit walk of a loop                            span = (trips + k) * elem
   The size symbols (scale, run, trips) are canonical roles (features.canonical): the footprint is computed from the case's shapes, never fed by hand.
-  The index array's runtime range and the share of random run starts come from IndexSketch (a data property, measured on the index array)."""
+  The index array's runtime range and the share of random run starts come from IndexSketch (a data property, measured on the index array by the C++ sketch)."""
 import os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import extract as X
@@ -106,24 +106,59 @@ def patterns(fn_node, desc):
     return found
 
 
+class SeqW:
+    """Machine-measured weight of a run start as a function of the forward gap past the end of the previous run AND the span of the indexed array (machine.conf `seq_w_<span>_<gap>`, calibrate_window.py):
+    0 = streamed continuation, 1 = full random start. Same interpolation as hw::SeqWeightsBySpan (include/logds/AGREE/hw/index_sketch.hpp): per span linear from gap 0 to the first point then log2-linear in the gap;
+    between two measured spans log2-linear in the span; backward jumps and gaps past the last point weigh 1."""
+    def __init__(self, m):
+        by = {}
+        for k, v in m.items():
+            q = k.split('_')
+            if len(q) == 4 and q[0] == 'seq' and q[1] == 'w' and q[2].isdigit() and q[3].isdigit(): by.setdefault(int(q[2]), []).append((int(q[3]), v))
+        if not by: raise RuntimeError('machine.conf has no seq_w_<span>_<gap> weights: run calibrate_window.py on this machine first (random-start fractions are not derived from a guessed constant)')
+        self.spans = sorted(by); self.cur = {s: sorted(p) for s, p in by.items()}
+
+    @staticmethod
+    def _curve(pts, gap):
+        import math
+        if gap < 0 or gap > pts[-1][0]: return 1.0
+        for i in range(1, len(pts)):
+            if gap > pts[i][0]: continue
+            (g0, w0), (g1, w1) = pts[i - 1], pts[i]
+            f = (gap - g0) / (g1 - g0) if g0 <= 0 else (math.log2(max(gap, 1)) - math.log2(g0)) / (math.log2(g1) - math.log2(g0))
+            return w0 + min(1.0, max(0.0, f)) * (w1 - w0)
+        return pts[-1][1]
+
+    def __call__(self, gap, span):
+        import math
+        sp = self.spans
+        if span <= sp[0]: return self._curve(self.cur[sp[0]], gap)
+        for i in range(1, len(sp)):
+            if span > sp[i]: continue
+            f = (math.log2(span) - math.log2(sp[i - 1])) / (math.log2(sp[i]) - math.log2(sp[i - 1])); a, b = self._curve(self.cur[sp[i - 1]], gap), self._curve(self.cur[sp[i]], gap); return a + f * (b - a)
+        return self._curve(self.cur[sp[-1]], gap)
+
+
 class IndexSketch:
-    """Locality sketch of an index array, measured once (at load): range and up to MAXP consecutive pairs sampled evenly (no allocation beyond the sample). The share of RANDOM run starts depends on how
-    far an index moves in BYTES, so it is evaluated against the consumer's row stride and run length: a start is sequential when it begins within WINDOW bytes after the end of the previous run
-    (forward, prefetchable), random otherwise (backward or far). This is the corrected form of the proposed sketch: min/max from indices[0], jumps scaled by the row stride, continuation of the previous run is not a jump."""
-    MAXP = 2048; WINDOW = 64            # one cache line: the next-line unit (same threshold as the proposed sketch); 64..1024 B give the same scores on the 76 cases, 0 and 4096 do not (see results/probegen_derived_v1.txt)
+    """Locality sketch of an index array (the Python form of hw::IndexSketch): exact range + consecutive index differences. Built from the sketch line the C++ probe prints on the real arrays (from_probe), or from an array (tests).
+    The expected share of a random start depends on how far an index moves in BYTES, so it is evaluated against the consumer's row stride and run length and the machine's measured SeqW curve."""
+    MAXP = 1024
 
-    def __init__(self, idx):
-        n = len(idx); self.n = n; self.min = int(idx.min()) if n else 0; self.max = int(idx.max()) if n else 0
-        step = max(1, (n - 1) // self.MAXP) if n > 1 else 1; i = range(0, max(0, n - 1), step)
-        self.a = [int(idx[k]) for k in i]; self.b = [int(idx[k + 1]) for k in i]
+    def __init__(self, idx=None, delta=(), lo=0, hi=0):
+        if idx is not None:
+            n = len(idx); self.min = int(idx.min()) if n else 0; self.max = int(idx.max()) if n else 0
+            step = max(1, (n - 1) // self.MAXP) if n > 1 else 1; self.delta = [int(idx[k + 1]) - int(idx[k]) for k in range(0, max(0, n - 1), step)][:self.MAXP]
+        else: self.min, self.max, self.delta = lo, hi, list(delta)
 
-    def frac(self, scale_bytes, run_bytes, window=None):
-        w = self.WINDOW if window is None else window
-        if not self.a: return 0.0
-        rnd = sum(0 if 0 <= (b - a) * scale_bytes - run_bytes < w else 1 for a, b in zip(self.a, self.b)); return rnd / len(self.a)
+    @staticmethod
+    def from_probe(line):
+        f = line.split(); n, lo, hi, np_ = int(f[2]), int(f[3]), int(f[4]), int(f[5]); return IndexSketch(delta=[int(x) for x in f[6:6 + np_]], lo=lo, hi=hi)
+
+    def frac(self, scale_bytes, run_bytes, sw, span_bytes):
+        return sum(sw(d * scale_bytes - run_bytes, span_bytes) for d in self.delta) / len(self.delta) if self.delta else 0.0
 
 
-def footprint(desc, roles, pats, env, stats, window=None):
+def footprint(desc, roles, pats, env, stats, sw):
     """-> ({array: bytes}, {array: random-start fraction}); env: canonical size symbols of the case; stats: {index array name: IndexSketch}"""
     from probegen.forward import evaluate
     ev = lambda t: float(evaluate(canonical(desc, roles, t)['flops'], env))
@@ -135,5 +170,5 @@ def footprint(desc, roles, pats, env, stats, window=None):
         else:
             s = stats[pt['idx']]; scale = ev(pt['scale']) if pt['scale'] != '1' else 1.0; run = ev(pt['run']) if pt['run'] != '1' else 1.0
             ab[p] = (s.max * scale + run) * e if pt['kind'] == 'ptr_ind' else (s.max + 1) * e
-            fr[p] = s.frac(scale * e, run * e, window)
+            fr[p] = s.frac(scale * e, run * e, sw, ab[p])
     return ab, fr

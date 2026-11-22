@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Regression gate: array footprints and random-start fractions DERIVED from the sources (spans.py: access patterns from tree-sitter + IndexSketch on the index arrays, generated with the probe's own recipe)
+"""Regression gate: array footprints and random-start fractions DERIVED from the sources (spans.py: access patterns from tree-sitter + the C++ IndexSketch measured by probe_kernel_cost on its real index arrays + the machine's measured seq_w_* weights)
 versus the HAND-FED ones of validate_costs.predict, on the 76 timed cases (DotRows, Csc, Axpy via L1Workspace).
-usage: compare_derived.py <descriptors.json> <kernels dir> <machine.conf> <timings csv> [--window B] [--verbose]"""
+usage: compare_derived.py <descriptors.json> <kernels dir> <machine.conf> <timings csv> [--probe <probe_kernel_cost binary>] [--verbose]
+The machine.conf must carry the measured seq_w_<gap> weights (calibrate_window.py)."""
 import csv, json, os, sys
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0, HERE)
 import numpy as np
@@ -10,10 +11,11 @@ from cost_terms import read_machine, terms
 from probegen.callsites import extract_dir
 from probegen.graph import Graph
 from probegen.forward import forward
-from probegen.spans import patterns, footprint, IndexSketch
+import subprocess
+from probegen.spans import patterns, footprint, IndexSketch, SeqW
 
 descf, kdir, machf, timf = sys.argv[1:5]; verbose = '--verbose' in sys.argv
-window = int(sys.argv[sys.argv.index('--window') + 1]) if '--window' in sys.argv else None
+probe = sys.argv[sys.argv.index('--probe') + 1] if '--probe' in sys.argv else '/tmp/cfg_new/probe_kernel_cost'
 desc = json.load(open(descf)); m = read_machine(machf); roles = json.load(open(os.path.join(HERE, 'param_roles.json')))
 g = Graph(desc, extract_dir(kdir)); nid = {v: k for k, v in g.name.items()}
 nodes = {}
@@ -27,7 +29,16 @@ KEY = dict(dot='sddmm/sddmm_simd.cpp::DotRows', csc='tspmm/tspmm_simd.cpp::Csc',
 PAT = {k: patterns(nodes[v], D(v)) for k, v in KEY.items() if v in nodes}
 if verbose:
     for k, p in PAT.items(): print(k, {a: {x: y for x, y in v.items() if x != 'elem'} for a, v in p.items()})
-rng = np.random.default_rng(7)
+SW = SeqW(m)
+BASEK = {'dot_rows': 'dot_rows', 'dot_rows_rand': 'dot_rows', 'csc': 'csc', 'csc_shuf': 'csc', 'axpy': 'axpy'}
+
+
+def sketches(k, a):
+    """the locality sketch of every index array, measured by the C++ probe on the REAL arrays it builds for this case (seeded recipe = the arrays of the timed runs)"""
+    r = subprocess.run(['taskset', '-c', '1', probe, BASEK[k]] + [str(x) for x in a] + ['--sketch-only'], capture_output=True, text=True, check=True)
+    return {l.split()[1]: IndexSketch.from_probe(l) for l in r.stderr.splitlines() if l.startswith('sketch ')}
+
+
 FRAC = {'dot_rows': {'A': 0.0, 'B': 1.0}, 'dot_rows_rand': {'A': 1.0, 'B': 1.0}, 'csc': {'G': 1.0, 'val': 0.0, 'out': 0.0}, 'csc_shuf': {'G': 1.0, 'val': 1.0, 'out': 0.0}}
 
 
@@ -44,17 +55,15 @@ def hand(k, a, ws):
 
 def derived(k, a, ws):
     if k.startswith('dot_rows'):
-        nnz, n, rows = a[:3]; arand = len(a) > 3 and a[3] == 1; e = np.arange(nnz)
-        st = dict(offA=IndexSketch((rng.integers(0, rows, nnz) if arand else e % rows) * n), offB=IndexSketch(rng.integers(0, rows, nnz) * n))
-        env = dict(nnz=nnz, contract=n); ab, fr = footprint(D(KEY['dot']), roles, PAT['dot'], env, st, window)
+        nnz, n, rows = a[:3]; st = sketches(k, a)
+        env = dict(nnz=nnz, contract=n); ab, fr = footprint(D(KEY['dot']), roles, PAT['dot'], env, st, SW)
         return ab, fr, terms(D(KEY['dot']), roles, m, env, ws, random_frac=fr, array_bytes=ab)['pred_ns']
     if k.startswith('csc'):
-        nrows, rn, N, grows = a[:4]; nnz = nrows * rn; shuf = len(a) > 4 and a[4] == 1; src = rng.permutation(nnz) if shuf else np.arange(nnz)
-        st = dict(grow=IndexSketch(rng.integers(0, grows, nnz)), src=IndexSketch(src), orow=IndexSketch(np.arange(nrows)))
-        env = dict(rows=nrows, row_nnz=rn, N=N); ab, fr = footprint(D(KEY['csc']), roles, PAT['csc'], env, st, window)
+        nrows, rn, N, grows = a[:4]; nnz = nrows * rn; st = sketches(k, a)
+        env = dict(rows=nrows, row_nnz=rn, N=N); ab, fr = footprint(D(KEY['csc']), roles, PAT['csc'], env, st, SW)
         return ab, fr, terms(D(KEY['csc']), roles, m, env, ws, random_frac=fr, array_bytes=ab)['pred_ns']
-    R, N, C = a; st = dict(grow=IndexSketch(rng.integers(0, C, R)), ccol=IndexSketch(rng.integers(0, C, R)))
-    env = dict(batch=1, row_nnz=R, N=N, rows=C); ab, fr = footprint(D(KEY['l1w']), roles, PAT['l1w'], env, st, window)
+    R, N, C = a; st = sketches(k, a)
+    env = dict(batch=1, row_nnz=R, N=N, rows=C); ab, fr = footprint(D(KEY['l1w']), roles, PAT['l1w'], env, st, SW)
     ctx = forward(g, roles, None, nid[KEY['l1w']], {**env, 'lanes': m['lanes']}, array_bytes=ab, array_frac=fr)
     tot = sum(terms(g.node[c], roles, m, x.env, ws, array_bytes=x.array_bytes, random_frac=x.array_frac, scale=x.scale, extra_gathers=x.gathers)['pred_ns'] for c, xs in ctx.items() for x in xs)
     return {p: v for c, xs in ctx.items() for x in xs for p, v in x.array_bytes.items()}, {p: v for c, xs in ctx.items() for x in xs for p, v in x.array_frac.items()}, tot
@@ -64,6 +73,7 @@ rows = list(csv.DictReader(open(timf))); res = {}
 for r in rows:
     k = r['kernel']; a = [int(x) for x in r['params'].split()]; ws = float(r['ws_bytes']); y = float(r['measured_ns'])
     ha, hf, hp = hand(k, a, ws); da, df, dp = derived(k, a, ws); res.setdefault(k, []).append((y, hp, dp, ha, da, hf, df))
+    if '--cases' in sys.argv and k in ('dot_rows_rand', 'dot_rows'): print(f'{k:14s} {r["params"]:22s} ws {ws:11.0f} meas {y:9.0f} hand {hp:9.0f} ({100*(hp/y-1):+5.0f}%)  derived {dp:9.0f} ({100*(dp/y-1):+5.0f}%)  fracB hand {hf.get("B", 0):.2f} derived {df.get("B", 0):.2f}  fracA hand {hf.get("A", 0):.2f} derived {df.get("A", 0):.2f}')
     if verbose and len(res[k]) == 1: print(k, a, '\n  hand   ', ha, hf, '\n  derived', {p: int(v) for p, v in da.items()}, {p: round(v, 2) for p, v in df.items()})
 print(f'{"kernel":14s} {"n":>3s}  {"hand med/max |err|":>20s}  {"derived med/max |err|":>22s}  {"derived/hand pred":>18s}  {"span derived/hand (med)":>24s}')
 allh, alld = [], []

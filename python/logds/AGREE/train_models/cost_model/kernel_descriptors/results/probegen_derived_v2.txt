@@ -1,0 +1,36 @@
+# Derived inputs (source analysis + C++ IndexSketch measured by probe_kernel_cost on its real index arrays + machine-measured seq_w_<span>_<gap> weights) vs hand-fed, 76 timed cases
+# history of the sequential-start rule on these cases (pooled median/max |err|; hand-fed 18.7%/59.7%):
+#   fixed 64 B window, numpy-regenerated arrays      18.9%/59.7%   (window 0 B: 19.5%/72.5%; 4096 B: dot_rows_rand +1.8 pp max)
+#   one measured curve (512 MiB), C++ arrays          18.5%/59.8%   (dot_rows_rand 13.6->14.9 median: partial credit for short forward jumps in resident arrays)
+#   per-span curves, continuation weighted 1         19.5%/72.5%   (a continuation is a longer run, not a start: wrong)
+#   per-span curves, gap 0 weighs 0 (this file)      18.9%/59.7%
+kernel           n    hand med/max |err|   derived med/max |err|   derived/hand pred   span derived/hand (med)
+dot_rows        16     22.8% /  47.6%       22.8% /  43.7%  0.939..1.000                     1.000
+dot_rows_rand    8     13.6% /  25.9%       13.6% /  25.9%  0.999..1.000                     1.000
+csc_shuf        16     19.0% /  56.4%       19.0% /  56.4%  0.999..1.000                     1.000
+csc             24     19.4% /  59.7%       19.4% /  59.7%  0.999..1.000                     1.000
+axpy            12     17.0% /  48.3%       17.0% /  48.3%  0.998..1.000                     1.000
+ALL             76     18.7% /  59.7%       18.9% /  59.7%
+# calibrated: # window_probe span 536870912 gap 0 ns/run 10.056
+# calibrated: # window_probe span 536870912 gap 64 ns/run 11.131
+# calibrated: # window_probe span 536870912 gap 128 ns/run 12.989
+# calibrated: # window_probe span 536870912 gap 256 ns/run 14.080
+# calibrated: # window_probe span 536870912 gap 512 ns/run 14.386
+# calibrated: # window_probe span 536870912 gap 1024 ns/run 14.324
+# calibrated: # window_probe span 536870912 gap 2048 ns/run 13.700
+# calibrated: # window_probe span 536870912 gap 4096 ns/run 12.902
+# calibrated: # window_probe span 536870912 gap 8192 ns/run 13.482
+# calibrated: # window_probe span 536870912 gap 16384 ns/run 14.548
+# calibrated: # window_probe span 536870912 gap 65536 ns/run 18.648
+# calibrated: # window_probe span 536870912 random ns/run 21.500
+# calibrated: param seq_w_536870912_0 0.0000
+# calibrated: param seq_w_536870912_64 0.1080
+# calibrated: param seq_w_536870912_128 0.2563
+# calibrated: param seq_w_536870912_256 0.3516
+# calibrated: param seq_w_536870912_512 0.3881
+# calibrated: param seq_w_536870912_1024 0.3881
+# calibrated: param seq_w_536870912_2048 0.3881
+# calibrated: param seq_w_536870912_4096 0.3881
+# calibrated: param seq_w_536870912_8192 0.3881
+# calibrated: param seq_w_536870912_16384 0.4017
+# calibrated: param seq_w_536870912_65536 0.7508

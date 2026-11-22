@@ -1,0 +1,51 @@
+// the index-locality sketch: exact range, sequential runs are not jumps, shuffles are, and the fraction depends on the consumer's row stride / run / window
+#include <catch2/catch_test_macros.hpp>
+#include <algorithm>
+#include <cstdint>
+#include <numeric>
+#include <random>
+#include <vector>
+#include "logds/AGREE/hw/index_sketch.hpp"
+using logds::AGREE::hw::IndexSketch;
+
+TEST_CASE("index sketch: range is exact, empty and single-element inputs are safe", "[sketch]") {
+    std::vector<std::uint32_t> v{7, 3, 9, 3, 1000, 2};
+    const auto s = IndexSketch::of(v.data(), v.size());
+    CHECK(s.min == 2); CHECK(s.max == 1000); CHECK(s.n == 6);
+    CHECK(IndexSketch::of(v.data(), 0).random_fraction(4, 4, 64) == 0.0);
+    CHECK(IndexSketch::of(v.data(), 1).random_fraction(4, 4, 64) == 0.0);
+}
+
+TEST_CASE("index sketch: consecutive rows are sequential for any row stride, a shuffle is random", "[sketch]") {
+    const std::size_t n = 100000, N = 64;                       // rows of N floats
+    std::vector<std::uint32_t> seq(n); std::iota(seq.begin(), seq.end(), 0u);
+    const auto a = IndexSketch::of(seq.data(), n);
+    CHECK(a.random_fraction(N * 4, N * 4, 64) == 0.0);          // next row starts exactly where the run ended
+    std::vector<std::uint32_t> shuf = seq; std::mt19937 g(1); std::shuffle(shuf.begin(), shuf.end(), g);
+    const auto b = IndexSketch::of(shuf.data(), n);
+    CHECK(b.random_fraction(N * 4, N * 4, 64) > 0.99);
+    CHECK(b.np == IndexSketch::kPairs);
+}
+
+TEST_CASE("index sketch: forward gaps inside the window are sequential, outside are random; backward is always random", "[sketch]") {
+    std::vector<std::uint64_t> fwd(5000); for (std::size_t i = 0; i < fwd.size(); ++i) fwd[i] = i * 80;   // 80 float elements apart = 320 B, run 64 B -> gap 256 B
+    const auto f = IndexSketch::of(fwd.data(), fwd.size());
+    CHECK(f.random_fraction(4, 64, 512) == 0.0);
+    CHECK(f.random_fraction(4, 64, 128) == 1.0);
+    std::vector<std::uint64_t> bwd(fwd.rbegin(), fwd.rend());
+    CHECK(IndexSketch::of(bwd.data(), bwd.size()).random_fraction(4, 64, 1 << 20) == 1.0);
+}
+
+TEST_CASE("index sketch: measured weights give partial credit to short forward gaps", "[sketch]") {
+    logds::AGREE::hw::SeqWeights sw; sw.n = 3; sw.gap = {0, 64, 256}; sw.w = {0.0, 0.2, 0.6};
+    CHECK(sw(0) == 0.0); CHECK(sw(64) == 0.2); CHECK(sw(32) == 0.1);                          // linear from gap 0 to the next point
+    CHECK(sw(128) > 0.39); CHECK(sw(128) < 0.41);                                              // log2-linear: halfway in log2 between 64 and 256 -> 0.4
+    CHECK(sw(256) == 0.6); CHECK(sw(257) == 1.0); CHECK(sw(-1) == 1.0);                        // past the measured range / backward: a full random start
+    std::vector<std::uint64_t> fwd(5000); for (std::size_t i = 0; i < fwd.size(); ++i) fwd[i] = i * 32;   // 128 B steps, run 64 B -> gap 64 B
+    const auto f = IndexSketch::of(fwd.data(), fwd.size());
+    logds::AGREE::hw::SeqWeightsBySpan bs; bs.n = 2; bs.span = {1024.0, 1048576.0}; bs.curve[0].n = 2; bs.curve[0].gap = {0, 1 << 20}; bs.curve[0].w = {1.0, 1.0}; bs.curve[1] = sw;   // resident array: no advantage, weight 1
+    CHECK(f.random_fraction(4, 64, bs, 512) == 1.0);                                           // below the first span: that curve
+    CHECK(f.random_fraction(4, 64, bs, 1048576) > 0.199); CHECK(f.random_fraction(4, 64, bs, 1048576) < 0.201);
+    const double mid = f.random_fraction(4, 64, bs, 32768);                                    // half way (log2) between the spans: halfway between 1.0 and 0.2
+    CHECK(mid > 0.59); CHECK(mid < 0.61);
+}
