@@ -116,6 +116,14 @@ def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_byte
     def per_entry(l):
         t = ev(l[tk]) if l.get(tk) else 1.0; p = byid.get(l.get('parent'))
         return t / max(ev(p[tk]), 1e-9) if p is not None and p.get(tk) and ev(p[tk]) > 0 else t
+    fr_roles = (roles.get('functions') or {}).get(f"{desc['file']}::{desc['function']}", {})
+    def arm(l):       # frequency of the branch arms the loop sits in (roles: "cond:<text>" = probability of the condition being true, in canonical names); unknown condition: the arm is assumed taken
+        f = 1.0
+        for cnd, side in l.get('cond') or []:
+            pe = fr_roles.get('cond:' + cnd)
+            if pe is None: continue
+            pr = min(1.0, max(0.0, float(evaluate(pe, e)))); f *= pr if side == 'then' else (1.0 - pr)
+        return f
     for l in loops: ent[l['id']] = per_entry(l)
     def uops(l):
         if l['id'] in U: return U[l['id']]
@@ -127,7 +135,7 @@ def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_byte
         if not rob: return 1.0
         p = byid.get(l.get('parent')); return max(1.0, rob / (uops(p) if p is not None else uops(l)))
     for lp in loops + pseudo:
-        c = lp.get('classes') or {}; trips = (ev(lp[tk]) if lp.get(tk) else 1.0) * scale
+        c = lp.get('classes') or {}; trips = (ev(lp[tk]) if lp.get(tk) else 1.0) * scale * (arm(lp) if lp['id'] >= 0 else 1.0)
         k = lp.get('chains', 0); eff = max(tp, lat / (k * (hide(lp) if lp['id'] >= 0 else 1.0))) if k else tp
         arith = c.get('arith', 0) * eff; load = (c.get('load', 0) + c.get('sload', 0)) * m['op_VLoadTp']; store = (c.get('store', 0) + c.get('sstore', 0)) * m['op_VStoreTp']
         other = c.get('div', 0) * m['op_VDivTp'] + c.get('sqrt', 0) * m['op_VSqrtTp'] + c.get('reduce', 0) * w_red * m['op_VAddTp'] * math.log2(max(L, 2)) + (c.get('gather', 0) + c.get('scatter', 0)) * m['op_VGatherL1']

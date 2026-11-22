@@ -87,6 +87,7 @@ def forward(g, roles, sites_of_id, root, env, array_bytes=None, scale=1.0, store
                 o = store[callee][k]; o.scale += c.scale
                 for r, v in c.env.items(): o.env[r] = o.env[r].merge(v) if isinstance(v, Sketch) and isinstance(o.env.get(r), Sketch) else v
             else: store[callee][k] = c
+            for kk in ('fused_rows', 'arity', 'cw', 'ldx'): cenv.setdefault(kk, env[kk]) if kk in env and kk not in cenv else None      # constants / template parameters of the kernel (tile rows, vector count) that no call argument carries
             go(callee, {**cenv, 'lanes': env.get('lanes', 1)}, scale * mult, cab, depth + 1, caf)
     go(root, env, scale, array_bytes or {}, 0, array_frac or {})
     return {k: list(v.values()) for k, v in store.items()}

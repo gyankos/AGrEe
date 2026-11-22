@@ -7,6 +7,8 @@
 //        probe_kernel_cost axpy <R> <N> <C>                    l1_workspace with one batch of R entries: W[ccol] += val * G[grow] over rows of length N (C distinct rows)
 //        probe_kernel_cost dot_blocked <nnz> <n> <rows> <share>  dot_rows_blocked: runs of `share` consecutive cells share the A row (share 1: no run, the one-cell path; >= 4: the four-cell path), B rows random
 //        probe_kernel_cost dot_cells <nnz> <n> <W> [1]        dot_cells_vec: A, B are n x W (contraction-major): cell e is column offA[e] / offB[e] < W, strides sA = sB = W; optional 1: A columns random too (default sequential)
+//        probe_kernel_cost star_bwd <m> <S> <B> <ny>           star_bwd_rs: out[s,b,:] = g[s] * prod_j r_j[s,b] * v[:] (m row-sum arrays [S*B])
+//        probe_kernel_cost chain_tile <A> <B> <C> <D> [zero%]  chain_tile: Y = (X W1) W2 in register tiles of 4 rows; zero%: share of X entries that are 0 (the zero-skip)
 //        probe_kernel_cost outer <nA> <nB> x                   outer_rows: out[i*nB + j] = a[i] * b[j]
 // `array <name> <bytes>` lines on stderr give the REAL allocated size of every array of the case (the check of the footprints derived from the source).
 // The time is the minimum of 9 calls after 2 warm-up calls (the data stay in whatever cache level they fit). Compared with the model in python/.../kernel_descriptors/validate_costs.py.
@@ -27,6 +29,7 @@
 #include "logds/AGREE/hw/cache_probe.hpp"
 #include "logds/AGREE/hw/index_sketch.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/sddmm/sddmm_simd.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/dense/dense_fused_simd.hpp"
 #include <magic_enum/magic_enum.hpp>
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/tspmm/tspmm_simd.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/outer/outer_simd.hpp"
@@ -126,6 +129,19 @@ int main(int argc, char** argv) {
         emit_sketch("offA", oa.data(), nnz); emit_sketch("offB", ob.data(), nnz); emit_array("A", A.size() * 4); emit_array("B", B.size() * 4); emit_array("offA", nnz * 8); emit_array("offB", nnz * 8); emit_array("out", nnz * 4); if (g_sketch_only) return 0;
         const double ns = min_ns([&] { logds::AGREE::coo::sddmm_simd::dot_cells_vec(oa.data(), ob.data(), nnz, A.data(), B.data(), n, W, W, out.data()); });
         std::printf("dot_cells,%zu,%zu,%zu,%.1f,%.0f,%zu\n", nnz, n, W, ns, 2.0 * nnz * n, 2 * n * W * 4);
+    } else if (k == "star_bwd") {
+        const std::size_t m = arg(2), S = arg(3), B = arg(4), ny = arg(5); std::vector<std::vector<float, HugeAlloc<float>>> r; const float* rp[4]; for (std::size_t j = 0; j < m; ++j) { r.push_back(rnd(S * B, g)); rp[j] = r.back().data(); }
+        const auto gg = rnd(S, g), v = rnd(ny, g); std::vector<float, HugeAlloc<float>> out(S * B * ny);
+        emit_array("r", m * S * B * 4); emit_array("g", S * 4); emit_array("v", ny * 4); emit_array("out", S * B * ny * 4); if (g_sketch_only) return 0;
+        const double ns = min_ns([&] { logds::AGREE::dense_fused::simd::star_bwd_rs(int(m), S, B, ny, rp, gg.data(), v.data(), out.data()); });
+        std::printf("star_bwd,%zu,%zu,%zu,%zu,%.1f,%.0f,%zu\n", m, S, B, ny, ns, double(S) * B * ny, (m * S * B + S * B * ny) * 4);
+    } else if (k == "chain_tile") {
+        const std::size_t A = arg(2), B = arg(3), C = arg(4), D = arg(5), zp = (argc > 6 && std::string(argv[6]) != "--sketch-only") ? arg(6) : 0;
+        auto X = rnd(A * B, g); const auto W1 = rnd(B * C, g), W2 = rnd(C * D, g); std::vector<float, HugeAlloc<float>> Y(A * D);
+        for (std::size_t i = 0; i < X.size(); ++i) if (g() % 100 < zp) X[i] = 0.f;
+        emit_array("X", A * B * 4); emit_array("W1", B * C * 4); emit_array("W2", C * D * 4); emit_array("Y", A * D * 4); if (g_sketch_only) return 0;
+        const double ns = min_ns([&] { logds::AGREE::dense_fused::simd::chain_tile(A, B, C, D, X.data(), W1.data(), W2.data(), Y.data()); });
+        std::printf("chain_tile,%zu,%zu,%zu,%zu,%zu,%.1f,%.0f,%zu\n", A, B, C, D, zp, ns, 2.0 * A * B * C + 2.0 * A * C * D, (A * B + B * C + C * D + A * D) * 4);
     } else if (k == "outer") {
         const std::size_t nA = arg(2), nB = arg(3); const auto a = rnd(nA, g), b = rnd(nB, g); std::vector<float, HugeAlloc<float>> out(nA * nB);
         emit_array("a", nA * 4); emit_array("b", nB * 4); emit_array("out", nA * nB * 4); if (g_sketch_only) return 0;

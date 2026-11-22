@@ -227,13 +227,20 @@
    "m": "arity",
    "ny": "N"
   },
+  "dense/dense_fused_simd.cpp::ChainTile": {
+   "A": "rows",
+   "B": "contract",
+   "C": "N",
+   "D": "len"
+  },
   "dense/dense_fused_simd.cpp::ChainRows": {
    "C": "N",
    "B": "contract",
    "D": "len",
    "R": "fused_rows",
    "NV": "arity",
-   "cw": "N"
+   "cw": "cw",
+   "cond:cw==NV*L": "(N // (arity * lanes)) / ((N + arity * lanes - 1) // (arity * lanes))"
   },
   "dense/dense_simd.cpp::Compact": {
    "n": "len",

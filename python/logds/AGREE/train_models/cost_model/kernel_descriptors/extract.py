@@ -80,6 +80,27 @@ class Func:
         self.types = {}          # identifier -> 'fp' | 'int' (element type for pointers / arrays): declared types of the parameters and locals
         self._collect_types(node)
         self.counters = set()   # set per innermost loop: identifiers advanced inside it (w++, n += k): the address is data-dependent but monotone
+        self.stack_arrays = set(); self.const_names = set()      # local arrays (V acc[R][NV], float x[R]) / compile-time constants (constexpr, template parameters): an access indexed only by constant-bound loop variables is a register after unrolling
+        for n in walk(node):
+            if n.type == 'array_declarator':
+                d_ = n.child_by_field_name('declarator')
+                while d_ is not None and d_.type == 'array_declarator': d_ = d_.child_by_field_name('declarator')
+                if d_ is not None and d_.type == 'identifier': self.stack_arrays.add(txt(d_))
+            elif n.type == 'declaration' and 'constexpr' in txt(n).split('=')[0]:
+                for dd in n.children:
+                    if dd.type == 'init_declarator': self.const_names.add(txt(dd.child_by_field_name('declarator')))
+            elif n.type in ('template_declaration',):
+                for q in walk(n.child_by_field_name('parameters') if n.child_by_field_name('parameters') is not None else n):
+                    if q.type == 'parameter_declaration' and q.child_by_field_name('declarator') is not None: self.const_names.add(txt(q.child_by_field_name('declarator')))
+        top = node
+        while top.parent is not None: top = top.parent                      # constexpr constants of the file (constexpr int NV = 2;) and the template parameters of the function's own template<> header
+        for n in walk(top):
+            if n.type == 'declaration' and 'constexpr' in txt(n).split('=')[0]:
+                for dd in n.children:
+                    if dd.type == 'init_declarator': self.const_names.add(txt(dd.child_by_field_name('declarator')))
+        if node.parent is not None and node.parent.type == 'template_declaration':
+            for q in walk(node.parent.child_by_field_name('parameters') or node.parent):
+                if q.type == 'parameter_declaration' and q.child_by_field_name('declarator') is not None: self.const_names.add(txt(q.child_by_field_name('declarator')))
         self.defs = {}   # alias definitions: identifiers declared with an initializer and never reassigned
         for n in walk(self.body):
             if n.type == 'init_declarator':
@@ -411,6 +432,16 @@ def analyse_function(fn, file):
                 if l_ is None or l_.type != 'identifier' or F.types.get(txt(l_)) not in ('vec', 'fp'): continue
                 if op_of(n) in ('+=', '-=', '*=', '/=') or txt(l_) in re.findall(r'[A-Za-z_]\w*', txt(n.child_by_field_name('right'))): ch.add(txt(l_))
         L['chains'] = len(ch)
+    for L in loops:                                           # branch arms: every enclosing `if (cond)` of a loop, with the arm it sits in ('then' / 'else'): the cost model weights the loop by the frequency of that arm when the roles file gives one (cond:<text>)
+        L['cond'] = []; nd = L['_node']
+        while nd is not None and nd.parent is not None:
+            par = nd.parent
+            if par.type == 'if_statement':
+                cn = par.child_by_field_name('condition'); alt = par.child_by_field_name('alternative'); cons = par.child_by_field_name('consequence')
+                c_ = strip(cn); c_ = strip(c_.child_by_field_name('value')) if c_ is not None and c_.type == 'condition_clause' and c_.child_by_field_name('value') is not None else c_
+                inside = lambda a_, b_: b_ is not None and a_.start_byte >= b_.start_byte and a_.end_byte <= b_.end_byte
+                if c_ is not None and (inside(L['_node'], cons) or inside(L['_node'], alt)): L['cond'].append((norm(txt(c_)), 'then' if inside(L['_node'], cons) else 'else'))
+            nd = par
     for L in loops:                                           # carried loops: empty init, the same variable driven by an earlier sibling loop
         if L['kind'] == 'for' and L['var'] and not L['init']:
             prev = [M for M in loops if M['parent'] == L['parent'] and M['var'] == L['var'] and M['line'] < L['line'] and M['step']]
@@ -488,12 +519,31 @@ def in_index(n, stop):
     return False
 
 
+def is_register_access(F, n):
+    """n = a[i][j]...: a local array indexed ONLY by loop variables whose loop bound is a compile-time constant: the compiler unrolls it into registers"""
+    b = n
+    while b is not None and b.type == 'subscript_expression': b = strip(b.child_by_field_name('argument'))
+    if b is None or b.type != 'identifier' or txt(b) not in F.stack_arrays: return False
+    idx = []; c = n
+    while c is not None and c.type == 'subscript_expression': idx.append(strip(subscript_index(c))); c = strip(c.child_by_field_name('argument'))
+    cv = {}
+    a = n.parent
+    while a is not None:
+        if a.type == 'for_statement':
+            try:
+                kind, var, init, bound, step, _ = loop_info(a)
+                if var: cv.setdefault(var, bound)
+            except Exception: pass
+        a = a.parent
+    return all(i is not None and i.type == 'identifier' and txt(i) in cv and (cv[txt(i)] in F.const_names or str(cv[txt(i)]).isdigit()) for i in idx)
+
+
 def array_ops(F, root):
     """Memory operations of a loop's OWN body per array: vector loads / stores (instructions), gathers (instructions, L elements each), scalar element reads / writes. Pointer aliases are resolved to the base array."""
     out = {}
     def bump(arr, k): out.setdefault(arr, dict(vload=0, vstore=0, vgather=0, sload=0, sstore=0))[k] += 1
     for n in own_nodes(root):
-        if n.type == 'subscript_expression' and not (n.parent is not None and n.parent.type == 'subscript_expression' and n.parent.child_by_field_name('argument') == n) and F.fp(n) != 'ptr':
+        if n.type == 'subscript_expression' and not (n.parent is not None and n.parent.type == 'subscript_expression' and n.parent.child_by_field_name('argument') == n) and F.fp(n) != 'ptr' and not is_register_access(F, n):
             p_ = n.parent; bump(F.base_and_offset(n.child_by_field_name('argument')), 'sstore' if (p_ is not None and p_.type == 'assignment_expression' and p_.child_by_field_name('left') == n) else 'sload')
         elif n.type == 'call_expression':
             c = callee(n)
@@ -509,7 +559,7 @@ def fp_count(F, root):
     """Floating-point work of a statement list (own level): scalar ops by kind (certain = operand types known), unknown-typed arithmetic, math-library calls, Highway ops -> flops per lane."""
     sc = {}; unk = 0; special = {}; vec = 0.0; vops = {}; cls = {c: 0 for c in CLASSES}
     for n in own_nodes(root):
-        if n.type == 'subscript_expression' and not in_index(n, root) and not (n.parent is not None and n.parent.type == 'subscript_expression' and n.parent.child_by_field_name('argument') == n) and F.fp(n) != 'ptr':
+        if n.type == 'subscript_expression' and not in_index(n, root) and not (n.parent is not None and n.parent.type == 'subscript_expression' and n.parent.child_by_field_name('argument') == n) and F.fp(n) != 'ptr' and not is_register_access(F, n):
             p_ = n.parent; cls['sstore' if (p_ is not None and p_.type == 'assignment_expression' and p_.child_by_field_name('left') == n) else 'sload'] += 1
         if n.type == 'binary_expression' and op_of(n) in ('+', '-', '*', '/'):
             t = F.fp(n)

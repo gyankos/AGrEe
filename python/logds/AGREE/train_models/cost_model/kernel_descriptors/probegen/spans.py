@@ -82,6 +82,24 @@ def loopvar_term(F, t, var_bound):
     return None
 
 
+def loopvars(F, t, var_bound):
+    """[(loop variable, coefficient text)] of one additive term: the single `var * scale` form, or the linear expansion of a product of sums ((s*B + b)*ny = s*(B*ny) + b*ny)"""
+    one = loopvar_term(F, t, var_bound)
+    if one: return [one]
+    t = X.strip(t); names = idents(F, X.txt(t)); vs = [v for v in var_bound if v in names and v not in F.defs]
+    if not vs or t.type not in ('binary_expression', 'parenthesized_expression'): return []
+    import sympy as sp
+    try:
+        text = CAST.sub('', X.norm(X.txt(t))); syms = {n: sp.Symbol(n) for n in re.findall(r'[A-Za-z_]\w*', text)}; ex = sp.expand(sp.sympify(text, locals=syms))
+    except Exception: return []
+    out = []
+    for v in vs:
+        c = sp.diff(ex, syms[v])
+        if c == 0 or any(x.name in var_bound for x in c.free_symbols): return []                  # not linear in the loop variables: no claim
+        out.append((v, '1' if c == 1 else str(c)))
+    return out
+
+
 def patterns(fn_node, desc):
     """access pattern of every pointer parameter: dict(kind, idx, iscale, ext, run, elem[, var, trips, offset])
        kind 'ptr_ind' : P + idx[e]*iscale + (loop-variable terms)           elements = max(idx)*iscale + sum(ext) + run
@@ -105,13 +123,11 @@ def patterns(fn_node, desc):
         for t in terms:
             it = index_term(F, t, ptr)
             if it: idx = it; continue
-            lv = loopvar_term(F, t, var_bound)
-            if lv:
-                var, sc = lv
+            for var, sc in loopvars(F, t, var_bound):
                 if sc == '1':
                     if barevar is None or var_depth[var] < var_depth[barevar]: bare = f'({var_bound[var]})'; barevar = var      # several bare variables (e + q): the outermost one owns the walk
-                else: ext.append(f'(({var_bound[var]})-1)*({sc})'); scales.append(sc)
-        run = bare or ('1' if origin == 'sub' else (scales[0] if scales else '1'))
+                else: ext.append(f'(({var_bound[var]})-1)*({sc})'); scales.append((var_depth[var], sc))
+        run = bare or ('1' if origin == 'sub' else (max(scales)[1] if scales else '1'))          # no bare variable: the contiguous run is the scale of the DEEPEST loop variable
         if run == '1' and not bare and idx and idx[1] != '1' and origin != 'sub': run = idx[1]            # no loop-variable term: one row (the index moves in row units)
         terms_of.bare = barevar
         return idx, ext, run
@@ -119,10 +135,19 @@ def patterns(fn_node, desc):
     for n in X.walk(F.body):
         if n.type == 'subscript_expression':
             parent = n.parent
-            if parent is not None and parent.type == 'subscript_expression' and X.strip(parent.child_by_field_name('argument')) == n: continue
+            if parent is not None and parent.type == 'subscript_expression' and X.strip(parent.child_by_field_name('argument')) == n:       # r[j][i]: m separate arrays reached through r; the walk is the outer index, `copies` = trips of the inner one
+                base = F.base_and_offset(n.child_by_field_name('argument'))
+                if base in ptr and X.strip(n.child_by_field_name('argument')) is not None:
+                    inner = X.norm(X.txt(X.subscript_index(n))); e = elem_bytes(ptr[base]['type']); oterms = flatten(F, X.subscript_index(parent)); idx, ext, run = terms_of(oterms, 'sub')
+                    cop = distinct_trips(F, desc, inner) if inner in var_bound else None
+                    if cop and not idx: note(base, dict(kind='affine', idx=None, iscale='1', ext=ext, run=run if run != '1' else '1', elem=e, copies=cop)); continue
+                continue
+            if X.strip(n.child_by_field_name('argument')).type == 'subscript_expression': continue         # the outer index of r[j][i] is read at the inner node
             base = F.base_and_offset(n.child_by_field_name('argument'))
             if base not in ptr: continue
-            e = elem_bytes(ptr[base]['type']); terms = flatten(F, X.subscript_index(n)); idx, ext, run = terms_of(terms, 'sub')
+            e = elem_bytes(ptr[base]['type']); terms = flatten(F, X.subscript_index(n)); alias = [t for t in flatten(F, n.child_by_field_name('argument')) if not (X.strip(t).type == 'identifier' and X.txt(X.strip(t)) == base)]
+            idx, ext, run = terms_of(terms + alias, 'sub')
+            if base in ptr and '**' in ptr[base]['type'].replace(' ', ''): continue
             if idx and not ext and idx[1] == '1': note(base, dict(kind='sub_ind', idx=idx[0], iscale='1', ext=[], run='1', elem=e)); continue
             if idx: note(base, dict(kind='ptr_ind', idx=idx[0], iscale=idx[1], ext=ext, run='1', elem=e)); continue
             ix = X.norm(X.txt(X.subscript_index(n))); m = re.fullmatch(r'(\w+)(?:\+(\d+))?', ix)
@@ -209,7 +234,7 @@ def footprint(desc, roles, pats, env, stats, sw):
         if pt['kind'] == 'direct':
             trips = ev(pt['trips']) if pt.get('trips') else 0.0; ab[p] = (trips + pt['offset']) * e; fr[p] = 0.0; pg[p] = 0.0
         elif pt['kind'] == 'affine':
-            ab[p] = (sum(ev(x) for x in pt['ext']) + (ev(pt['run']) if pt['run'] != '1' else 1.0)) * e; fr[p] = 0.0; pg[p] = 0.0
+            ab[p] = (sum(ev(x) for x in pt['ext']) + (ev(pt['run']) if pt['run'] != '1' else 1.0)) * e * (ev(pt['copies']) if pt.get('copies') else 1.0); fr[p] = 0.0; pg[p] = 0.0
         else:
             s = stats[pt['idx']]; scale = ev(pt['iscale']) if pt['iscale'] != '1' else 1.0; run = ev(pt['run']) if pt['run'] != '1' else 1.0
             ab[p] = ((s.max * scale + sum(ev(x) for x in pt['ext']) + run) if pt['kind'] == 'ptr_ind' else (s.max + 1)) * e

@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Batch 1 of the uncovered kernels: DotRowsBlocked, DotCellsVec, OuterRows. Grids timed one process per case (core 0), contexts/footprints DERIVED from the sources (spans.py) + the C++ sketches/arrays of probe_kernel_cost, scored with cost_terms.terms and the ranking metrics.
-usage: batch1.py run <out csv>            time the grids (nothing may be building meanwhile)
-       batch1.py score <timings csv>      derive + score (no timing)"""
+usage: batch1.py run <set> <out csv>         time the grids of set 1 / 2 (nothing may be building meanwhile)
+       batch1.py score <set> <timings csv>   derive + score (no timing)   [--cases] [--verbose]"""
 import csv, json, os, subprocess, sys
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0, HERE)
 import numpy as np
 PROBE = '/tmp/cfg_new/probe_kernel_cost'; KD = HERE
-GRID = [('dot_blocked', [20000, n, rows, sh]) for n in (16, 64, 256) for rows in (256, 8192, 65536) for sh in (1, 4)] + \
+GRIDS = {'1': [('dot_blocked', [20000, n, rows, sh]) for n in (16, 64, 256) for rows in (256, 8192, 65536) for sh in (1, 4)] + \
        [('dot_cells', [20000, n, W, r]) for n in (16, 64, 256) for W in (1024, 32768, 262144) for r in (0, 1)] + \
-       [('outer', [a, b]) for a, b in ((64, 64), (256, 1024), (1024, 1024), (4096, 1024), (1024, 16384), (256, 65536), (2048, 4096), (16384, 256), (8, 262144), (65536, 16))]
+       [('outer', [a, b]) for a, b in ((64, 64), (256, 1024), (1024, 1024), (4096, 1024), (1024, 16384), (256, 65536), (2048, 4096), (16384, 256), (8, 262144), (65536, 16))],
+         '2': [('star_bwd', [m, S, B, ny]) for m in (1, 3) for S, B in ((64, 64), (256, 256), (1024, 1024)) for ny in (16, 64, 256) if S * B * ny * 4 <= 400 << 20] +
+              [('chain_tile', [A, B, C, D, z]) for A, B, C, D in ((64, 128, 128, 64), (256, 256, 256, 64), (1024, 64, 256, 256), (64, 1024, 1024, 128), (4096, 32, 64, 32), (256, 512, 64, 512), (16, 256, 1024, 16)) for z in (0, 50)]}
+SET = sys.argv[2]; GRID = GRIDS[SET]; sys.argv = sys.argv[:2] + sys.argv[3:]
 if sys.argv[1] == 'run':
     with open(sys.argv[2], 'w', newline='') as f:
         w = csv.writer(f); w.writerow(['kernel', 'params', 'ws_bytes', 'measured_ns', 'arrays'])
@@ -26,24 +29,26 @@ src = open(os.path.join(KD, 'probegen/compare_derived.py')).read().split("PAT = 
 exec(src)
 from probegen.spans import passthrough
 full = open(os.path.join(KD, 'probegen/compare_derived.py')).read(); exec(full[full.index('def sketches'):full.index('FRAC = ')])
-KEYS = dict(dot_blocked='sddmm/sddmm_simd.cpp::DotRowsBlocked', dot_cells='sddmm/sddmm_simd.cpp::DotCellsVec', outer='outer/outer_simd.cpp::OuterRows')
+KEYS = dict(dot_blocked='sddmm/sddmm_simd.cpp::DotRowsBlocked', dot_cells='sddmm/sddmm_simd.cpp::DotCellsVec', outer='outer/outer_simd.cpp::OuterRows', star_bwd='dense/dense_fused_simd.cpp::StarBwdRS', chain_tile='dense/dense_fused_simd.cpp::ChainTile')
 ROW = 'outer/outer_simd.cpp::Row'
-PAT = {k: patterns(nodes[v], D(v)) for k, v in KEYS.items()}; ROWPAT = patterns(nodes[ROW], D(ROW))
-sites = extract_dir(kdir); SITES = {k: sites[next(i for i in sites if f'{i[0]}::{i[1]}' == v)] for k, v in KEYS.items()}
-PAT['outer'].update(passthrough(D(KEYS['outer']), PAT['outer'], SITES['outer'], ROWPAT, D(ROW)))
+PAT = {k: patterns(nodes[v], D(v)) for k, v in KEYS.items() if k in {x[0] for x in GRID}}; ROWPAT = patterns(nodes[ROW], D(ROW))
+sites = extract_dir(kdir); SITES = {k: sites[next(i for i in sites if f'{i[0]}::{i[1]}' == v)] for k, v in KEYS.items() if k in PAT}
+if 'outer' in PAT: PAT['outer'].update(passthrough(D(KEYS['outer']), PAT['outer'], SITES['outer'], ROWPAT, D(ROW)))
 SW = SeqW(m); ROWCV = {}; FEAT = {}; BLOCKEQ = {}; BASEK = {'dot_blocked': 'dot_blocked', 'dot_cells': 'dot_cells', 'outer': 'outer'}
 
 
 def envof(k, a):
     if k == 'dot_blocked': return dict(nnz=a[0], contract=a[1], lanes=m['lanes'])
     if k == 'dot_cells': return dict(nnz=a[0], contract=a[1], stride=a[2], lanes=m['lanes'])
+    if k == 'star_bwd': return dict(groups=a[1], blocks=a[2], arity=a[0], N=a[3], lanes=m['lanes'])
+    if k == 'chain_tile': return dict(rows=a[0], contract=a[1], N=a[2], len=a[3], fused_rows=4, arity=2, cw=min(2 * m['lanes'], a[2]), lanes=m['lanes'], ldx=a[1])
     return dict(rows=a[0], len=a[1], lanes=m['lanes'])
 
 
 verbose = VERB; res = {}
 for r in csv.DictReader(open(timf)):
     k = r['kernel']; a = [int(x) for x in r['params'].split()]; y = float(r['measured_ns']); real = {p.split('=')[0]: float(p.split('=')[1]) for p in r['arrays'].split(';')}
-    st = sketches(k, a) if k != 'outer' else {}; env = envof(k, a); d = D(KEYS[k])
+    st = sketches(k, a) if k in BASEK and k != 'outer' else {}; env = envof(k, a); d = D(KEYS[k])
     ab, fr, pg = footprint(d, roles, PAT[k], env, st, SW)
     P = BLOCKEQ.get((k, tuple(a)), 1.0) if k == 'dot_blocked' else None       # guarded path (offA[e+1..e+3] == offA[e]): its measured frequency on the real offA (C++ blockeq line)
     ctx = forward(g, roles, None, nid[KEYS[k]], {**env, 'lanes': m['lanes']}, array_bytes=ab, array_frac=fr)
