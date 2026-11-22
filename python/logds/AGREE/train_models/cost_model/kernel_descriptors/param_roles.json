@@ -253,6 +253,7 @@
    "expr:(((i<nnz))/(?))": "(rows)"
   },
   "sddmm/sddmm_simd.cpp::DotRowsBlocked": {
+   "cond:offA[e+1]!=oa||offA[e+2]!=oa||offA[e+3]!=oa": "unshared",
    "n": "contract"
   },
   "sddmm/sddmm_simd.cpp::DotCellsVec": {

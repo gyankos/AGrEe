@@ -254,3 +254,13 @@ def passthrough(caller_desc, pats, sites, callee_pats, callee_desc):
             sub = {cps[j]: f'({s["args"][j]})' for j in range(min(len(cps), len(s['args'])))}
             out[a] = dict(cp, trips=re.sub(r'\b(\w+)\b', lambda mm: sub.get(mm.group(1), mm.group(1)), cp['trips']), var=None)
     return out
+
+
+def callee_ws(g, nodes, c, x, roles, lanes, sw, patterns_fn=None):
+    """per-call working set of a callee's arrays: its own derived spans (direct / affine walks) at the callee's environment, where smaller than what the caller handed down -> the reuse tier of cost_terms.terms(array_ws=...)"""
+    key = g.name.get(c)
+    if key is None or key not in nodes: return None
+    d = g.node[c]; pc = {a: pt for a, pt in (patterns_fn or patterns)(nodes[key], d).items() if pt['kind'] in ('direct', 'affine')}
+    try: w, _, _ = footprint(d, roles, pc, {**x.env, 'lanes': lanes}, {}, sw)
+    except Exception: return None
+    return {a: v for a, v in w.items() if v < x.array_bytes.get(a, 1e30)}

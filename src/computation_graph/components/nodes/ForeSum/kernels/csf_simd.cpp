@@ -380,6 +380,19 @@ double OpNs(int which, std::int64_t iters) {
         case 14: return L1Mem(0, iters);                                                                                       // VLoadTp
         case 15: return L1Mem(1, iters);                                                                                       // VStoreTp
         case 16: return L1Mem(2, iters);                                                                                       // VGatherL1
+        case 19: case 20: {          // 19: ReduceSum throughput (8 independent vector -> scalar reductions per iteration, each fed by its own vadd); 20: the same loop without the reductions (the vadd baseline, subtracted by the caller)
+            auto v0 = hn::Set(f, 1.f), v1 = hn::Set(f, 2.f), v2 = hn::Set(f, 3.f), v3 = hn::Set(f, 4.f), v4 = hn::Set(f, 5.f), v5 = hn::Set(f, 6.f), v6 = hn::Set(f, 7.f), v7 = hn::Set(f, 8.f); float s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0, s5 = 0, s6 = 0, s7 = 0;
+            const auto t0 = std::chrono::steady_clock::now();
+            for (std::int64_t i = 0; i < iters; ++i) {
+                v0 = hn::Add(v0, cf); v1 = hn::Add(v1, cf); v2 = hn::Add(v2, cf); v3 = hn::Add(v3, cf); v4 = hn::Add(v4, cf); v5 = hn::Add(v5, cf); v6 = hn::Add(v6, cf); v7 = hn::Add(v7, cf);
+                if (which == 19) { s0 += hn::ReduceSum(f, v0); s1 += hn::ReduceSum(f, v1); s2 += hn::ReduceSum(f, v2); s3 += hn::ReduceSum(f, v3); s4 += hn::ReduceSum(f, v4); s5 += hn::ReduceSum(f, v5); s6 += hn::ReduceSum(f, v6); s7 += hn::ReduceSum(f, v7); }
+                else { Consume(v0); Consume(v1); Consume(v2); Consume(v3); Consume(v4); Consume(v5); Consume(v6); Consume(v7); } }
+            const auto t1 = std::chrono::steady_clock::now(); hwy::PreventElision(s0 + s1 + s2 + s3 + s4 + s5 + s6 + s7 + hn::GetLane(v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7));
+            return std::chrono::duration<double, std::nano>(t1 - t0).count() / (8.0 * static_cast<double>(iters)); }
+        case 21: {                   // ReduceSum latency: one dependent chain (the scalar result is broadcast back into the next vector)
+            float s = 0.f; const auto t0 = std::chrono::steady_clock::now();
+            for (std::int64_t i = 0; i < iters; ++i) s = hn::ReduceSum(f, hn::Add(hn::Set(f, s), cf));
+            const auto t1 = std::chrono::steady_clock::now(); hwy::PreventElision(s); return std::chrono::duration<double, std::nano>(t1 - t0).count() / static_cast<double>(iters); }
         case 17: return RmwL1(false, iters);                                                                                   // VRmwAligned
         case 18: return RmwL1(true, iters);                                                                                    // VRmwUnaligned
         default: return 0.0;

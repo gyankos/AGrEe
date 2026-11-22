@@ -71,6 +71,11 @@ static std::vector<float, HugeAlloc<float>> rnd(std::size_t n, std::mt19937& g) 
 int main(int argc, char** argv) {
     if (argc < 5) { std::fprintf(stderr, "usage: see the header of probe_kernel_cost.cpp\n"); return 2; }
     const std::string k = argv[1]; std::mt19937 g(7); g_sketch_only = std::string(argv[argc - 1]) == "--sketch-only";
+    if (k == "profile_red") {      // ReduceSum cost of this machine: throughput (independent reductions, the vadd baseline subtracted) and latency (dependent chain); median of 5
+        namespace S = logds::AGREE::csf::simd; auto med = [](std::vector<double> v) { std::sort(v.begin(), v.end()); return v[v.size() / 2]; };
+        std::vector<double> a, b, c; for (int r = 0; r < 5; ++r) { a.push_back(S::op_ns(19, 8'000'000)); b.push_back(S::op_ns(20, 8'000'000)); c.push_back(S::op_ns(21, 8'000'000)); }
+        std::printf("param op_VReduceTp %.6g\nparam op_VReduceLat %.6g\n", std::max(0.0, med(a) - med(b)), med(c)); return 0;
+    }
     if (k == "profile_wr") {       // only the store-only stream curve (append to machine.conf of an older profile)
         namespace M = logds::AGREE::coo::machine; namespace S = logds::AGREE::csf::simd;
         for (int i = 0; i < M::Machine::kBwN; ++i) { const std::size_t b = std::size_t(1) << (M::Machine::kBwMinLog2 + i); std::vector<double> v; for (int r = 0; r < 5; ++r) v.push_back(S::stream_gbs(2, b)); std::sort(v.begin(), v.end()); std::printf("param bw_wr_%d %.6g\n", M::Machine::kBwMinLog2 + i, v[2]); }

@@ -98,7 +98,9 @@ ROB_UOPS = 224          # FALLBACK only (Skylake-SP class) for machine profiles 
 # P_OVERLAP: fixed: T = sqrt(T_L1^2 + T_mem^2). The fitted exponent bounced between 1.8 and 2.5 across runs; over that range the prediction moves < 4% at the crossover and < 1% elsewhere.
 
 
-def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_bytes=None, exact=True, pages='4k', scale=1.0, extra_gathers=None, bw_mode='shared', lat_span=True, add_starts=True, rob=None, mem='v4', aligned=False, shared=True, rmw=True, rows='maxg', share_all=False):
+import os as _os
+NO_RED = bool(_os.environ.get('LOGDS_NO_REDUCE_PROFILE'))      # A/B switch: price a reduction with the old w_red formula
+def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_bytes=None, exact=True, pages='4k', scale=1.0, extra_gathers=None, bw_mode='shared', lat_span=True, add_starts=True, rob=None, mem='v4', aligned=False, shared=True, rmw=True, rows='maxg', share_all=False, array_ws=None):
     """T = sqrt(T_L1^2 + T_mem^2),  T_mem = sum over arrays: sequential  bytes_a / B_stream(W)   |   gathered  jumps_a * max(L_par(W_eff,a), B_row,a / B_stream(W)).
     bytes_a: traffic of array a from the per-loop array_ops x trip counts (exact integer trips for concrete sizes when exact=True). jumps_a: random STARTS of contiguous runs (gather_by_array) x random_frac[a] (a data property:
     1.0 = every start random; sortedness of the index array lowers it); the non-random share streams. B_row,a = bytes_a / starts_a. W_eff,a = min(array_bytes[a], jumps_a * max(64, B_row,a)): the part of the array a run really touches
@@ -138,7 +140,7 @@ def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_byte
         c = lp.get('classes') or {}; trips = (ev(lp[tk]) if lp.get(tk) else 1.0) * scale * (arm(lp) if lp['id'] >= 0 else 1.0)
         k = lp.get('chains', 0); eff = max(tp, lat / (k * (hide(lp) if lp['id'] >= 0 else 1.0))) if k else tp
         arith = c.get('arith', 0) * eff; load = (c.get('load', 0) + c.get('sload', 0)) * m['op_VLoadTp']; store = (c.get('store', 0) + c.get('sstore', 0)) * m['op_VStoreTp']
-        other = c.get('div', 0) * m['op_VDivTp'] + c.get('sqrt', 0) * m['op_VSqrtTp'] + c.get('reduce', 0) * w_red * m['op_VAddTp'] * math.log2(max(L, 2)) + (c.get('gather', 0) + c.get('scatter', 0)) * m['op_VGatherL1']
+        other = c.get('div', 0) * m['op_VDivTp'] + c.get('sqrt', 0) * m['op_VSqrtTp'] + c.get('reduce', 0) * (m['op_VReduceTp'] if m.get('op_VReduceTp') and not NO_RED else w_red * m['op_VAddTp'] * math.log2(max(L, 2))) + (c.get('gather', 0) + c.get('scatter', 0)) * m['op_VGatherL1']
         rmw_n = sum(min(o['vload'], o['vstore']) for o in (lp.get('array_ops') or {}).values()) if rmw else 0
         floor = rmw_n * m.get('op_VRmwAligned' if aligned else 'op_VRmwUnaligned', 0.0)          # measured y += a*x loop (2 loads + FMA + store per vector): above the bare port floor because of split-line / 4K-alias accesses
         it = max(arith, load, store, floor) + other; l1 += trips * it; parts.append(dict(loop=lp['id'], trips=trips, iter_ns=it, chains=k))
@@ -200,7 +202,13 @@ def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_byte
                 ts = (1 - f) * b / bw; t_row += trr; t_seq += ts; detail[arr] = dict(bytes=b, starts=jr, row_bytes=brow, w_eff=tt, t_row=trr, t_seq=ts); continue
             if add_starts: t_start += jr * (max(0.0, interp(latc, ab) - interp(latc, 2.0 ** 15)) if arr in lane_gather else interp(latc, ab)); tr = jr * brow / bw      # a lane gather's L1-resident latency is already inside T_L1 (op_VGatherL1)      # additive: the jump stall is not hidden behind compute; the run's bytes stream at bandwidth
             ts = (1 - f) * b / bw; t_row += tr; t_seq += ts; detail[arr] = dict(bytes=b, starts=jr, row_bytes=brow, w_eff=weff, t_row=tr, t_seq=ts)
-        else: ts = b / bw; t_seq += ts; detail[arr] = dict(bytes=b, starts=0.0, t_seq=ts)
+        else:
+            wsa = (array_ws or {}).get(arr)
+            if wsa and wsa < foot_a[arr] and b > foot_a[arr]:      # two tiers: the first touch of the array's footprint streams at its own span; the re-reads / updates of the same bytes hit the per-call working set (a 4-row slice of Y inside one ChainRows call), not the array span
+                bw_cold = bw_of(min(ab, b)); share_ws = sum((array_ws or {}).get(a2, foot_a[a2]) for a2 in reused_set) or wsa
+                ts = foot_a[arr] / bw_cold + (b - foot_a[arr]) / bw_of(max(wsa, share_ws))
+            else: ts = b / bw
+            t_seq += ts; detail[arr] = dict(bytes=b, starts=0.0, t_seq=ts)
     for arr, g in extra_gathers.items():
         if arr not in bytes_a and not add_starts: t_row += g * interp(latc, array_bytes.get(arr, ws_bytes))
     t_mem = t_seq + t_row

@@ -12,7 +12,7 @@ from probegen.callsites import extract_dir
 from probegen.graph import Graph
 from probegen.forward import forward
 import subprocess
-from probegen.spans import patterns, footprint, IndexSketch, SeqW
+from probegen.spans import patterns, footprint, IndexSketch, SeqW, callee_ws
 
 descf, kdir, machf, timf = sys.argv[1:5]; verbose = '--verbose' in sys.argv
 probe = sys.argv[sys.argv.index('--probe') + 1] if '--probe' in sys.argv else '/tmp/cfg_new/probe_kernel_cost'
@@ -29,7 +29,7 @@ KEY = dict(dot='sddmm/sddmm_simd.cpp::DotRows', csc='tspmm/tspmm_simd.cpp::Csc',
 PAT = {k: patterns(nodes[v], D(v)) for k, v in KEY.items() if v in nodes}
 if verbose:
     for k, p in PAT.items(): print(k, {a: {x: y for x, y in v.items() if x != 'elem'} for a, v in p.items()})
-SW = SeqW(m); ROWCV = {}; FEAT = {}; BLOCKEQ = {}
+NOSPLIT = '--no-split' in sys.argv; SW = SeqW(m); ROWCV = {}; FEAT = {}; BLOCKEQ = {}
 BASEK = {'dot_rows': 'dot_rows', 'dot_rows_rand': 'dot_rows', 'csc': 'csc', 'csc_shuf': 'csc', 'axpy': 'axpy'}
 
 
@@ -76,7 +76,7 @@ def derived(k, a, ws):
     R, N, C = a; st = sketches(k, a)
     env = dict(batch=1, row_nnz=R, N=N, rows=C); ab, fr, pg = footprint(D(KEY['l1w']), roles, PAT['l1w'], env, st, SW)
     ctx = forward(g, roles, None, nid[KEY['l1w']], {**env, 'lanes': m['lanes']}, array_bytes=ab, array_frac=fr)
-    Ts = [terms(g.node[c], roles, m, x.env, ws, array_bytes=x.array_bytes, random_frac=x.array_frac, scale=x.scale, extra_gathers=x.gathers) for c, xs in ctx.items() for x in xs]; tot = sum(T['pred_ns'] for T in Ts)
+    Ts = [terms(g.node[c], roles, m, x.env, ws, array_bytes=x.array_bytes, random_frac=x.array_frac, scale=x.scale, extra_gathers=x.gathers, array_ws=(None if NOSPLIT else callee_ws(g, nodes, c, x, roles, m['lanes'], SW))) for c, xs in ctx.items() for x in xs]; tot = sum(T['pred_ns'] for T in Ts)
     feat(k, a, 2.0 * R * N, ab, fr, pg, PAT['l1w'], sum(T['touched_bytes'] for T in Ts))
     return {p: v for c, xs in ctx.items() for x in xs for p, v in x.array_bytes.items()}, {p: v for c, xs in ctx.items() for x in xs for p, v in x.array_frac.items()}, tot
 

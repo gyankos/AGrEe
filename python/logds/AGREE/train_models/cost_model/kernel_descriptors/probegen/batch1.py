@@ -50,12 +50,20 @@ for r in csv.DictReader(open(timf)):
     k = r['kernel']; a = [int(x) for x in r['params'].split()]; y = float(r['measured_ns']); real = {p.split('=')[0]: float(p.split('=')[1]) for p in r['arrays'].split(';')}
     st = sketches(k, a) if k in BASEK and k != 'outer' else {}; env = envof(k, a); d = D(KEYS[k])
     ab, fr, pg = footprint(d, roles, PAT[k], env, st, SW)
-    P = BLOCKEQ.get((k, tuple(a)), 1.0) if k == 'dot_blocked' else None       # guarded path (offA[e+1..e+3] == offA[e]): its measured frequency on the real offA (C++ blockeq line)
+    P = BLOCKEQ.get((k, tuple(a)), 1.0) if k == 'dot_blocked' else None       # share of aligned blocks whose A offsets are all equal; 1 - P = the frequency of the guard `offA[e+q] != oa` (roles: cond:... = unshared)       # guarded path (offA[e+1..e+3] == offA[e]): its measured frequency on the real offA (C++ blockeq line)
     ctx = forward(g, roles, None, nid[KEYS[k]], {**env, 'lanes': m['lanes']}, array_bytes=ab, array_frac=fr)
-    Ts = [terms(g.node[c], roles, m, x.env, float(r['ws_bytes']), array_bytes=x.array_bytes, random_frac=x.array_frac, scale=x.scale, extra_gathers=x.gathers) for c, xs in ctx.items() for x in xs]; pred = sum(T['pred_ns'] * ((1.0 - P) if (P is not None and x.scale > 100) else 1.0) for T, x in zip(Ts, [x for c, xs in ctx.items() for x in xs]))
+    def ws_of(c, x):       # per-call working set of the callee's arrays (its own derived spans at the callee's environment): the reuse tier of terms()
+        if '--no-split' in CLI: return None
+        key = g.name.get(c)
+        if key is None or key not in nodes: return None
+        pc = {a: pt for a, pt in patterns(nodes[key], D(key)).items() if pt['kind'] in ('direct', 'affine')}
+        try: w, _, _ = footprint(D(key), roles, pc, {**x.env, 'lanes': m['lanes']}, {}, SW)
+        except Exception: return None
+        return {a: v for a, v in w.items() if v < x.array_bytes.get(a, 1e30)}
+    Ts = [terms(g.node[c], roles, m, x.env, float(r['ws_bytes']), array_bytes=x.array_bytes, random_frac=x.array_frac, scale=x.scale, extra_gathers=x.gathers, array_ws=ws_of(c, x)) for c, xs in ctx.items() for x in xs]; pred = sum(T['pred_ns'] * ((1.0 - P) if (P is not None and x.scale > 100) else 1.0) for T, x in zip(Ts, [x for c, xs in ctx.items() for x in xs]))
     if P is None: pred += terms(d, roles, m, env, float(r['ws_bytes']), array_bytes=ab, random_frac=fr)['pred_ns']      # the root's own work (zero for a pure dispatcher like OuterRows)
-    else: pred += terms(d, roles, m, {**env, 'nnz': env['nnz'] * P}, float(r['ws_bytes']), array_bytes=ab, random_frac=fr)['pred_ns']
-    if P is not None and P < 1.0: pred += terms(d, roles, m, {**env, 'nnz': env['nnz'] * (1.0 - P), 'contract': 0}, float(r['ws_bytes']), array_bytes=ab, random_frac=fr)['pred_ns']      # the unshared blocks still pay the root's per-block work (prefetch, guard), not its contraction loop          # the blocked path of the root runs for the share P of the cells
+    else: pred += terms(d, roles, m, {**env, 'nnz': env['nnz'] * P, 'unshared': 0.0}, float(r['ws_bytes']), array_bytes=ab, random_frac=fr)['pred_ns']
+    if P is not None and P < 1.0: pred += terms(d, roles, m, {**env, 'nnz': env['nnz'] * (1.0 - P), 'contract': 0, 'unshared': 1.0}, float(r['ws_bytes']), array_bytes=ab, random_frac=fr)['pred_ns']      # the unshared blocks still pay the root's per-block work (prefetch, guard), not its contraction loop          # the blocked path of the root runs for the share P of the cells
     res.setdefault(k, []).append((y, pred, ab, real, fr))
     if '--cases' in CLI: print(f'{k:12s} {r["params"]:22s} meas {y:11.0f} pred {pred:11.0f} {100*(pred/y-1):+6.0f}%')
     if verbose and len(res[k]) == 1: print(k, a, {p: (int(ab[p]), int(real[p])) for p in ab if p in real}, {p: round(v, 2) for p, v in fr.items()}, 'pred', int(pred), 'meas', int(y))
