@@ -71,6 +71,11 @@ static std::vector<float, HugeAlloc<float>> rnd(std::size_t n, std::mt19937& g) 
 int main(int argc, char** argv) {
     if (argc < 5) { std::fprintf(stderr, "usage: see the header of probe_kernel_cost.cpp\n"); return 2; }
     const std::string k = argv[1]; std::mt19937 g(7); g_sketch_only = std::string(argv[argc - 1]) == "--sketch-only";
+    if (k == "profile_lat_ext") {  // the 12-chain latency curve beyond the 64 MiB end of the profile: spans 2^27..2^29 on 4 KiB pages (and huge pages), with the machine's own chain count; argv[2] = chains
+        const int chains = argc > 2 ? int(std::atoi(argv[2])) : 12;
+        for (int lg = 27; lg <= 29; ++lg) { const std::size_t b = std::size_t(1) << lg; std::printf("param latp4k_ns_%d %.6g\nparam latp_ns_%d %.6g\n", lg, logds::AGREE::coo::machine::chase_parallel_ns(b, 600000, chains, 3, false), lg, logds::AGREE::coo::machine::chase_parallel_ns(b, 600000, chains, 3, true)); }
+        return 0;
+    }
     if (k == "profile_red") {      // ReduceSum cost of this machine: throughput (independent reductions, the vadd baseline subtracted) and latency (dependent chain); median of 5
         namespace S = logds::AGREE::csf::simd; auto med = [](std::vector<double> v) { std::sort(v.begin(), v.end()); return v[v.size() / 2]; };
         std::vector<double> a, b, c; for (int r = 0; r < 5; ++r) { a.push_back(S::op_ns(19, 8'000'000)); b.push_back(S::op_ns(20, 8'000'000)); c.push_back(S::op_ns(21, 8'000'000)); }

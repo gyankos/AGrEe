@@ -46,6 +46,8 @@ def envof(k, a):
 
 
 def DCKW(k, a, m):      # option under test: the dot_cells gather latency looked up at the inner t-loop footprint (L cells x n steps x one line of A and of B) instead of the array span
+    if k == 'dot_cells' and '--dcsum' in CLI:       # option under test: the gather latency looked up at the COMBINED random-touched span of A and B (both compete for the same cache levels), not at each array's own span
+        tot = 2.0 * a[1] * a[2] * 4; return dict(lat_span_override={'A': tot, 'B': tot})
     if k != 'dot_cells' or '--dcws' not in CLI: return {}
     L = int(m['lanes']); n = a[1]; W = a[2]; inner = L * n * (min(64, 4 * W) + min(64, 4 * W)); eff = min(2 * W * 4 * n, max(32768, inner))
     return dict(lat_span_override={'A': eff, 'B': eff}, lane_barrier=1.45 if '--dcbar' in CLI else 1.0)
