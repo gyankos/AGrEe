@@ -29,3 +29,6 @@ These were set by the project owner and apply to all future development.
 
 ## Methodology (from the project's start)
 * The result equals the dense reference; report honestly (failures separate from picks that ran); discuss big changes before making them; never exceed ~7 GB RAM; time on core 0 (`taskset -c 0`), build/test on core 1, never build while timing; one process per timed case; learning uses measured times as labels and structural features as inputs; the owner's suggestions are the last priority when they conflict with measured evidence, but state the evidence.
+
+## Python environment
+* ONE Python environment for everything (extraction, probe generation, calibration, learning): `/tmp/pt_env` (torch, numpy, scipy, tree-sitter, tree-sitter-cpp). Install any new package there; never create a second venv, and run the scripts with `/tmp/pt_env/bin/python -I`.
