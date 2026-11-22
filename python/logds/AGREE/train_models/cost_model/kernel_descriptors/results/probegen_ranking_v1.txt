@@ -1,0 +1,20 @@
+=== 76 timed cases (DotRows, Csc, L1Workspace); the residual is out-of-sample (leave-one-out, size features)
+hand-fed context  all              n= 76  spearman 0.987  kendall 0.915  concordant  97.2%  within-2x pairs  85.7% (n=490)  logsd 0.270  slope +0.025  median pred/meas 0.96
+derived context  all               n= 76  spearman 0.987  kendall 0.915  concordant  97.2%  within-2x pairs  85.7% (n=490)  logsd 0.269  slope +0.025  median pred/meas 0.96
+derived + residual (LOO)  all      n= 76  spearman 0.990  kendall 0.924  concordant  97.5%  within-2x pairs  85.9% (n=490)  logsd 0.250  slope -0.009  median pred/meas 1.01
+--- Csc
+   hand-fed                           n= 40  spearman 0.986  kendall 0.918  concordant  97.9%  within-2x pairs  88.5% (n=139)  logsd 0.284  slope +0.033  median pred/meas 0.90
+   derived                            n= 40  spearman 0.986  kendall 0.918  concordant  97.9%  within-2x pairs  88.5% (n=139)  logsd 0.284  slope +0.034  median pred/meas 0.90
+   derived + residual (LOO)           n= 40  spearman 0.986  kendall 0.921  concordant  97.7%  within-2x pairs  87.8% (n=139)  logsd 0.282  slope -0.014  median pred/meas 1.03
+--- DotRows
+   hand-fed                           n= 24  spearman 0.988  kendall 0.935  concordant  97.8%  within-2x pairs  89.3% (n=56)  logsd 0.239  slope -0.070  median pred/meas 0.98
+   derived                            n= 24  spearman 0.988  kendall 0.935  concordant  97.8%  within-2x pairs  89.3% (n=56)  logsd 0.238  slope -0.072  median pred/meas 0.97
+   derived + residual (LOO)           n= 24  spearman 0.981  kendall 0.899  concordant  97.0%  within-2x pairs  85.7% (n=56)  logsd 0.234  slope -0.030  median pred/meas 0.96
+--- L1Workspace
+   hand-fed                           n= 12  spearman 0.993  kendall 0.970  concordant 100.0%  within-2x pairs 100.0% (n=10)  logsd 0.126  slope +0.033  median pred/meas 1.17
+   derived                            n= 12  spearman 0.993  kendall 0.970  concordant 100.0%  within-2x pairs 100.0% (n=10)  logsd 0.126  slope +0.033  median pred/meas 1.17
+   derived + residual (LOO)           n= 12  spearman 0.993  kendall 0.970  concordant 100.0%  within-2x pairs 100.0% (n=10)  logsd 0.145  slope +0.029  median pred/meas 1.02
+
+=== Gustavson, 33 held-out / corner / controlled timings
+exact nnz_C                        n= 33  spearman 0.939  kendall 0.816  concordant  93.2%  within-2x pairs  83.0% (n=171)  logsd 0.268  slope -0.047  median pred/meas 0.92
+worst-case nnz_C = min(flops, M*N) n= 33  spearman 0.929  kendall 0.793  concordant  92.0%  within-2x pairs  79.5% (n=171)  logsd 0.284  slope -0.054  median pred/meas 0.92
