@@ -100,7 +100,7 @@ ROB_UOPS = 224          # FALLBACK only (Skylake-SP class) for machine profiles 
 
 import os as _os
 NO_RED = bool(_os.environ.get('LOGDS_NO_REDUCE_PROFILE'))      # A/B switch: price a reduction with the old w_red formula
-def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_bytes=None, exact=True, pages='4k', scale=1.0, extra_gathers=None, bw_mode='shared', lat_span=True, add_starts=True, rob=None, mem='v4', aligned=False, shared=True, rmw=True, rows='maxg', share_all=False, array_ws=None):
+def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_bytes=None, exact=True, pages='4k', scale=1.0, extra_gathers=None, bw_mode='shared', lat_span=True, add_starts=True, rob=None, mem='v4', aligned=False, shared=True, rmw=True, rows='maxg', share_all=False, array_ws=None, lat_span_override=None, lane_barrier=1.0):
     """T = sqrt(T_L1^2 + T_mem^2),  T_mem = sum over arrays: sequential  bytes_a / B_stream(W)   |   gathered  jumps_a * max(L_par(W_eff,a), B_row,a / B_stream(W)).
     bytes_a: traffic of array a from the per-loop array_ops x trip counts (exact integer trips for concrete sizes when exact=True). jumps_a: random STARTS of contiguous runs (gather_by_array) x random_frac[a] (a data property:
     1.0 = every start random; sortedness of the index array lowers it); the non-random share streams. B_row,a = bytes_a / starts_a. W_eff,a = min(array_bytes[a], jumps_a * max(64, B_row,a)): the part of the array a run really touches
@@ -194,13 +194,14 @@ def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_byte
             jr = f * g; brow = b / g; weff = min(ab, jr * max(64.0, brow))
             tr = jr * max(interp(latc, ab if lat_span else weff), brow / bw)
             if rows in ('max', 'maxg'):       # the larger of the additive-start cost and the footprint-vs-span grid: the grid's per-visit loop overhead (L1) is already inside T_L1, but out of cache its page-walk / miss cost is not
-                tt = max(tch[arr], share_t) if (share_all or arr in reused_set) else tch[arr]; g3 = jr * brow / bw3(m, tt, max(ab, tt), brow); v4 = jr * brow / bw + jr * interp(latc, ab)
+                tt = max(tch[arr], share_t) if (share_all or arr in reused_set) else tch[arr]; abl = (lat_span_override or {}).get(arr, ab); bar = lane_barrier if (arr in lane_gather and abl > m.get('l1_bytes', 2.0 ** 15)) else 1.0       # option under test: latency looked up at an inner-loop footprint (+ a gather barrier factor)
+                g3 = bar * jr * brow / bw3(m, tt, max(abl, tt), brow); v4 = jr * brow / bw + bar * jr * interp(latc, abl)
                 if g3 > v4 and (rows == 'max' or tt >= cache_edge(m)): ts = (1 - f) * b / bw; t_row += g3; t_seq += ts; detail[arr] = dict(bytes=b, starts=jr, row_bytes=brow, w_eff=tt, t_row=g3, t_seq=ts); continue
             if rows in ('grid3', 'grid3x'):       # one lookup: cache level from the touched bytes (shared by re-read arrays), page reach from the array span, run = bytes per start; start latency and page walks are inside
                 tt = max(tch[arr], share_t) if arr in reused_set else tch[arr]; trr = jr * brow / bw3(m, tt, max(ab, tt), brow)
                 if rows == 'grid3x': trr = max(0.0, trr - jr * brow / bw3(m, 2.0 ** 15, 2.0 ** 15, brow))      # minus the same chunks in L1 (the probe's own loop cost, already inside T_L1)
                 ts = (1 - f) * b / bw; t_row += trr; t_seq += ts; detail[arr] = dict(bytes=b, starts=jr, row_bytes=brow, w_eff=tt, t_row=trr, t_seq=ts); continue
-            if add_starts: t_start += jr * (max(0.0, interp(latc, ab) - interp(latc, 2.0 ** 15)) if arr in lane_gather else interp(latc, ab)); tr = jr * brow / bw      # a lane gather's L1-resident latency is already inside T_L1 (op_VGatherL1)      # additive: the jump stall is not hidden behind compute; the run's bytes stream at bandwidth
+            if add_starts: t_start += jr * ((max(0.0, interp(latc, (lat_span_override or {}).get(arr, ab)) - interp(latc, 2.0 ** 15)) * (lane_barrier if (lat_span_override or {}).get(arr, 0) > m.get('l1_bytes', 2.0 ** 15) else 1.0)) if arr in lane_gather else interp(latc, ab)); tr = jr * brow / bw      # a lane gather's L1-resident latency is already inside T_L1 (op_VGatherL1)      # additive: the jump stall is not hidden behind compute; the run's bytes stream at bandwidth
             ts = (1 - f) * b / bw; t_row += tr; t_seq += ts; detail[arr] = dict(bytes=b, starts=jr, row_bytes=brow, w_eff=weff, t_row=tr, t_seq=ts)
         else:
             wsa = (array_ws or {}).get(arr)

@@ -45,6 +45,10 @@ def envof(k, a):
     return dict(rows=a[0], len=a[1], lanes=m['lanes'])
 
 
+def DCKW(k, a, m):      # option under test: the dot_cells gather latency looked up at the inner t-loop footprint (L cells x n steps x one line of A and of B) instead of the array span
+    if k != 'dot_cells' or '--dcws' not in CLI: return {}
+    L = int(m['lanes']); n = a[1]; W = a[2]; inner = L * n * (min(64, 4 * W) + min(64, 4 * W)); eff = min(2 * W * 4 * n, max(32768, inner))
+    return dict(lat_span_override={'A': eff, 'B': eff}, lane_barrier=1.45 if '--dcbar' in CLI else 1.0)
 verbose = VERB; res = {}
 for r in csv.DictReader(open(timf)):
     k = r['kernel']; a = [int(x) for x in r['params'].split()]; y = float(r['measured_ns']); real = {p.split('=')[0]: float(p.split('=')[1]) for p in r['arrays'].split(';')}
@@ -60,9 +64,9 @@ for r in csv.DictReader(open(timf)):
         try: w, _, _ = footprint(D(key), roles, pc, {**x.env, 'lanes': m['lanes']}, {}, SW)
         except Exception: return None
         return {a: v for a, v in w.items() if v < x.array_bytes.get(a, 1e30)}
-    Ts = [terms(g.node[c], roles, m, x.env, float(r['ws_bytes']), array_bytes=x.array_bytes, random_frac=x.array_frac, scale=x.scale, extra_gathers=x.gathers, array_ws=ws_of(c, x)) for c, xs in ctx.items() for x in xs]; pred = sum(T['pred_ns'] * ((1.0 - P) if (P is not None and x.scale > 100) else 1.0) for T, x in zip(Ts, [x for c, xs in ctx.items() for x in xs]))
-    if P is None: pred += terms(d, roles, m, env, float(r['ws_bytes']), array_bytes=ab, random_frac=fr)['pred_ns']      # the root's own work (zero for a pure dispatcher like OuterRows)
-    else: pred += terms(d, roles, m, {**env, 'nnz': env['nnz'] * P, 'unshared': 0.0}, float(r['ws_bytes']), array_bytes=ab, random_frac=fr)['pred_ns']
+    Ts = [terms(g.node[c], roles, m, x.env, float(r['ws_bytes']), array_bytes=x.array_bytes, random_frac=x.array_frac, scale=x.scale, extra_gathers=x.gathers, array_ws=ws_of(c, x), **DCKW(k, a, m)) for c, xs in ctx.items() for x in xs]; pred = sum(T['pred_ns'] * ((1.0 - P) if (P is not None and x.scale > 100) else 1.0) for T, x in zip(Ts, [x for c, xs in ctx.items() for x in xs]))
+    if P is None: pred += terms(d, roles, m, env, float(r['ws_bytes']), array_bytes=ab, random_frac=fr, **DCKW(k, a, m))['pred_ns']      # the root's own work (zero for a pure dispatcher like OuterRows)
+    else: pred += terms(d, roles, m, {**env, 'nnz': env['nnz'] * P, 'unshared': (1.0 if '--noarm' in CLI else 0.0)}, float(r['ws_bytes']), array_bytes=ab, random_frac=fr)['pred_ns']
     if P is not None and P < 1.0: pred += terms(d, roles, m, {**env, 'nnz': env['nnz'] * (1.0 - P), 'contract': 0, 'unshared': 1.0}, float(r['ws_bytes']), array_bytes=ab, random_frac=fr)['pred_ns']      # the unshared blocks still pay the root's per-block work (prefetch, guard), not its contraction loop          # the blocked path of the root runs for the share P of the cells
     res.setdefault(k, []).append((y, pred, ab, real, fr))
     if '--cases' in CLI: print(f'{k:12s} {r["params"]:22s} meas {y:11.0f} pred {pred:11.0f} {100*(pred/y-1):+6.0f}%')
