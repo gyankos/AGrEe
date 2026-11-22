@@ -264,12 +264,13 @@ double StreamGBs(int mode, std::size_t bytes) {
 #endif
     float* x = static_cast<float*>(mem); for (std::size_t i = 0; i < bytes / sizeof(float); ++i) x[i] = 0.5f + static_cast<float>(i & 3);
     float* y = x + half; const auto a = hn::Set(d, 0.999f); double best = 0.0;
-    const double moved = mode == 0 ? static_cast<double>(n0) * sizeof(float) : 3.0 * static_cast<double>(half) * sizeof(float);
+    const double moved = mode == 0 || mode == 2 ? static_cast<double>(n0) * sizeof(float) : 3.0 * static_cast<double>(half) * sizeof(float);   // mode 2: store-only fill of the whole buffer (write-allocate + write-back, nothing read)
     const std::int64_t reps = std::max<std::int64_t>(1, static_cast<std::int64_t>(256.0 * 1048576.0 / moved));
     for (int trial = 0; trial < 3; ++trial) {
         const auto t0 = std::chrono::steady_clock::now(); auto s0 = hn::Zero(d), s1 = s0, s2 = s0, s3 = s0;
         for (std::int64_t r = 0; r < reps; ++r) {
             if (mode == 0) for (std::size_t i = 0; i < n0; i += 4 * L) { s0 = hn::Add(s0, hn::LoadU(d, x + i)); s1 = hn::Add(s1, hn::LoadU(d, x + i + L)); s2 = hn::Add(s2, hn::LoadU(d, x + i + 2 * L)); s3 = hn::Add(s3, hn::LoadU(d, x + i + 3 * L)); }
+            else if (mode == 2) for (std::size_t i = 0; i < n0; i += 4 * L) { hn::StoreU(a, d, x + i); hn::StoreU(a, d, x + i + L); hn::StoreU(a, d, x + i + 2 * L); hn::StoreU(a, d, x + i + 3 * L); }
             else for (std::size_t i = 0; i + L <= half; i += L) hn::StoreU(hn::MulAdd(a, hn::LoadU(d, x + i), hn::LoadU(d, y + i)), d, y + i);
         }
         const auto t1 = std::chrono::steady_clock::now(); hwy::PreventElision(hn::GetLane(hn::Add(hn::Add(s0, s1), hn::Add(s2, s3)))); hwy::PreventElision(y[0]);

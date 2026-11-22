@@ -68,13 +68,18 @@ static std::vector<float, HugeAlloc<float>> rnd(std::size_t n, std::mt19937& g) 
 int main(int argc, char** argv) {
     if (argc < 5) { std::fprintf(stderr, "usage: see the header of probe_kernel_cost.cpp\n"); return 2; }
     const std::string k = argv[1]; std::mt19937 g(7); g_sketch_only = std::string(argv[argc - 1]) == "--sketch-only";
+    if (k == "profile_wr") {       // only the store-only stream curve (append to machine.conf of an older profile)
+        namespace M = logds::AGREE::coo::machine; namespace S = logds::AGREE::csf::simd;
+        for (int i = 0; i < M::Machine::kBwN; ++i) { const std::size_t b = std::size_t(1) << (M::Machine::kBwMinLog2 + i); std::vector<double> v; for (int r = 0; r < 5; ++r) v.push_back(S::stream_gbs(2, b)); std::sort(v.begin(), v.end()); std::printf("param bw_wr_%d %.6g\n", M::Machine::kBwMinLog2 + i, v[2]); }
+        return 0;
+    }
     if (k == "profile") {
         namespace M = logds::AGREE::coo::machine; namespace S = logds::AGREE::csf::simd;
         auto med = [](std::vector<double> v) { std::sort(v.begin(), v.end()); return v[v.size() / 2]; };
         for (int i = 0; i < M::kOpN; ++i) { std::vector<double> v; for (int r = 0; r < 5; ++r) v.push_back(S::op_ns(i, 2000000)); std::printf("param op_%s %.6g\n", std::string(magic_enum::enum_name(static_cast<M::OpKind>(i))).c_str(), med(v)); }
         for (int i = 0; i < M::Machine::kBwN; ++i) { const std::size_t b = std::size_t(1) << (M::Machine::kBwMinLog2 + i);
-            std::vector<double> a, c; for (int r = 0; r < 5; ++r) { a.push_back(S::stream_gbs(0, b)); c.push_back(S::stream_gbs(1, b)); }
-            std::printf("param bw_rd_%d %.6g\nparam bw_rw_%d %.6g\n", M::Machine::kBwMinLog2 + i, med(a), M::Machine::kBwMinLog2 + i, med(c)); }
+            std::vector<double> a, c, wv; for (int r = 0; r < 5; ++r) { a.push_back(S::stream_gbs(0, b)); c.push_back(S::stream_gbs(1, b)); wv.push_back(S::stream_gbs(2, b)); }
+            std::printf("param bw_rd_%d %.6g\nparam bw_rw_%d %.6g\nparam bw_wr_%d %.6g\n", M::Machine::kBwMinLog2 + i, med(a), M::Machine::kBwMinLog2 + i, med(c), M::Machine::kBwMinLog2 + i, med(wv)); }
         for (int i = 0; i < M::Machine::kSpanN; ++i) for (int j = 0; j < M::Machine::kRunN; ++j) { const std::size_t sp = std::size_t(1) << (M::Machine::kSpanMinLog2 + i), rn = std::size_t(1) << M::Machine::kRunLog2[j]; std::printf("param bw2_rd_%d_%d %.6g\nparam bw2_rw_%d_%d %.6g\n", M::Machine::kSpanMinLog2 + i, M::Machine::kRunLog2[j], S::chunk_gbs(0, sp, rn), M::Machine::kSpanMinLog2 + i, M::Machine::kRunLog2[j], S::chunk_gbs(1, sp, rn)); }
         for (int i = 0; i < M::Machine::kTouchN; ++i) for (int j = 0; j < M::Machine::kRatioN; ++j) for (int k = 0; k < M::Machine::kRunN; ++k) { const std::size_t t = std::size_t(1) << (M::Machine::kTouchMinLog2 + 2 * i), sp = std::min<std::size_t>(t << M::Machine::kRatioLog2[j], std::size_t(1) << 28); std::printf("param bw3_%d_%d_%d %.6g\n", M::Machine::kTouchMinLog2 + 2 * i, M::Machine::kRatioLog2[j], M::Machine::kRunLog2[k], S::span_gbs(t, sp, std::size_t(1) << M::Machine::kRunLog2[k])); }
         const auto mp = logds::AGREE::coo::machine::probe_mlp(); { for (const auto& q : mp.curve) std::printf("# mlp chains=%zu  %.3f ns/hop\n", q.bytes, q.ns); std::printf("param mlp_chains %d\n", mp.chains);

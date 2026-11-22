@@ -18,7 +18,7 @@ def tun(m, name, default):
 
 
 def read_machine(path):
-    m = {'lat': {}, 'latp': {}, 'latp4k': {}, 'bw_rd': {}, 'bw_rw': {}, 'bw2_rd': {}, 'bw2_rw': {}, 'bw3': {}, 'gust_sort': {}}
+    m = {'lat': {}, 'latp': {}, 'latp4k': {}, 'bw_rd': {}, 'bw_rw': {}, 'bw_wr': {}, 'bw2_rd': {}, 'bw2_rw': {}, 'bw3': {}, 'gust_sort': {}}
     for line in open(path):
         p = line.split('#')[0].split()
         if len(p) == 3 and p[0] == 'param':
@@ -32,11 +32,11 @@ def read_machine(path):
             if mo: m.setdefault('gust_orth', {}).setdefault(mo.group(1), {})[int(mo.group(2))] = v; continue
             ms = re.fullmatch(r'gust_sort_(\d+)_(\d+)', k)
             if ms: m['gust_sort'][(int(ms.group(1)), int(ms.group(2)))] = v; continue
-            mm = re.fullmatch(r'(lat_ns|latp_ns|latp4k_ns|bw_rd|bw_rw)_(\d+)', k)
+            mm = re.fullmatch(r'(lat_ns|latp_ns|latp4k_ns|bw_rd|bw_rw|bw_wr)_(\d+)', k)
             if mm: m[{'lat_ns': 'lat', 'latp_ns': 'latp', 'latp4k_ns': 'latp4k'}.get(mm.group(1), mm.group(1))][int(mm.group(2))] = v
             else: m[k] = v
     m['lanes'] = m.get('simd_f32_lanes', 8.0)
-    for key in ('bw_rd', 'bw_rw'):                               # bandwidth cannot rise with the working set: a rise inside one plateau is measurement noise -> running minimum from the small sizes up
+    for key in ('bw_rd', 'bw_rw', 'bw_wr'):                               # bandwidth cannot rise with the working set: a rise inside one plateau is measurement noise -> running minimum from the small sizes up
         lo = float('inf')
         for k in sorted(m[key]): lo = min(lo, m[key][k]); m[key][k] = lo
     return m
@@ -178,6 +178,7 @@ def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_byte
         g = gcount.get(arr, 0.0); f = random_frac.get(arr, 1.0) if g > 0 else 0.0; ab = array_bytes.get(arr, ws_bytes)
         if bw_mode == 'shared': bw = bw_of(max(min(ab, b), share_w) if arr in reused_set else min(ab, b))      # arrays that are re-read compete for the same cache: priced at the SUM of their footprints; a single-pass array at its own size
         else: bw = bw_of(min(ab, b)) if bw_mode == 'per_array' else bw_all      # per_array: each array streams at the bandwidth of ITS OWN footprint (a 32 KB array re-read from L1 while another one streams from DRAM)
+        if m['bw_wr'] and has_st.get(arr, 0) > 0 and not has_ld.get(arr, 0) and b >= 0.5 * tot: bw = interp(m['bw_wr'], min(ab, b))      # a store-only array that IS the kernel's traffic (a fill; a side output hidden behind compute keeps the rw rate): write-allocate + write-back at the measured store-only stream rate
         if g > 0 and f > 0:
             # lat_span: look the latency up at the array's address span instead of the touched volume (TLB / page-walk reach)
             jr = f * g; brow = b / g; weff = min(ab, jr * max(64.0, brow))
