@@ -6,7 +6,7 @@ import extract as X
 
 
 def sites_of(fn):
-    out = []
+    out = []; F = X.Func(fn)
 
     sib = {}                                                           # (parent loop path, variable) -> step of the previous sibling loop driving it (`for (; e + 4 <= n; e += 4)` then `for (; e < n; ++e)`)
 
@@ -22,7 +22,8 @@ def sites_of(fn):
         if n.type == 'call_expression':
             args = n.child_by_field_name('arguments')
             a = [X.norm(X.txt(c)) for c in (args.named_children if args is not None else [])]
-            nm = X.callee(n); out.append(dict(callee=nm, short=X.short(nm), args=a, loops=list(loops), line=n.start_point[0] + 1))
+            nm = X.callee(n); bases = [F.base_and_offset(c) for c in (args.named_children if args is not None else [])]      # the array behind each argument, through local pointer aliases (o = out + i*nB)
+            out.append(dict(callee=nm, short=X.short(nm), args=a, bases=bases, loops=list(loops), line=n.start_point[0] + 1))
         for c in n.children:
             visit(c, loops)
     visit(fn.child_by_field_name('body'), [])

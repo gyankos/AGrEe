@@ -449,9 +449,17 @@ def analyse_function(fn, file):
         if n_.type == 'parameter_declaration':
             nm, ptr = F._declared(n_.child_by_field_name('declarator'))
             if nm: params.append(dict(name=nm, type=norm(txt(n_.child_by_field_name('type'))) + ('*' if ptr else ''), pointer=bool(ptr)))
+    guard = None                                                  # `if (j < n) {remainder}` after the loops that advance j: the straight-line remainder runs only when n is not a multiple of the last step
+    for st_ in (F.body.named_children if F.body is not None else []):
+        if st_.type != 'if_statement': continue
+        c_ = strip(st_.child_by_field_name('condition'))
+        if c_ is not None and c_.type == 'condition_clause': c_ = strip(c_.child_by_field_name('value')) if c_.child_by_field_name('value') is not None else c_
+        if c_ is not None and c_.type == 'binary_expression' and op_of(c_) == '<':
+            v_ = strip(c_.child_by_field_name('left')); last = [L for L in loops if L['var'] == (txt(v_) if v_ is not None else None) and L['step']]
+            if last: guard = dict(bound=norm(txt(c_.child_by_field_name('right'))), step=last[-1]['step'])
     locals_ = {k: norm(txt(v_)) for k, v_ in F.defs.items()}      # alias / local definitions (e0 = optr[j]): what a loop bound symbol stands for
     return dict(file=file, function=name, params=params, locals=locals_, line=fn.start_point[0] + 1, loops=loops, n_loops=len(loops), max_depth=max([l['depth'] for l in loops], default=-1) + 1 if loops else 0,
-                leaves=leaves, flops_expr=' + '.join(fl) if fl else '0', array_ops_outside=array_ops(F, F.body), counts_expr={k_: ' + '.join(v_) for k_, v_ in cx.items()}, fp_outside=oc, unknown_arith=sum(l['fp']['unknown_arith'] for l in loops) + oc['unknown_arith'], special={k: v for l in loops for k, v in l['fp']['special'].items()}, calls=dict(sorted(calls.items())), highway=hwy, mkl=any(c.startswith(('mkl_', 'cblas_')) for c in calls))
+                leaves=leaves, flops_expr=' + '.join(fl) if fl else '0', array_ops_outside=array_ops(F, F.body), counts_expr={k_: ' + '.join(v_) for k_, v_ in cx.items()}, fp_outside=oc, outside_guard=guard, unknown_arith=sum(l['fp']['unknown_arith'] for l in loops) + oc['unknown_arith'], special={k: v for l in loops for k, v in l['fp']['special'].items()}, calls=dict(sorted(calls.items())), highway=hwy, mkl=any(c.startswith(('mkl_', 'cblas_')) for c in calls))
 
 
 VEC_CLASS = {'arith': {'Add', 'Sub', 'Mul', 'MulAdd', 'MulSub', 'NegMulAdd', 'NegMulSub', 'MulFixedPoint15'}, 'div': {'Div'}, 'sqrt': {'Sqrt'}, 'reduce': {'ReduceSum', 'SumOfLanes', 'ReduceMax', 'ReduceMin'},

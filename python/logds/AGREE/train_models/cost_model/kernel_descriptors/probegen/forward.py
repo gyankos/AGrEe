@@ -70,14 +70,14 @@ def forward(g, roles, sites_of_id, root, env, array_bytes=None, scale=1.0, store
                 tr = canonical(d, roles, X.trip_expr(dict(bound=bound, init=init, step=step, carry=carry)))['flops']; t = evaluate(tr, env); trips *= t.mean() if isinstance(t, Sketch) else t
             mult = trips
             cenv = {}; gath = {}; cab = {}; caf = {}
-            for p, a in zip(cd['params'], s['args']):
+            for ai, (p, a) in enumerate(zip(cd['params'], s['args'])):
                 role = crm.get(p['name'])
                 if role and not p['pointer']:
                     try: cenv[role] = evaluate(canonical(d, roles, a)['flops'], env)
                     except Exception: pass
                 if p['pointer']:
                     if is_indirect(a): gath[p['name']] = scale * mult
-                    b = base_name(a)
+                    b = s['bases'][ai] if s.get('bases') and s['bases'][ai] in ab else base_name(a)
                     if b in ab: cab[p['name']] = ab[b]
                     if b in af: caf[p['name']] = af[b]
             c = Ctx(callee, node, s['line'], cenv, scale * mult, gath, cab, caf)

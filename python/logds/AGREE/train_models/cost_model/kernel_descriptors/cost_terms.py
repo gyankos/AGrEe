@@ -110,7 +110,7 @@ def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_byte
     L = m['lanes']; e = dict(env); e.setdefault('lanes', L); ev = lambda x: evaluate(canonical(desc, roles, x)['flops'], e) if x else 1.0
     tk, gk = ('trips_exact', 'gather_by_array_exact') if exact else ('trips', 'gather_by_array')
     tp, lat = m['op_VFmaTp'], m['op_VFmaLat']; l1 = 0.0; parts = []; bytes_a = {}; gcount = {}; lane_gather = set(); wbytes = 0.0; has_ld = {}; has_st = {}
-    pseudo = [{'id': -1, 'classes': desc['fp_outside'].get('classes') or {}, 'trips': '', 'trips_exact': '', 'chains': 0, 'array_ops': desc.get('array_ops_outside') or {}, 'gather_by_array': {}, 'gather_by_array_exact': {}}]     # straight-line code outside every loop: once
+    pseudo = [{'id': -1, 'classes': desc['fp_outside'].get('classes') or {}, 'trips': (f"(({desc['outside_guard']['step']})-1)/({desc['outside_guard']['step']})" if desc.get('outside_guard') else ''), 'trips_exact': (f"(({desc['outside_guard']['bound']}) % ({desc['outside_guard']['step']}) != 0)" if desc.get('outside_guard') else ''), 'chains': 0, 'array_ops': desc.get('array_ops_outside') or {}, 'gather_by_array': {}, 'gather_by_array_exact': {}}]     # straight-line code outside every loop: once
     # out-of-order overlap of a loop's carried-dependency chain across iterations of the enclosing loop: in flight = ROB / micro-ops per enclosing iteration (rob=0: no overlap, chains are charged at full latency)
     loops = desc['loops']; byid = {l['id']: l for l in loops}; ent = {}; U = {}
     def per_entry(l):
@@ -178,7 +178,7 @@ def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_byte
         g = gcount.get(arr, 0.0); f = random_frac.get(arr, 1.0) if g > 0 else 0.0; ab = array_bytes.get(arr, ws_bytes)
         if bw_mode == 'shared': bw = bw_of(max(min(ab, b), share_w) if arr in reused_set else min(ab, b))      # arrays that are re-read compete for the same cache: priced at the SUM of their footprints; a single-pass array at its own size
         else: bw = bw_of(min(ab, b)) if bw_mode == 'per_array' else bw_all      # per_array: each array streams at the bandwidth of ITS OWN footprint (a 32 KB array re-read from L1 while another one streams from DRAM)
-        if m['bw_wr'] and has_st.get(arr, 0) > 0 and not has_ld.get(arr, 0) and b >= 0.5 * tot: bw = interp(m['bw_wr'], min(ab, b))      # a store-only array that IS the kernel's traffic (a fill; a side output hidden behind compute keeps the rw rate): write-allocate + write-back at the measured store-only stream rate
+        if m['bw_wr'] and has_st.get(arr, 0) > 0 and not has_ld.get(arr, 0) and b >= 0.5 * sum(b2 for a2, b2 in bytes_a.items() if array_bytes.get(a2, ws_bytes) >= 2.0 ** 15): bw = interp(m['bw_wr'], min(ab, b))      # a store-only array that IS the kernel's traffic (a fill; a side output hidden behind compute keeps the rw rate): write-allocate + write-back at the measured store-only stream rate
         if g > 0 and f > 0:
             # lat_span: look the latency up at the array's address span instead of the touched volume (TLB / page-walk reach)
             jr = f * g; brow = b / g; weff = min(ab, jr * max(64.0, brow))
