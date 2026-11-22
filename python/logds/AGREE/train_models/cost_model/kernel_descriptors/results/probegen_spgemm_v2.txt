@@ -1,0 +1,35 @@
+# spgemm::multiply, 47 cases = 31 legacy (uniform rows, same data recipe as results/gustavson_*.txt) + 16 skewed (log-normal row lengths, sigma 1..2), re-measured with probe_spgemm (median of 3 processes, core 0).
+# v1 (results/probegen_spgemm_v1.txt) estimated flops from the 256-row sample: max error 35% on heavy-tailed A, skewed-row Spearman 0.759 (sketch, mean path). v2 (below): entry-sampled join flops, row sample rescaled.
+# the two files were timed in separate runs: run-to-run noise moves the legacy rows by 2-3 points between them; compare columns inside one file.
+join-sketch flops vs exact flops: median |err| 0.01%  max 7.07%;  worst-case nnz_C / exact nnz_C: median 1.007  max 1.235
+
+--- all: 47 cases; run-to-run spread of the 3 timings: median 6%  max 44%
+  exact inputs, mean path choice       median |err|  14.3%  max   68.2%  pred/meas 0.68..1.68 | spearman 0.944 within-2x pairs  87.1% (n=458) slope -0.008
+  sketch inputs, mean path choice      median |err|  14.8%  max   80.1%  pred/meas 0.68..1.80 | spearman 0.926 within-2x pairs  83.6% (n=458) slope -0.016
+  sketch inputs, per-row path choice   median |err|   8.4%  max   63.5%  pred/meas 0.68..1.63 | spearman 0.957 within-2x pairs  89.5% (n=458) slope +0.004
+--- legacy, uniform rows: 31 cases; run-to-run spread of the 3 timings: median 9%  max 44%
+  exact inputs, mean path choice       median |err|  12.1%  max   39.3%  pred/meas 0.68..1.39 | spearman 0.968 within-2x pairs  86.7% (n=150) slope +0.010
+  sketch inputs, mean path choice      median |err|  12.1%  max   63.5%  pred/meas 0.68..1.63 | spearman 0.954 within-2x pairs  83.3% (n=150) slope +0.003
+  sketch inputs, per-row path choice   median |err|  12.1%  max   63.5%  pred/meas 0.68..1.63 | spearman 0.954 within-2x pairs  83.3% (n=150) slope +0.003
+--- skewed rows (log-normal sigma 1..2): 16 cases; run-to-run spread of the 3 timings: median 3%  max 12%
+  exact inputs, mean path choice       median |err|  15.2%  max   68.2%  pred/meas 0.77..1.68 | spearman 0.835 within-2x pairs  87.5% (n=80) slope -0.104
+  sketch inputs, mean path choice      median |err|  16.3%  max   80.1%  pred/meas 0.78..1.80 | spearman 0.759 within-2x pairs  78.8% (n=80) slope -0.125
+  sketch inputs, per-row path choice   median |err|   6.0%  max   22.5%  pred/meas 0.78..1.17 | spearman 0.962 within-2x pairs 100.0% (n=80) slope -0.002
+
+per-case, skewed rows:
+  (2000, 65536, 4096, 8, 8, 0.0, 1.0)          meas   1631675  exact  0.77  sketch-mean  0.78  sketch-rows  0.78  (pred/meas)  rows on bitmap path: 100%
+  (2000, 65536, 4096, 8, 8, 1.0, 0.0)          meas   1444105  exact  0.84  sketch-mean  0.85  sketch-rows  0.85  (pred/meas)  rows on bitmap path: 100%
+  (2000, 65536, 4096, 8, 8, 1.0, 1.0)          meas   1463365  exact  0.84  sketch-mean  0.85  sketch-rows  0.82  (pred/meas)  rows on bitmap path:  90%
+  (2000, 65536, 4096, 8, 8, 2.0, 1.0)          meas   1072529  exact  1.09  sketch-mean  1.18  sketch-rows  1.07  (pred/meas)  rows on bitmap path:  69%
+  (2000, 65536, 16384, 8, 8, 0.0, 1.0)         meas   2178794  exact  1.09  sketch-mean  1.10  sketch-rows  1.08  (pred/meas)  rows on bitmap path:  95%
+  (2000, 65536, 16384, 8, 8, 1.0, 0.0)         meas   1833738  exact  1.28  sketch-mean  1.28  sketch-rows  1.05  (pred/meas)  rows on bitmap path:  67%
+  (2000, 65536, 16384, 8, 8, 1.0, 1.0)         meas   1899555  exact  1.24  sketch-mean  1.24  sketch-rows  0.97  (pred/meas)  rows on bitmap path:  59%
+  (2000, 65536, 16384, 8, 8, 2.0, 1.0)         meas   1503095  exact  1.55  sketch-mean  1.59  sketch-rows  1.02  (pred/meas)  rows on bitmap path:  35%
+  (2000, 65536, 65536, 8, 8, 0.0, 1.0)         meas   3318879  exact  0.99  sketch-mean  1.00  sketch-rows  1.00  (pred/meas)  rows on bitmap path:   3%
+  (2000, 65536, 65536, 8, 8, 1.0, 0.0)         meas   2786420  exact  1.12  sketch-mean  1.12  sketch-rows  1.00  (pred/meas)  rows on bitmap path:   9%
+  (2000, 65536, 65536, 8, 8, 1.0, 1.0)         meas   2737445  exact  1.15  sketch-mean  1.17  sketch-rows  1.03  (pred/meas)  rows on bitmap path:  13%
+  (2000, 65536, 65536, 8, 8, 2.0, 1.0)         meas   1879171  exact  1.68  sketch-mean  1.80  sketch-rows  1.17  (pred/meas)  rows on bitmap path:  11%
+  (2000, 4096, 262144, 8, 8, 0.0, 1.0)         meas   3419318  exact  0.93  sketch-mean  0.96  sketch-rows  0.96  (pred/meas)  rows on bitmap path:   0%
+  (2000, 4096, 262144, 8, 8, 1.0, 0.0)         meas   3416048  exact  0.91  sketch-mean  0.91  sketch-rows  0.90  (pred/meas)  rows on bitmap path:   0%
+  (2000, 4096, 262144, 8, 8, 1.0, 1.0)         meas   3620598  exact  0.85  sketch-mean  0.87  sketch-rows  0.86  (pred/meas)  rows on bitmap path:   0%
+  (2000, 4096, 262144, 8, 8, 2.0, 1.0)         meas   2635127  exact  1.14  sketch-mean  1.18  sketch-rows  0.98  (pred/meas)  rows on bitmap path:   2%

@@ -64,3 +64,16 @@ TEST_CASE("index sketch: page fraction and row-length skew", "[sketch]") {
     CHECK(k.max == 91.0); CHECK(k.mean > 9.9); CHECK(k.mean < 10.1); CHECK(k.cv() > 2.69); CHECK(k.cv() < 2.71);   // mean 10, std 27 -> cv 2.7
     CHECK(RowLengthSketch::of(sk.data(), 0).cv() == 0.0);
 }
+
+#include "logds/AGREE/hw/join_sketch.hpp"
+TEST_CASE("join sketch: entry-sampled flops are exact on a full sample and robust to a heavy A row", "[sketch]") {
+    using logds::AGREE::hw::JoinSketch;
+    std::vector<std::uint32_t> arp{0, 2, 4, 6}, acol{0, 1, 1, 2, 0, 2}, brp{0, 3, 4, 10};       // B row lengths 3, 1, 6
+    const auto j = JoinSketch::of(arp.data(), 3, acol.data(), brp.data());
+    CHECK(j.nnz_a == 6); CHECK(j.flops() == 3 + 1 + 1 + 6 + 3 + 6); CHECK(j.flops_rows() == 20.0);   // per-row flops 4, 7, 9 -> every row sampled: both estimators exact
+    CHECK(j.nnz_c_upper(5) == 4 + 5 + 5);                                                          // worst case per row min(f_i, N)
+    const std::size_t M = 4000; std::vector<std::uint32_t> hp(M + 1, 0), hc; std::vector<std::uint32_t> bp(11, 0); for (std::size_t i = 0; i < 10; ++i) bp[i + 1] = bp[i] + 2;     // B: 10 rows of length 2
+    for (std::size_t i = 0; i < M; ++i) { const std::size_t len = i == 7 ? 2000 : 1; for (std::size_t q = 0; q < len; ++q) hc.push_back(static_cast<std::uint32_t>(q % 10)); hp[i + 1] = hp[i] + static_cast<std::uint32_t>(len); }
+    const auto h = JoinSketch::of(hp.data(), M, hc.data(), bp.data());                              // row 7 holds half of the entries and is not on the row stride
+    CHECK(h.flops() == 2.0 * static_cast<double>(h.nnz_a)); CHECK(h.flops_rows() < 0.7 * h.flops()); CHECK(h.flops_rows() > 0.6 * h.flops());   // the entry estimator is exact here; the row sample misses the heavy row (1/3 of the entries): 2/3 of the flops
+}
