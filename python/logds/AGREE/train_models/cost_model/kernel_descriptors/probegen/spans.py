@@ -154,21 +154,25 @@ class IndexSketch:
     def from_probe(line):
         f = line.split(); n, lo, hi, np_ = int(f[2]), int(f[3]), int(f[4]), int(f[5]); return IndexSketch(delta=[int(x) for x in f[6:6 + np_]], lo=lo, hi=hi)
 
+    def page_frac(self, scale_bytes, page_bytes):
+        """share of consecutive starts that move at least one page (|step| * scale >= page): DTLB / page-walk exposure; page_bytes = the machine's page size (os.sysconf)"""
+        return sum(abs(d * scale_bytes) >= page_bytes for d in self.delta) / len(self.delta) if self.delta else 0.0
+
     def frac(self, scale_bytes, run_bytes, sw, span_bytes):
         return sum(sw(d * scale_bytes - run_bytes, span_bytes) for d in self.delta) / len(self.delta) if self.delta else 0.0
 
 
 def footprint(desc, roles, pats, env, stats, sw):
-    """-> ({array: bytes}, {array: random-start fraction}); env: canonical size symbols of the case; stats: {index array name: IndexSketch}"""
+    """-> ({array: bytes}, {array: random-start fraction}, {array: page-crossing fraction}); env: canonical size symbols of the case; stats: {index array name: IndexSketch}"""
     from probegen.forward import evaluate
     ev = lambda t: float(evaluate(canonical(desc, roles, t)['flops'], env))
-    lv = {l['var']: l for l in desc['loops'] if l['var']}; ab, fr = {}, {}
+    ab, fr, pg = {}, {}, {}; page = float(os.sysconf('SC_PAGE_SIZE'))
     for p, pt in pats.items():
         e = pt['elem']
         if pt['kind'] == 'direct':
-            trips = ev(pt['trips']) if pt.get('trips') else 0.0; ab[p] = (trips + pt['offset']) * e; fr[p] = 0.0
+            trips = ev(pt['trips']) if pt.get('trips') else 0.0; ab[p] = (trips + pt['offset']) * e; fr[p] = 0.0; pg[p] = 0.0
         else:
             s = stats[pt['idx']]; scale = ev(pt['scale']) if pt['scale'] != '1' else 1.0; run = ev(pt['run']) if pt['run'] != '1' else 1.0
             ab[p] = (s.max * scale + run) * e if pt['kind'] == 'ptr_ind' else (s.max + 1) * e
-            fr[p] = s.frac(scale * e, run * e, sw, ab[p])
-    return ab, fr
+            fr[p] = s.frac(scale * e, run * e, sw, ab[p]); pg[p] = s.page_frac(scale * e, page)
+    return ab, fr, pg

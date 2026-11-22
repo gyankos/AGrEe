@@ -49,3 +49,18 @@ TEST_CASE("index sketch: measured weights give partial credit to short forward g
     const double mid = f.random_fraction(4, 64, bs, 32768);                                    // half way (log2) between the spans: halfway between 1.0 and 0.2
     CHECK(mid > 0.59); CHECK(mid < 0.61);
 }
+
+TEST_CASE("index sketch: page fraction and row-length skew", "[sketch]") {
+    using logds::AGREE::hw::RowLengthSketch;
+    std::vector<std::uint32_t> seq(4000); std::iota(seq.begin(), seq.end(), 0u);
+    const auto a = IndexSketch::of(seq.data(), seq.size());
+    CHECK(a.page_fraction(4, 4096) == 0.0);                                                    // 4 B steps never cross a page
+    CHECK(a.page_fraction(8192, 4096) == 1.0);                                                 // 8 KiB rows always do
+    std::vector<std::uint32_t> uni(1001); for (std::size_t i = 0; i < uni.size(); ++i) uni[i] = static_cast<std::uint32_t>(i * 7);
+    const auto u = RowLengthSketch::of(uni.data(), 1000);
+    CHECK(u.mean == 7.0); CHECK(u.cv() == 0.0); CHECK(u.skew() == 1.0);                        // equal rows: no skew
+    std::vector<std::uint32_t> sk(1001); sk[0] = 0; for (std::size_t i = 0; i < 1000; ++i) sk[i + 1] = sk[i] + (i % 10 == 0 ? 91u : 1u);   // one row in ten is 91 long, the rest 1
+    const auto k = RowLengthSketch::of(sk.data(), 1000);
+    CHECK(k.max == 91.0); CHECK(k.mean > 9.9); CHECK(k.mean < 10.1); CHECK(k.cv() > 2.69); CHECK(k.cv() < 2.71);   // mean 10, std 27 -> cv 2.7
+    CHECK(RowLengthSketch::of(sk.data(), 0).cv() == 0.0);
+}

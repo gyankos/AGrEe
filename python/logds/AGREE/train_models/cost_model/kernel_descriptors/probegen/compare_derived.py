@@ -29,13 +29,15 @@ KEY = dict(dot='sddmm/sddmm_simd.cpp::DotRows', csc='tspmm/tspmm_simd.cpp::Csc',
 PAT = {k: patterns(nodes[v], D(v)) for k, v in KEY.items() if v in nodes}
 if verbose:
     for k, p in PAT.items(): print(k, {a: {x: y for x, y in v.items() if x != 'elem'} for a, v in p.items()})
-SW = SeqW(m)
+SW = SeqW(m); ROWCV = {}; FEAT = {}
 BASEK = {'dot_rows': 'dot_rows', 'dot_rows_rand': 'dot_rows', 'csc': 'csc', 'csc_shuf': 'csc', 'axpy': 'axpy'}
 
 
 def sketches(k, a):
     """the locality sketch of every index array, measured by the C++ probe on the REAL arrays it builds for this case (seeded recipe = the arrays of the timed runs)"""
     r = subprocess.run(['taskset', '-c', '1', probe, BASEK[k]] + [str(x) for x in a] + ['--sketch-only'], capture_output=True, text=True, check=True)
+    for l in r.stderr.splitlines():
+        if l.startswith('rowlen '): f = l.split(); ROWCV[(k, tuple(a))] = float(f[5]) / float(f[4]) if float(f[4]) > 0 else 0.0      # std / mean of the row lengths (sampled rows)
     return {l.split()[1]: IndexSketch.from_probe(l) for l in r.stderr.splitlines() if l.startswith('sketch ')}
 
 
@@ -53,19 +55,27 @@ def hand(k, a, ws):
     return ab, {}, terms(D(KEY['axpy']), roles, m, dict(N=N), ws, array_bytes=ab, scale=R, extra_gathers=dict(x=R, y=R))['pred_ns']
 
 
+def feat(k, a, flops, ab, fr, pg, pats, touched):
+    """per-case features of the residual layer: flops, footprint (span), bytes touched, share of random starts and of page-crossing starts over the INDEXED arrays, row-length skew (cv)"""
+    ix = [p for p, v in pats.items() if v['kind'] != 'direct' and p in fr]
+    FEAT[(k, tuple(a))] = dict(flops=flops, span=float(sum(ab.values())), touched=float(touched), random_jump_frac=float(np.mean([fr[p] for p in ix])) if ix else 0.0,
+                              page_jump_frac=float(np.mean([pg[p] for p in ix])) if ix else 0.0, row_len_cv=ROWCV.get((k, tuple(a)), 0.0))
+
+
 def derived(k, a, ws):
     if k.startswith('dot_rows'):
         nnz, n, rows = a[:3]; st = sketches(k, a)
-        env = dict(nnz=nnz, contract=n); ab, fr = footprint(D(KEY['dot']), roles, PAT['dot'], env, st, SW)
-        return ab, fr, terms(D(KEY['dot']), roles, m, env, ws, random_frac=fr, array_bytes=ab)['pred_ns']
+        env = dict(nnz=nnz, contract=n); ab, fr, pg = footprint(D(KEY['dot']), roles, PAT['dot'], env, st, SW); T = terms(D(KEY['dot']), roles, m, env, ws, random_frac=fr, array_bytes=ab)
+        feat(k, a, 2.0 * nnz * n, ab, fr, pg, PAT['dot'], T['touched_bytes']); return ab, fr, T['pred_ns']
     if k.startswith('csc'):
         nrows, rn, N, grows = a[:4]; nnz = nrows * rn; st = sketches(k, a)
-        env = dict(rows=nrows, row_nnz=rn, N=N); ab, fr = footprint(D(KEY['csc']), roles, PAT['csc'], env, st, SW)
-        return ab, fr, terms(D(KEY['csc']), roles, m, env, ws, random_frac=fr, array_bytes=ab)['pred_ns']
+        env = dict(rows=nrows, row_nnz=rn, N=N); ab, fr, pg = footprint(D(KEY['csc']), roles, PAT['csc'], env, st, SW); T = terms(D(KEY['csc']), roles, m, env, ws, random_frac=fr, array_bytes=ab)
+        feat(k, a, 2.0 * nnz * N, ab, fr, pg, PAT['csc'], T['touched_bytes']); return ab, fr, T['pred_ns']
     R, N, C = a; st = sketches(k, a)
-    env = dict(batch=1, row_nnz=R, N=N, rows=C); ab, fr = footprint(D(KEY['l1w']), roles, PAT['l1w'], env, st, SW)
+    env = dict(batch=1, row_nnz=R, N=N, rows=C); ab, fr, pg = footprint(D(KEY['l1w']), roles, PAT['l1w'], env, st, SW)
     ctx = forward(g, roles, None, nid[KEY['l1w']], {**env, 'lanes': m['lanes']}, array_bytes=ab, array_frac=fr)
-    tot = sum(terms(g.node[c], roles, m, x.env, ws, array_bytes=x.array_bytes, random_frac=x.array_frac, scale=x.scale, extra_gathers=x.gathers)['pred_ns'] for c, xs in ctx.items() for x in xs)
+    Ts = [terms(g.node[c], roles, m, x.env, ws, array_bytes=x.array_bytes, random_frac=x.array_frac, scale=x.scale, extra_gathers=x.gathers) for c, xs in ctx.items() for x in xs]; tot = sum(T['pred_ns'] for T in Ts)
+    feat(k, a, 2.0 * R * N, ab, fr, pg, PAT['l1w'], sum(T['touched_bytes'] for T in Ts))
     return {p: v for c, xs in ctx.items() for x in xs for p, v in x.array_bytes.items()}, {p: v for c, xs in ctx.items() for x in xs for p, v in x.array_frac.items()}, tot
 
 
@@ -75,6 +85,13 @@ for r in rows:
     ha, hf, hp = hand(k, a, ws); da, df, dp = derived(k, a, ws); res.setdefault(k, []).append((y, hp, dp, ha, da, hf, df))
     if '--cases' in sys.argv and k in ('dot_rows_rand', 'dot_rows'): print(f'{k:14s} {r["params"]:22s} ws {ws:11.0f} meas {y:9.0f} hand {hp:9.0f} ({100*(hp/y-1):+5.0f}%)  derived {dp:9.0f} ({100*(dp/y-1):+5.0f}%)  fracB hand {hf.get("B", 0):.2f} derived {df.get("B", 0):.2f}  fracA hand {hf.get("A", 0):.2f} derived {df.get("A", 0):.2f}')
     if verbose and len(res[k]) == 1: print(k, a, '\n  hand   ', ha, hf, '\n  derived', {p: int(v) for p, v in da.items()}, {p: round(v, 2) for p, v in df.items()})
+if '--emit' in sys.argv:
+    out = sys.argv[sys.argv.index('--emit') + 1]
+    with open(out, 'w', newline='') as f:
+        cols = ['kernel', 'params', 'ws_bytes', 'measured_ns', 'hand_pred_ns', 'pred_ns', 'flops', 'span', 'touched', 'random_jump_frac', 'page_jump_frac', 'row_len_cv']; w = csv.writer(f); w.writerow(cols)
+        for k, v in res.items():
+            kk = [r for r in rows if r['kernel'] == k]
+            for r, x in zip(kk, v): ft = FEAT[(k, tuple(int(q) for q in r['params'].split()))]; w.writerow([k, r['params'], r['ws_bytes'], r['measured_ns'], f'{x[1]:.6g}', f'{x[2]:.6g}'] + [f'{ft[c]:.8g}' for c in cols[6:]])
 print(f'{"kernel":14s} {"n":>3s}  {"hand med/max |err|":>20s}  {"derived med/max |err|":>22s}  {"derived/hand pred":>18s}  {"span derived/hand (med)":>24s}')
 allh, alld = [], []
 for k, v in res.items():

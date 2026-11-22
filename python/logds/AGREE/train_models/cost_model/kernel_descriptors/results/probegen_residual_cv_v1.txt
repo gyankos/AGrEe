@@ -1,0 +1,14 @@
+76 cases; families: Csc 40, DotRows 24, L1Workspace 12
+row_len_cv is constant (all rows equal length) on these cases: True -> its coefficient is not identifiable here (column dropped by the fit)
+
+model                                  5-fold x20 med / max |err|    LOO med / max    leave-shape-out med / max
+derived physics, no residual                   18.9% /  59.7%     18.9% /  59.7%           18.9% /  59.7%
+intercept only                                 17.5% /  75.3%     17.0% /  74.4%           16.2% /  76.3%
++ size (flops, span, touched)                  17.0% /  70.9%     16.3% /  67.2%           15.2% /  68.8%
++ locality (random, page)                      18.1% /  75.0%     17.4% /  70.5%           15.8% /  73.1%
++ row skew (all 7)                             18.1% /  74.1%     17.4% /  70.5%           15.8% /  73.1%
+
+per family (all 7 features, leave-one-out), median |err|: derived -> corrected
+  Csc          n=40   19.2% ->  18.1%   max  59.7% ->  70.5%
+  DotRows      n=24   19.5% ->  23.7%   max  43.7% ->  37.3%
+  L1Workspace  n=12   17.0% ->  14.8%   max  48.3% ->  33.0%

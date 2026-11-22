@@ -67,6 +67,12 @@ struct IndexSketch {
         double r = 0.0; for (std::size_t k = 0; k < np; ++k) r += sw(static_cast<double>(delta[k]) * scale_bytes - run_bytes, span_bytes);
         return r / static_cast<double>(np);
     }
+    // share of consecutive starts that move at least one page (|index step| * scale >= page_bytes): the DTLB / page-walk exposure of the gather (page = sysconf(_SC_PAGESIZE) of the machine)
+    double page_fraction(double scale_bytes, double page_bytes) const {
+        if (np == 0) return 0.0;
+        std::size_t r = 0; for (std::size_t k = 0; k < np; ++k) r += std::abs(static_cast<double>(delta[k]) * scale_bytes) >= page_bytes;
+        return static_cast<double>(r) / static_cast<double>(np);
+    }
     // binary special case: share of run starts that are not a forward continuation within `window_bytes` of the previous run's end
     double random_fraction(double scale_bytes, double run_bytes, double window_bytes) const {
         if (np == 0) return 0.0;
@@ -74,6 +80,25 @@ struct IndexSketch {
         for (std::size_t k = 0; k < np; ++k) { const double gap = static_cast<double>(delta[k]) * scale_bytes - run_bytes; r += !(gap >= 0.0 && gap < window_bytes); }
         return static_cast<double>(r) / static_cast<double>(np);
     }
+};
+
+// row-length skew of a row-pointer array (CSR/CSC `ptr`, rows + 1 entries): mean / standard deviation / maximum of the row lengths over up to kRows evenly spaced rows (fixed storage, no allocation).
+// cv = std / mean drives the branch-misprediction and tail-loop variance of skewed shapes; max / mean is the straggler ratio. The maximum is over the SAMPLE: a lone heavy row can be missed (documented limit).
+struct RowLengthSketch {
+    static constexpr std::size_t kRows = 1024;
+    std::size_t rows = 0, np = 0; double mean = 0.0, std = 0.0, max = 0.0;
+
+    template <class T> static RowLengthSketch of(const T* ptr, std::size_t nrows) {
+        RowLengthSketch s; s.rows = nrows; if (nrows == 0) return s;
+        const std::size_t step = std::max<std::size_t>(1, nrows / kRows); double m = 0.0, m2 = 0.0;           // Welford
+        for (std::size_t i = 0; i < nrows && s.np < kRows; i += step) {
+            const double len = static_cast<double>(ptr[i + 1]) - static_cast<double>(ptr[i]); ++s.np;
+            const double d = len - m; m += d / static_cast<double>(s.np); m2 += d * (len - m); s.max = std::max(s.max, len);
+        }
+        s.mean = m; s.std = s.np > 1 ? std::sqrt(m2 / static_cast<double>(s.np)) : 0.0; return s;
+    }
+    double cv() const { return mean > 0.0 ? std / mean : 0.0; }
+    double skew() const { return mean > 0.0 ? max / mean : 0.0; }
 };
 
 }  // namespace logds::AGREE::hw

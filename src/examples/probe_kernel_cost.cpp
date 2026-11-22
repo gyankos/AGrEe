@@ -29,6 +29,10 @@
 using Clock = std::chrono::steady_clock;
 // the locality sketch of every index array of the case, measured on the REAL arrays this process times (stderr, one line each): `sketch <name> <n> <min> <max> <pairs> <delta...>`.
 // `--sketch-only` as the LAST argument skips the timing (the data recipe is seeded, so the arrays are the ones of the timed runs).
+template <class T> static void emit_rowlen(const char* name, const T* ptr, std::size_t nrows) {
+    const auto s = logds::AGREE::hw::RowLengthSketch::of(ptr, nrows);
+    std::fprintf(stderr, "rowlen %s %zu %zu %.17g %.17g %.17g\n", name, s.rows, s.np, s.mean, s.std, s.max);
+}
 static bool g_sketch_only = false;
 template <class T> static void emit_sketch(const char* name, const T* p, std::size_t n) {
     const auto s = logds::AGREE::hw::IndexSketch::of(p, n);
@@ -83,7 +87,7 @@ int main(int argc, char** argv) {
         for (std::size_t e = 0; e < nnz; ++e) { grow[e] = static_cast<std::uint32_t>(g() % grows); src[e] = static_cast<std::uint32_t>(e); }
         if (srand_) std::shuffle(src.begin(), src.end(), g);
         for (std::size_t j = 0; j <= nrows; ++j) optr[j] = static_cast<std::uint32_t>(j * rnnz); for (std::size_t j = 0; j < nrows; ++j) orow[j] = j;
-        emit_sketch("grow", grow.data(), nnz); emit_sketch("src", src.data(), nnz); emit_sketch("orow", orow.data(), nrows); if (g_sketch_only) return 0;
+        emit_sketch("grow", grow.data(), nnz); emit_sketch("src", src.data(), nnz); emit_sketch("orow", orow.data(), nrows); emit_rowlen("optr", optr.data(), nrows); if (g_sketch_only) return 0;
         const double ns = min_ns([&] { logds::AGREE::coo::tspmm_simd::csc(orow.data(), optr.data(), nrows, grow.data(), src.data(), val.data(), G.data(), N, out.data()); });
         std::printf("csc,%zu,%zu,%zu,%zu,%.1f,%.0f,%zu\n", nrows, rnnz, N, grows, ns, 2.0 * nnz * N, grows * N * 4);
     } else if (k == "axpy") {
