@@ -1,0 +1,5 @@
+axpy cases: 12
+old hand-fed context  median |err| 17.0%  max 48.3%
+derived by call graph median |err| 17.0%  max 48.3%
+  + root kernel own cost (memset/memcpy/loop; the timing includes them) median |err| 20.2%  max 48.4%  (pred/meas median 1.20)
+derived context == hand-fed context: new/old ratio 1.0000..1.0000

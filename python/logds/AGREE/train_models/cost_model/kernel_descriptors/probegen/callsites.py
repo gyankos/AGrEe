@@ -1,0 +1,38 @@
+"""Call sites with their loop context, from tree-sitter (reuses the descriptor extractor's parser and loop reader).
+site = dict(callee, short, args [normalised text], loops [(var, init, bound, step)] outermost first, line)"""
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import extract as X
+
+
+def sites_of(fn):
+    out = []
+
+    def visit(n, loops):
+        if n.type in X.LOOPS:
+            kind, var, init, bound, step, _ = X.loop_info(n)
+            body = n.child_by_field_name('body'); loops = loops + [(var, init, bound, step or '1')]
+            for c in n.children:
+                visit(c, loops)
+            return
+        if n.type == 'call_expression':
+            args = n.child_by_field_name('arguments')
+            a = [X.norm(X.txt(c)) for c in (args.named_children if args is not None else [])]
+            nm = X.callee(n); out.append(dict(callee=nm, short=X.short(nm), args=a, loops=list(loops), line=n.start_point[0] + 1))
+        for c in n.children:
+            visit(c, loops)
+    visit(fn.child_by_field_name('body'), [])
+    return out
+
+
+def extract_dir(root):
+    res = {}
+    for sub, _, files in os.walk(root):
+        for f in sorted(files):
+            if not f.endswith(('.cpp', '.hpp', '.cc', '.h')): continue
+            p = os.path.join(sub, f); rel = os.path.relpath(p, root)
+            tree = X.PARSER.parse(X.preprocess(open(p, encoding='utf-8', errors='replace').read()).encode()); seen = {}
+            for fn in X.functions_in(tree.root_node):
+                d = X.analyse_function(fn, rel); k = seen.get(d['function'], 0); seen[d['function']] = k + 1
+                res[(rel, d['function'], k)] = sites_of(fn)
+    return res
