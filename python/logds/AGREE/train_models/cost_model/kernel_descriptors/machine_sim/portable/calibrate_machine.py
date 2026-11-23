@@ -175,6 +175,20 @@ def run(a, pin):
             big = [(n, v) for n, v in tl if p2 and v > 1.5 * p2 + 1.0]
             if big: put('dtlb_l2_entries', max(dtlb, big[0][0] // 2), 'measured', 'pages at which the chase leaves the second plateau')
             if tl[-1][1] > 1.5 * (p2 or base): put('page_walk_ns', tl[-1][1] - base, 'measured', 'largest page count of the ladder minus the resident plateau')
+    # ---- second-level TLB set index: TLBleed's linear-hypothesis test (Gras et al., USENIX Security 2018, sec. 4) ------------------------------------------------------
+    # K pages, one line each (L1-resident data), at a stride of 2^m pages. From 2^m >= L1 dTLB sets every access misses the L1 dTLB (constant second-level hit cost);
+    # with a LINEAR second level of S sets and W ways the pages pile into one set once S >> m pages per set exceed W, and every access walks. The first m at which the
+    # time jumps is matched against the linear prediction for every power-of-two S; no match (or no jump) means a hashed index (XOR_FOLD), as on Skylake and later.
+    pg = C.get('page_size', {}).get('value') or os.sysconf('SC_PAGE_SIZE'); Kp = 32
+    ix = [(m, M.run('chase', 3, Kp, pg << m, 1, 0)) for m in range(0, 15)]; ix = [(m, v) for m, v in ix if v]; T['stlb_index_probe'] = ix
+    e2 = C.get('dtlb_l2_entries', {}).get('value'); d1 = C.get('dtlb_l1_entries', {}).get('value') or 64
+    if len(ix) >= 10 and e2:
+        l1sets = max(1, d1 // 4); plat = statistics.median([v for m, v in ix if (1 << m) >= l1sets][:3]); jump = next((m for m, v in ix if (1 << m) >= l1sets and v > 1.5 * plat + 1.0), None)
+        first = lambda S, W: next((m for m in range(15) if -(-Kp // max(1, S >> m)) > W), None)
+        cand = [S for S in (2 ** k for k in range(4, 11)) if e2 // S >= 2 and first(S, e2 // S) == jump]
+        if jump is not None and cand:
+            S = cand[0]; put('dtlb_l2_index', 'LINEAR', 'measured', f'{Kp} pages at a stride of 2^m pages first walk at m = {jump}: linear index with {S} sets'); put('dtlb_l2_assoc', e2 // S, 'measured', f'entries / {S} linear sets')
+        else: put('dtlb_l2_index', 'XOR_FOLD', 'measured', f'first walk at m = {jump}: inconsistent with every linear index (entries {e2}): hashed set index (XOR fold)')
     # ---- reorder window ---------------------------------------------------------------------------------------------------------------------------------------------
     nops = [0, 16, 32, 64, 96, 128, 192, 256, 320, 384, 448, 512, 640, 768, 1024]; rb = [(n, M.run('rob', n)) for n in nops]; rb = [(n, v) for n, v in rb if v]; T['rob_ladder'] = rb
     if len(rb) > 5:

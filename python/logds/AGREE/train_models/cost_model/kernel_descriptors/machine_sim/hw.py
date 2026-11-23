@@ -28,6 +28,13 @@ class Virtualization(Enum):
     NESTED = 1        # guest of a hypervisor: two-dimensional walk, cost scaled by MMU.nested_factor
 
 
+class IndexHash(Enum):
+    """set index of a set-associative structure: LINEAR = number mod sets (the L1 dTLB on every Intel generation measured); XOR_FOLD = low log2(sets) bits XOR the next
+    log2(sets) bits (the L2 sTLB from Skylake on: XOR-7 on Skylake/Coffee Lake, XOR-8 on Broadwell Xeon; Gras et al., TLBleed, USENIX Security 2018, Table 1 and Fig. 5)"""
+    LINEAR = 0
+    XOR_FOLD = 1
+
+
 class FramePolicy(Enum):
     RANDOM = 0        # physical frames of 4 KiB pages are scattered (a fresh process)
     SEQUENTIAL = 1    # frames handed out consecutively
@@ -37,19 +44,24 @@ class FramePolicy(Enum):
 # elementary state: set-associative LRU
 # ----------------------------------------------------------------------------------------------------------------------------------------------------------------
 class SetAssocLRU:
-    def __init__(self, entries: int, ways: int):
+    def __init__(self, entries: int, ways: int, index: "IndexHash" = None):
         """capacity `entries`, nominal associativity `ways`. Hardware indexes by address BITS: the number of sets is a power of two (floor of entries / ways); a capacity that is not a power of
         two (an effective LLC of 11.8 MB) is kept by adjusting the ways per set, so that regular strides alias exactly as they do with bit indexing."""
         entries = max(1, int(entries)); nominal = max(1, int(ways)); self.num_sets = 1 << max(0, (max(1, entries // nominal)).bit_length() - 1)
         self.ways = max(1, round(entries / self.num_sets)); self.sets = [OrderedDict() for _ in range(self.num_sets)]
+        self.xor_fold = index is IndexHash.XOR_FOLD; self.bits = self.num_sets.bit_length() - 1
+
+    def _set(self, i: int) -> OrderedDict:
+        if self.xor_fold: i ^= i >> self.bits
+        return self.sets[i % self.num_sets]
 
     def contains(self, set_idx: int, tag: int) -> bool:
-        s = self.sets[set_idx % self.num_sets]
+        s = self._set(set_idx)
         if tag in s: s.move_to_end(tag); return True
         return False
 
     def insert(self, set_idx: int, tag: int) -> None:
-        s = self.sets[set_idx % self.num_sets]
+        s = self._set(set_idx)
         if tag in s: s.move_to_end(tag); return
         if len(s) >= self.ways: s.popitem(last=False)          # evict the true least recently used
         s[tag] = True
@@ -92,7 +104,8 @@ class TLB:
     entries: int
     associativity: int
     hit_latency: float = 0.0
-    def __post_init__(self): self.store = SetAssocLRU(self.entries, self.associativity)
+    index: IndexHash = IndexHash.LINEAR
+    def __post_init__(self): self.store = SetAssocLRU(self.entries, self.associativity, self.index)
     def lookup(self, vpn: int) -> bool: return self.store.access(vpn, vpn)           # True on a hit; a miss installs the translation
 
 
