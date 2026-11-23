@@ -90,15 +90,16 @@ def line_bytes():
 def main():
     sys.path.insert(0, HERE); from pinning import pinned
     ap = argparse.ArgumentParser(); ap.add_argument('--out', default='machine_constants.json'); ap.add_argument('--core', default='auto', help="'auto' (bench_cores: fastest physical core, cpu 0 avoided) or a logical cpu number"); ap.add_argument('--quick', action='store_true')
-    ap.add_argument('--shield', action='store_true', help='isolate the core and its SMT siblings for the run (bench_cores.shield, needs sudo)'); 
+    ap.add_argument('--governor', action='store_true', default=None, help='performance governor on the core and its SMT siblings for the run (sudo; or GOVERNOR=1)')
+    ap.add_argument('--shield', action='store_true', default=None, help='isolate the core and its SMT siblings for the run (bench_cores.shield, needs sudo)'); 
     ap.add_argument('--build', default=None, help='CMake build directory of the project (default $LOGDS_BUILD or /tmp/cfg_new); its compiler builds and defines the probes'); a = ap.parse_args()
     if not hasattr(os, 'sched_setaffinity'): raise SystemExit('this platform cannot pin processes (os.sched_setaffinity missing); results would not be trustworthy')
-    with pinned(a.core, a.shield) as pin: run(a, pin)
+    with pinned(a.core, a.shield, a.governor) as pin: run(a, pin)
 
 
 def run(a, pin):
     core = pin.core
-    exe, compiler = probe_binary(build_dir(a.build)); M = Machine(exe, compiler, core, pin.prefix); C = {}; T = {}; ENV = environment(core); ENV.update(selected_by=pin.how, shielded=pin.shielded, siblings_idle=[s for s in pin.siblings if s != core])
+    exe, compiler = probe_binary(build_dir(a.build)); M = Machine(exe, compiler, core, pin.prefix); C = {}; T = {}; ENV = environment(core); ENV.update(selected_by=pin.how, shielded=pin.shielded, governor_set=pin.governor, siblings_idle=[s for s in pin.siblings if s != core])
     for w in ENV['warnings']: print('WARNING:', w)
     def put(name, value, prov, method): C[name] = dict(value=value, prov=prov, method=method); print(f'  {name:22s} {value!s:>14s}  [{prov}] {method}', flush=True)
     print(f"calibrating on core {core}; probes built by {M.compiler['family']}: {M.compiler['version']} [{M.compiler['path']}] flags '{M.compiler['flags']}' ({M.compiler['simd']})")
