@@ -23,7 +23,7 @@ class Layer(Component):
     def __init__(self, inner): self.inner = inner
     def terms(self, desc, roles, m, env, ws_bytes, *a, **k):
         T = self.inner.terms(desc, roles, m, env, ws_bytes, *a, **k); T.setdefault('layers', [])
-        parts = dict(l1=T['l1_ns'], seq=T['t_seq_ns'], row=T['t_row_ns'], st=T.get('t_start_ns', 0.0)); po = ct.tun(m, 'p_overlap', ct.P_OVERLAP); before = combine(po=po, **parts); delta = self.adjust(T, parts, m, env)
+        parts = dict(l1=T['l1_ns'], seq=T['t_seq_ns'], row=T['t_row_ns'], st=T.get('t_start_ns', 0.0)); po = ct.tun(m, 'p_overlap', ct.P_OVERLAP); T.setdefault('base_parts', dict(parts)); before = combine(po=po, **parts); delta = self.adjust(T, parts, m, env)
         if delta is None: return T
         extra = T['pred_ns'] - before                                         # whatever the base added outside the combine rule (extra gathers) stays
         T['t_row_ns'], T['t_seq_ns'], T['t_start_ns'] = parts['row'], parts['seq'], parts['st']; T['t_mem_ns'] = parts['seq'] + parts['row']
@@ -88,7 +88,68 @@ class ExposureLayer(Layer):
         return extra if extra > 0 else None
 
 
-LAYERS = {'vgather': VGatherLayer, 'exposure': ExposureLayer}
+def _near(g, key, pos):
+    """value of a grid at the nearest entry whose key agrees on every position except `pos`, interpolated log-linearly along `pos`"""
+    pts = sorted((k[pos], v) for k, v in g.items() if all(a == b for i, (a, b) in enumerate(zip(k, key)) if i != pos)); return pts
+
+
+def _interp1(pts, x):
+    if not pts: return None
+    if x <= pts[0][0]: return pts[0][1]
+    if x >= pts[-1][0]: return pts[-1][1]
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+        if x0 <= x <= x1:
+            u = (math.log(max(x, 1)) - math.log(max(x0, 1))) / max(math.log(max(x1, 1)) - math.log(max(x0, 1)), 1e-9); return y0 + u * (y1 - y0)
+
+
+class StrideLayer(Layer):
+    """constant-stride access pattern of the gathered / strided arrays (dot_cells: one step moves every lane by `stride` floats). Prefetch benefit, 4 KiB-stride page penalty and cache-set conflicts are ONE family measured by the run-walk (`rw_pf`: ns per run at stride s vs random; `rw_conf`: ns per access of K lines at stride s): the stride pays the LARGER of the two ratios, not their product (a conflict miss is also a prefetch miss: the pf grid already contains it)."""
+    name = 'stride'
+    def adjust(self, T, parts, m, env):
+        st = env.get('stride'); gp = grid(m, 'rw_pf'); gc = grid(m, 'rw_conf')
+        if not st or not (gp or gc): return None
+        sb = 4.0 * st; n = float(env.get('contract') or 1); ratio = 1.0
+        if gp:
+            runs = sorted({k[0] for k in gp}); run = min(runs, key=lambda r: abs(r - 64)); rnd = gp.get((run, 0)); pts = _near(gp, (run, 0), 1); v = _interp1([q for q in pts if q[0] > 0], sb)
+            if rnd and v: ratio = max(ratio, v / rnd)
+        if gc:
+            ks = sorted({k[0] for k in gc}); K = min(ks, key=lambda k: abs(math.log(k / max(n, 1.0)))); pts = _near(gc, (K, 0), 1); v = _interp1(pts, sb); lo = min(x[1] for x in pts) if pts else None
+            if v and lo: ratio = max(ratio, v / lo)
+        if ratio <= 1.0 + 1e-9: return None
+        ratio = min(ratio, 3.0); extra = sum(d.get('t_row', 0.0) for a, d in T['arrays'].items() if d.get('lg')) * (ratio - 1.0)
+        parts['row'] += extra; return 0.0
+
+
+class PageWalkLayer(Layer):
+    """TLB misses / page walks of the random starts, measured as the difference between the same run-walk on 4 KiB pages and on huge pages (`thp_0_*` - `thp_1_*`, random runs): extra ns per random start at the array's span. env thp=1 (buffers advised MADV_HUGEPAGE) switches the term OFF: THP and the page walk are ONE effect seen from two sides, never both."""
+    name = 'pagewalk'
+    def adjust(self, T, parts, m, env):
+        if env.get('thp'): return None
+        g = grid(m, 'thp')
+        if not g: return None
+        run = 256; spans = sorted({k[1] for k in g if k[0] == 0 and k[2] == run and k[3] == 0}); extra = 0.0
+        if not spans: return None
+        wk = {s: g[(0, s, run, 0)] - g.get((1, s, run, 0), g[(0, s, run, 0)]) for s in spans}
+        for a, d in T['arrays'].items():
+            if not d.get('starts'): continue
+            sp = math.log2(max(d.get('w_eff') or d.get('bytes') or 2.0, 2.0)); pts = [(s, max(wk[s], 0.0)) for s in spans]
+            if sp <= pts[0][0]: continue            # inside the first measured tier: no page-walk cost to add
+            if sp >= pts[-1][0]: w = pts[-1][1]
+            else: w = next(y0 + (sp - x0) / (x1 - x0) * (y1 - y0) for (x0, y0), (x1, y1) in zip(pts, pts[1:]) if x0 <= sp <= x1)
+            extra += d['starts'] * w
+        return extra if extra > 0 else None
+
+
+class CoherenceLayer(Layer):
+    """cross-core line traffic for kernels that run on several threads and write shared lines: env threads>1 and env shared_writes (lines written by more than one thread); one cache-line hand-off costs `xcore_pingpong_ns`, a falsely shared increment `xcore_shared_ns` instead of `xcore_private_ns`. Single-thread kernels (all those timed so far) are not affected."""
+    name = 'coherence'
+    def adjust(self, T, parts, m, env):
+        th = env.get('threads', 1); sw = env.get('shared_writes', 0)
+        if th <= 1 or not sw or not m.get('xcore_pingpong_ns'): return None
+        return sw * (m['xcore_pingpong_ns'] if not env.get('false_sharing') else max(m.get('xcore_shared_ns', 0) - m.get('xcore_private_ns', 0), 0.0))
+
+
+LAYERS = {'vgather': VGatherLayer, 'exposure': ExposureLayer, 'stride': StrideLayer, 'pagewalk': PageWalkLayer, 'coherence': CoherenceLayer}
 
 
 def build(spec='base'):
@@ -98,4 +159,4 @@ def build(spec='base'):
     return model
 
 
-def default_model(): return build(os.environ.get('LOGDS_MODEL', 'base'))
+def default_model(): return build('base+vgather+exposure+stride+pagewalk+coherence' if os.environ.get('LOGDS_ALL') == '1' else os.environ.get('LOGDS_MODEL', 'base'))

@@ -19,6 +19,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <random>
+#include <atomic>
+#include <thread>
+#include <pthread.h>
+#include <sched.h>
 #include <string>
 #include <vector>
 #include <new>
@@ -148,6 +152,19 @@ int main(int argc, char** argv) {
         emit_sketch("offA", oa.data(), nnz); emit_sketch("offB", ob.data(), nnz); emit_blockeq("offA", oa.data(), nnz, 4); emit_array("A", A.size() * 4); emit_array("B", B.size() * 4); emit_array("offA", nnz * 8); emit_array("offB", nnz * 8); emit_array("out", nnz * 4); if (g_sketch_only) return 0;
         const double ns = min_ns([&] { logds::AGREE::coo::sddmm_simd::dot_rows_blocked(oa.data(), ob.data(), nnz, A.data(), B.data(), n, out.data()); });
         std::printf("dot_blocked,%zu,%zu,%zu,%zu,%.1f,%.0f,%zu\n", nnz, n, rows, share, ns, 2.0 * nnz * n, 2 * rows * n * 4);
+    } else if (k == "xcore") {      // cross-core coherence: xcore <coreA> <coreB>; run with an affinity mask that holds both cores (taskset -c A,B). Prints: pingpong_ns (one-way hand-off of a modified line), shared_ns (two threads incrementing counters on ONE line), private_ns (same, separate lines), per increment
+        const int ca = int(arg(2)), cb = int(arg(3));
+        auto pin = [](int c) { cpu_set_t cs; CPU_ZERO(&cs); CPU_SET(c, &cs); pthread_setaffinity_np(pthread_self(), sizeof(cs), &cs); };
+        alignas(128) static std::atomic<std::uint64_t> flag{0}; const std::uint64_t rounds = 2000000; double pp = 0;
+        { std::thread t([&] { pin(cb); for (std::uint64_t i = 0; i < rounds; ++i) { while (flag.load(std::memory_order_acquire) != 2 * i + 1) {} flag.store(2 * i + 2, std::memory_order_release); } });
+          pin(ca); const auto t0 = std::chrono::steady_clock::now(); for (std::uint64_t i = 0; i < rounds; ++i) { flag.store(2 * i + 1, std::memory_order_release); while (flag.load(std::memory_order_acquire) != 2 * i + 2) {} }
+          const auto t1 = std::chrono::steady_clock::now(); t.join(); pp = std::chrono::duration<double, std::nano>(t1 - t0).count() / (2.0 * double(rounds)); }
+        auto incr = [&](std::size_t gap) { alignas(128) static std::atomic<std::uint64_t> c[64]; c[0] = 0; c[gap] = 0; const std::uint64_t n = 20000000;
+            std::thread t([&] { pin(cb); for (std::uint64_t i = 0; i < n; ++i) c[gap].fetch_add(1, std::memory_order_relaxed); });
+            pin(ca); const auto t0 = std::chrono::steady_clock::now(); for (std::uint64_t i = 0; i < n; ++i) c[0].fetch_add(1, std::memory_order_relaxed); t.join(); const auto t1 = std::chrono::steady_clock::now();
+            return std::chrono::duration<double, std::nano>(t1 - t0).count() / double(n); };
+        const double sh = incr(1), pv = incr(32);
+        std::printf("xcore,%d,%d,%.3f,%.3f,%.3f\n", ca, cb, pp, sh, pv);
     } else if (k == "runwalk") {
         std::printf("runwalk,%zu,%zu,%zu,%zu,%zu,%.3f\n", arg(2), arg(3), arg(4), arg(5), arg(6), logds::AGREE::csf::simd::runwalk_ns(int(arg(2)), arg(3), arg(4), arg(5), int(arg(6))));
     } else if (k == "cells_variant") {

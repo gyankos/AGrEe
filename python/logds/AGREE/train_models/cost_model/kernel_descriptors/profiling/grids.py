@@ -53,3 +53,52 @@ class VGatherWindow(ProbeGrid):
 
 register('runwalk', ('probe_profile',))(lambda: Timed(Median(RunWalk(), 3)))
 register('vgather', ('probe_profile',))(lambda: Timed(Median(VGatherWindow(), 3)))
+
+
+class THPWalk(ProbeGrid):
+    """transparent-huge-page effect: the same run-walk (random runs, strided runs) with the buffer advised NOHUGEPAGE (0) and HUGEPAGE (1); params thp_<0|1>_<log2span>_<run>_<stride> (stride 0 = random runs)"""
+    prefix = 'thp'
+    def run(self, ctx):
+        import os
+        out = {}; old = os.environ.get('LOGDS_THP')
+        try:
+            for on in (0, 1):
+                os.environ['LOGDS_THP'] = str(on)
+                for s in tier_spans(ctx)[1:]:
+                    for run in (64, 256):
+                        for st in (0, 4096, 65536):
+                            argv = ['runwalk', 0, 1 << s, run, 0, 1] if st == 0 else ['runwalk', 1, 1 << s, run, st, 1]
+                            out[f'thp_{on}_{s}_{run}_{st}'] = '%.5g' % self.parse(ctx.run_probe(*argv).strip().splitlines()[-1])
+        finally:
+            if old is None: os.environ.pop('LOGDS_THP', None)
+            else: os.environ['LOGDS_THP'] = old
+        return out
+
+
+class CrossCore(Stage):
+    """cache-coherence traffic between two cores (one-way hand-off of a modified line, false-sharing increment vs private increment) and the NUMA node count of the machine; needs two CPUs, else records nothing but the node count"""
+    def run(self, ctx):
+        import glob, os
+        out = {'numa_nodes': str(max(1, len(glob.glob('/sys/devices/system/node/node[0-9]*'))))}
+        cpus = sorted(os.sched_getaffinity(0)); avail = os.cpu_count() or 1
+        if avail >= 2:
+            old = ctx.core; a, b = 0, 1; ctx.core = f'{a},{b}'
+            try: v = ctx.run_probe('xcore', a, b, 'x').strip().splitlines()[-1].split(',')
+            finally: ctx.core = old
+            out.update(xcore_pingpong_ns=v[3], xcore_shared_ns=v[4], xcore_private_ns=v[5])
+        return out
+
+
+class CellsCompetition(ProbeGrid):
+    """the real DotCellsVec loop with one property changed at a time (variants 0..7, see cells_variant_ns) over (n, W); cells whose two tables would exceed the RAM cap (5 GiB of tables) use the largest W that fits, so the regime is still covered: params cv_<variant>_<n>_<W>"""
+    prefix = 'cv'
+    def cases(self, ctx):
+        for n in (16, 64, 256):
+            for W in (1024, 32768, 262144, 2097152, 4194304):
+                if 8 * n * W > (5 << 30): continue
+                for v in range(8): yield f'{v}_{n}_{W}', ['cells_variant', v, 20000, n, W]
+
+
+register('thp', ('probe_profile',))(lambda: Timed(Median(THPWalk(), 3)))
+register('xcore', ('probe_profile',))(lambda: Timed(Median(CrossCore(), 3)))
+register('cellsvar', ('probe_profile',))(lambda: Timed(Median(CellsCompetition(), 3)))

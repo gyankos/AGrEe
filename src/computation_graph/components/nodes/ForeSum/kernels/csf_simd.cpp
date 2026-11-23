@@ -237,6 +237,13 @@ double L1Mem(int what, std::int64_t iters) {
     return best;
 }
 
+// Probe buffer with a selectable page backing (THP probe): LOGDS_THP=1 -> 2 MiB aligned + MADV_HUGEPAGE, =0 -> MADV_NOHUGEPAGE, unset -> the OS default as before. Returns nullptr on failure.
+static void* probe_alloc(std::size_t bytes) {
+    const char* e = std::getenv("LOGDS_THP"); const std::size_t pg = static_cast<std::size_t>(sysconf(_SC_PAGESIZE)); const std::size_t huge = std::size_t(2) << 20; void* mem = nullptr;
+    if (e && e[0] == '1') { const std::size_t b = ((bytes + huge - 1) / huge) * huge; if (posix_memalign(&mem, huge, b) != 0) return nullptr; madvise(mem, b, MADV_HUGEPAGE); return mem; }
+    if (posix_memalign(&mem, pg, ((bytes + pg - 1) / pg) * pg) != 0) return nullptr; if (e && e[0] == '0') madvise(mem, ((bytes + pg - 1) / pg) * pg, MADV_NOHUGEPAGE); return mem;
+}
+
 // ns per VECTOR GATHER (hn::GatherIndex, L lanes of random float indices) over a table of `span_bytes` (4 KiB pages as allocated by the OS): the loop of the cell-vectorised kernels (two independent gathers per step feeding one dependent FMA).
 // Prices a gather the way the instruction really runs (uop serialisation, lines in flight, page walks), not as independent loads; indices stream from a 4 MiB list (sequential, prefetched).
 double vgather_span_ns(std::size_t span_bytes, std::size_t window_bytes, std::size_t steps) {
@@ -244,7 +251,7 @@ double vgather_span_ns(std::size_t span_bytes, std::size_t window_bytes, std::si
     const std::size_t elems = std::max<std::size_t>(span_bytes / sizeof(float), L), nidx = std::size_t(1) << 20;
     const std::size_t win = std::clamp<std::size_t>(window_bytes ? window_bytes / sizeof(float) : elems, L, elems);          // random picks fall inside a window of `win` floats; the window advances by itself (a row / tile at a time) through the span and wraps
     void* mem = nullptr; const std::size_t pg = static_cast<std::size_t>(sysconf(_SC_PAGESIZE)); const std::size_t bytes = ((elems * sizeof(float) + pg - 1) / pg) * pg;
-    if (posix_memalign(&mem, pg, bytes) != 0) return 0.0; float* buf = static_cast<float*>(mem); void* mem2 = nullptr; if (posix_memalign(&mem2, pg, bytes) != 0) return 0.0; float* buf2 = static_cast<float*>(mem2);       // two tables like the kernel's A and B
+    mem = probe_alloc(bytes); if (!mem) return 0.0; float* buf = static_cast<float*>(mem); void* mem2 = probe_alloc(bytes); if (!mem2) return 0.0; float* buf2 = static_cast<float*>(mem2);       // two tables like the kernel's A and B
     for (std::size_t i = 0; i < elems; ++i) { buf[i] = 1.0f + static_cast<float>(i & 7); buf2[i] = buf[i]; }          // first touch: the pages exist before the timing
     auto idx = hwy::AllocateAligned<std::int32_t>(nidx + L); std::uint64_t r = 88172645463325252ull;
     if (steps == 0) {
@@ -306,7 +313,7 @@ double cells_variant_ns(int variant, std::size_t nnz, std::size_t n, std::size_t
 double runwalk_ns(int mode, std::size_t span_bytes, std::size_t run_bytes, std::size_t stride_bytes, int fma) {
     const hn::ScalableTag<float> d; const std::size_t L = hn::Lanes(d), vb = L * sizeof(float);
     const std::size_t run = std::max<std::size_t>((run_bytes / vb) * vb, vb), nv = run / vb, span = std::max(span_bytes, run * 2);
-    const std::size_t pg = static_cast<std::size_t>(sysconf(_SC_PAGESIZE)); void* mem = nullptr; if (posix_memalign(&mem, pg, ((span + run + pg - 1) / pg) * pg) != 0) return 0.0;
+    const std::size_t pg = static_cast<std::size_t>(sysconf(_SC_PAGESIZE)); void* mem = probe_alloc(span + run); if (!mem) return 0.0;
     float* buf = static_cast<float*>(mem); for (std::size_t i = 0; i < (span + run) / sizeof(float); ++i) buf[i] = 1.0f + float(i & 7);      // first touch before timing
     const std::size_t nruns = std::size_t(1) << 16; std::vector<std::uint64_t> off(nruns); std::uint64_t r = 88172645463325252ull;
     const std::size_t slots = std::max<std::size_t>(span / run, 1);

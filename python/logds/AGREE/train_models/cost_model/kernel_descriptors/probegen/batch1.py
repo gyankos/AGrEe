@@ -44,7 +44,7 @@ if sys.argv[1] == 'run':
     sys.exit(0)
 
 # ---- score ----
-CLI = list(sys.argv); VERB = '--verbose' in sys.argv; sys.argv = ['x', '/tmp/pg_desc.json', '/home/claude/agree/src/computation_graph/components/nodes/ForeSum/kernels', os.environ.get('MACHINE_CONF', '/home/claude/agree/config/machine.conf'), sys.argv[2]]
+CLI = list(sys.argv) + (['--dcsum', '--shareall'] if os.environ.get('LOGDS_ALL') == '1' else []); VERB = '--verbose' in sys.argv; sys.argv = ['x', '/tmp/pg_desc.json', '/home/claude/agree/src/computation_graph/components/nodes/ForeSum/kernels', os.environ.get('MACHINE_CONF', '/home/claude/agree/config/machine.conf'), sys.argv[2]]
 src = open(os.path.join(KD, 'probegen/compare_derived.py')).read().split("PAT = {")[0]
 exec(src)
 from probegen.spans import passthrough

@@ -106,7 +106,8 @@ import os as _os
 NO_RED = bool(_os.environ.get('LOGDS_NO_REDUCE_PROFILE'))      # A/B switch: price a reduction with the old w_red formula
 RED_OVERLAP = os.environ.get('LOGDS_NO_RED_OVERLAP') != '1'      # default ON (measured: gate max 96.9% -> 71.2%, dot_rows_rand 41.5/96.9 -> 26.5/66.2, old single-run gate 18.3 -> 17.7%); LOGDS_NO_RED_OVERLAP=1 restores the additive reduction
 LINE_BYTES = float(os.environ.get('LOGDS_LINE', '64'))      # cache-line bytes (the minimum a random row start moves); machine value from the profile / sysconf, 64 on x86
-MEM_EXCESS = os.environ.get('LOGDS_MEM_EXCESS') in ('1', '2'); MEM_EXCESS_L1ONLY = os.environ.get('LOGDS_MEM_EXCESS') == '2'      # option under test: the memory term pays only the EXCESS of each array's traffic over the same bytes at the L1 rate (the L1-rate transfer is already inside the compute floor's load/store ops)
+ALL_FEATURES = os.environ.get('LOGDS_ALL') == '1'      # every tested feature on for every case (diagnosis mode): layers vgather+exposure, MEM_EXCESS, dot_cells combined-span latency, dot_blocked share_all
+MEM_EXCESS = ALL_FEATURES or os.environ.get('LOGDS_MEM_EXCESS') in ('1', '2'); MEM_EXCESS_L1ONLY = os.environ.get('LOGDS_MEM_EXCESS') == '2'      # option under test: the memory term pays only the EXCESS of each array's traffic over the same bytes at the L1 rate (the L1-rate transfer is already inside the compute floor's load/store ops)
 LAST_CLS = {}
 def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_bytes=None, exact=True, pages='4k', scale=1.0, extra_gathers=None, bw_mode='shared', lat_span=True, add_starts=True, rob=None, mem='v4', aligned=False, shared=True, rmw=True, rows='maxg', share_all=False, array_ws=None, lat_span_override=None, lane_barrier=1.0):
     LAST_CLS.clear()
@@ -322,12 +323,12 @@ _terms_impl = terms
 _LAYERED = None
 def terms(*a, **k):
     global _LAYERED
-    spec = os.environ.get('LOGDS_MODEL', 'base')          # layered model (model_stack.py): LOGDS_MODEL=base+vgather+exposure
+    spec = 'base+vgather+exposure+stride+pagewalk+coherence' if ALL_FEATURES else os.environ.get('LOGDS_MODEL', 'base')          # layered model (model_stack.py): LOGDS_MODEL=base+vgather+exposure; LOGDS_ALL=1 = every layer
     if spec == 'base': T = _terms_impl(*a, **k)
     else:
         if _LAYERED is None: import model_stack; _LAYERED = model_stack.build(spec)
         T = _LAYERED.terms(*a, **k)
-    if REC is not None: REC.append(dict(case=list(CASE), l1=T['l1_ns'], mem=T['t_mem_ns'], seq=T['t_seq_ns'], row=T['t_row_ns'], st=T.get('t_start_ns', 0.0), pred=T['pred_ns'], ws=T.get('touched_bytes', 0.0), cls=dict(LAST_CLS)))
+    if REC is not None: REC.append(dict(case=list(CASE), l1=T['l1_ns'], mem=T['t_mem_ns'], seq=T['t_seq_ns'], row=T['t_row_ns'], st=T.get('t_start_ns', 0.0), pred=T['pred_ns'], ws=T.get('touched_bytes', 0.0), cls=dict(LAST_CLS), layers=T.get('layers', []), base=T.get('base_parts')))
     return T
 if REC is not None:
     import atexit

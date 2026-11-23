@@ -12,6 +12,9 @@ As a library:  from reprofile import ensure_profile; ensure_profile(probe, core)
 import os, re, shutil, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import profiling
+
+
+def pin(core, *cmd): return ['taskset', '-c', str(core), *map(str, cmd)]
 from profiling import Context, Pipeline, PendingStore, REGISTRY
 
 HERE = os.path.dirname(os.path.abspath(__file__))

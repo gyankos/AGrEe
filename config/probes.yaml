@@ -1,0 +1,153 @@
+# Probe registry: one entry per measured effect, by its descriptive name. `profile_keys` are the machine.conf parameter families it writes; `stage` is the
+# python/.../profiling registry name (reprofile.py) or the C++ calibration that owns it; `model` is the term that reads it. Fields not listed (allocation, loop,
+# sizes) are exactly what the source named in `source` does; grids derived from the machine's own tiers are marked `grid: tiers`.
+# status: in_model = priced by the base model or a layer; measured = in the profile, not yet read by the model.
+probes:
+  - name: "Dependent pointer chase, huge pages (latency vs footprint)"
+    profile_keys: ["lat_ns_<log2 bytes>", "latp_ns_<log2 bytes>"]
+    stage: tune_routes --recalibrate-machine
+    source: src/hw/cache_probe.cpp
+    allocation: huge-page backed
+    sizes: 2^12 .. 2^26 B
+    model: cache-level knees (l1/l2/l3 bytes, l3 knee/sat), dram_ns, random-start latency
+    status: in_model
+  - name: "Dependent pointer chase, 4 KiB pages (latency incl. TLB miss / page walk)"
+    profile_keys: ["latp4k_ns_<log2 bytes>"]
+    stage: tune_routes
+    source: src/hw/cache_probe.cpp
+    allocation: ordinary 4 KiB pages
+    sizes: same ladder
+    model: default-allocated tensors' random-start latency (page walk = latp4k - latp)
+    status: in_model
+  - name: "Parallel-chase saturation (memory-level parallelism, line-fill buffers)"
+    profile_keys: ["mlp_chains"]
+    stage: tune_routes
+    model: concurrent random starts
+    status: in_model
+  - name: "Two-miss NOP-filler window (reorder-buffer size)"
+    profile_keys: ["rob_uops"]
+    stage: tune_routes
+    source: src/hw/cache_probe.cpp
+    model: how many outer iterations overlap
+    status: in_model
+  - name: "FMA-per-load sweep (compute/memory overlap exponent)"
+    profile_keys: ["overlap_p"]
+    stage: tune_routes
+    model: T = (T_core^p + T_stream^p)^(1/p)
+    status: in_model
+  - name: "Sequential streaming bandwidth (read, read-modify-write, write)"
+    profile_keys: ["bw_rd_*", "bw_rw_*", "bw_wr_*"]
+    stage: tune_routes
+    model: sequential memory term
+    status: in_model
+  - name: "Chunked bandwidth, span x run (read and read-modify-write)"
+    profile_keys: ["bw2_rd_<log2 span>_<log2 run>", "bw2_rw_<log2 span>_<log2 run>"]
+    stage: tune_routes
+    model: runs of given length scattered over a span
+    status: in_model
+  - name: "Footprint-vs-span bandwidth (touched bytes x span ratio x run length)"
+    profile_keys: ["bw3_<log2 touched>_<log2 ratio>_<log2 run>"]
+    stage: tune_routes
+    source: include/logds/AGREE/hw/machine.hpp
+    model: random-run bandwidth at a working set
+    status: in_model
+  - name: "Arithmetic op latency/throughput (vector FMA, add, mul, div, sqrt, reduce, gather-from-L1, load, store, RMW aligned/unaligned)"
+    profile_keys: ["op_*"]
+    stage: tune_routes
+    source: src/hw/calibrate.cpp
+    model: core time (L1 floor)
+    status: in_model
+  - name: "Sequential-start window (cost of a run start vs forward gap to the previous run)"
+    profile_keys: ["seq_w_<log2 span>_<gap>"]
+    stage: window
+    source: results/probe_window.cpp via calibrate_window.py
+    sizes: spans 2^14, 2^16, 2^18, 2^20, 2^23, 2^26, 2^29 B; gaps 0..64 KiB
+    model: hardware prefetch of near-sequential starts
+    status: in_model
+  - name: "L1 associativity (4 KiB-stride dependent chase) and tiled-copy cost clean vs 4 KiB-conflicting destination"
+    profile_keys: ["l1_ways", "copy_ns_el_clean", "copy_ns_el_conflict"]
+    stage: copy
+    source: probe_l1ways_chase, probe_move_last
+    model: transpose copy
+    status: in_model
+  - name: "Short inner-loop start/epilogue cost (vectorised loop of length 2, 4, 8, 16)"
+    profile_keys: ["loop_start_ns"]
+    stage: loopstart
+    source: probe_ndreduce_plans
+    model: per-loop fixed cost
+    status: in_model
+  - name: "First-touch + unmap cost of a fresh mmap output (per 4 KiB page vs region size)"
+    profile_keys: ["page_ns_<log2 bytes>"]
+    stage: alloc
+    source: probe_alloc_curve (mmap mode)
+    sizes: 2^20, 2^21, 2^22, 2^23, 2^24, 2^26 B
+    model: output allocation
+    status: in_model
+  - name: "Gustavson SpGEMM bitmap-path constants (row, word, flop, spill L1/L2, output, sort, mispredict)"
+    profile_keys: ["gust_*"]
+    stage: gustavson
+    source: probe_gustavson
+    sizes: N ladder 2^11..2^22 x 3 flops-per-row
+    model: SpGEMM routes
+    status: in_model
+  - name: "Hugepage / page-walk: random and strided runs on 4 KiB vs MADV_HUGEPAGE buffers"
+    profile_keys: ["thp_<0|1>_<log2 span>_<run>_<stride>"]
+    stage: thp
+    source: probe_kernel_cost runwalk with LOGDS_THP
+    allocation: 4 KiB (MADV_NOHUGEPAGE) vs 2 MiB-aligned MADV_HUGEPAGE
+    sizes: "spans from the machine tiers (grid: tiers), runs 64/256 B, stride 0 (random)/4096/65536"
+    model: layer pagewalk (off when thp=1)
+    status: in_model
+  - name: "Run-walk, memory-level parallelism under compute (runs of fixed length with f FMAs per vector)"
+    profile_keys: ["rw_mlpc_<log2 span>_<run>_<fma>"]
+    stage: runwalk
+    source: probe_kernel_cost runwalk mode 0
+    sizes: "grid: tiers x run 64/256/1024 x fma 1,2,4,8,16"
+    model: layer exposure
+    status: in_model (does not improve scores)
+  - name: "Run-walk, constant-stride prefetch (stride sweep, short runs)"
+    profile_keys: ["rw_pf_<run>_<stride>"]
+    stage: runwalk   mode 1
+    sizes: span 2^28, run 64/256, stride 256 B .. 1 MiB
+    model: layer stride (max with conflicts)
+    status: in_model
+  - name: "Run-walk, cache-set conflicts (K lines at a power-of-two stride)"
+    profile_keys: ["rw_conf_<K>_<stride>"]
+    stage: runwalk   mode 2
+    sizes: K 64/256, stride 512 B .. 1 MiB
+    model: layer stride
+    status: in_model
+  - name: "Vector-gather cost vs span and window (strided lanes, two tables)"
+    profile_keys: ["vg_<log2 span>_<log2 window>"]
+    stage: vgather
+    source: probe_kernel_cost vgather_span
+    grid: tiers x windows s-0..s-10
+    model: layer vgather
+    status: in_model (over-predicts mid sizes)
+  - name: "Real DotCellsVec loop, one property changed at a time (8 variants) over n x W"
+    profile_keys: ["cv_<variant>_<n>_<W>"]
+    stage: cellsvar
+    source: probe_kernel_cost cells_variant
+    variants: ["kernel loop", "index table", "A and B one table", "same columns", "fresh columns", "sorted columns", "one gather per step", "clustered columns"]
+    sizes: nnz 20000, n 16/64/256, W 2^10, 2^15, 2^18, 2^21, 2^22 (cells whose two tables exceed 5 GiB skipped)
+    model: reference for cell-vectorised gathers
+    status: measured
+  - name: "Cross-core cache-line hand-off, false sharing, NUMA node count"
+    profile_keys: ["xcore_pingpong_ns", "xcore_shared_ns", "xcore_private_ns", "numa_nodes"]
+    stage: xcore
+    source: probe_kernel_cost xcore (2 threads pinned to cores 0 and 1)
+    model: layer coherence (active only for threads>1 with shared writes)
+    status: in_model (inactive on single-thread kernels)
+  - name: "Machine clock state (ns per vector FMA)"
+    profile_keys: [""]
+    command: probe_kernel_cost clock_ref
+    use: brackets every timed case; cache-resident timings rescaled
+    status: in_model
+  - name: "Hardware fingerprint (CPU identity, cache sizes, page/line size, THP, speed ranges)"
+    profile_keys: ["machine.fingerprint"]
+    command: probe_kernel_cost fingerprint (exit 0 match, 2 none, 3 other hardware, 4 drifted, 5 stages pending)
+    status: in_model
+  - name: "Offline: callgrind cache-simulation event counts and TLB replay"
+    profile_keys: [""]
+    source: kernel_descriptors/callgrind/*.json, tlb_dot_cells.cpp
+    status: measured (counts per timed case; not yet in the model)
