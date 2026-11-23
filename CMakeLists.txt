@@ -296,6 +296,13 @@ if(LOGDS_BUILD_EXAMPLES)
       logds_apply_cxx_standard(${ex})
     endif()
   endforeach()
+  # the Gustavson calibration probe: its source lives with the Python calibrator that takes the binary (calibrate_gustavson.py), built here so the re-profile script (reprofile.py) can run it
+  set(_kd_results "${CMAKE_CURRENT_SOURCE_DIR}/python/logds/AGREE/train_models/cost_model/kernel_descriptors/results")
+  if(EXISTS "${_kd_results}/probe_gustavson.cpp")
+    add_executable(probe_gustavson "${_kd_results}/probe_gustavson.cpp")
+    target_link_libraries(probe_gustavson PRIVATE logds_agree)
+    logds_apply_cxx_standard(probe_gustavson)
+  endif()
   # optional Intel MKL sparse-BLAS comparison: cmake -DLOGDS_MKL_ROOT=<prefix containing include/mkl.h and lib/libmkl_rt.so>
   if(_mkl_root AND EXISTS "${_mkl_root}/include/mkl_spblas.h")
     add_executable(bench_mkl src/examples/bench_mkl.cpp)

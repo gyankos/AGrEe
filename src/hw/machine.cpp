@@ -1,5 +1,6 @@
 #include "logds/AGREE/sync.hpp"
 #include "logds/AGREE/hw/machine.hpp"
+#include "logds/AGREE/hw/fingerprint.hpp"
 
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/csf_simd.hpp"
 #include "logds/AGREE/hw/cache_probe.hpp"
@@ -258,7 +259,7 @@ Machine calibrate_machine(const std::string& path, std::string* note) {
     Machine m; std::ostringstream acc;
     const double tol = 0.05; bool huge_all = true;
     // 4 KiB pages: 64 MiB, one touch per page
-    { const Est e = stable([] { return touch_us_per_page(std::size_t(64) << 20, 4096, false, nullptr); }, 9, 8, tol);
+    { const Est e = stable([] { return touch_us_per_page(std::size_t(64) << 20, static_cast<std::size_t>(sysconf(_SC_PAGESIZE) > 0 ? sysconf(_SC_PAGESIZE) : 4096), false, nullptr); }, 9, 8, tol);
       if (e.v > 0) { m.hp4_us = e.v; acc << "hp4_us " << e.v << (e.ok ? " (reproduced to " : " (NOT reproduced: ") << e.spread * 100 << "% over " << e.batches << " batches); "; } else acc << "hp4_us default (mmap failed); "; }
     // 2 MiB pages: 128 MiB = 64 huge pages per mapping, one touch each, only if the kernel really gives huge pages
     { const Est e = stable([&] { bool u = false; const double x = touch_us_per_page(std::size_t(128) << 20, std::size_t(2) << 20, true, &u); huge_all = huge_all && u; return x; }, 9, 8, tol);
@@ -335,10 +336,23 @@ Machine calibrate_machine(const std::string& path, std::string* note) {
     return m;
 }
 
+// The profile is trusted only on the machine (and in the conditions) it was measured in: config/machine.fingerprint holds the hardware identity and the speed-state ranges seen while profiling.
+// A missing fingerprint, another CPU / cache / page geometry, or a core / DRAM speed outside the recorded range means the file describes something else: the old profile is kept as
+// <file>.<time>.bak, the built-in calibration runs again, and the stages that scripts own (probe_kernel_cost profile, the Python calibrators) are recorded as pending in the fingerprint file for
+// kernel_descriptors/reprofile.py to run. `force` re-measures regardless.
 Machine ensure_machine(bool force, std::string* note) {
-    const std::string path = config_path();
-    if (!force) { Machine m; if (load(path, m)) { if (note) *note = "read " + path; m.from_file = true; return m; } }
-    return calibrate_machine(path, note);
+    const std::string path = config_path(), fpp = fingerprint_path(path); std::string why = "forced";
+    if (!force) {
+        const MachineStatus st = check_fingerprint(fpp, &why);
+        Machine m;
+        if ((st == MachineStatus::Match || st == MachineStatus::Incomplete) && load(path, m)) { if (note) *note = "read " + path + (st == MachineStatus::Incomplete ? " (" + why + ")" : std::string()); m.from_file = true; return m; }
+    }
+    std::error_code ec;
+    if (std::filesystem::exists(path, ec)) { std::filesystem::copy_file(path, path + "." + std::to_string(static_cast<long long>(std::time(nullptr))) + ".bak", ec); }
+    Machine m = calibrate_machine(path, note);
+    write_fingerprint(fpp, hardware_fingerprint(), sample_soft_range(), "probe_profile probe_extras window gustavson copy loopstart alloc");
+    if (note) *note += "; re-measured because: " + why + " (old profile saved as .bak; script stages pending, see " + fpp + ")";
+    return m;
 }
 
 }  // namespace logds::AGREE::coo::machine

@@ -5,6 +5,7 @@ usage: python validate_costs.py <probe_kernel_cost binary> <descriptors.json> <m
 Prints median / max relative error per kernel and per memory level, plus ablations: expected vs exact remainder-loop trips, 4 KiB vs 2 MiB page latency curve, and "no per-array footprints" (every array as large as the whole working set)."""
 import csv, json, os, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import clockref
 import numpy as np
 from cost_terms import read_machine, terms
 
@@ -51,10 +52,16 @@ def predict(k, a, ws, **kw):
 
 rows = []
 if mode == 'run':
+    import reprofile; reprofile.ensure_profile(exe, core); MACH = reprofile.machine_id(exe, core)
     for k, a in cases():
-        r = subprocess.run(['taskset', '-c', core, exe, BASE[k]] + [str(x) for x in a], capture_output=True, text=True)
-        if r.returncode: print('FAILED', k, a, r.stderr.strip()); continue
-        f = r.stdout.strip().split(','); rows.append(dict(kernel=k, params=' '.join(map(str, a)), ws_bytes=float(f[-1]), measured_ns=float(f[-3])))
+        fs = []      # PROBE_REPS separate processes (default 3), median: the page placement of a fresh process moves a case by up to +-20-35%; each is bracketed by the clock reference and, for cache-resident cases, rescaled to the profile's clock state (clockref.py)
+        for _ in range(int(os.environ.get('PROBE_REPS', '3'))):
+            c0 = clockref.clock(exe, core); r = subprocess.run(['taskset', '-c', core, exe, BASE[k]] + [str(x) for x in a], capture_output=True, text=True); c1 = clockref.clock(exe, core)
+            if r.returncode: print('FAILED', k, a, r.stderr.strip()); break
+            fs.append((r.stdout.strip().split(','), 0.5 * (c0 + c1), clockref.stable(c0, c1)))
+        else:
+            good = [x for x in fs if x[2]] or fs; sc = sorted((float(f[-3]) * clockref.scale(m, c, float(f[-1])), float(f[-3]), c, float(f[-1])) for f, c, _ in good); nsn, raw, c, wsb = sc[len(sc) // 2]
+            rows.append(dict(kernel=k, params=' '.join(map(str, a)), ws_bytes=wsb, measured_ns=nsn, raw_ns=raw, clock_ref=c, machine=MACH))
 else:
     rows = [dict(kernel=r['kernel'], params=r['params'], ws_bytes=float(r['ws_bytes']), measured_ns=float(r['measured_ns'])) for r in csv.DictReader(open(timings))]
 K = np.array([r['kernel'] for r in rows]); y = np.array([r['measured_ns'] for r in rows]); ws = np.array([r['ws_bytes'] for r in rows])

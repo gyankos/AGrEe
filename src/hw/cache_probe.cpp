@@ -18,6 +18,7 @@ namespace logds::AGREE::coo::machine {
 namespace {
 struct alignas(64) Node { Node* next; std::uint8_t pad[56]; };
 struct FreeDeleter { void operator()(void* p) const { std::free(p); } };
+std::size_t os_page() { static const std::size_t p = sysconf(_SC_PAGESIZE) > 0 ? static_cast<std::size_t>(sysconf(_SC_PAGESIZE)) : 4096; return p; }   // the OS base page: probes step and align by it (16/64 KiB on some ARM64)
 }  // namespace
 
 double chase_latency_ns(std::size_t bytes, std::size_t hops, int trials) {
@@ -50,9 +51,9 @@ double chase_latency_ns(std::size_t bytes, std::size_t hops, int trials) {
 }
 
 double chase_parallel_ns(std::size_t bytes, std::size_t hops, int chains, int trials, bool huge_pages) {
-    chains = std::clamp(chains, 1, 32);
+    chains = std::clamp(chains, 1, 64);        // the profile sweeps the chain count up to 64 (machine.cpp): a wide core must not be capped here
     const std::size_t n = std::max<std::size_t>(static_cast<std::size_t>(chains) * 2, bytes / sizeof(Node));
-    const std::size_t huge = huge_pages ? (std::size_t(2) << 20) : std::size_t(4096);       // 4 KiB aligned and NOT advised: the default page backing of ordinary allocations
+    const std::size_t huge = huge_pages ? (std::size_t(2) << 20) : os_page();       // 4 KiB aligned and NOT advised: the default page backing of ordinary allocations
     void* raw = nullptr;
     if (posix_memalign(&raw, huge, ((n * sizeof(Node) + huge - 1) / huge) * huge) != 0) return 0.0;
     std::unique_ptr<void, FreeDeleter> own(raw);
@@ -114,7 +115,7 @@ RobProfile probe_rob(int trials) {
     RobProfile out;
     constexpr int kSteps = 53;                                                                                              // K = 0, 16, 32, ... 832
     const std::size_t n = (std::size_t(64) << 20) / sizeof(Node);
-    void* raw = nullptr; if (posix_memalign(&raw, 4096, n * sizeof(Node)) != 0) return out;
+    void* raw = nullptr; if (posix_memalign(&raw, os_page(), n * sizeof(Node)) != 0) return out;
     std::unique_ptr<void, FreeDeleter> own(raw);
 #ifdef MADV_HUGEPAGE
     madvise(raw, n * sizeof(Node), MADV_NOHUGEPAGE);
@@ -186,7 +187,7 @@ CacheProfile profile_caches(std::size_t max_bytes) {
     cpu_set_t old; const bool pinned = sched_getaffinity(0, sizeof old, &old) == 0;       // pin the thread to the CPU it runs on (no migration between L3 slices / vCPUs mid-sweep), restored at the end
     if (const int cpu = sched_getcpu(); pinned && cpu >= 0) { cpu_set_t one; CPU_ZERO(&one); CPU_SET(cpu, &one); sched_setaffinity(0, sizeof one, &one); }
     const std::size_t dense_from = std::size_t(4) << 20;                                  // L3 spills here: steps of 1.10 instead of 1.35
-    for (std::size_t bytes = 4096; bytes <= max_bytes; bytes = std::max(bytes + 4096, static_cast<std::size_t>(bytes * (bytes >= dense_from ? 1.10 : 1.35)))) {
+    for (std::size_t bytes = os_page(); bytes <= max_bytes; bytes = std::max(bytes + os_page(), static_cast<std::size_t>(bytes * (bytes >= dense_from ? 1.10 : 1.35)))) {
         bytes &= ~std::size_t(63);
         const std::size_t hops = bytes > (8u << 20) ? 400'000 : 4'000'000;
         const double best = chase_latency_ns(bytes, hops, 5);                              // interference (hypervisor, neighbours) only adds latency: the minimum of 5 trials

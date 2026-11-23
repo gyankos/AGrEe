@@ -32,3 +32,9 @@ These were set by the project owner and apply to all future development.
 
 ## Python environment
 * ONE Python environment for everything (extraction, probe generation, calibration, learning): `/tmp/pt_env` (torch, numpy, scipy, tree-sitter, tree-sitter-cpp). Install any new package there; never create a second venv, and run the scripts with `/tmp/pt_env/bin/python -I`.
+
+## Machine profile and fingerprint (the profile is trusted only on the machine it was measured on)
+* `config/machine.conf` and everything calibrated from it describe ONE machine in ONE state (a VM can land on another host after a restart, and alternates between core-speed states within seconds). `config/machine.fingerprint` (hardware identity: CPU model/flags, cache sizes, page and line size, CPUs, THP; plus the core / DRAM speed ranges seen while profiling) is written with every profile and checked before it is used: `probe_kernel_cost fingerprint` (exit 0 match, 2 none, 3 other hardware, 4 conditions drifted, 5 stages pending), `kernel_descriptors/reprofile.py` measures again (old profile kept as `.bak`).
+* The timing harnesses (`validate_costs.py`, `probegen/batch1.py run`) call `reprofile.ensure_profile` first and tag every timing row with the `machine` id; never score timings from one machine against the profile of another, and never assume an old profile or old timings still hold after a restart.
+* Every timed case is bracketed by `probe_kernel_cost clock_ref` (ns per vector FMA); cache-resident timings are rescaled to the profile's clock state (`clockref.py`). Require two agreeing sessions before calling a model change an improvement.
+* OS page size and cache-line size come from the machine (`sysconf` / the fingerprint), never from the literals 4096 / 64; the chain count is swept, never fixed.

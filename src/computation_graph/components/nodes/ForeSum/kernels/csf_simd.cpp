@@ -10,6 +10,7 @@
 #include <vector>
 #include <cstdlib>
 #include <sys/mman.h>
+#include <unistd.h>
 #include <cstring>
 #include <string>
 
@@ -285,7 +286,7 @@ double ChunkGBs(int mode, std::size_t span_bytes, std::size_t run_bytes) {
     const hn::ScalableTag<float> d; const std::size_t L = hn::Lanes(d); const std::size_t vb = L * sizeof(float);
     run_bytes = std::max<std::size_t>(vb, run_bytes / vb * vb); span_bytes = std::max(span_bytes, run_bytes);
     const std::size_t chunks = std::max<std::size_t>(1, span_bytes / run_bytes), run_f = run_bytes / sizeof(float);
-    void* mem = nullptr; if (posix_memalign(&mem, 4096, chunks * run_bytes) != 0) return 0.0;
+    void* mem = nullptr; if (posix_memalign(&mem, static_cast<std::size_t>(sysconf(_SC_PAGESIZE) > 0 ? sysconf(_SC_PAGESIZE) : 4096), chunks * run_bytes) != 0) return 0.0;
 #ifdef MADV_NOHUGEPAGE
     madvise(mem, chunks * run_bytes, MADV_NOHUGEPAGE);
 #endif
@@ -312,7 +313,7 @@ double SpanGBs(std::size_t touched_bytes, std::size_t span_bytes, std::size_t ru
     const hn::ScalableTag<float> d; const std::size_t L = hn::Lanes(d), vb = L * sizeof(float);
     run_bytes = std::max<std::size_t>(vb, run_bytes / vb * vb); span_bytes = std::max(span_bytes, touched_bytes);
     const std::size_t rf = run_bytes / sizeof(float), slots = std::max<std::size_t>(2, span_bytes / run_bytes), active = std::clamp<std::size_t>(touched_bytes / run_bytes, 1, slots);
-    void* mem = nullptr; if (posix_memalign(&mem, 4096, slots * run_bytes) != 0) return 0.0;
+    void* mem = nullptr; if (posix_memalign(&mem, static_cast<std::size_t>(sysconf(_SC_PAGESIZE) > 0 ? sysconf(_SC_PAGESIZE) : 4096), slots * run_bytes) != 0) return 0.0;
 #ifdef MADV_NOHUGEPAGE
     madvise(mem, slots * run_bytes, MADV_NOHUGEPAGE);
 #endif

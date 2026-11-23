@@ -26,6 +26,8 @@
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/ai/learned_prior.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/case_features.hpp"
 #include <cstring>
+#include <unistd.h>
+namespace { const double kPageBytes = sysconf(_SC_PAGESIZE) > 0 ? static_cast<double>(sysconf(_SC_PAGESIZE)) : 4096.0; constexpr double kHugeBytes = 2.0 * 1024 * 1024; }   // initialised before main: a plain load on the decision path
 namespace logds::AGREE::coo::routes { namespace { thread_local const Coo* g_pat = nullptr; thread_local int g_phase = 0, g_phase_default = 0; thread_local bool g_pinned = true, g_stream = false; } }
 namespace logds::AGREE::coo::routes {
 namespace {
@@ -219,7 +221,7 @@ double conversion_ms(Format from, Format to, double cells, double stored, double
     if (from == Format::Dense && to == Format::Coo) ns = P("conv.dense_to_coo_cell") * cells + P("conv.dense_to_coo_nnz") * stored;
     else if (from == Format::Coo && to == Format::Dense) ns = P("conv.coo_to_dense_cell") * cells + P("conv.coo_to_dense_nnz") * stored;
     else if (from == Format::RowSparse && to == Format::Dense) {   // lazily-zeroed target: only the pages the stored rows touch are faulted (4 KiB or 2 MiB pages, whichever is cheaper) + the row copies
-        const double Pg = std::max(1.0, cells * 4.0 / 4096.0), Hg = std::max(1.0, Pg / 512.0), r = rows > 0 ? rows : stored / 16.0;
+        const double Pg = std::max(1.0, cells * 4.0 / kPageBytes), Hg = std::max(1.0, Pg / (kHugeBytes / kPageBytes)), r = rows > 0 ? rows : stored / 16.0;      // base page = the OS page size (4 KiB x86, 16/64 KiB on some ARM64), huge page 2 MiB
         const double touch_ms = std::min(Pg * (1.0 - std::exp(-r / Pg)) * param("hp4_us"), Hg * (1.0 - std::exp(-r / Hg)) * param("hp2_us")) * 1e-3;
         return touch_ms + P("conv.rs_to_dense_stored") * stored * 1e-6;
     }

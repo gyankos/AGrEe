@@ -36,6 +36,10 @@ def read_machine(path):
             if mm: m[{'lat_ns': 'lat', 'latp_ns': 'latp', 'latp4k_ns': 'latp4k'}.get(mm.group(1), mm.group(1))][int(mm.group(2))] = v
             else: m[k] = v
     m['lanes'] = m.get('simd_f32_lanes', 8.0)
+    try:       # OS page size of the profiled machine (config/machine.fingerprint next to the profile): 4 KiB on x86, 16/64 KiB on some ARM64
+        for l in open(os.path.join(os.path.dirname(os.path.abspath(path)), 'machine.fingerprint')):
+            if l.startswith('page '): m['page_bytes'] = float(l.split()[1])
+    except (OSError, ValueError): pass
     for key in ('bw_rd', 'bw_rw', 'bw_wr'):                               # bandwidth cannot rise with the working set: a rise inside one plateau is measurement noise -> running minimum from the small sizes up
         lo = float('inf')
         for k in sorted(m[key]): lo = min(lo, m[key][k]); m[key][k] = lo
@@ -100,6 +104,9 @@ ROB_UOPS = 224          # FALLBACK only (Skylake-SP class) for machine profiles 
 
 import os as _os
 NO_RED = bool(_os.environ.get('LOGDS_NO_REDUCE_PROFILE'))      # A/B switch: price a reduction with the old w_red formula
+RED_OVERLAP = os.environ.get('LOGDS_NO_RED_OVERLAP') != '1'      # default ON (measured: gate max 96.9% -> 71.2%, dot_rows_rand 41.5/96.9 -> 26.5/66.2, old single-run gate 18.3 -> 17.7%); LOGDS_NO_RED_OVERLAP=1 restores the additive reduction
+LINE_BYTES = float(os.environ.get('LOGDS_LINE', '64'))      # cache-line bytes (the minimum a random row start moves); machine value from the profile / sysconf, 64 on x86
+MEM_EXCESS = os.environ.get('LOGDS_MEM_EXCESS') in ('1', '2'); MEM_EXCESS_L1ONLY = os.environ.get('LOGDS_MEM_EXCESS') == '2'      # option under test: the memory term pays only the EXCESS of each array's traffic over the same bytes at the L1 rate (the L1-rate transfer is already inside the compute floor's load/store ops)
 def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_bytes=None, exact=True, pages='4k', scale=1.0, extra_gathers=None, bw_mode='shared', lat_span=True, add_starts=True, rob=None, mem='v4', aligned=False, shared=True, rmw=True, rows='maxg', share_all=False, array_ws=None, lat_span_override=None, lane_barrier=1.0):
     """T = sqrt(T_L1^2 + T_mem^2),  T_mem = sum over arrays: sequential  bytes_a / B_stream(W)   |   gathered  jumps_a * max(L_par(W_eff,a), B_row,a / B_stream(W)).
     bytes_a: traffic of array a from the per-loop array_ops x trip counts (exact integer trips for concrete sizes when exact=True). jumps_a: random STARTS of contiguous runs (gather_by_array) x random_frac[a] (a data property:
@@ -143,7 +150,10 @@ def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_byte
         other = c.get('div', 0) * m['op_VDivTp'] + c.get('sqrt', 0) * m['op_VSqrtTp'] + c.get('reduce', 0) * (m['op_VReduceTp'] if m.get('op_VReduceTp') and not NO_RED else w_red * m['op_VAddTp'] * math.log2(max(L, 2))) + (c.get('gather', 0) + c.get('scatter', 0)) * m['op_VGatherL1']
         rmw_n = sum(min(o['vload'], o['vstore']) for o in (lp.get('array_ops') or {}).values()) if rmw else 0
         floor = rmw_n * m.get('op_VRmwAligned' if aligned else 'op_VRmwUnaligned', 0.0)          # measured y += a*x loop (2 loads + FMA + store per vector): above the bare port floor because of split-line / 4K-alias accesses
-        it = max(arith, load, store, floor) + other; l1 += trips * it; parts.append(dict(loop=lp['id'], trips=trips, iter_ns=it, chains=k))
+        if RED_OVERLAP and m.get('op_VReduceTp') and not NO_RED:      # the reduction (shuffle port) overlaps the load/FMA-port work of its own iteration; div / sqrt / gather stay additive
+            red = c.get('reduce', 0) * m['op_VReduceTp']; it = max(arith, load, store, floor, red) + (other - red)
+        else: it = max(arith, load, store, floor) + other
+        l1 += trips * it; parts.append(dict(loop=lp['id'], trips=trips, iter_ns=it, chains=k))
         for arr, o in (lp.get('array_ops') or {}).items():
             has_ld[arr] = has_ld.get(arr, 0) + o['vload']; has_st[arr] = has_st.get(arr, 0) + o['vstore']
             b = (o['vload'] + o['vstore'] + o['vgather']) * L * 4 + (o['sload'] + o['sstore']) * 4; bytes_a[arr] = bytes_a.get(arr, 0.0) + trips * b; wbytes += trips * o['vstore'] * L * 4
@@ -179,11 +189,14 @@ def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_byte
     tch = {}
     for a_, b_ in bytes_a.items():
         g_ = gcount.get(a_, 0.0); f_ = random_frac.get(a_, 1.0) if g_ > 0 else 0.0
-        tch[a_] = min(array_bytes.get(a_, ws_bytes), f_ * g_ * max(64.0, b_ / g_)) if g_ * f_ > 0 else foot_a[a_]       # distinct bytes the array's random rows touch (cache footprint); a sequential array: its footprint
+        tch[a_] = min(array_bytes.get(a_, ws_bytes), f_ * g_ * max(LINE_BYTES, b_ / g_)) if g_ * f_ > 0 else foot_a[a_]       # distinct bytes the array's random rows touch (cache footprint); a sequential array: its footprint
     share_t = sum(tch[a_] for a_ in (bytes_a if share_all else reused_set))          # share_all: every concurrently touched operand (index / value streams, output) competes for the same cache, not only the re-read ones
     def bw_of(w):
         return (interp(m['bw_rd'], w) or 1.0) * (1 - wmix) + (interp(m['bw_rw'], w) or 1.0) * wmix
     latc = m['latp4k'] if pages == '4k' else m['latp']; t_seq = t_row = 0.0; detail = {}; t_start = 0.0
+    bwL1 = bw_of(2.0 ** 14); l1b = m.get('l1_bytes', 2.0 ** 15)
+    def exc(nb, bw_, span_=0.0):
+        return max(0.0, nb / bw_ - nb / bwL1) if (MEM_EXCESS and (not MEM_EXCESS_L1ONLY or span_ <= l1b)) else nb / bw_
     for arr, b in bytes_a.items():
         g = gcount.get(arr, 0.0); f = random_frac.get(arr, 1.0) if g > 0 else 0.0; ab = array_bytes.get(arr, ws_bytes)
         if bw_mode == 'shared': bw = bw_of(max(min(ab, b), share_w) if arr in reused_set else min(ab, b))      # arrays that are re-read compete for the same cache: priced at the SUM of their footprints; a single-pass array at its own size
@@ -191,7 +204,7 @@ def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_byte
         if m['bw_wr'] and has_st.get(arr, 0) > 0 and not has_ld.get(arr, 0) and b >= 0.5 * sum(b2 for a2, b2 in bytes_a.items() if array_bytes.get(a2, ws_bytes) >= 2.0 ** 15): bw = interp(m['bw_wr'], min(ab, b))      # a store-only array that IS the kernel's traffic (a fill; a side output hidden behind compute keeps the rw rate): write-allocate + write-back at the measured store-only stream rate
         if g > 0 and f > 0:
             # lat_span: look the latency up at the array's address span instead of the touched volume (TLB / page-walk reach)
-            jr = f * g; brow = b / g; weff = min(ab, jr * max(64.0, brow))
+            jr = f * g; brow = b / g; weff = min(ab, jr * max(LINE_BYTES, brow))
             tr = jr * max(interp(latc, ab if lat_span else weff), brow / bw)
             if rows in ('max', 'maxg'):       # the larger of the additive-start cost and the footprint-vs-span grid: the grid's per-visit loop overhead (L1) is already inside T_L1, but out of cache its page-walk / miss cost is not
                 tt = max(tch[arr], share_t) if (share_all or arr in reused_set) else tch[arr]; abl = (lat_span_override or {}).get(arr, ab); bar = lane_barrier if (arr in lane_gather and abl > m.get('l1_bytes', 2.0 ** 15)) else 1.0       # option under test: latency looked up at an inner-loop footprint (+ a gather barrier factor)
@@ -201,14 +214,14 @@ def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_byte
                 tt = max(tch[arr], share_t) if arr in reused_set else tch[arr]; trr = jr * brow / bw3(m, tt, max(ab, tt), brow)
                 if rows == 'grid3x': trr = max(0.0, trr - jr * brow / bw3(m, 2.0 ** 15, 2.0 ** 15, brow))      # minus the same chunks in L1 (the probe's own loop cost, already inside T_L1)
                 ts = (1 - f) * b / bw; t_row += trr; t_seq += ts; detail[arr] = dict(bytes=b, starts=jr, row_bytes=brow, w_eff=tt, t_row=trr, t_seq=ts); continue
-            if add_starts: t_start += jr * ((max(0.0, interp(latc, (lat_span_override or {}).get(arr, ab)) - interp(latc, 2.0 ** 15)) * (lane_barrier if (lat_span_override or {}).get(arr, 0) > m.get('l1_bytes', 2.0 ** 15) else 1.0)) if arr in lane_gather else interp(latc, ab)); tr = jr * brow / bw      # a lane gather's L1-resident latency is already inside T_L1 (op_VGatherL1)      # additive: the jump stall is not hidden behind compute; the run's bytes stream at bandwidth
-            ts = (1 - f) * b / bw; t_row += tr; t_seq += ts; detail[arr] = dict(bytes=b, starts=jr, row_bytes=brow, w_eff=weff, t_row=tr, t_seq=ts)
+            if add_starts: t_start += jr * ((max(0.0, interp(latc, (lat_span_override or {}).get(arr, ab)) - interp(latc, 2.0 ** 15)) * (lane_barrier if (lat_span_override or {}).get(arr, 0) > m.get('l1_bytes', 2.0 ** 15) else 1.0)) if arr in lane_gather else interp(latc, ab)); tr = exc(jr * brow, bw, min(ab, b))      # a lane gather's L1-resident latency is already inside T_L1 (op_VGatherL1)      # additive: the jump stall is not hidden behind compute; the run's bytes stream at bandwidth
+            ts = exc((1 - f) * b, bw, min(ab, b)); t_row += tr; t_seq += ts; detail[arr] = dict(bytes=b, starts=jr, row_bytes=brow, w_eff=weff, t_row=tr, t_seq=ts)
         else:
             wsa = (array_ws or {}).get(arr)
             if wsa and wsa < foot_a[arr] and b > foot_a[arr]:      # two tiers: the first touch of the array's footprint streams at its own span; the re-reads / updates of the same bytes hit the per-call working set (a 4-row slice of Y inside one ChainRows call), not the array span
                 bw_cold = bw_of(min(ab, b)); share_ws = sum((array_ws or {}).get(a2, foot_a[a2]) for a2 in reused_set) or wsa
                 ts = foot_a[arr] / bw_cold + (b - foot_a[arr]) / bw_of(max(wsa, share_ws))
-            else: ts = b / bw
+            else: ts = exc(b, bw, min(ab, b))
             t_seq += ts; detail[arr] = dict(bytes=b, starts=0.0, t_seq=ts)
     for arr, g in extra_gathers.items():
         if arr not in bytes_a and not add_starts: t_row += g * interp(latc, array_bytes.get(arr, ws_bytes))
@@ -289,7 +302,7 @@ def fresh_output_ns(m, out_bytes, nnz_written, zero_threshold=None):
     that receive a stored cell fault: expected touched pages = P (1 - exp(-nnz/P)) at the measured per-page first-touch+unmap cost (calibrate_alloc.py: page_ns_<log2 bytes>, log-log interpolated); smaller blocks are cleared in place (memset at the rw bandwidth)."""
     thr = tun(m, 'mmap_bytes', 1 << 20)
     if out_bytes < thr: return out_bytes / interp(m['bw_rw'], out_bytes)
-    P = out_bytes / 4096.0; touched = P * (1.0 - math.exp(-nnz_written / P)); curve = {int(k[8:]): v for k, v in m.items() if k.startswith('page_ns_')}
+    P = out_bytes / m.get('page_bytes', 4096.0); touched = P * (1.0 - math.exp(-nnz_written / P)); curve = {int(k[8:]): v for k, v in m.items() if k.startswith('page_ns_')}
     return touched * interp(curve, out_bytes)
 
 
@@ -298,3 +311,15 @@ def copy_ns(m, A, L, Bq, tile=16):
     s = 64 sets (4 KiB page / 64 B line; `param model_l1_sets`) the 16 addresses cover distinct = |{(i*4L/64) mod s}| sets and conflict when ceil(tile / distinct) > l1_ways (calibrate_copy.py: l1_ways, copy_ns_el_clean/_conflict)."""
     sets = int(tun(m, 'l1_sets', 64)); distinct = len({(i * 4 * L // 64) % sets for i in range(tile)}); conflict = -(-tile // distinct) > m['l1_ways']
     return A * L * Bq * (m['copy_ns_el_conflict'] if conflict else m['copy_ns_el_clean'])
+
+
+# ---- optional recording of every terms() call (for the scale-weight experiments): LOGDS_DUMP_TERMS=<file.json>; the scoring scripts set CASE = (phase, kernel, params) before predicting a case
+CASE = ['', '', '']; REC = [] if os.environ.get('LOGDS_DUMP_TERMS') else None
+_terms_impl = terms
+def terms(*a, **k):
+    T = _terms_impl(*a, **k)
+    if REC is not None: REC.append(dict(case=list(CASE), l1=T['l1_ns'], mem=T['t_mem_ns'], st=T.get('t_start_ns', 0.0), pred=T['pred_ns']))
+    return T
+if REC is not None:
+    import atexit
+    atexit.register(lambda: json.dump(REC, open(os.environ['LOGDS_DUMP_TERMS'], 'w')))

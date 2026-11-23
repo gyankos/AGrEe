@@ -81,10 +81,13 @@ def derived(k, a, ws):
     return {p: v for c, xs in ctx.items() for x in xs for p, v in x.array_bytes.items()}, {p: v for c, xs in ctx.items() for x in xs for p, v in x.array_frac.items()}, tot
 
 
+import reprofile as _rp; _rp.warn_if_foreign(timf)
 rows = list(csv.DictReader(open(timf))); res = {}
 for r in rows:
     k = r['kernel']; a = [int(x) for x in r['params'].split()]; ws = float(r['ws_bytes']); y = float(r['measured_ns'])
-    ha, hf, hp = hand(k, a, ws); da, df, dp = derived(k, a, ws); res.setdefault(k, []).append((y, hp, dp, ha, da, hf, df))
+    import cost_terms as _ct; _ct.CASE[:] = ['hand', k, r['params']]; ha, hf, hp = hand(k, a, ws); _ct.CASE[:] = ['derived', k, r['params']]; da, df, dp = derived(k, a, ws)
+    res.setdefault(k, []).append((y, hp, dp, ha, da, hf, df))
+    if _ct.REC is not None: _ct.REC.append(dict(final=dp, y=y, case=['final', k, r['params']]))
     if '--cases' in sys.argv and k in ('dot_rows_rand', 'dot_rows'): print(f'{k:14s} {r["params"]:22s} ws {ws:11.0f} meas {y:9.0f} hand {hp:9.0f} ({100*(hp/y-1):+5.0f}%)  derived {dp:9.0f} ({100*(dp/y-1):+5.0f}%)  fracB hand {hf.get("B", 0):.2f} derived {df.get("B", 0):.2f}  fracA hand {hf.get("A", 0):.2f} derived {df.get("A", 0):.2f}')
     if verbose and len(res[k]) == 1: print(k, a, '\n  hand   ', ha, hf, '\n  derived', {p: int(v) for p, v in da.items()}, {p: round(v, 2) for p, v in df.items()})
 if '--emit' in sys.argv:

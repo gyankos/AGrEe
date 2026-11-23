@@ -27,10 +27,11 @@
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/csf_simd.hpp"
 #include "logds/AGREE/hw/machine.hpp"
 #include "logds/AGREE/hw/cache_probe.hpp"
+#include "logds/AGREE/hw/fingerprint.hpp"
+#include <magic_enum/magic_enum.hpp>
 #include "logds/AGREE/hw/index_sketch.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/sddmm/sddmm_simd.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/dense/dense_fused_simd.hpp"
-#include <magic_enum/magic_enum.hpp>
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/tspmm/tspmm_simd.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/outer/outer_simd.hpp"
 
@@ -62,8 +63,11 @@ template <class T> struct HugeAlloc {
     template <class U> bool operator==(const HugeAlloc<U>&) const { return true; } template <class U> bool operator!=(const HugeAlloc<U>&) const { return false; }
 };
 template <class F> static double min_ns(F f) {
-    f(); f(); double best = 1e30;
-    for (int i = 0; i < 9; ++i) { const auto t0 = Clock::now(); f(); const auto t1 = Clock::now(); best = std::min(best, std::chrono::duration<double, std::nano>(t1 - t0).count()); }
+    f(); f();
+    // a trial must last >= 2 ms (hypervisor / timer jitter dominates below ~50 us): short calls are repeated k times inside one trial and the trial is divided by k
+    const auto c0 = Clock::now(); f(); const double one = std::max(1.0, std::chrono::duration<double, std::nano>(Clock::now() - c0).count());
+    const int k = int(std::clamp(2e6 / one, 1.0, 4096.0)); double best = 1e30;
+    for (int i = 0; i < 9; ++i) { const auto t0 = Clock::now(); for (int j = 0; j < k; ++j) f(); const auto t1 = Clock::now(); best = std::min(best, std::chrono::duration<double, std::nano>(t1 - t0).count() / k); }
     return best;
 }
 static std::vector<float, HugeAlloc<float>> rnd(std::size_t n, std::mt19937& g) { std::vector<float, HugeAlloc<float>> v(n); std::uniform_real_distribution<float> u(-1.f, 1.f); for (auto& x : v) x = u(g); return v; }
@@ -75,6 +79,17 @@ int main(int argc, char** argv) {
         const int chains = argc > 2 ? int(std::atoi(argv[2])) : 12;
         for (int lg = 27; lg <= 29; ++lg) { const std::size_t b = std::size_t(1) << lg; std::printf("param latp4k_ns_%d %.6g\nparam latp_ns_%d %.6g\n", lg, logds::AGREE::coo::machine::chase_parallel_ns(b, 600000, chains, 3, false), lg, logds::AGREE::coo::machine::chase_parallel_ns(b, 600000, chains, 3, true)); }
         return 0;
+    }
+    if (k == "fingerprint") {      // probe_kernel_cost fingerprint x x x [--write <file>] [--pending <stages>]: print the hardware fingerprint and the status against the stored one (exit 0 match, 2 no fingerprint, 3 hardware differs, 4 conditions drifted, 5 stages pending); --write stores THIS machine as the profiled one
+        namespace M = logds::AGREE::coo::machine; const auto fp = M::hardware_fingerprint(); const std::string path = M::fingerprint_path(M::config_path());
+        std::string wr, pend; for (int i = 1; i + 1 < argc; ++i) { if (std::string(argv[i]) == "--write") wr = argv[i + 1]; if (std::string(argv[i]) == "--pending") pend = argv[i + 1]; }
+        std::printf("hard %llu\ncpu_hash %llu\npage %ld\nline %ld\nl1d %ld\nl2 %ld\nl3 %ld\nncpu %ld\nthp %d\ncpu_desc %s\n", (unsigned long long)fp.hard, (unsigned long long)fp.cpu_hash, fp.page, fp.line, fp.l1d, fp.l2, fp.l3, fp.ncpu, fp.thp, fp.cpu_desc.c_str());
+        if (!wr.empty()) { const auto r = M::sample_soft_range(); std::printf("wrote %s: %d  clock %.4f..%.4f ns/FMA  dram %.1f..%.1f ns\n", wr.c_str(), int(M::write_fingerprint(wr, fp, r, pend)), r.clock_lo, r.clock_hi, r.dram_lo, r.dram_hi); return 0; }
+        std::string why; const auto st = M::check_fingerprint(path, &why); std::printf("status %s\nwhy %s\n", std::string(magic_enum::enum_name(st)).c_str(), why.c_str());
+        return st == M::MachineStatus::Match ? 0 : st == M::MachineStatus::NoFingerprint ? 2 : st == M::MachineStatus::HardMismatch ? 3 : st == M::MachineStatus::SoftDrift ? 4 : 5;
+    }
+    if (k == "clock_ref") {        // the core's current speed state, in the profile's own unit: ns per vector FMA (op_VFmaTp, 8 independent chains), median of 5 x ~3 ms. The VM alternates between two clock states (~1.3x apart, switching within seconds); L1 / L2-resident timings scale with it exactly, so every timed case is bracketed by this reference and rescaled to the state the profile was measured in
+        namespace S = logds::AGREE::csf::simd; std::vector<double> v; for (int r = 0; r < 5; ++r) v.push_back(S::op_ns(4, 2'000'000)); std::sort(v.begin(), v.end()); std::printf("clock_ref %.6g\n", v[2]); return 0;
     }
     if (k == "profile_red") {      // ReduceSum cost of this machine: throughput (independent reductions, the vadd baseline subtracted) and latency (dependent chain); median of 5
         namespace S = logds::AGREE::csf::simd; auto med = [](std::vector<double> v) { std::sort(v.begin(), v.end()); return v[v.size() / 2]; };
