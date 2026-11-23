@@ -6,18 +6,19 @@ A SEQUENCE of stages is a stage too (composite), so a feature that is itself mad
 The PIPELINE orders stages by `requires`, runs them, merges each result into the profile atomically, and keeps the list of stages still pending (the fingerprint file) — a new feature is: write a Stage (or a ProbeGrid), register it, nothing else changes.
 """
 import os, re, shutil, statistics, subprocess, time
+import os as _os, sys as _sys; _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))); import timing_core as tc
 from abc import ABC, abstractmethod
 
 
 class Context:
     """what a stage may use: the profile file, the pinned core, the build dir with the probes"""
-    def __init__(self, conf, core='0', build='/tmp/cfg_new', repo=None):
-        self.conf, self.conf_src, self.core, self.build = conf, conf, core, build; self.probe = os.path.join(build, 'probe_kernel_cost'); self.log = []
+    def __init__(self, conf, core=None, build='/tmp/cfg_new', repo=None):
+        self.conf, self.conf_src, self.core, self.build = conf, conf, tc.cpu(core), build; self.probe = os.path.join(build, 'probe_kernel_cost'); self.log = []
         self.here = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); self.repo = repo
 
     @property
     def env(self): return {**os.environ, 'LOGDS_MACHINE': self.conf}
-    def pin(self, *cmd): return ['taskset', '-c', self.core, *map(str, cmd)]
+    def pin(self, *cmd): return [*tc.prefix(self.core), *map(str, cmd)]
     def run_probe(self, *args, binary=None, timeout=900):
         r = subprocess.run(self.pin(binary or self.probe, *args), capture_output=True, text=True, check=True, env=self.env, timeout=timeout); return r.stdout
     def params(self): return param_lines(open(self.conf).read())

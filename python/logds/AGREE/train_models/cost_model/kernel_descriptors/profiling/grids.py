@@ -1,6 +1,7 @@
 """Grid measurements: a probe command swept over axes, one process per case, each value stored as a profile parameter named <prefix>_<axis values>.
 New probes are subclasses with `cases(ctx)` (the grid, derived from the machine's own measured tiers, nothing architecture-specific) and `parse` — the pipeline, decorators and fingerprint bookkeeping are untouched."""
 import math
+import os as _os, sys as _sys; _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))); import timing_core as tc
 from .core import Stage, Timed, Median, register
 
 
@@ -82,7 +83,7 @@ class CrossCore(Stage):
         out = {'numa_nodes': str(max(1, len(glob.glob('/sys/devices/system/node/node[0-9]*'))))}
         cpus = sorted(os.sched_getaffinity(0)); avail = os.cpu_count() or 1
         if avail >= 2:
-            old = ctx.core; a, b = 0, 1; ctx.core = f'{a},{b}'
+            old = ctx.core; a, b = tc.pair(); ctx.core = f'{a},{b}'
             try: v = ctx.run_probe('xcore', a, b, 'x').strip().splitlines()[-1].split(',')
             finally: ctx.core = old
             out.update(xcore_pingpong_ns=v[3], xcore_shared_ns=v[4], xcore_private_ns=v[5])

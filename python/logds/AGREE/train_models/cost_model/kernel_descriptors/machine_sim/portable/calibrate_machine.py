@@ -72,10 +72,10 @@ def line_bytes():
 def main():
     sys.path.insert(0, HERE); from pinning import pinned
     ap = argparse.ArgumentParser(); ap.add_argument('--out', default='machine_constants.json'); ap.add_argument('--core', default='auto', help="'auto' (bench_cores: fastest physical core, cpu 0 avoided) or a logical cpu number"); ap.add_argument('--quick', action='store_true')
-    ap.add_argument('--shield', action='store_true', help='isolate the core and its SMT siblings for the run (bench_cores.shield, needs sudo)'); ap.add_argument('--no-measure', action='store_true', help='rank cores by cpufreq instead of a spin loop')
+    ap.add_argument('--shield', action='store_true', help='isolate the core and its SMT siblings for the run (bench_cores.shield, needs sudo)'); 
     ap.add_argument('--cc', default=os.environ.get('CC', 'gcc')); a = ap.parse_args()
     if not hasattr(os, 'sched_setaffinity'): raise SystemExit('this platform cannot pin processes (os.sched_setaffinity missing); results would not be trustworthy')
-    with pinned(a.core, a.shield, not a.no_measure) as pin: run(a, pin)
+    with pinned(a.core, a.shield) as pin: run(a, pin)
 
 
 def run(a, pin):

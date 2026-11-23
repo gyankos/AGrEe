@@ -10,11 +10,12 @@ Adding a feature = a Stage / ProbeGrid subclass + one `register(...)` line; noth
 usage: reprofile.py [--check] [--force] [--core 0] [--build <cmake build dir, default $LOGDS_BUILD or /tmp/cfg_new>] [--stages window,copy,...]
 As a library:  from reprofile import ensure_profile; ensure_profile(probe, core)   (the timing harnesses call it first; LOGDS_NO_AUTO_REPROFILE=1 makes them stop instead of measuring)."""
 import os, re, shutil, subprocess, sys, time
+import os as _os, sys as _sys; _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__))); import timing_core as tc
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import profiling
 
 
-def pin(core, *cmd): return ['taskset', '-c', str(core), *map(str, cmd)]
+def pin(core, *cmd): return [*tc.prefix(core), *map(str, cmd)]
 from profiling import Context, Pipeline, PendingStore, REGISTRY
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -27,12 +28,12 @@ def fp_path(): return os.path.join(os.path.dirname(conf_path()), 'machine.finger
 def build_dir(): return os.environ.get('LOGDS_BUILD', '/tmp/cfg_new')
 
 
-def probe(core='0', build=None): return os.path.join(build or build_dir(), 'probe_kernel_cost')
+def probe(core=None, build=None): return os.path.join(build or build_dir(), 'probe_kernel_cost')
 
 
-def status(probe_bin, core='0'):
+def status(probe_bin, core=None):
     """(exit code, text) of `probe_kernel_cost fingerprint`: 0 match, 2 no fingerprint, 3 other hardware, 4 conditions drifted, 5 stages pending"""
-    r = subprocess.run(['taskset', '-c', core, probe_bin, 'fingerprint', 'x', 'x', 'x'], capture_output=True, text=True, env={**os.environ, 'LOGDS_MACHINE': conf_path()})
+    r = subprocess.run([*tc.prefix(core), probe_bin, 'fingerprint', 'x', 'x', 'x'], capture_output=True, text=True, env={**os.environ, 'LOGDS_MACHINE': conf_path()})
     return r.returncode, '\n'.join(l for l in r.stdout.splitlines() if l.startswith(('status', 'why', 'cpu_desc')))
 
 
@@ -48,7 +49,7 @@ def run_stage(name, core, build):
     if left: raise RuntimeError('stage %s failed' % name)
 
 
-def reprofile(core='0', build=None, force=False, stages=None, verbose=True):
+def reprofile(core=None, build=None, force=False, stages=None, verbose=True):
     """returns the list of stages still pending afterwards"""
     build = build or build_dir(); pb = probe(core, build); say = print if verbose else (lambda *a, **k: None)
     code, txt = status(pb, core); say('fingerprint status', code, '\n' + txt)
@@ -64,9 +65,9 @@ def reprofile(core='0', build=None, force=False, stages=None, verbose=True):
     return left
 
 
-def machine_id(probe_bin, core='0'):
+def machine_id(probe_bin, core=None):
     """the hard fingerprint (52-bit number, as text) of THIS machine, to tag timings with"""
-    r = subprocess.run(['taskset', '-c', core, probe_bin, 'fingerprint', 'x', 'x', 'x'], capture_output=True, text=True, env={**os.environ, 'LOGDS_MACHINE': conf_path()})
+    r = subprocess.run([*tc.prefix(core), probe_bin, 'fingerprint', 'x', 'x', 'x'], capture_output=True, text=True, env={**os.environ, 'LOGDS_MACHINE': conf_path()})
     for l in r.stdout.splitlines():
         if l.startswith('hard '): return l.split()[1]
     return ''
@@ -85,7 +86,7 @@ def warn_if_foreign(timings_csv, probe_bin=None):
     if here and tags != {here}: print(f'WARNING: {os.path.basename(timings_csv)} was measured on machine(s) {sorted(tags)}, the current profile is of {here}: do not compare', file=sys.stderr)
 
 
-def ensure_profile(probe_bin, core='0', build=None):
+def ensure_profile(probe_bin, core=None, build=None):
     """called first by the timing harnesses: when this machine / its conditions differ from the profiled ones, measure the profile again before anything is timed"""
     code, txt = status(probe_bin, core)
     if code == 0: return
@@ -96,7 +97,7 @@ def ensure_profile(probe_bin, core='0', build=None):
 
 
 if __name__ == '__main__':
-    a = sys.argv[1:]; core = a[a.index('--core') + 1] if '--core' in a else '0'; build = a[a.index('--build') + 1] if '--build' in a else None
+    a = sys.argv[1:]; core = tc.cpu(a[a.index('--core') + 1] if '--core' in a else None); build = a[a.index('--build') + 1] if '--build' in a else None
     stages = a[a.index('--stages') + 1].split(',') if '--stages' in a else None
     if '--check' in a:
         code, txt = status(probe(core, build), core); print(txt); print('pending:', ' '.join(pending()) or '-'); sys.exit(code)

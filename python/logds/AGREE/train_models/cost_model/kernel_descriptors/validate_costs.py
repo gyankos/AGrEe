@@ -4,14 +4,15 @@ usage: python validate_costs.py <probe_kernel_cost binary> <descriptors.json> <m
        python validate_costs.py --from-csv <timings.csv> <descriptors.json> <machine.conf> <out.csv>       re-score saved timings (columns kernel, params, ws_bytes, measured_ns)
 Prints median / max relative error per kernel and per memory level, plus ablations: expected vs exact remainder-loop trips, 4 KiB vs 2 MiB page latency curve, and "no per-array footprints" (every array as large as the whole working set)."""
 import csv, json, os, subprocess, sys
+import os as _os, sys as _sys; _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__))); import timing_core as tc
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clockref
 import numpy as np
 from cost_terms import read_machine, terms
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-if sys.argv[1] == '--from-csv': mode, timings, descf, machf, outf = 'csv', *sys.argv[2:6]; exe = None; core = '0'
-else: mode, exe, descf, machf, outf = 'run', *sys.argv[1:5]; core = sys.argv[5] if len(sys.argv) > 5 else '0'
+if sys.argv[1] == '--from-csv': mode, timings, descf, machf, outf = 'csv', *sys.argv[2:6]; exe = None; core = tc.cpu()
+else: mode, exe, descf, machf, outf = 'run', *sys.argv[1:5]; core = tc.cpu(sys.argv[5] if len(sys.argv) > 5 else None)
 desc = json.load(open(descf)); m = read_machine(machf); roles = json.load(open(os.path.join(HERE, 'param_roles.json')))
 by = {(d['file'], d['function']): d for d in desc}
 WS = [32 << 10, 512 << 10, 8 << 20, 128 << 20]          # working-set targets: L1 / L2 / inside the L3 window / DRAM
@@ -56,7 +57,7 @@ if mode == 'run':
     for k, a in cases():
         fs = []      # PROBE_REPS separate processes (default 3), median: the page placement of a fresh process moves a case by up to +-20-35%; each is bracketed by the clock reference and, for cache-resident cases, rescaled to the profile's clock state (clockref.py)
         for _ in range(int(os.environ.get('PROBE_REPS', '3'))):
-            c0 = clockref.clock(exe, core); r = subprocess.run(['taskset', '-c', core, exe, BASE[k]] + [str(x) for x in a], capture_output=True, text=True); c1 = clockref.clock(exe, core)
+            c0 = clockref.clock(exe, core); r = subprocess.run([*tc.prefix(core), exe, BASE[k]] + [str(x) for x in a], capture_output=True, text=True); c1 = clockref.clock(exe, core)
             if r.returncode: print('FAILED', k, a, r.stderr.strip()); break
             fs.append((r.stdout.strip().split(','), 0.5 * (c0 + c1), clockref.stable(c0, c1)))
         else:

@@ -7,8 +7,9 @@ results/probe_window.cpp times one run start for forward gaps 0 .. 64 KiB (monot
 monotone (running maximum): 0 = streamed like a continuation, 1 = a full random start. No threshold: a start's weight is read off the measured curve (log2-linear interpolation; backward jumps and gaps past the largest measured one weigh 1).
 A start exactly at the end of the previous run (gap 0) is a longer run, not a start: weight 0 by construction. If random starts cost less than 1.5x a continuation at that span, separate starts have no advantage there and every gap > 0 weighs 1. Writes `param seq_w_<span>_<gap> <w>` (+ the raw curve as comments) into <out>; probegen/spans.py refuses to derive random-start fractions without them."""
 import math, os, subprocess, sys
+import os as _os, sys as _sys; _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__))); import timing_core as tc
 HERE = os.path.dirname(os.path.abspath(__file__))
-conf, out = sys.argv[1:3]; core = sys.argv[3] if len(sys.argv) > 3 else '0'
+conf, out = sys.argv[1:3]; core = tc.cpu(sys.argv[3] if len(sys.argv) > 3 else None)
 exe = os.path.join(os.path.dirname(os.path.abspath(out)), 'probe_window.bin')
 subprocess.run(['g++', '-O2', '-std=c++20', '-march=native', os.path.join(HERE, 'results', 'probe_window.cpp'), '-o', exe], check=True)
 SPANS = [1 << 14, 1 << 16, 1 << 18, 1 << 20, 1 << 23, 1 << 26, 1 << 29]
@@ -16,7 +17,7 @@ SPANS = [1 << 14, 1 << 16, 1 << 18, 1 << 20, 1 << 23, 1 << 26, 1 << 29]
 
 def one_run(span):
     curve, rnd = {}, None
-    for l in subprocess.run(['taskset', '-c', core, exe, str(span)], capture_output=True, text=True, check=True).stdout.strip().splitlines():
+    for l in subprocess.run([*tc.prefix(core), exe, str(span)], capture_output=True, text=True, check=True).stdout.strip().splitlines():
         k, g, v = l.split()
         if k == 'gap': curve[int(g)] = float(v)
         else: rnd = float(v)

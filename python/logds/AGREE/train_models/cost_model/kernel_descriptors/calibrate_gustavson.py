@@ -7,6 +7,7 @@ Designed grid: N ladder 2^11..2^22 x three flops-per-row values (all bitmap rows
 and the same for list rows (features rows, flops, flops beyond L1/L2 of the 8N-byte acc+mark workspace, nnzC*log2(1+row nnz) for the per-row std::sort, nnzC), plus the dependent-B-start overlap fraction from a B-span sweep: extra ns per A non-zero / (serial_latency(big B) - serial_latency(small B)).
 Writes `param gust_<name> <value>` lines into <out>; the cost model (cost_terms.gustavson_bitmap) refuses to price Gustavson without them."""
 import math, os, re, subprocess, sys
+import os as _os, sys as _sys; _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__))); import timing_core as tc
 import numpy as np
 from scipy.optimize import nnls
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -19,14 +20,14 @@ def rnnls(X, y, lam=0.02):
     return nnls(A2, b2)[0] / sc, None
 
 
-conf, exe, out = sys.argv[1:4]; core = sys.argv[4] if len(sys.argv) > 4 else '0'
+conf, exe, out = sys.argv[1:4]; core = tc.cpu(sys.argv[4] if len(sys.argv) > 4 else None)
 m = ct.read_machine(conf); L1, L2 = m['l1_bytes'], m['l2_bytes']
 # ---- orthogonal micro-probes (results/probe_orth.cpp): each varies ONE dimension at zero other work. Used for LIST rows (acc2 curve); the bitmap rows keep the grid regression (the orthogonal bitmap model scored worse out of sample)
 HERE = os.path.dirname(os.path.abspath(__file__)); ox = os.path.join(os.path.dirname(os.path.abspath(out)), 'probe_orth.bin')
 subprocess.run(['g++', '-O2', '-std=c++23', '-march=native', os.path.join(HERE, 'results', 'probe_orth.cpp'), '-o', ox], check=True)
 orth = {'rowword': {}, 'acc': {}, 'acc2': {}, 'mispred': {}}
 for kind in orth:
-    for l in subprocess.run(['taskset', '-c', core, ox, kind], capture_output=True, text=True, check=True).stdout.strip().splitlines():
+    for l in subprocess.run([*tc.prefix(core), ox, kind], capture_output=True, text=True, check=True).stdout.strip().splitlines():
         a, b, c = l.split(); orth[a][int(b)] = float(c)
 def crv(kind, x):
     pts = sorted(orth[kind].items()); xs = [math.log2(max(1, p)) for p, _ in pts]; ys = [math.log2(max(1e-3, v)) for _, v in pts]; lx = math.log2(max(1, x))
@@ -38,7 +39,7 @@ def run(M, K, N, ra, rb, reps=3):
     """one grid point: median over `reps` independent processes of the probe's own median-of-7 (the grid points are the calibration data: their noise decides the fit)"""
     res = []
     for _ in range(reps):
-        r = subprocess.run(['taskset', '-c', core, exe, str(M), str(K), str(N), str(ra), str(rb)], capture_output=True, text=True, check=True).stdout
+        r = subprocess.run([*tc.prefix(core), exe, str(M), str(K), str(N), str(ra), str(rb)], capture_output=True, text=True, check=True).stdout
         g = re.search(r'nnzA=(\d+) nnzB=(\d+) flops=(\d+) nnzC=(\d+) \| numeric (\d+) ns', r); res.append(tuple(map(int, g.groups())))
     res.sort(key=lambda t: t[4]); return res[len(res) // 2]
 def feats(M, N, fl, nC):
@@ -59,7 +60,7 @@ print('fit:', {n: round(v, 3) for n, v in zip(names, w)}, '| in-sample median |e
 sp = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'results', 'probe_sort.cpp'); sx = os.path.join(os.path.dirname(os.path.abspath(out)), 'probe_sort.bin')
 subprocess.run(['g++', '-O2', '-std=c++23', '-march=native', sp, '-o', sx], check=True)
 sortcurve = {}
-for l in subprocess.run(['taskset', '-c', core, sx], capture_output=True, text=True, check=True).stdout.strip().splitlines():
+for l in subprocess.run([*tc.prefix(core), sx], capture_output=True, text=True, check=True).stdout.strip().splitlines():
     rb_, ra_, ns_ = l.split(); sortcurve[(int(rb_), int(ra_))] = float(ns_)
 # ---- list rows (N/64 >= 8 flops per row). The NUMERIC pass (Stats::numeric_ms, what is timed) always std::sort()s the row's touched column list (introsort on uint32; spgemm.cpp numeric_row);
 #      the sort-or-scan-mark[] choice of emit_cols belongs to the SYMBOLIC pass and is not part of the numeric time.
