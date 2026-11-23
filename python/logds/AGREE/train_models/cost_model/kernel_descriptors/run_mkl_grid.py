@@ -1,12 +1,13 @@
 """Synthetic sweep for the opaque MKL kernels (core 0, 1 thread, one process per point, 2 processes -> min of medians).
 Writes results/mkl_grid_v1.txt lines exactly as probe_mkl_opaque prints them."""
 import subprocess, itertools, sys, os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import timing_core as tc
 P='/tmp/pc/pmo'; out=open('results/mkl_grid_v1.txt','w')
 env=dict(os.environ, MKL_NUM_THREADS='1')
 def run(args):
     best=None
     for _ in range(2):
-        r=subprocess.run(['taskset','-c','0',P]+[str(x) for x in args],capture_output=True,text=True,env=env,timeout=300).stdout.strip()
+        r=subprocess.run([*tc.prefix(),P]+[str(x) for x in args],capture_output=True,text=True,env=env,timeout=300).stdout.strip()
         if r: 
             v=[float(x) for x in r.split('|')[1].split()]
             if best is None or v[1 if args[0]=='spmm' else 0]<best[1][1 if args[0]=='spmm' else 0]: best=(r,v)

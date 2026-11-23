@@ -2,9 +2,10 @@
 Every timed process is bracketed by `probe_kernel_cost clock_ref` (ns per vector FMA, the profile's own op_VFmaTp measurement); a cache-resident timing is rescaled to the state the profile was measured in: t * op_VFmaTp(profile) / clock.  Larger working sets are left as measured.
 LOGDS_NO_CLOCK_NORM=1 disables the rescaling (the raw time is always kept in `raw_ns`)."""
 import os, subprocess
+import os as _os, sys as _sys; _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__))); import timing_core as tc
 
-def clock(probe, core='0'):
-    r = subprocess.run(['taskset', '-c', core, probe, 'clock_ref', 'x', 'x', 'x'], capture_output=True, text=True)
+def clock(probe, core=None):
+    r = subprocess.run([*tc.prefix(core), probe, 'clock_ref', 'x', 'x', 'x'], capture_output=True, text=True)
     for l in r.stdout.splitlines():
         if l.startswith('clock_ref '): return float(l.split()[1])
     return float('nan')

@@ -3,6 +3,7 @@
 usage: batch1.py run <set> <out csv> [--reps K]   time (every case is timed in K=3 processes, median; --near-only: only cases near L2/L3) the grids of set 1 / 2 (nothing may be building meanwhile)
        batch1.py score <set> <timings csv>   derive + score (no timing)   [--cases] [--verbose]"""
 import csv, json, os, subprocess, sys
+import os as _os, sys as _sys; _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))); import timing_core as tc
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0, HERE)
 import numpy as np
 PROBE = '/tmp/cfg_new/probe_kernel_cost'; KD = HERE
@@ -21,7 +22,7 @@ if sys.argv[1] == 'run':
         NEAR = (MM['l2_bytes'], MM['l3_bytes'])                                              # THIS machine's measured L2 / L3 bytes: a case is "near" when its working set or largest array is within 0.5x..2x of one
         def once(k, a):
             c0 = clockref.clock(PROBE)
-            r = subprocess.run(['taskset', '-c', '0', PROBE, k] + [str(x) for x in a] + (['x'] if k == 'outer' else []), capture_output=True, text=True)
+            r = subprocess.run([*tc.prefix(), PROBE, k] + [str(x) for x in a] + (['x'] if k == 'outer' else []), capture_output=True, text=True)
             if r.returncode: return None, r
             c1 = clockref.clock(PROBE)
             line = [l for l in r.stdout.splitlines() if l.startswith(k + ',')][-1].split(',')
