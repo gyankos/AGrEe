@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # calibrate -> compose -> validate, in one go. Run from anywhere inside the repository on an otherwise idle machine, nothing building.
-#   run_all.sh [--quick] [--core N|auto] [--shield] [--cc icx|clang|gcc]      (options are passed to calibrate_machine.py and validate_machine.py)
+#   run_all.sh [--quick] [--core N|auto] [--shield] [--build DIR]      (options are passed to calibrate_machine.py and validate_machine.py)
 # Outputs (in the current directory): machine_constants.json  machine_composed.txt  validation_report.json  validation.log
-# The core is chosen ONCE (bench_cores) and reused by both steps; compiler = --cc, else $LOGDS_CC / $CC, else the one paired with the build's C++ compiler, else gcc.
+# The core is chosen ONCE (bench_cores) and reused by both steps; compiler = the one the CMake build DIR was configured with (-DCMAKE_CXX_COMPILER=icpx ...): the probes are the target probe_machine of the main CMakeLists.txt.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; PY="${PY:-/tmp/pt_env/bin/python}"
 quick=(); common=()
-while [ $# -gt 0 ]; do case "$1" in --quick) quick=(--quick); shift;; --core|--cc) common+=("$1" "$2"); shift 2;; --shield) common+=("$1"); shift;; *) echo "unknown option $1" >&2; exit 2;; esac; done
+while [ $# -gt 0 ]; do case "$1" in --quick) quick=(--quick); shift;; --core|--build) common+=("$1" "$2"); shift 2;; --shield) common+=("$1"); shift;; *) echo "unknown option $1" >&2; exit 2;; esac; done
 "$PY" -I "$HERE/calibrate_machine.py" --out machine_constants.json "${quick[@]}" "${common[@]}"
 cpu=$(python3 -c "import json;print(json.load(open('machine_constants.json'))['meta']['core'])"); export LOGDS_TIMING_CPU="$cpu"      # same core for the validation
 "$PY" -I "$HERE/build_machine.py" --constants machine_constants.json --code | tee machine_composed.txt >/dev/null
