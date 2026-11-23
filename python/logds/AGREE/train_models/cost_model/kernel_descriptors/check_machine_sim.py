@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Self-checks of the generic machine simulator (machine_sim/hw.py): each mechanism against its textbook behaviour on a SMALL generic platform (no profile, no machine), the wiring by
+composition (two different platforms from the same classes), and the profile adapter (every parameter has a provenance). usage: check_machine_sim.py"""
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from machine_sim.hw import (GatherDescriptor, LoopIteration, SetAssocLRU, PteIndex, WalkStart, Virtualization, FramePolicy, MSHRFile, CoherenceFabric, OSPageManager, DRAMController, Prefetcher)
+from machine_sim.adapters import generic_platform, platform_from_profile, Prov
+
+OK = []
+def check(name, cond, info=''):
+    OK.append(bool(cond)); print(('PASS ' if cond else 'FAIL ') + name + (('  ' + info) if info else ''))
+
+def g(addr, stream=0, n=1, stride=64, size=64, w=False): return GatherDescriptor(addr, [n], [stride], size, stream, w)
+def chase(hp, addrs, dep=1, warm=True): return hp.run_loop([LoopIteration([g(a)], 0.0, 3, dep) for a in addrs], warm=warm)
+
+# ---- LRU / associativity -----------------------------------------------------------------------------------------------------------------------------------
+c = SetAssocLRU(8, 2)
+check('LRU evicts the least recently used', (c.access(0, 1), c.access(0, 2), c.access(0, 1), c.access(0, 3), c.contains(0, 1), c.contains(0, 2)) == (False, False, True, False, True, False))
+
+# ---- L1 is VIPT, L2 PIPT: a 4 KiB stride keeps one L1 set (ways+1 lines thrash it) but spreads over L2 sets through random physical frames ----------------------------------
+hp = generic_platform(l1_size_bytes=32768, l1_assoc=8, l2_size_bytes=1 << 20, l2_assoc=8)
+fit = [i * 4096 for i in range(8)]; over = [i * 4096 for i in range(9)]
+t_fit, t_over = chase(hp, fit * 50), chase(generic_platform(l1_size_bytes=32768, l1_assoc=8, l2_size_bytes=1 << 20, l2_assoc=8), over * 50)
+check('K = ways lines at a 4 KiB stride stay in L1, K = ways + 1 thrash it (set conflict)', t_over > 2 * t_fit, f'{t_fit:.1f} vs {t_over:.1f} cycles')
+check('the thrashing set is served by the PIPT L2, not DRAM', t_over < 3 * hp.mem.l2_unified.latency_cycles)
+
+# ---- no aliasing of different physical lines in a VIPT tag ----------------------------------------------------------------------------------------------------------
+l1 = generic_platform().mem.l1_data; l1.fill(0, 0x1000); check('VIPT tag is the full physical line (different lines with equal set bits do not alias)', not l1.contains(0, 0x1000 + (l1.size_bytes // l1.associativity)))
+
+# ---- TLB: translation latency steps up at the DTLB, then the STLB, then walks ------------------------------------------------------------------------------------------
+def tlb_cost(pages, thp=False):
+    hp = generic_platform(thp_enabled=thp, dtlb_l1_entries=16, dtlb_l1_assoc=4, dtlb_l2_entries=128, dtlb_l2_assoc=8)
+    ps = hp.mem.mmu.effective_page_size(); its = [LoopIteration([g(i * ps + (i % 64) * 64)], 0.0, 3, 1) for i in list(range(pages)) * 20]; hp.run_loop(its); return hp, hp.run_loop(its)
+a, b, cw = tlb_cost(8)[1], tlb_cost(64)[1], tlb_cost(1024)[1]
+check('DTLB hit < STLB hit < page walk (data resident)', a < b < cw, f'{a:.1f} < {b:.1f} < {cw:.1f}')
+def thp_cost(thp):
+    import random; hp = generic_platform(thp_enabled=thp, dtlb_l1_entries=16, dtlb_l1_assoc=4, dtlb_l2_entries=128, dtlb_l2_assoc=8, l2_size_bytes=2 << 20, llc_size_bytes=16 << 20); r = random.Random(4)
+    addrs = [r.randrange(16384) * 4096 + r.randrange(64) * 64 for _ in range(30000)]; return hp.run_loop([LoopIteration([g(a)], 0.0, 3, 1) for a in addrs])
+check('huge pages remove the translation cost of a 64 MiB random walk (32 huge pages fit the STLB; 16384 base pages do not)', thp_cost(True) < 0.85 * thp_cost(False), f'{thp_cost(True):.1f} vs {thp_cost(False):.1f}')
+
+# ---- page-table layout: LINEAR PTEs spread over caches, FOLDED ones always hit ----------------------------------------------------------------------------------------
+def walk_cost(idx):
+    hp = generic_platform(dtlb_l1_entries=16, dtlb_l2_entries=64, l1_size_bytes=16384, l2_size_bytes=65536, llc_size_bytes=1 << 20)
+    hp.mem.mmu.pwc.pte_index = idx; import random; r = random.Random(3); pages = [r.randrange(1 << 16) for _ in range(30000)]
+    return hp.run_loop([LoopIteration([g(p * 4096)], 0.0, 3, 1) for p in pages], warm=False)
+lin, fol = walk_cost(PteIndex.LINEAR), walk_cost(PteIndex.FOLDED)
+check('linear PTE indexing makes walks costlier than folded (PTEs stop fitting in cache)', lin > fol * 1.05, f'{lin:.1f} vs {fol:.1f}')
+
+# ---- walker start / nested ------------------------------------------------------------------------------------------------------------------------------------------
+def walk_total(**kw):
+    hp = generic_platform(dtlb_l1_entries=16, dtlb_l2_entries=64); m = hp.mem.mmu
+    for k, v in kw.items(): setattr(m.pwc if k in ('starts_at', 'pte_index') else m, k, v)
+    import random; r = random.Random(1); return hp.run_loop([LoopIteration([g(r.randrange(1 << 18) * 4096)], 0.0, 3, 1) for _ in range(5000)], warm=False)
+check('a nested (two-dimensional) walk costs more than a native one', walk_total(virtualization=Virtualization.NESTED) > walk_total(virtualization=Virtualization.NATIVE))
+
+# ---- prefetcher -------------------------------------------------------------------------------------------------------------------------------------------------------
+pf = Prefetcher(); l2 = generic_platform().mem.l2_unified; mm = generic_platform().mem.mmu; out = pf.observe_and_prefetch(g(0, 5, n=1), mm, l2)
+check('a single 64 B run never trains the prefetcher', out == [])
+run = pf.observe_and_prefetch(g(0, 7, n=8, stride=64), mm, l2)
+check('a sequential run trains it and prefetches ahead of the last line', run and max(run) > 7 * 64)
+pf2 = Prefetcher(distance=16); o = pf2.observe_and_prefetch(g(4096 - 4 * 64, 1, n=4, stride=64), mm, l2)
+check('prefetches never cross the 4 KiB page boundary', all(a // 4096 == (4096 - 64) // 4096 for a in o), str(len(o)))
+pf3 = Prefetcher(stride_table_size=2); [pf3.observe_and_prefetch(g(s * 8192, s, n=4, stride=64), mm, l2) for s in range(5)]
+check('the training table is bounded (LRU)', len(pf3._stride) <= 2)
+def stream_cost(pfon, seq):
+    hp = generic_platform(); hp.mem.prefetcher.stride_enabled = hp.mem.prefetcher.stream_enabled = pfon
+    its = [LoopIteration([g(a, 0, n=8, stride=64)], 8.0, 20, 0) for a in seq]; return hp.run_loop(its, warm=False)
+seq = [i * 8 * 64 for i in range(2000)]
+check('prefetch lowers the time of a long sequential walk', stream_cost(True, seq) < stream_cost(False, seq))
+
+# ---- overlap: window, MSHR, dependence, bandwidth ------------------------------------------------------------------------------------------------------------------------
+def miss_loop(rob, mshr, dep=0, compute=0.0, uops=6, n=3000, size=1 << 28):
+    hp = generic_platform(rob_entries=rob, mshr_entries=mshr, llc_size_bytes=1 << 20); import random; r = random.Random(5)
+    return hp.run_loop([LoopIteration([g(r.randrange(size // 64) * 64)], compute, uops, dep) for _ in range(n)], warm=False)
+ser = miss_loop(256, 10, dep=1); mlp = miss_loop(256, 10); one = miss_loop(256, 1); small = miss_loop(6, 10)
+check('dependent chain is serial (walk + miss); independent misses are bounded by the fill buffers, a single entry serializes the data fetches', ser > one > 3 * mlp, f'{ser:.0f} > {one:.0f} > 3 x {mlp:.0f}')
+check('a window too small for the miss distance removes the overlap', small > mlp * 3, f'{small:.0f} vs {mlp:.0f}')
+a0, a1, a2 = (miss_loop(256, 10, compute=c) for c in (1.0, 50.0, 500.0))
+check('compute hides under memory then becomes exposed (partial overlap emerges, no exponent)', a0 <= a1 * 1.02 and a2 > 3 * a1, f'{a0:.0f} {a1:.0f} {a2:.0f}')
+st = generic_platform(dram_bandwidth_gbps=5.0); its = [LoopIteration([g(i * 64)], 0.0, 3, 0) for i in range(20000)]; t = st.run_loop(its, warm=False)
+check('sequential DRAM traffic is bounded below by bytes / bandwidth', t >= 64 / 5.0 * st.core.clock_ghz * 0.99, f'{t:.1f} cycles per line >= {64 / 5.0 * st.core.clock_ghz:.1f}')
+hits = lambda flag: (lambda hp: hp.run_loop([LoopIteration([g(0)] * 1 + [g(1 << 20 + 64 * (i % 4096))], 0.0, 4, 0) for i in range(2000)]))(generic_platform(mshr_entries=4, rob_entries=512))
+hp1 = generic_platform(mshr_entries=2); hp1.mem.mshrs.hits_consume_entry = True; hp2 = generic_platform(mshr_entries=2)
+its = [LoopIteration([g(0), g(64), g(128), g(1 << 24 + i * 64)], 0.0, 8, 0) for i in range(3000)]
+check('the hits-use-fill-buffer rule changes the result only when enabled', hp1.run_loop(its) > hp2.run_loop(its))
+
+# ---- UML members -----------------------------------------------------------------------------------------------------------------------------------------------------
+check('MSHRFile.effective_parallel_latency batches by the entry count', MSHRFile(2).effective_parallel_latency([10, 9, 8, 7]) == 10 + 8)
+check('CoherenceFabric / OSPageManager / DRAMController formulas', CoherenceFabric().transfer_ownership(0, True) == 60.0 and OSPageManager().mmap_first_touch_unmap(8192) == 2 * 1500 + 2500 and abs(DRAMController(65, 40).transfer(64, 3.0) - (65 * 3 + 64 / 40 * 3)) < 1e-9)
+hp = generic_platform(); iso = hp.mem.execute_gather(GatherDescriptor(0, [4, 4], [4096, 64], 64)); check('execute_gather (one gather) returns a latency in cycles', iso > 0)
+cf = generic_platform(); cyc = cf.run_loop([LoopIteration([g(0)], 0.0, 3, 0, coherence=[(0, True)])] * 10); check('transfers of one line serialize (ping-pong)', cyc >= cf.fabric.false_sharing_penalty * 0.99, f'{cyc:.1f}')
+
+# ---- platform independence: the SAME classes make machines of different size/shape; the knee moves with the parameter -------------------------------------------------------------
+def knee(l2):
+    hp = generic_platform(l2_size_bytes=l2, llc_size_bytes=16 << 20, l1_size_bytes=8192); import random; r = random.Random(2); lines = (384 * 1024) // 64
+    return hp.run_loop([LoopIteration([g(r.randrange(lines) * 64)], 0.0, 3, 1) for _ in range(40000)])
+check('a 384 KiB working set is served by L2 or by the LLC depending on the L2 SIZE PARAMETER only', knee(128 * 1024) > 1.8 * knee(1024 * 1024), f'{knee(128 * 1024):.1f} vs {knee(1024 * 1024):.1f}')
+twolevel = generic_platform(); twolevel.mem.llc = None; r = twolevel.run_loop([LoopIteration([g(i * 64)], 0.0, 3, 1) for i in range(500)]); check('a hierarchy without LLC (composition only) runs', r > 0)
+
+# ---- profile adapter --------------------------------------------------------------------------------------------------------------------------------------------------
+conf = os.environ.get('MACHINE_CONF', os.path.join(os.path.dirname(__file__), '..', '..', '..', '..', '..', '..', 'config', 'machine.conf')); conf = os.path.abspath(conf)
+if os.path.exists(conf):
+    hp, pv = platform_from_profile(conf, conf.replace('machine.conf', 'machine.fingerprint'))
+    check('profile adapter builds the platform by parameter setting; every parameter has a provenance', len(pv.items) >= 25 and hp.mem.mshrs.max_entries >= 1)
+    check('unmeasured structure is reported as DEFAULT, not as measured', 'l2_assoc' in pv.defaults() and pv.items['mshr_entries'] is Prov.MEASURED)
+print('\n%d/%d checks passed' % (sum(OK), len(OK))); sys.exit(0 if all(OK) else 1)
