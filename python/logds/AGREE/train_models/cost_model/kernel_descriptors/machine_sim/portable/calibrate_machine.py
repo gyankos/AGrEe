@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Measure the constants of THIS machine for the generic machine simulator (machine_sim/hw.py). Needs only Python 3 and a C compiler (probes.c is compiled here); Linux.
+usage: calibrate_machine.py [--out machine_constants.json] [--core N] [--quick] [--cc gcc]
+Every constant is written with its provenance (os = sysfs / sysconf, measured = a probe, derived = computed from measured values) and the method. Nothing is taken from a table of CPUs.
+What is measured: latency ladder (cache sizes by knee, plateau latencies, DRAM latency), memory-level parallelism (fill buffers), DRAM bandwidth, TLB reach and latencies, L1 associativity
+(only if sysfs lacks it), FMA latency / throughput, core clock, reorder window and scheduler (waiting-uop) window. What is NOT measured (generic defaults in the simulator, reported as such): L2 / LLC associativity when sysfs
+lacks them, prefetcher geometry, page-walk cache size, number of page walkers, nested-walk factor."""
+import argparse, glob, json, math, os, platform, shutil, statistics, subprocess, sys, tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+class Machine:
+    def __init__(self, cc, core, workdir):
+        self.core = core; self.exe = os.path.join(workdir, 'probes')
+        for flags in (['-O2', '-march=native', '-ffp-contract=fast'], ['-O2', '-ffp-contract=fast']):
+            if subprocess.run([cc, *flags, '-o', self.exe, os.path.join(HERE, 'probes.c')], capture_output=True).returncode == 0: break
+        else: raise SystemExit('could not compile probes.c with ' + cc)
+
+    def run(self, *args, timeout=600):
+        cmd = [self.exe, *map(str, args)]
+        if shutil.which('taskset') and self.core is not None: cmd = ['taskset', '-c', str(self.core), *cmd]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        if r.returncode: return None
+        return float(r.stdout.strip().splitlines()[-1].split(',')[1])
+
+
+def sysfs_caches():
+    out = {}
+    for d in sorted(glob.glob('/sys/devices/system/cpu/cpu0/cache/index*')):
+        def rd(f):
+            try: return open(os.path.join(d, f)).read().strip()
+            except OSError: return None
+        lvl, typ, size, ways, line = rd('level'), rd('type'), rd('size'), rd('ways_of_associativity'), rd('coherency_line_size')
+        if not size or typ == 'Instruction': continue
+        mult = {'K': 1 << 10, 'M': 1 << 20, 'G': 1 << 30}.get(size[-1], 1); b = int(size[:-1] if size[-1] in 'KMG' else size) * mult
+        out[int(lvl)] = dict(bytes=b, ways=int(ways) if ways else None, line=int(line) if line else None)
+    return out
+
+
+def plateaus(ladder, jump=1.35, min_points=2):
+    """[(first span, last span, median ns)] of the latency ladder: a new level starts when the latency exceeds `jump` x the running plateau median; segments shorter than `min_points` are transitions"""
+    segs = []; cur = []
+    for span, ns in ladder:
+        if cur and ns > jump * statistics.median(v for _, v in cur[-3:]): segs.append(cur); cur = []
+        cur.append((span, ns))
+    if cur: segs.append(cur)
+    return [(sg[0][0], sg[-1][0], statistics.median(v for _, v in sg)) for sg in segs if len(sg) >= min_points]
+
+
+def line_bytes():
+    try: return int(open('/sys/devices/system/cpu/cpu0/cache/index0/coherency_line_size').read())
+    except (OSError, ValueError): return 64
+
+
+def main():
+    ap = argparse.ArgumentParser(); ap.add_argument('--out', default='machine_constants.json'); ap.add_argument('--core', type=int, default=None); ap.add_argument('--quick', action='store_true')
+    ap.add_argument('--cc', default=os.environ.get('CC', 'gcc')); a = ap.parse_args()
+    core = a.core if a.core is not None else (sorted(os.sched_getaffinity(0))[-1] if hasattr(os, 'sched_getaffinity') else None)
+    work = tempfile.mkdtemp(prefix='msim_'); M = Machine(a.cc, core, work); C = {}; T = {}
+    def put(name, value, prov, method): C[name] = dict(value=value, prov=prov, method=method); print(f'  {name:22s} {value!s:>14s}  [{prov}] {method}', flush=True)
+    print(f'calibrating on core {core}; compiler {a.cc}')
+    put('line', line_bytes(), 'os', 'sysfs coherency_line_size (64 if absent)'); put('page_size', os.sysconf('SC_PAGESIZE'), 'os', 'sysconf')
+    try: huge = int(open('/sys/kernel/mm/transparent_hugepage/hpage_pmd_size').read()); put('huge_page_size', huge, 'os', 'sysfs transparent_hugepage')
+    except OSError: huge = 2 << 20
+    try: thp_mode = open('/sys/kernel/mm/transparent_hugepage/enabled').read(); thp_ok = '[never]' not in thp_mode
+    except OSError: thp_mode, thp_ok = 'unknown', False
+    thp = 1 if thp_ok else 0; T['thp_mode'] = thp_mode.strip(); caches = sysfs_caches(); T['sysfs_caches'] = caches
+    # ---- clock, FMA ------------------------------------------------------------------------------------------------------------------------------------------------
+    clk = M.run('clock'); fl, ft = M.run('fma', 'lat'), M.run('fma', 'tp')
+    if clk: put('clock_ghz', round(clk, 4), 'measured', 'dependent register-add chain (1 cycle each)')
+    if fl and ft: put('fma_lat_ns', fl, 'measured', 'dependent vector FMA chain'); put('fma_tp_ns', ft, 'measured', '8 independent vector FMA chains')
+    # ---- latency ladder ---------------------------------------------------------------------------------------------------------------------------------------------
+    lo, hi = 12, 28; steps = [x / (1 if a.quick else 2) for x in range(lo * (1 if a.quick else 2), hi * (1 if a.quick else 2) + 1)]
+    ladder = []
+    for lg in steps:
+        span = int(2 ** lg); v = M.run('chase', 0, span, 0, 1, thp)
+        if v: ladder.append((span, v))
+    T['latency_ladder'] = ladder; pl = plateaus(ladder); T['plateaus'] = pl
+    l1b = caches.get(1, {}).get('bytes') or (pl[0][1] if pl else None)
+    l2b = caches.get(2, {}).get('bytes') or (pl[1][1] if len(pl) > 1 else None)
+    if len(pl) >= 3: llc_knee = pl[-2][1]                                                    # the last cache plateau ends where DRAM starts
+    else: llc_knee = None
+    put('l1_size_bytes', l1b, 'os' if 1 in caches else 'measured', 'sysfs' if 1 in caches else 'knee of the latency ladder')
+    put('l2_size_bytes', l2b, 'os' if 2 in caches else 'measured', 'sysfs' if 2 in caches else 'knee of the latency ladder')
+    sys_llc = max([v['bytes'] for k, v in caches.items() if k >= 3], default=None); T['sysfs_llc_bytes'] = sys_llc
+    llc = llc_knee or sys_llc
+    if llc and sys_llc and sys_llc < llc: llc = sys_llc
+    put('llc_size_bytes', int(llc) if llc else None, 'measured', 'end of the last cache plateau of the latency ladder (effective for this process / VM; sysfs may report the whole socket: %s)' % sys_llc)
+    def med(lo_b, hi_b):
+        v = [ns for s, ns in ladder if lo_b <= s <= hi_b]; return statistics.median(v) if v else None
+    if l1b: put('l1_ns', med(0, l1b / 2), 'measured', 'ladder below half of L1')
+    if l1b and l2b: put('l2_ns', med(2 * l1b, l2b / 2), 'measured', 'ladder between 2 x L1 and L2 / 2')
+    if l2b and llc: put('llc_ns', med(2 * l2b, llc / 2) or med(l2b, llc), 'measured', 'ladder between 2 x L2 and LLC / 2')
+    if llc: put('dram_ns', med(8 * llc, 1 << 40) or ladder[-1][1], 'measured', 'ladder beyond 8 x LLC (huge pages: no TLB cost)')
+    for k, name in ((1, 'l1_assoc'), (2, 'l2_assoc'), (3, 'llc_assoc')):
+        if k in caches and caches[k]['ways']: put(name, caches[k]['ways'], 'os', 'sysfs')
+    if 1 in caches and 'l1_assoc' not in C and l1b:
+        base = M.run('chase', 1, 1, 1 << 18, 1, 0); ways = 1
+        for K in range(2, 33):
+            v = M.run('chase', 1, K, 1 << 18, 1, 0)
+            if v and base and v > 1.6 * base: break
+            ways = K
+        put('l1_assoc', ways, 'measured', 'K lines at a 256 KiB stride stay in L1 up to K = ways')
+    # ---- parallelism, bandwidth ------------------------------------------------------------------------------------------------------------------------------------
+    far = int(min(max(8 * (llc or (16 << 20)), 1 << 27), 1 << 29)); sweep = []
+    for k in (1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 20, 24, 32, 48):
+        v = M.run('chase', 0, far, 0, k, thp)
+        if v: sweep.append((k, v))
+    T['chain_sweep'] = sweep
+    if sweep: best = min(v for _, v in sweep); put('mshr_entries', next(k for k, v in sweep if v <= 1.12 * best), 'measured', 'fewest independent chains within 12% of the best ns/access (DRAM span, huge pages)')
+    bwv = M.run('bw', far, 2)
+    if bwv: put('dram_bandwidth_gbps', bwv, 'measured', 'sequential vector read beyond the LLC, one core')
+    # ---- TLB ladder -------------------------------------------------------------------------------------------------------------------------------------------------
+    tl = []; maxn = int((l2b or (1 << 20)) // 128)
+    for lg in range(3, 20):
+        n = 1 << lg
+        if n > maxn: break
+        v = M.run('chase', 2, n, 0, 1, 0)
+        if v: tl.append((n, v))
+    T['tlb_ladder'] = tl
+    if len(tl) >= 4:
+        base = statistics.median([v for n, v in tl[:2]]); step = [(n, v) for n, v in tl if v > base * 1.25 + 0.3]
+        if step:
+            dtlb = max(2, step[0][0] // 2); put('dtlb_l1_entries', dtlb, 'measured', 'pages at which the dependent chase first slows (data cache resident)')
+            plat2 = [v for n, v in tl if dtlb * 2 <= n <= dtlb * 8]; p2 = statistics.median(plat2) if plat2 else None
+            if p2: put('dtlb_l2_latency_ns', max(0.0, p2 - base), 'measured', 'second-level TLB hit time: plateau after the first knee minus the resident plateau')
+            big = [(n, v) for n, v in tl if p2 and v > 1.5 * p2 + 1.0]
+            if big: put('dtlb_l2_entries', max(dtlb, big[0][0] // 2), 'measured', 'pages at which the chase leaves the second plateau')
+            if tl[-1][1] > 1.5 * (p2 or base): put('page_walk_ns', tl[-1][1] - base, 'measured', 'largest page count of the ladder minus the resident plateau')
+    # ---- reorder window ---------------------------------------------------------------------------------------------------------------------------------------------
+    nops = [0, 16, 32, 64, 96, 128, 192, 256, 320, 384, 448, 512, 640, 768, 1024]; rb = [(n, M.run('rob', n)) for n in nops]; rb = [(n, v) for n, v in rb if v]; T['rob_ladder'] = rb
+    if len(rb) > 5:
+        t0, t1 = rb[0][1], rb[-1][1]
+        if t1 > 1.5 * t0:
+            mid = t0 + 0.5 * (t1 - t0); n = next((n for n, v in rb if v >= mid), rb[-1][0]); put('rob_entries', n, 'measured', 'NOPs between two independent misses at which the pair time reaches the midpoint between overlapped and serialized')
+        else: put('rob_entries', rb[-1][0], 'measured', 'no serialization up to %d NOPs: the window is at least that large' % rb[-1][0])
+    ns = [0, 16, 32, 48, 64, 96, 128, 160, 192, 256, 320, 384, 512]; rl = [(n, M.run('rs', n)) for n in ns]; rl = [(n, v) for n, v in rl if v]; T['rs_ladder'] = rl
+    if len(rl) > 5:
+        t0, t1 = rl[0][1], rl[-1][1]
+        if t1 > 1.5 * t0:
+            mid = t0 + 0.5 * (t1 - t0); n = next((n for n, v in rl if v >= mid), rl[-1][0]); put('scheduler_entries', n, 'measured', 'dependent (waiting) FP adds between two independent misses at which the pair time reaches the midpoint: the scheduler holds the waiting uops')
+        else: put('scheduler_entries', rl[-1][0], 'measured', 'no serialization up to %d waiting uops: at least that large' % rl[-1][0])
+    meta = dict(cpu=platform.processor() or platform.machine(), python=sys.version.split()[0], core=core, quick=a.quick, thp=T['thp_mode'], note='not measured (generic defaults in the simulator): prefetcher geometry, page-walk cache, walkers, nested factor, associativity where sysfs is silent')
+    json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1); print('wrote', a.out)
+
+
+if __name__ == '__main__': main()

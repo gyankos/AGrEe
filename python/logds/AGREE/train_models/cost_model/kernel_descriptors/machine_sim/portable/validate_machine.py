@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Cross-validation of the simulated machine against THIS machine. For each access-pattern case the real time is measured by probes.c (one process, pinned) and the same pattern is replayed
+through the simulator built from machine_constants.json (build_machine.py). Cases are labelled
+   calibration  the pattern the constants were derived from (a consistency check of the calibration, not evidence),
+   heldout      patterns NOT used to derive any constant (the cross-validation): parallelism, 4 KiB pages vs huge pages, TLB reach, set conflicts, runs under compute, strides, bandwidth.
+usage: validate_machine.py [--constants machine_constants.json] [--out validation_report.json] [--core N] [--quick] [--set name=value ...]
+Output: one row per case (real ns, simulated ns, signed error), a summary per family, and the JSON report to send back. A relative error is sim/real - 1 (positive: the simulator is slower)."""
+import argparse, json, os, random, statistics, sys, tempfile, time
+HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
+import calibrate_machine as cal, build_machine as bm
+from machine_sim.hw import GatherDescriptor, LoopIteration
+
+CAP = 250000          # simulated accesses per case (a Python simulator): bigger resident spans are replayed with fresh random addresses
+
+
+def g(addr, n=1, stride=64): return GatherDescriptor(addr, [n], [stride], 64)
+
+
+def sim_chase(path, ov, span, chains, thp, rng, cap):
+    hp, P, _ = bm.platform_from_constants(path, thp_enabled=bool(thp == 1), **ov); lines = max(2, span // 64)
+    mk = lambda order: [LoopIteration([g(o * 64)], 0.0, 3, chains) for o in order]
+    if lines <= cap: order = list(range(lines)); rng.shuffle(order); return hp, hp.run_loop(mk(order), warm=True)
+    return hp, hp.run_loop(mk([rng.randrange(lines) for _ in range(cap)]), warm=True, warmup=mk([rng.randrange(lines) for _ in range(cap)]))      # fresh addresses: steady-state caches, TLBs and page-table lines
+
+
+def sim_stride_chase(path, ov, K, stride, rng):
+    hp, P, _ = bm.platform_from_constants(path, **ov); order = list(range(K)); rng.shuffle(order); seq = order * max(1, 20000 // K)
+    return hp, hp.run_loop([LoopIteration([g(o * stride)], 0.0, 3, 1) for o in seq], warm=True)
+
+
+def sim_pages(path, ov, N, thp, rng):
+    hp, P, _ = bm.platform_from_constants(path, thp_enabled=bool(thp == 1), **ov); ps = hp.mem.mmu.effective_page_size(); order = list(range(N)); rng.shuffle(order); seq = order * max(1, 20000 // N)
+    return hp, hp.run_loop([LoopIteration([g(i * ps + ((i * 2654435761) % (ps // 64)) * 64)], 0.0, 3, 1) for i in seq], warm=True)
+
+
+def sim_runwalk(path, ov, mode, span, run, stride, fma, thp, rng, llc):
+    hp, P, _ = bm.platform_from_constants(path, thp_enabled=bool(thp == 1), **ov); vb = 64; run = max(vb, run // vb * vb); nv = run // vb; slots = max(span // run, 1); n = 8192
+    def mk():
+        its = []
+        for i in range(n):
+            if mode == 0: off = rng.randrange(slots) * run
+            elif mode == 1: off = (i * stride) % (slots * run)
+            else: st = max(stride, vb); off = (i % max(span // st, 1)) * st
+            its.append(LoopIteration([g(off, nv, vb)], nv * fma * hp.core.fma_latency_cycles, nv * (1 + fma) + 2, 0, waiting_uops=nv * fma))      # the FMA chain waits in the scheduler
+        return its
+    its = mk()
+    return hp, hp.run_loop(its, warm=True, warmup=mk() if mode == 0 else None)
+
+
+def sim_stream(path, ov, rng):
+    hp, P, _ = bm.platform_from_constants(path, **ov); n = 60000
+    return hp, hp.run_loop([LoopIteration([g(i * 64)], 0.0, 3, 0) for i in range(n)], warm=False)
+
+
+def main():
+    ap = argparse.ArgumentParser(); ap.add_argument('--constants', default='machine_constants.json'); ap.add_argument('--out', default='validation_report.json'); ap.add_argument('--core', type=int, default=None)
+    ap.add_argument('--quick', action='store_true'); ap.add_argument('--reps', type=int, default=3); ap.add_argument('--set', action='append', default=[]); ap.add_argument('--cc', default=os.environ.get('CC', 'gcc')); a = ap.parse_args()
+    ov = {k: bm.coerce(v) for k, v in (x.split('=') for x in a.set)}
+    K = json.load(open(a.constants)); C = {k: v['value'] for k, v in K['constants'].items()}; T = K['tables']
+    core = a.core if a.core is not None else K['meta'].get('core'); M = cal.Machine(a.cc, core, tempfile.mkdtemp(prefix='msim_')); rng = random.Random(11); cap = 60000 if a.quick else CAP
+    l1, l2, llc = C['l1_size_bytes'], C['l2_size_bytes'], C['llc_size_bytes']; line = C['line']; thp_ok = '[never]' not in T.get('thp_mode', ''); H = 1 if thp_ok else 0
+    far = int(min(16 * llc, 1 << 29)); dtlb, stlb = C.get('dtlb_l1_entries', 64), C.get('dtlb_l2_entries', 1024); ways = C.get('l1_assoc', 8); maxn = int(l2 // 128); cases = []
+    def add(family, role, label, real_args, sim_fn): cases.append((family, role, label, real_args, sim_fn))
+    spans = [l1 // 2, 4 * l1, l2 // 2, 4 * l2, llc // 2, 4 * llc, far]
+    for s in (spans[:3] + spans[3:] if not a.quick else [spans[0], spans[2], spans[4], spans[6]]):
+        if s // line <= cap or s >= 2 * llc: add('latency ladder (huge pages)', 'calibration', f'span {s >> 10} KiB', ('chase', 0, s, 0, 1, H), lambda s=s: sim_chase(a.constants, ov, s, 1, H, rng, cap))
+    for s in ([4 * l2, llc // 2, 4 * llc, far] if not a.quick else [4 * l2, far]):
+        if s // line <= cap or s >= 2 * llc: add('4 KiB pages vs huge', 'heldout', f'span {s >> 10} KiB, 4 KiB pages', ('chase', 0, s, 0, 1, 0), lambda s=s: sim_chase(a.constants, ov, s, 1, 0, rng, cap))
+    for ch in ((2, 4, 8, 16) if not a.quick else (4, 16)):
+        for s in ([4 * l2, far] if not a.quick else [far]):
+            add('parallel chains', 'heldout', f'{ch} chains, span {s >> 10} KiB', ('chase', 0, s, 0, ch, 0), lambda s=s, ch=ch: sim_chase(a.constants, ov, s, ch, 0, rng, cap))
+    for n in sorted({max(4, dtlb // 2), dtlb * 4, max(8, stlb // 2), stlb * 2, stlb * 8}):
+        if n <= maxn: add('TLB reach', 'calibration' if n in (dtlb * 4, stlb * 2) else 'heldout', f'{n} pages', ('chase', 2, n, 0, 1, 0), lambda n=n: sim_pages(a.constants, ov, n, 0, rng))
+    for K_, st in ((max(2, ways // 2), 4096), (ways + 1, 4096), (2 * ways, 4096), (2 * ways, 65536), (2 * ways, 1 << 20)):
+        add('set conflicts', 'heldout', f'{K_} lines at stride {st}', ('chase', 1, K_, st, 1, 0), lambda K_=K_, st=st: sim_stride_chase(a.constants, ov, K_, st, rng))
+    for s in ([l2 // 2, far] if not a.quick else [far]):
+        for run in (64, 256):
+            for f in (1, 4, 16): add('runs under compute', 'heldout', f'span {s >> 10} KiB run {run} fma {f}', ('runwalk', 0, s, run, 0, f, 2), lambda s=s, run=run, f=f: sim_runwalk(a.constants, ov, 0, s, run, 0, f, 2, rng, llc))
+    for st in ((256, 4096, 65536) if not a.quick else (4096,)):
+        for run in (64, 256): add('strided runs', 'heldout', f'stride {st} run {run}', ('runwalk', 1, far, run, st, 1, 2), lambda st=st, run=run: sim_runwalk(a.constants, ov, 1, far, run, st, 1, 2, rng, llc))
+    add('streaming read', 'calibration', f'span {far >> 20} MiB', ('bw', far, 2), lambda: sim_stream(a.constants, ov, rng))
+    rows = []; t0 = time.time()
+    for family, role, label, args, fn in cases:
+        vals = sorted(v for v in (M.run(*args) for _ in range(a.reps)) if v); real = vals[len(vals) // 2] if vals else None; spread = vals[-1] / vals[0] - 1 if vals else 0
+        if real is None or real <= 0: print(f'  skip {family} {label}: probe unavailable'); continue
+        if args[0] == 'bw': real = line / (real)                          # GB/s -> ns per line
+        hp, cyc = fn(); sim = hp.cycles_to_ns(cyc)
+        if args[0] == 'chase' and args[1] == 0: pass
+        rows.append(dict(family=family, role=role, label=label, real_ns=real, sim_ns=sim, err=sim / real - 1, real_spread=spread)); print(f'{family:30s} {role:11s} {label:40s} real {real:9.2f}  sim {sim:9.2f}  {100 * (sim / real - 1):+7.1f}%  noise {100 * spread:4.0f}%{"  NOISY" if spread > 0.25 else ""}   ({time.time() - t0:.0f}s)', flush=True)
+    print('\nsummary (median |error| / max |error|, signed median):')
+    for role in ('calibration', 'heldout'):
+        for fam in sorted({r['family'] for r in rows if r['role'] == role}):
+            e = [r['err'] for r in rows if r['family'] == fam and r['role'] == role]; print(f'  {role:11s} {fam:30s} n={len(e):2d}  {100 * statistics.median(map(abs, e)):6.1f}% / {100 * max(map(abs, e)):6.1f}%   signed {100 * statistics.median(e):+6.1f}%')
+    for role in ('calibration', 'heldout'):
+        e = [abs(r['err']) for r in rows if r['role'] == role]
+        if e: print(f'  ALL {role:11s} n={len(e)} median {100 * statistics.median(e):.1f}%  90th {100 * sorted(e)[int(0.9 * (len(e) - 1))]:.1f}%')
+    json.dump(dict(meta=K['meta'], overrides=ov, rows=rows), open(a.out, 'w'), indent=1); print('wrote', a.out)
+
+
+if __name__ == '__main__': main()

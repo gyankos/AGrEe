@@ -1,0 +1,533 @@
+{
+ "meta": {
+  "cpu": "x86_64",
+  "python": "3.13.18",
+  "core": 0,
+  "quick": false,
+  "thp": "always [madvise] never",
+  "note": "not measured (generic defaults in the simulator): prefetcher geometry, page-walk cache, walkers, nested factor, associativity where sysfs is silent"
+ },
+ "constants": {
+  "line": {
+   "value": 64,
+   "prov": "os",
+   "method": "sysfs coherency_line_size (64 if absent)"
+  },
+  "page_size": {
+   "value": 4096,
+   "prov": "os",
+   "method": "sysconf"
+  },
+  "huge_page_size": {
+   "value": 2097152,
+   "prov": "os",
+   "method": "sysfs transparent_hugepage"
+  },
+  "clock_ghz": {
+   "value": 3.7535,
+   "prov": "measured",
+   "method": "dependent register-add chain (1 cycle each)"
+  },
+  "fma_lat_ns": {
+   "value": 1.139869,
+   "prov": "measured",
+   "method": "dependent vector FMA chain"
+  },
+  "fma_tp_ns": {
+   "value": 0.142392,
+   "prov": "measured",
+   "method": "8 independent vector FMA chains"
+  },
+  "l1_size_bytes": {
+   "value": 49152,
+   "prov": "os",
+   "method": "sysfs"
+  },
+  "l2_size_bytes": {
+   "value": 2097152,
+   "prov": "os",
+   "method": "sysfs"
+  },
+  "llc_size_bytes": {
+   "value": 11863283,
+   "prov": "measured",
+   "method": "end of the last cache plateau of the latency ladder (effective for this process / VM; sysfs may report the whole socket: 528482304)"
+  },
+  "l1_ns": {
+   "value": 1.571755,
+   "prov": "measured",
+   "method": "ladder below half of L1"
+  },
+  "l2_ns": {
+   "value": 4.688668,
+   "prov": "measured",
+   "method": "ladder between 2 x L1 and L2 / 2"
+  },
+  "llc_ns": {
+   "value": 70.392248,
+   "prov": "measured",
+   "method": "ladder between 2 x L2 and LLC / 2"
+  },
+  "dram_ns": {
+   "value": 155.7937875,
+   "prov": "measured",
+   "method": "ladder beyond 8 x LLC (huge pages: no TLB cost)"
+  },
+  "l1_assoc": {
+   "value": 12,
+   "prov": "os",
+   "method": "sysfs"
+  },
+  "l2_assoc": {
+   "value": 16,
+   "prov": "os",
+   "method": "sysfs"
+  },
+  "llc_assoc": {
+   "value": 16,
+   "prov": "os",
+   "method": "sysfs"
+  },
+  "mshr_entries": {
+   "value": 32,
+   "prov": "measured",
+   "method": "fewest independent chains within 12% of the best ns/access (DRAM span, huge pages)"
+  },
+  "dram_bandwidth_gbps": {
+   "value": 18.122452,
+   "prov": "measured",
+   "method": "sequential vector read beyond the LLC, one core"
+  },
+  "dtlb_l1_entries": {
+   "value": 64,
+   "prov": "measured",
+   "method": "pages at which the dependent chase first slows (data cache resident)"
+  },
+  "dtlb_l2_latency_ns": {
+   "value": 1.8066805000000001,
+   "prov": "measured",
+   "method": "second-level TLB hit time: plateau after the first knee minus the resident plateau"
+  },
+  "dtlb_l2_entries": {
+   "value": 512,
+   "prov": "measured",
+   "method": "pages at which the chase leaves the second plateau"
+  },
+  "page_walk_ns": {
+   "value": 37.7769025,
+   "prov": "measured",
+   "method": "largest page count of the ladder minus the resident plateau"
+  },
+  "rob_entries": {
+   "value": 448,
+   "prov": "measured",
+   "method": "NOPs between two independent misses at which the pair time reaches the midpoint between overlapped and serialized"
+  },
+  "scheduler_entries": {
+   "value": 96,
+   "prov": "measured",
+   "method": "dependent (waiting) FP adds between two independent misses at which the pair time reaches the midpoint: the scheduler holds the waiting uops"
+  }
+ },
+ "tables": {
+  "thp_mode": "always [madvise] never",
+  "sysfs_caches": {
+   "1": {
+    "bytes": 49152,
+    "ways": 12,
+    "line": 64
+   },
+   "2": {
+    "bytes": 2097152,
+    "ways": 16,
+    "line": 64
+   },
+   "3": {
+    "bytes": 528482304,
+    "ways": 16,
+    "line": 64
+   }
+  },
+  "latency_ladder": [
+   [
+    4096,
+    1.537979
+   ],
+   [
+    5792,
+    1.641156
+   ],
+   [
+    8192,
+    1.537949
+   ],
+   [
+    11585,
+    1.537961
+   ],
+   [
+    16384,
+    1.86004
+   ],
+   [
+    23170,
+    1.605531
+   ],
+   [
+    32768,
+    1.788456
+   ],
+   [
+    46340,
+    3.04075
+   ],
+   [
+    65536,
+    4.627148
+   ],
+   [
+    92681,
+    4.658568
+   ],
+   [
+    131072,
+    4.688668
+   ],
+   [
+    185363,
+    4.424264
+   ],
+   [
+    262144,
+    4.924343
+   ],
+   [
+    370727,
+    4.476176
+   ],
+   [
+    524288,
+    4.637561
+   ],
+   [
+    741455,
+    4.938678
+   ],
+   [
+    1048576,
+    5.530346
+   ],
+   [
+    1482910,
+    5.174367
+   ],
+   [
+    2097152,
+    56.148972
+   ],
+   [
+    2965820,
+    73.117222
+   ],
+   [
+    4194304,
+    75.387062
+   ],
+   [
+    5931641,
+    65.397434
+   ],
+   [
+    8388608,
+    59.437932
+   ],
+   [
+    11863283,
+    74.23865
+   ],
+   [
+    16777216,
+    99.852101
+   ],
+   [
+    23726566,
+    141.128165
+   ],
+   [
+    33554432,
+    125.768493
+   ],
+   [
+    47453132,
+    159.079782
+   ],
+   [
+    67108864,
+    166.143444
+   ],
+   [
+    94906265,
+    192.88429
+   ],
+   [
+    134217728,
+    172.437706
+   ],
+   [
+    189812531,
+    139.149869
+   ],
+   [
+    268435456,
+    136.626976
+   ]
+  ],
+  "plateaus": [
+   [
+    4096,
+    32768,
+    1.605531
+   ],
+   [
+    65536,
+    1482910,
+    4.673617999999999
+   ],
+   [
+    2097152,
+    11863283,
+    69.257328
+   ],
+   [
+    23726566,
+    268435456,
+    150.1039735
+   ]
+  ],
+  "sysfs_llc_bytes": 528482304,
+  "chain_sweep": [
+   [
+    1,
+    138.755729
+   ],
+   [
+    2,
+    70.210992
+   ],
+   [
+    3,
+    46.172957
+   ],
+   [
+    4,
+    36.151837
+   ],
+   [
+    6,
+    25.268627
+   ],
+   [
+    8,
+    19.228191
+   ],
+   [
+    10,
+    15.488392
+   ],
+   [
+    12,
+    13.243944
+   ],
+   [
+    14,
+    12.117969
+   ],
+   [
+    16,
+    10.450149
+   ],
+   [
+    20,
+    8.686511
+   ],
+   [
+    24,
+    8.058633
+   ],
+   [
+    32,
+    7.340663
+   ],
+   [
+    48,
+    6.624773
+   ]
+  ],
+  "tlb_ladder": [
+   [
+    8,
+    1.549594
+   ],
+   [
+    16,
+    1.537929
+   ],
+   [
+    32,
+    1.538789
+   ],
+   [
+    64,
+    1.549664
+   ],
+   [
+    128,
+    3.353612
+   ],
+   [
+    256,
+    3.343789
+   ],
+   [
+    512,
+    3.350442
+   ],
+   [
+    1024,
+    6.260487
+   ],
+   [
+    2048,
+    9.872233
+   ],
+   [
+    4096,
+    17.14759
+   ],
+   [
+    8192,
+    31.834278
+   ],
+   [
+    16384,
+    39.320664
+   ]
+  ],
+  "rob_ladder": [
+   [
+    0,
+    27.835718
+   ],
+   [
+    16,
+    27.066592
+   ],
+   [
+    32,
+    30.41182
+   ],
+   [
+    64,
+    39.637775
+   ],
+   [
+    96,
+    51.94767
+   ],
+   [
+    128,
+    57.20572
+   ],
+   [
+    192,
+    69.11105
+   ],
+   [
+    256,
+    94.633805
+   ],
+   [
+    320,
+    96.573125
+   ],
+   [
+    384,
+    99.22133
+   ],
+   [
+    448,
+    114.571633
+   ],
+   [
+    512,
+    163.566213
+   ],
+   [
+    640,
+    174.246213
+   ],
+   [
+    768,
+    176.265235
+   ],
+   [
+    1024,
+    190.36247
+   ]
+  ],
+  "rs_ladder": [
+   [
+    0,
+    31.014267
+   ],
+   [
+    16,
+    53.328942
+   ],
+   [
+    32,
+    71.579685
+   ],
+   [
+    48,
+    102.470845
+   ],
+   [
+    64,
+    106.53657
+   ],
+   [
+    96,
+    175.26995
+   ],
+   [
+    128,
+    213.403965
+   ],
+   [
+    160,
+    217.812647
+   ],
+   [
+    192,
+    213.464022
+   ],
+   [
+    256,
+    218.156085
+   ],
+   [
+    320,
+    193.467533
+   ],
+   [
+    384,
+    195.363195
+   ],
+   [
+    512,
+    207.673737
+   ]
+  ]
+ }
+}

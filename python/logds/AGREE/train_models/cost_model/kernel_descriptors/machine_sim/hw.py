@@ -38,7 +38,10 @@ class FramePolicy(Enum):
 # ----------------------------------------------------------------------------------------------------------------------------------------------------------------
 class SetAssocLRU:
     def __init__(self, entries: int, ways: int):
-        self.ways = max(1, int(ways)); self.num_sets = max(1, int(entries) // self.ways); self.sets = [OrderedDict() for _ in range(self.num_sets)]
+        """capacity `entries`, nominal associativity `ways`. Hardware indexes by address BITS: the number of sets is a power of two (floor of entries / ways); a capacity that is not a power of
+        two (an effective LLC of 11.8 MB) is kept by adjusting the ways per set, so that regular strides alias exactly as they do with bit indexing."""
+        entries = max(1, int(entries)); nominal = max(1, int(ways)); self.num_sets = 1 << max(0, (max(1, entries // nominal)).bit_length() - 1)
+        self.ways = max(1, round(entries / self.num_sets)); self.sets = [OrderedDict() for _ in range(self.num_sets)]
 
     def contains(self, set_idx: int, tag: int) -> bool:
         s = self.sets[set_idx % self.num_sets]
@@ -229,6 +232,7 @@ class Prefetcher:
     min_train: int = 2
     distance: int = 4
     boundary_bytes: int = 4096
+    max_stride_bytes: Optional[int] = None      # largest stride the stride engine follows (None: unlimited; 0: stride engine off)
     def __post_init__(self): self._stride: "OrderedDict[int, list]" = OrderedDict(); self._stream: "OrderedDict[int, list]" = OrderedDict(); self.issued = 0
 
     def _table(self, t, key):
@@ -250,7 +254,7 @@ class Prefetcher:
                     s = line - e[0]
                     if s != 0 and s == e[1]: e[2] += 1
                     elif s != 0: e[1], e[2] = s, 0
-                    if e[2] >= self.min_train and e[1] != 0: out += self._ahead(a, e[1] * ls)
+                    if e[2] >= self.min_train and e[1] != 0 and (self.max_stride_bytes is None or abs(e[1] * ls) <= self.max_stride_bytes): out += self._ahead(a, e[1] * ls)
                 e[0] = line
             if self.stream_enabled:
                 e = self._table(self._stream, a // self.boundary_bytes)
@@ -361,6 +365,7 @@ class LoopIteration:
     uops: int = 4
     dep_distance: int = 0                    # addresses depend on the result of iteration i - dep_distance (0 = independent)
     coherence: List[Tuple[int, bool]] = field(default_factory=list)      # (line, is_false_sharing) ownership transfers of this iteration
+    waiting_uops: int = 0                    # uops of the iteration that wait for an operand (dependent chain): they occupy the scheduler, not only the reorder buffer
 
 
 @dataclass
@@ -370,17 +375,20 @@ class CorePipeline:
     clock_ghz: float = 3.0
     loop_overhead_cycles: float = 2.0
     fma_latency_cycles: float = 4.0
+    scheduler_entries: Optional[int] = None      # reservation-station capacity for waiting uops (None: not a limit beyond the reorder buffer)
 
     def execute_ops(self, fmas: int, nops: int = 0) -> float: return fmas / self.fma_units + nops / 4.0 + self.loop_overhead_cycles
     def chain_cycles(self, fmas: int) -> float: return fmas * self.fma_latency_cycles          # dependent accumulator chain
 
     def schedule(self, iters: List[LoopIteration], recs: List[List[AccessRecord]], mem: MemorySubsystem, fabric: CoherenceFabric, dram_lines: float = 0.0) -> float:
-        """Overlap of compute and memory follows from three resources, not from a parameter: the reorder window (iteration i cannot start before i-k is done, k = rob_entries // uops), the
+        """Overlap of compute and memory follows from the resources, not from a parameter: the reorder window and the scheduler (iteration i cannot start before i-k is done, k = min(rob_entries // uops, scheduler_entries // waiting_uops)), the
         fill-buffer pool (an L1 miss holds an entry for its latency) and the walker pool (a walk holds a walker; the miss of the same access starts after it)."""
         n = len(iters); done = [0.0] * n; issue = 0.0; pwc = mem.mmu.pwc; line_free: Dict[int, float] = {}
         wk = [0.0] * max(1, pwc.walkers); ms = [0.0] * max(1, mem.mshrs.max_entries); heapq.heapify(wk); heapq.heapify(ms)
         for i, (it, rs) in enumerate(zip(iters, recs)):
-            k = max(1, self.rob_entries // max(1, it.uops)); s = issue
+            k = max(1, self.rob_entries // max(1, it.uops))
+            if self.scheduler_entries and it.waiting_uops: k = max(1, min(k, self.scheduler_entries // it.waiting_uops))
+            s = issue
             if i - k >= 0 and done[i - k] > s: s = done[i - k]
             if it.dep_distance and i - it.dep_distance >= 0 and done[i - it.dep_distance] > s: s = done[i - it.dep_distance]
             fin = s + it.compute_cycles
@@ -411,11 +419,12 @@ class HardwarePlatform:
     def __post_init__(self):
         self.mem.clock_ghz = self.core.clock_ghz; self.mem.mmu.attach(self.os_mm, self.mem)
 
-    def run_loop(self, iterations: List[LoopIteration], warm: bool = True) -> float:
-        """cycles per iteration in steady state: the loop is replayed once to warm every cache / TLB / prefetch table, then timed"""
+    def run_loop(self, iterations: List[LoopIteration], warm: bool = True, warmup: Optional[List[LoopIteration]] = None) -> float:
+        """cycles per iteration in steady state: the loop (or, when given, `warmup` = a different sample of the same access pattern) is replayed once to warm every cache / TLB / page-table
+        line / prefetch table, then `iterations` are timed"""
         iterations = list(iterations)
         if warm:
-            for it in iterations:
+            for it in (iterations if warmup is None else warmup):
                 for g in it.gathers: self.mem.access_gather(g)
         d0 = self.mem.dram_lines; recs = [[r for g in it.gathers for r in self.mem.access_gather(g)] for it in iterations]
         return self.core.schedule(iterations, recs, self.mem, self.fabric, self.mem.dram_lines - d0) / max(1, len(iterations))

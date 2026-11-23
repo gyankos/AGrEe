@@ -84,6 +84,11 @@ hp1 = generic_platform(mshr_entries=2); hp1.mem.mshrs.hits_consume_entry = True;
 its = [LoopIteration([g(0), g(64), g(128), g(1 << 24 + i * 64)], 0.0, 8, 0) for i in range(3000)]
 check('the hits-use-fill-buffer rule changes the result only when enabled', hp1.run_loop(its) > hp2.run_loop(its))
 
+def waiting_loop(sched):
+    hp = generic_platform(rob_entries=512, scheduler_entries=sched, llc_size_bytes=1 << 20); import random; r = random.Random(8)
+    return hp.run_loop([LoopIteration([g(r.randrange(1 << 22) * 64)], 60.0, 70, 0, waiting_uops=64) for _ in range(1500)], warm=False)
+check('waiting (dependent) uops are limited by the scheduler, not only the reorder buffer: a small scheduler exposes memory under compute', waiting_loop(64) > 1.8 * waiting_loop(None), f'{waiting_loop(64):.0f} vs {waiting_loop(None):.0f}')
+
 # ---- UML members -----------------------------------------------------------------------------------------------------------------------------------------------------
 check('MSHRFile.effective_parallel_latency batches by the entry count', MSHRFile(2).effective_parallel_latency([10, 9, 8, 7]) == 10 + 8)
 check('CoherenceFabric / OSPageManager / DRAMController formulas', CoherenceFabric().transfer_ownership(0, True) == 60.0 and OSPageManager().mmap_first_touch_unmap(8192) == 2 * 1500 + 2500 and abs(DRAMController(65, 40).transfer(64, 3.0) - (65 * 3 + 64 / 40 * 3)) < 1e-9)

@@ -1,0 +1,436 @@
+{
+ "meta": {
+  "cpu": "x86_64",
+  "python": "3.13.18",
+  "core": 0,
+  "quick": false,
+  "thp": "always [madvise] never",
+  "note": "not measured (generic defaults in the simulator): prefetcher geometry, page-walk cache, walkers, nested factor, associativity where sysfs is silent"
+ },
+ "overrides": {},
+ "rows": [
+  {
+   "family": "latency ladder (huge pages)",
+   "role": "calibration",
+   "label": "span 24 KiB",
+   "real_ns": 1.537961,
+   "sim_ns": 1.5717549999999962,
+   "err": 0.021973248996558725,
+   "real_spread": 0.027603699999870113
+  },
+  {
+   "family": "latency ladder (huge pages)",
+   "role": "calibration",
+   "label": "span 192 KiB",
+   "real_ns": 4.471029,
+   "sim_ns": 4.688667999999914,
+   "err": 0.04867760866679993,
+   "real_spread": 0.010430789357275039
+  },
+  {
+   "family": "latency ladder (huge pages)",
+   "role": "calibration",
+   "label": "span 1024 KiB",
+   "real_ns": 4.547579,
+   "sim_ns": 4.688667999999289,
+   "err": 0.03102507949818789,
+   "real_spread": 0.03820620239967787
+  },
+  {
+   "family": "latency ladder (huge pages)",
+   "role": "calibration",
+   "label": "span 8192 KiB",
+   "real_ns": 31.348089,
+   "sim_ns": 70.39224799977931,
+   "err": 1.245503641379202,
+   "real_spread": 0.0016623222242719837
+  },
+  {
+   "family": "latency ladder (huge pages)",
+   "role": "calibration",
+   "label": "span 5792 KiB",
+   "real_ns": 34.912128,
+   "sim_ns": 70.3922479998777,
+   "err": 1.0162691887437423,
+   "real_spread": 0.1966073343204615
+  },
+  {
+   "family": "latency ladder (huge pages)",
+   "role": "calibration",
+   "label": "span 46340 KiB",
+   "real_ns": 61.87935,
+   "sim_ns": 131.11883053640622,
+   "err": 1.1189432425584016,
+   "real_spread": 0.9018529630876824
+  },
+  {
+   "family": "latency ladder (huge pages)",
+   "role": "calibration",
+   "label": "span 185363 KiB",
+   "real_ns": 138.35782,
+   "sim_ns": 150.23792703342653,
+   "err": 0.08586509265198394,
+   "real_spread": 0.019373358547273734
+  },
+  {
+   "family": "4 KiB pages vs huge",
+   "role": "heldout",
+   "label": "span 8192 KiB, 4 KiB pages",
+   "real_ns": 87.190559,
+   "sim_ns": 82.56905987600359,
+   "err": -0.05300458188364643,
+   "real_spread": 0.005480586334781989
+  },
+  {
+   "family": "4 KiB pages vs huge",
+   "role": "heldout",
+   "label": "span 5792 KiB, 4 KiB pages",
+   "real_ns": 84.707806,
+   "sim_ns": 73.99359705792185,
+   "err": -0.12648431647584113,
+   "real_spread": 0.00867299139197919
+  },
+  {
+   "family": "4 KiB pages vs huge",
+   "role": "heldout",
+   "label": "span 46340 KiB, 4 KiB pages",
+   "real_ns": 156.094395,
+   "sim_ns": 136.0590549237935,
+   "err": -0.12835400064305003,
+   "real_spread": 0.34486692901588456
+  },
+  {
+   "family": "4 KiB pages vs huge",
+   "role": "heldout",
+   "label": "span 185363 KiB, 4 KiB pages",
+   "real_ns": 176.042066,
+   "sim_ns": 165.13227120375444,
+   "err": -0.06197265826365361,
+   "real_spread": 0.14033914161674677
+  },
+  {
+   "family": "parallel chains",
+   "role": "heldout",
+   "label": "2 chains, span 8192 KiB",
+   "real_ns": 43.172038,
+   "sim_ns": 43.35221135108734,
+   "err": 0.004173380721274711,
+   "real_spread": 0.010134979611149841
+  },
+  {
+   "family": "parallel chains",
+   "role": "heldout",
+   "label": "2 chains, span 185363 KiB",
+   "real_ns": 87.763181,
+   "sim_ns": 84.2511584800673,
+   "err": -0.04001703766791109,
+   "real_spread": 0.3584450794215235
+  },
+  {
+   "family": "parallel chains",
+   "role": "heldout",
+   "label": "4 chains, span 8192 KiB",
+   "real_ns": 22.37464,
+   "sim_ns": 23.398396397763072,
+   "err": 0.04575521205092348,
+   "real_spread": 0.012557352549437573
+  },
+  {
+   "family": "parallel chains",
+   "role": "heldout",
+   "label": "4 chains, span 185363 KiB",
+   "real_ns": 40.896046,
+   "sim_ns": 43.055942093455975,
+   "err": 0.05281430125191022,
+   "real_spread": 0.2055993935686531
+  },
+  {
+   "family": "parallel chains",
+   "role": "heldout",
+   "label": "8 chains, span 8192 KiB",
+   "real_ns": 11.78025,
+   "sim_ns": 13.040644625084054,
+   "err": 0.10699217971469643,
+   "real_spread": 0.021379199963571738
+  },
+  {
+   "family": "parallel chains",
+   "role": "heldout",
+   "label": "8 chains, span 185363 KiB",
+   "real_ns": 27.263205,
+   "sim_ns": 22.132425075777537,
+   "err": -0.18819430526317293,
+   "real_spread": 0.29339708410665577
+  },
+  {
+   "family": "parallel chains",
+   "role": "heldout",
+   "label": "16 chains, span 8192 KiB",
+   "real_ns": 2.962449,
+   "sim_ns": 7.405396640592285,
+   "err": 1.4997549799481056,
+   "real_spread": 0.05591034277047413
+  },
+  {
+   "family": "parallel chains",
+   "role": "heldout",
+   "label": "16 chains, span 185363 KiB",
+   "real_ns": 12.054569,
+   "sim_ns": 11.570185031900646,
+   "err": -0.04018260363347326,
+   "real_spread": 0.009359819015723359
+  },
+  {
+   "family": "TLB reach",
+   "role": "heldout",
+   "label": "32 pages",
+   "real_ns": 1.575069,
+   "sim_ns": 1.5717550000007916,
+   "err": -0.002104034806861499,
+   "real_spread": 0.034261325509901575
+  },
+  {
+   "family": "TLB reach",
+   "role": "calibration",
+   "label": "256 pages",
+   "real_ns": 3.392019,
+   "sim_ns": 3.378435500000533,
+   "err": -0.0040045471441837455,
+   "real_spread": 0.01204815342983645
+  },
+  {
+   "family": "TLB reach",
+   "role": "calibration",
+   "label": "1024 pages",
+   "real_ns": 6.268379,
+   "sim_ns": 9.377336000004318,
+   "err": 0.4959746371437206,
+   "real_spread": 0.015167526594255465
+  },
+  {
+   "family": "TLB reach",
+   "role": "heldout",
+   "label": "4096 pages",
+   "real_ns": 49.585166,
+   "sim_ns": 9.377336000000074,
+   "err": -0.8108842471153556,
+   "real_spread": 0.5757993002877082
+  },
+  {
+   "family": "set conflicts",
+   "role": "heldout",
+   "label": "6 lines at stride 4096",
+   "real_ns": 1.537951,
+   "sim_ns": 1.5717550000007916,
+   "err": 0.02197989402834777,
+   "real_spread": 0.04630991372000337
+  },
+  {
+   "family": "set conflicts",
+   "role": "heldout",
+   "label": "13 lines at stride 4096",
+   "real_ns": 4.490619,
+   "sim_ns": 4.688667999999051,
+   "err": 0.04410282858533576,
+   "real_spread": 0.07767902407303207
+  },
+  {
+   "family": "set conflicts",
+   "role": "heldout",
+   "label": "24 lines at stride 4096",
+   "real_ns": 5.16141,
+   "sim_ns": 4.688667999999051,
+   "err": -0.09159163871906106,
+   "real_spread": 0.1301455234870501
+  },
+  {
+   "family": "set conflicts",
+   "role": "heldout",
+   "label": "24 lines at stride 65536",
+   "real_ns": 6.269712,
+   "sim_ns": 6.49534850000131,
+   "err": 0.03598833566857773,
+   "real_spread": 0.009292875136778678
+  },
+  {
+   "family": "set conflicts",
+   "role": "heldout",
+   "label": "24 lines at stride 1048576",
+   "real_ns": 5.98894,
+   "sim_ns": 9.377336000004926,
+   "err": 0.5657755796526471,
+   "real_spread": 0.028961551443198896
+  },
+  {
+   "family": "runs under compute",
+   "role": "heldout",
+   "label": "span 1024 KiB run 64 fma 1",
+   "real_ns": 1.404602,
+   "sim_ns": 2.4218212232666056,
+   "err": 0.7242045955128968,
+   "real_spread": 0.053864064832741754
+  },
+  {
+   "family": "runs under compute",
+   "role": "heldout",
+   "label": "span 1024 KiB run 64 fma 4",
+   "real_ns": 4.463715,
+   "sim_ns": 6.489465774231006,
+   "err": 0.4538261905679475,
+   "real_spread": 0.005200192511758628
+  },
+  {
+   "family": "runs under compute",
+   "role": "heldout",
+   "label": "span 1024 KiB run 64 fma 16",
+   "real_ns": 17.795578,
+   "sim_ns": 24.990288537720044,
+   "err": 0.40429765966129594,
+   "real_spread": 0.029901815256677677
+  },
+  {
+   "family": "runs under compute",
+   "role": "heldout",
+   "label": "span 1024 KiB run 256 fma 1",
+   "real_ns": 4.311462,
+   "sim_ns": 4.851736590332527,
+   "err": 0.12531122629227087,
+   "real_spread": 0.01027297680394934
+  },
+  {
+   "family": "runs under compute",
+   "role": "heldout",
+   "label": "span 1024 KiB run 256 fma 4",
+   "real_ns": 18.229691,
+   "sim_ns": 18.465258564393288,
+   "err": 0.012922191845889719,
+   "real_spread": 0.008931694621806097
+  },
+  {
+   "family": "runs under compute",
+   "role": "heldout",
+   "label": "span 1024 KiB run 256 fma 16",
+   "real_ns": 74.252167,
+   "sim_ns": 73.62018067932587,
+   "err": -0.008511351873058848,
+   "real_spread": 0.025544557503732968
+  },
+  {
+   "family": "runs under compute",
+   "role": "heldout",
+   "label": "span 185363 KiB run 64 fma 1",
+   "real_ns": 12.165802,
+   "sim_ns": 8.526920329101484,
+   "err": -0.2991074218451455,
+   "real_spread": 0.15530822597860894
+  },
+  {
+   "family": "runs under compute",
+   "role": "heldout",
+   "label": "span 185363 KiB run 64 fma 4",
+   "real_ns": 14.449051,
+   "sim_ns": 12.166034846618933,
+   "err": -0.1580045743752353,
+   "real_spread": 0.1447435330704787
+  },
+  {
+   "family": "runs under compute",
+   "role": "heldout",
+   "label": "span 185363 KiB run 64 fma 16",
+   "real_ns": 37.547501,
+   "sim_ns": 38.46999197821103,
+   "err": 0.024568638488378536,
+   "real_spread": 0.003638033332393986
+  },
+  {
+   "family": "runs under compute",
+   "role": "heldout",
+   "label": "span 185363 KiB run 256 fma 1",
+   "real_ns": 31.837875,
+   "sim_ns": 26.924043584168412,
+   "err": -0.15433917671426212,
+   "real_spread": 0.5596175515793278
+  },
+  {
+   "family": "runs under compute",
+   "role": "heldout",
+   "label": "span 185363 KiB run 256 fma 4",
+   "real_ns": 43.598404,
+   "sim_ns": 42.47394782800405,
+   "err": -0.025791223274960973,
+   "real_spread": 0.027075215347575288
+  },
+  {
+   "family": "runs under compute",
+   "role": "heldout",
+   "label": "span 185363 KiB run 256 fma 16",
+   "real_ns": 128.088043,
+   "sim_ns": 211.07740951389408,
+   "err": 0.6479087709529148,
+   "real_spread": 0.03005744484576156
+  },
+  {
+   "family": "strided runs",
+   "role": "heldout",
+   "label": "stride 256 run 64",
+   "real_ns": 5.332169,
+   "sim_ns": 1.1420034258423424,
+   "err": -0.7858276011427353,
+   "real_spread": 0.13561250523073554
+  },
+  {
+   "family": "strided runs",
+   "role": "heldout",
+   "label": "stride 256 run 256",
+   "real_ns": 8.879669,
+   "sim_ns": 4.559491770508064,
+   "err": -0.4865245798567419,
+   "real_spread": 0.1968204287041777
+  },
+  {
+   "family": "strided runs",
+   "role": "heldout",
+   "label": "stride 4096 run 64",
+   "real_ns": 9.166687,
+   "sim_ns": 4.887573655700672,
+   "err": -0.4668113293602506,
+   "real_spread": 0.7077068976708305
+  },
+  {
+   "family": "strided runs",
+   "role": "heldout",
+   "label": "stride 4096 run 256",
+   "real_ns": 27.32724,
+   "sim_ns": 28.307427714527815,
+   "err": 0.035868522197185504,
+   "real_spread": 0.7952649727721897
+  },
+  {
+   "family": "strided runs",
+   "role": "heldout",
+   "label": "stride 65536 run 64",
+   "real_ns": 7.211502,
+   "sim_ns": 3.621282355102641,
+   "err": -0.49784630787003303,
+   "real_spread": 0.05281561744807117
+  },
+  {
+   "family": "strided runs",
+   "role": "heldout",
+   "label": "stride 65536 run 256",
+   "real_ns": 11.502838,
+   "sim_ns": 23.24895797765115,
+   "err": 1.0211497351915368,
+   "real_spread": 0.13941036939813145
+  },
+  {
+   "family": "streaming read",
+   "role": "calibration",
+   "label": "span 181 MiB",
+   "real_ns": 3.4954692164949446,
+   "sim_ns": 3.5388882990741726,
+   "err": 0.012421531957522491,
+   "real_spread": 0.037352728873632834
+  }
+ ]
+}

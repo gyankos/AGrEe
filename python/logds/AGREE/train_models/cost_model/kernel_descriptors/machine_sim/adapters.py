@@ -20,10 +20,10 @@ def generic_platform(**kw) -> HardwarePlatform:
     """UML defaults; any keyword overrides a parameter by the attribute name of the component it belongs to, e.g. l2_size_bytes=..., mshr_entries=..."""
     g = dict(page_size=4096, thp_enabled=False, line=64, l1_size_bytes=32768, l1_assoc=8, l1_cycles=4.0, l2_size_bytes=512 * 1024, l2_assoc=8, l2_cycles=14.0, llc_size_bytes=16 * 1024 * 1024,
              llc_assoc=16, llc_cycles=45.0, dtlb_l1_entries=64, dtlb_l1_assoc=4, dtlb_l2_entries=1024, dtlb_l2_assoc=8, dtlb_l2_latency=7.0, mshr_entries=16, rob_entries=256, fma_units=2,
-             clock_ghz=3.0, fma_latency_cycles=4.0, dram_latency_ns=65.0, dram_bandwidth_gbps=40.0, l1_vipt=True, l1_4k_aliasing=True)
+             clock_ghz=3.0, fma_latency_cycles=4.0, scheduler_entries=None, dram_latency_ns=65.0, dram_bandwidth_gbps=40.0, l1_vipt=True, l1_4k_aliasing=True)
     g.update(kw); ln = g['line']
     return HardwarePlatform(
-        core=CorePipeline(rob_entries=g['rob_entries'], fma_units=g['fma_units'], clock_ghz=g['clock_ghz'], fma_latency_cycles=g['fma_latency_cycles']),
+        core=CorePipeline(rob_entries=g['rob_entries'], fma_units=g['fma_units'], clock_ghz=g['clock_ghz'], fma_latency_cycles=g['fma_latency_cycles'], scheduler_entries=g['scheduler_entries']),
         mem=MemorySubsystem(
             mmu=VirtualMemoryMMU(page_size=g['page_size'], thp_enabled=g['thp_enabled'], dtlb_l1=TLB('dTLB_L1', g['dtlb_l1_entries'], g['dtlb_l1_assoc']),
                                  dtlb_l2=TLB('dTLB_L2', g['dtlb_l2_entries'], g['dtlb_l2_assoc'], g['dtlb_l2_latency']), pwc=PageWalkCache(), **({'huge_page_size': g['huge_page_size']} if 'huge_page_size' in g else {})),
@@ -81,7 +81,7 @@ def platform_from_profile(conf_path, fingerprint_path=None, structural=None):
     def setp(name, v, how): kw[name] = v; pv.mark(name, how)
     m = re.search(r'@\s*([0-9.]+)\s*GHz', cpu); clock = float(m.group(1)) if m else 1.0              # no clock found: cycles == ns, the simulation is unit-consistent either way
     setp('clock_ghz', clock, Prov.DERIVED if m else Prov.DEFAULT)      # nominal frequency of the fingerprint; only converts ns <-> cycles
-    setp('line', int(fp.get('line') or os.sysconf('SC_LEVEL1_DCACHE_LINESIZE') or 64), Prov.MEASURED); setp('page_size', int(fp.get('page') or os.sysconf('SC_PAGESIZE')), Prov.MEASURED)
+    setp('line', int(fp.get('line') or 64), Prov.MEASURED); setp('page_size', int(fp.get('page') or os.sysconf('SC_PAGESIZE')), Prov.MEASURED)
     try: setp('huge_page_size', int(open('/sys/kernel/mm/transparent_hugepage/hpage_pmd_size').read()), Prov.MEASURED)
     except OSError: pass
     l1, l2 = p.get('l1_bytes'), p.get('l2_bytes'); knee, sat = p.get('l3_knee_bytes'), p.get('l3_sat_bytes')
