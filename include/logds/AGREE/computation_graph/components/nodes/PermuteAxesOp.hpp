@@ -43,6 +43,17 @@ public:
         return out;
     }
 
+    bool index_map() const override { return true; }
+    std::shared_ptr<coo::Coo> map_coo(const coo::Coo& c) const override {
+        const int rank = static_cast<int>(perm_.size()); std::vector<int> p(rank);
+        for (int i = 0; i < rank; ++i) p[i] = normalize_axis(static_cast<int>(perm_[i]), rank);
+        return sparse_ew::permute_coo(c, p);
+    }
+    std::shared_ptr<coo::Coo> unmap_coo(const coo::Coo& up, [[maybe_unused]] const coo::Dims& in_dims) const override {
+        const int rank = static_cast<int>(perm_.size()); std::vector<int> inverse(rank);
+        for (int i = 0; i < rank; ++i) inverse[normalize_axis(static_cast<int>(perm_[i]), rank)] = i;
+        return sparse_ew::permute_coo(up, inverse);
+    }
     const TensorPtr& forward() override {
         [[maybe_unused]] auto& b = this->b();
         [[maybe_unused]] auto x = [this](std::size_t i) -> const A& { return this->data_of(i); };
@@ -50,6 +61,7 @@ public:
         [[maybe_unused]] auto sp = [this](const A& v) { return this->safe_softplus(v); };
         [[maybe_unused]] auto& out_t = *this->output_;
         std::vector<int> axes(perm_.begin(), perm_.end());
+        if (this->sparse_index_forward()) return this->output_;
         out_t.set_data(b.permute(x(0), axes));
         return this->output_;
     }

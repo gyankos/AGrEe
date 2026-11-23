@@ -1,0 +1,406 @@
+{
+ "_about": "Route -> kernel table (item 4). `kernels` = descriptor keys (file::function, see param_roles.json) whose FLOP/trip/array descriptors price the route; `opaque` = library calls with no descriptor (price by measured label / CART residual); `host` = orchestration outside the priced kernels; `conf` = 'verified' (call read in source) or 'assumed'. Routes not listed: plan.<family>.<strategy>.{coo,dense} and legacy.<family>.{coo,dense} run the planner (see `planner_strategies`). `internal_helpers` = functions with FP work or loops that are inlined into / only called by a claimed kernel (their cost is inside the caller's loop structure), or shared support code.",
+ "routes": {
+  "tspmm.l1ws.dense": {
+   "kernels": [
+    "tspmm/tspmm_simd.cpp::L1Workspace"
+   ],
+   "conf": "verified"
+  },
+  "tspmm.csc.dense": {
+   "kernels": [
+    "tspmm/tspmm_simd.cpp::Csc"
+   ],
+   "conf": "verified"
+  },
+  "batched.own.rowsparse": {
+   "kernels": [
+    "batched/batched.cpp::own_kernel"
+   ],
+   "conf": "verified"
+  },
+  "batched.own.dense": {
+   "kernels": [
+    "batched/batched.cpp::own_kernel"
+   ],
+   "conf": "verified"
+  },
+  "batched.own.stream.coo": {
+   "kernels": [
+    "batched/batched.cpp::own_kernel"
+   ],
+   "conf": "verified"
+  },
+  "batched.own.stream.dense": {
+   "kernels": [
+    "batched/batched.cpp::own_kernel"
+   ],
+   "conf": "verified"
+  },
+  "batched.mkl.rowsparse": {
+   "kernels": [],
+   "opaque": [
+    "mkl_sparse_s_mm"
+   ],
+   "host": [
+    "batched/batched.cpp::run"
+   ],
+   "conf": "verified"
+  },
+  "batched.mkl.dense": {
+   "kernels": [],
+   "opaque": [
+    "mkl_sparse_s_mm"
+   ],
+   "host": [
+    "batched/batched.cpp::run"
+   ],
+   "conf": "verified"
+  },
+  "batched.mkl.stream.coo": {
+   "kernels": [],
+   "opaque": [
+    "mkl_sparse_s_mm"
+   ],
+   "host": [
+    "batched/batched.cpp::run"
+   ],
+   "conf": "verified"
+  },
+  "batched.mkl.stream.dense": {
+   "kernels": [],
+   "opaque": [
+    "mkl_sparse_s_mm"
+   ],
+   "host": [
+    "batched/batched.cpp::run"
+   ],
+   "conf": "verified"
+  },
+  "star.keys": {
+   "kernels": [
+    "star/star_simd.cpp::SumRun"
+   ],
+   "host": [
+    "star/star.cpp::run"
+   ],
+   "conf": "verified"
+  },
+  "star.mirror": {
+   "kernels": [
+    "star/star_simd.cpp::DenseReduce"
+   ],
+   "host": [
+    "star/star.cpp::run"
+   ],
+   "conf": "verified"
+  },
+  "star.bitmap": {
+   "kernels": [
+    "star/star_simd.cpp::RunSum"
+   ],
+   "host": [
+    "star/star.cpp::run"
+   ],
+   "conf": "assumed"
+  },
+  "outer.emit": {
+   "kernels": [
+    "outer/outer.cpp::emit_row"
+   ],
+   "conf": "verified"
+  },
+  "outer.dense": {
+   "kernels": [
+    "outer/outer_simd.cpp::OuterRows"
+   ],
+   "conf": "verified"
+  },
+  "rows.chain": {
+   "kernels": [
+    "chainsp/fused_chain.cpp::rows_kernel"
+   ],
+   "conf": "assumed"
+  },
+  "spgemm.twophase": {
+   "kernels": [
+    "spgemm/spgemm.cpp::multiply"
+   ],
+   "conf": "verified"
+  },
+  "chainsp.pairwise.dense": {
+   "kernels": [
+    "chainsp/chainsp.cpp::spair"
+   ],
+   "conf": "verified"
+  },
+  "dfused.star.dense": {
+   "kernels": [
+    "dense/dense_fused_simd.cpp::StarFused",
+    "dense/dense_fused_simd.cpp::DotRows",
+    "dense/dense_fused_simd.cpp::StarBwdRS",
+    "dense/dense_fused_simd.cpp::ChainRows"
+   ],
+   "select": "dense_fused::plan() picks ONE (Kernel enum) from the query shape",
+   "conf": "verified"
+  },
+  "tape.compose": {
+   "kernels": [],
+   "host": [
+    "kernel_support.cpp::run_tape"
+   ],
+   "select": "composition of other routes; no own kernel",
+   "conf": "verified"
+  },
+  "ndvec.einsum": {
+   "kernels": [],
+   "host": [
+    "sparse_coo_kernels.cpp::einsum_core"
+   ],
+   "conf": "verified"
+  },
+  "stream.auto": {
+   "kernels": [],
+   "host": [
+    "kernel_support.cpp::run_stream"
+   ],
+   "conf": "verified"
+  },
+  "sddmm.pattern.dense": {
+   "kernels": [
+    "sddmm/sddmm_simd.cpp::DotRows"
+   ],
+   "conf": "verified"
+  },
+  "sddmm.pattern.coo": {
+   "kernels": [
+    "sddmm/sddmm_simd.cpp::DotRows"
+   ],
+   "conf": "verified"
+  },
+  "sddmm.blocked.dense": {
+   "kernels": [
+    "sddmm/sddmm_simd.cpp::DotRowsBlocked"
+   ],
+   "conf": "verified"
+  },
+  "sddmm.blocked.coo": {
+   "kernels": [
+    "sddmm/sddmm_simd.cpp::DotRowsBlocked"
+   ],
+   "conf": "verified"
+  },
+  "sddmm.colsorted.dense": {
+   "kernels": [
+    "sddmm/sddmm_simd.cpp::DotRowsBlocked"
+   ],
+   "conf": "verified"
+  },
+  "sddmm.colsorted.coo": {
+   "kernels": [
+    "sddmm/sddmm_simd.cpp::DotRowsBlocked"
+   ],
+   "conf": "verified"
+  },
+  "sddmm.strip.dense": {
+   "kernels": [
+    "sddmm/sddmm_simd.cpp::DotRowsBlocked"
+   ],
+   "conf": "verified"
+  },
+  "sddmm.strip.coo": {
+   "kernels": [
+    "sddmm/sddmm_simd.cpp::DotRowsBlocked"
+   ],
+   "conf": "verified"
+  },
+  "sddmm.cellvec.dense": {
+   "kernels": [
+    "sddmm/sddmm_simd.cpp::DotCellsVec"
+   ],
+   "conf": "verified"
+  },
+  "sddmm.cellvec.coo": {
+   "kernels": [
+    "sddmm/sddmm_simd.cpp::DotCellsVec"
+   ],
+   "conf": "verified"
+  },
+  "sddmm.tiled.dense": {
+   "kernels": [
+    "sddmm/sddmm_simd.cpp::DotRows"
+   ],
+   "opaque": [
+    "sgemm"
+   ],
+   "select": "sgemm row-panels when K==2 and every output label is in one operand, else DotRows",
+   "conf": "verified"
+  },
+  "sddmm.tilemask.dense": {
+   "kernels": [
+    "sddmm/sddmm_simd.cpp::DotRows"
+   ],
+   "opaque": [
+    "sgemm"
+   ],
+   "select": "masked sgemm tiles when K==2, else DotRows",
+   "conf": "verified"
+  },
+  "sddmm.tilemask.coo": {
+   "kernels": [
+    "sddmm/sddmm_simd.cpp::DotRows"
+   ],
+   "opaque": [
+    "sgemm"
+   ],
+   "select": "masked sgemm tiles when K==2, else DotRows",
+   "conf": "verified"
+  },
+  "sddmm.fused.dense": {
+   "kernels": [
+    "sddmm/sddmm_simd.cpp::DotRows"
+   ],
+   "select": "K>=3 skips the decomposition; the dot kernel runs per cell",
+   "conf": "assumed"
+  },
+  "sddmm.fused.coo": {
+   "kernels": [
+    "sddmm/sddmm_simd.cpp::DotRows"
+   ],
+   "select": "K>=3 skips the decomposition; the dot kernel runs per cell",
+   "conf": "assumed"
+  }
+ },
+ "planner_strategies": {
+  "join": {
+   "kernels": [],
+   "host": [
+    "sparse_coo_kernels.cpp::join_once"
+   ]
+  },
+  "dense_full": {
+   "opaque": [
+    "sgemm",
+    "einsum_dense"
+   ]
+  },
+  "dense_tiled": {
+   "opaque": [
+    "sgemm"
+   ]
+  },
+  "mkl_spmm": {
+   "opaque": [
+    "mkl_sparse_s_mm"
+   ],
+   "host": [
+    "mkl/mkl_route.cpp::spmm"
+   ]
+  },
+  "gemm": {
+   "opaque": [
+    "sgemm"
+   ]
+  },
+  "pairwise_chain": {
+   "kernels": [
+    "chainsp/chainsp.cpp::spair"
+   ]
+  }
+ },
+ "internal_helpers": [
+  "batched/batched.cpp::prefer_huge",
+  "chainsp/fused_chain.cpp::chain_rows",
+  "csf_kernels.cpp::JoinStream::JoinStream",
+  "csf_kernels.cpp::axpy",
+  "csf_kernels.cpp::axpy_group",
+  "csf_kernels.cpp::axpy_k",
+  "csf_kernels.cpp::emit",
+  "csf_simd.cpp::AxpyGroupT",
+  "csf_simd.cpp::AxpyN",
+  "dense/dense_fused_simd.cpp::RowSum",
+  "dense/dense_simd.cpp::Compact",
+  "dense/dense_simd.cpp::CountCapped",
+  "mkl/mkl_route.cpp::spmm",
+  "outer/outer_simd.cpp::Row",
+  "sddmm/sddmm_simd.cpp::DotOneBlk",
+  "sparse_coo_kernels.cpp::einsum_dense_out",
+  "spgemm/spgemm.cpp::emit_cols",
+  "star/star_simd.cpp::RunSum",
+  "tspmm/tspmm_simd.cpp::Axpy"
+ ],
+ "loop_priced": [
+  "tspmm/tspmm_simd.cpp::L1Workspace",
+  "outer/outer_simd.cpp::OuterRows",
+  "star/star_simd.cpp::DenseReduce"
+ ],
+ "integer_kernels": [
+  "csf_kernels.cpp::join_impl",
+  "csf_kernels.cpp::gallop",
+  "csf_simd.cpp::IntersectBlocks",
+  "csf_simd.cpp::BitmapAndRank",
+  "csf_simd.cpp::BitmapProbe",
+  "csf_kernels.cpp::JoinStream::pull_agg"
+ ],
+ "integer_kernels_note": "key-compare / bitmap kernels: no FP work, priced by trips and bytes only (star.bitmap, star.keys and the planner join strategy spend most of their time here); not part of the FP flops feature.",
+ "flops_override": {
+  "_about": "canonical-symbol closed forms for kernels whose descriptor FLOPs are 0 or structurally undercounted (inlined helper / per-chunk or per-row loops with unresolved trips). Each is the helper descriptor times the loop count.",
+  "tspmm/tspmm_simd.cpp::L1Workspace": "(nnz)*((2*lanes)*((N)/(lanes)) + 2*lanes)",
+  "outer/outer_simd.cpp::OuterRows": "(rows)*((2*lanes)*((len)/(2*lanes)) + (lanes)*(((2*lanes)/(lanes)-1)/2) + lanes)",
+  "star/star_simd.cpp::DenseReduce": "(groups)*((4*lanes)*((run)/(4*lanes)) + (lanes)*(((4*lanes)/(lanes)-1)/2) + 5*lanes)",
+  "star/star_simd.cpp::SumRun": "(len)",
+  "spgemm/spgemm.cpp::multiply": "(2)*(nnz)*(row_nnz)"
+ },
+ "inline": {
+  "tspmm/tspmm_simd.cpp::L1Workspace": [
+   {
+    "callee": "tspmm/tspmm_simd.cpp::Axpy",
+    "at_loop": 1,
+    "arrays": {
+     "y": "W",
+     "x": "G"
+    }
+   }
+  ],
+  "outer/outer_simd.cpp::OuterRows": [
+   {
+    "callee": "outer/outer_simd.cpp::Row",
+    "at_loop": 0,
+    "arrays": {
+     "out": "out",
+     "b": "b"
+    },
+    "callee_roles": {
+     "n": "len"
+    }
+   }
+  ],
+  "star/star_simd.cpp::DenseReduce": [
+   {
+    "callee": "star/star_simd.cpp::RunSum",
+    "at_loop": 0,
+    "arrays": {
+     "v": "v"
+    },
+    "callee_roles": {
+     "S": "run"
+    }
+   }
+  ],
+  "star/star_simd.cpp::SumRun": [
+   {
+    "callee": "star/star_simd.cpp::RunSum",
+    "at_loop": 0,
+    "arrays": {
+     "v": "v"
+    },
+    "callee_roles": {
+     "S": "min(len,65536)"
+    }
+   }
+  ]
+ },
+ "tensor_views": {
+  "_about": "kernel key -> arrays that are dense tensor views addressed through per-axis runtime strides (A_s0, A_s1, ... symbols of the layout in force on the route). Context decides, not the syntax: chained brackets / accessor calls on any other array (CSF pointer tables, row-pointer arrays) are NOT tensor views and bind_operand refuses them."
+ }
+}

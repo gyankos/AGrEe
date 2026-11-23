@@ -24,12 +24,17 @@ public:
         return detail::unary_shape(s, kName);
     }
 
+    bool zero_preserving() const override { return true; }
+    A map_values(const A& v) const override { return this->b().act_tanh(v); }
+    A map_grad(const A& x, const A& up) const override { auto& b = this->b(); return b.act_tanh_grad(b.act_tanh(x), up); }
+
     const TensorPtr& forward() override {
         [[maybe_unused]] auto& b = this->b();
         [[maybe_unused]] auto x = [this](std::size_t i) -> const A& { return this->data_of(i); };
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto sp = [this](const A& v) { return this->safe_softplus(v); };
         [[maybe_unused]] auto& out_t = *this->output_;
+        if (this->sparse_map_forward()) return this->output_;
         if (b.inplace()) b.act_tanh_into(out_t.emit(), x(0));  // JIT: persistent output, no allocation
         else out_t.set_data(b.act_tanh(x(0)));
         return this->output_;

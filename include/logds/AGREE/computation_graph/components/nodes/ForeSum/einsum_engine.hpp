@@ -12,6 +12,10 @@
 #include <vector>
 #include "logds/AGREE/computation_graph/operands/backends/std/nd_vec_tensor.hpp"
 #include "logds/AGREE/computation_graph/operands/operand_cache.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/routes.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/row_sparse.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/stream_source.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
 namespace logds::AGREE {
 
 enum class EinsumEngine { Legacy, Auto };
@@ -53,7 +57,18 @@ void reset_einsum_engine_stats();
 // The Auto engine on dense NdVec operands. `sparse_candidates`: bit k = operand k may be sparse (same meaning as NdVec::einsum). Returns false when the caller must run Legacy.
 // `legacy_mask` (optional) receives the candidate mask the Legacy engine should use when this returns false (operands the gate found too dense or too small to sparsify are cleared: Legacy then does not scan them again).
 // `caches` (optional, one per operand, nullptr entries allowed): the tensors' step caches - the non-zero count and the COO view are taken from / stored there instead of being recomputed.
-bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& operands, std::uint32_t sparse_candidates, NdVec& out, std::uint32_t* legacy_mask = nullptr, const std::vector<OperandCache*>* caches = nullptr);
+// Delivery of the result in the layout the route registry finds cheapest (Format::Any: each route is priced in its NATIVE format, conversions only when a consumer cannot read it). `allowed` = layout_bit
+// mask of what the consumers of this tensor read (Dense is always possible); the result arrives in `dense` (the function's return value / `out`), or here as `coo` / `rows` with `format` saying which.
+struct EinsumDelivery {
+    std::uint32_t allowed = 0;                         // 0: dense only (the usual call)
+    coo::routes::Format format = coo::routes::Format::Dense;
+    coo::Coo coo;
+    coo::RowSparse rows;
+};
+bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& operands, std::uint32_t sparse_candidates, NdVec& out, std::uint32_t* legacy_mask = nullptr, const std::vector<OperandCache*>* caches = nullptr, EinsumDelivery* delivery = nullptr);
 // What a backend's einsum_hinted does: Auto when the engine says so and it accepts, else NdVec::einsum.
-NdVec einsum_engine_run(std::string_view equation, const std::vector<NdVec>& operands, std::uint32_t sparse_candidates, const std::vector<OperandCache*>* caches = nullptr);
+NdVec einsum_engine_run(std::string_view equation, const std::vector<NdVec>& operands, std::uint32_t sparse_candidates, const std::vector<OperandCache*>* caches = nullptr, EinsumDelivery* delivery = nullptr);
+// The result as a pull-driven stream (a re-openable recipe: every open() re-runs the dispatcher's streaming plan over the SAME operands, which the recipe keeps alive). Only when at least one operand is
+// sparse (a resident value or a bound sparse input): an all-dense query returns nullptr (a dense route is the right one). out_dims: the result's extents.
+std::shared_ptr<StreamSource> einsum_engine_stream(std::string_view equation, const std::vector<NdVec>& operands, const std::vector<OperandCache*>* caches, const coo::Dims& out_dims, std::size_t batch = 65536);
 }  // namespace logds::AGREE

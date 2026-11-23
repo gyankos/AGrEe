@@ -14,7 +14,7 @@
 
 namespace logds::AGREE::coo {
 
-inline constexpr int kEqMaxOps = 8, kEqMaxRank = 16, kEqMaxLabels = 52, kEqMaxText = 47;
+inline constexpr int kEqMaxOps = 8, kEqMaxRank = 16, kEqMaxLabels = 52, kEqMaxText = 191;
 
 struct Equation {
     bool valid = false;
@@ -82,6 +82,57 @@ constexpr Equation parse_equation(std::string_view s) {
 }
 constexpr Equation operator""_eq(const char* p, std::size_t n) { return parse_equation(std::string_view(p, n)); }
 
+// A sub-contraction synthesised by a kernel from label IDS of a parent equation (no text is parsed or compared): operand label lists + output labels -> a new, non-interned Equation whose
+// letters are the parent's (text is rendered into the Equation's own buffer, no allocation; it is what the dense einsum engine keys its programs on). false: not representable.
+struct LabelList { const std::uint8_t* v = nullptr; int n = 0; };
+inline bool derive_equation(const Equation& parent, std::span<const LabelList> ins, LabelList out, Equation& R) {
+    R = Equation{};
+    if (ins.size() > static_cast<std::size_t>(kEqMaxOps) || ins.empty()) return false;
+    std::array<std::uint8_t, kEqMaxLabels> nid{}; for (auto& x : nid) x = 255;
+    std::size_t t = 0;
+    const auto put = [&](char c) { if (t >= static_cast<std::size_t>(kEqMaxText)) return false; R.text[t++] = c; return true; };
+    for (std::size_t k = 0; k < ins.size(); ++k) {
+        if (k && !put(',')) return false;
+        if (ins[k].n > kEqMaxRank) return false;
+        for (int a = 0; a < ins[k].n; ++a) {
+            const int pl = ins[k].v[a];
+            if (nid[static_cast<std::size_t>(pl)] == 255) { nid[static_cast<std::size_t>(pl)] = R.nlab; R.chr[R.nlab] = parent.chr[static_cast<std::size_t>(pl)]; ++R.nlab; }
+            const int l = nid[static_cast<std::size_t>(pl)];
+            if (!put(R.chr[static_cast<std::size_t>(l)])) return false;
+            if ((R.in_mask[k] >> l) & 1u) R.has_repeat = true;
+            R.lab[k][R.rank[k]++] = static_cast<std::uint8_t>(l); R.in_mask[k] |= std::uint64_t{1} << l;
+        }
+    }
+    if (!put('-') || !put('>') || out.n > kEqMaxRank) return false;
+    for (int a = 0; a < out.n; ++a) {
+        const int l = nid[out.v[a]]; if (l == 255) return false;   // an output label no input has
+        if (!put(R.chr[static_cast<std::size_t>(l)])) return false;
+        if ((R.out_mask >> l) & 1u) R.has_repeat = true;
+        R.out[R.nout++] = static_cast<std::uint8_t>(l); R.out_mask |= std::uint64_t{1} << l;
+    }
+    R.nin = static_cast<std::uint8_t>(ins.size()); R.text_len = static_cast<std::uint8_t>(t); R.valid = true;
+    return true;
+}
+// an ordered label list (ids of a compiled equation) with its mask: kernels build intermediate label orders with it instead of strings
+struct LabSeq {
+    std::array<std::uint8_t, kEqMaxLabels> v{}; int n = 0; std::uint64_t mask = 0;
+    void add(int l) { v[static_cast<std::size_t>(n++)] = static_cast<std::uint8_t>(l); mask |= std::uint64_t{1} << l; }
+    bool has(int l) const { return (mask >> l) & 1u; }
+    int find(int l) const { for (int i = 0; i < n; ++i) if (v[static_cast<std::size_t>(i)] == l) return i; return -1; }
+    LabelList list() const { return {v.data(), n}; }
+};
+inline LabSeq labels_of_operand(const Equation& E, std::size_t k) { LabSeq L; for (int a = 0; a < E.rank[k]; ++a) L.add(E.lab[k][static_cast<std::size_t>(a)]); return L; }
+inline LabSeq labels_of_output(const Equation& E) { LabSeq L; for (int a = 0; a < E.nout; ++a) L.add(E.out[static_cast<std::size_t>(a)]); return L; }
+// a structural hash of the equation (ranks, label ids in first-appearance numbering, output): letters do not matter, two equations with the same structure share it
+inline std::uint64_t structure_hash(const Equation& E) {
+    std::uint64_t h = 0xcbf29ce484222325ull; const auto mix = [&](std::uint64_t x) { h = (h ^ x) * 0x100000001B3ull; };
+    mix(E.nin); for (std::size_t k = 0; k < E.nin; ++k) { mix(E.rank[k]); for (int a = 0; a < E.rank[k]; ++a) mix(E.lab[k][static_cast<std::size_t>(a)]); }
+    mix(E.nout); for (int a = 0; a < E.nout; ++a) mix(E.out[static_cast<std::size_t>(a)]);
+    return h;
+}
+// intern a derived Equation (the text it carries is the key): the interned copy has a stable address and an id, and is what routes / caches hold
+const Equation* compile_equation(std::string_view text);
+inline const Equation* intern_equation(const Equation& R) { return compile_equation(std::string_view(R.text.data(), R.text_len)); }
 // The interned equation for `text`, or nullptr when it cannot be compiled (the caller then keeps the string path).
 const Equation* compile_equation(std::string_view text);
 

@@ -14,42 +14,32 @@ namespace logds::AGREE::dense_fused {
 Constants& constants() { static Constants c; return c; }
 
 namespace {
-// split "ab,bc->ac" into operand label strings and the output; false when there is no "->" or a label is not a letter
-bool split_eq(const std::string& eq, std::vector<std::string>& in, std::string& out) {
-    const auto arrow = eq.find("->"); if (arrow == std::string::npos) return false;
-    out = eq.substr(arrow + 2);
-    std::string cur;
-    for (std::size_t i = 0; i <= arrow; ++i) { if (i == arrow || eq[i] == ',') { in.push_back(cur); cur.clear(); } else if (std::isalpha(static_cast<unsigned char>(eq[i]))) cur += eq[i]; else if (eq[i] != ' ') return false; }
-    for (char c : out) if (!std::isalpha(static_cast<unsigned char>(c))) return false;
-    return true;
-}
 std::size_t ext(std::int64_t v) { return v < 0 ? 0 : static_cast<std::size_t>(v); }
 }  // namespace
 
-bool parse_star(const std::string& eq, const std::vector<std::vector<std::int64_t>>& shapes, StarShape& sh) {
-    std::vector<std::string> in; std::string out;
-    if (!split_eq(eq, in, out) || in.size() < 2 || in.size() > 4 || shapes.size() != in.size() || out.size() != 1) return false;
-    for (const auto& l : in) if (l.size() != 3) return false;
-    const char s = in[0][0], b = in[0][1];
-    if (out[0] != s || s == b) return false;
-    std::string priv;
-    for (std::size_t j = 0; j < in.size(); ++j) {
-        if (in[j][0] != s || in[j][1] != b) return false;
-        const char p = in[j][2]; if (p == s || p == b || priv.find(p) != std::string::npos) return false;
-        priv += p;
+// The equation arrives compiled (label ids, ranks, masks): "is this a star" is integer comparisons, no text.
+bool parse_star(const coo::Equation& E, const std::vector<std::vector<std::int64_t>>& shapes, StarShape& sh) {
+    if (!E.valid || E.nin < 2 || E.nin > 4 || shapes.size() != E.nin || E.nout != 1) return false;
+    for (std::size_t j = 0; j < E.nin; ++j) if (E.rank[j] != 3) return false;
+    const int s = E.lab[0][0], b = E.lab[0][1];
+    if (E.out[0] != s || s == b) return false;
+    std::uint64_t priv = 0;
+    for (std::size_t j = 0; j < E.nin; ++j) {
+        if (E.lab[j][0] != s || E.lab[j][1] != b) return false;
+        const int p = E.lab[j][2]; if (p == s || p == b || ((priv >> p) & 1u)) return false;
+        priv |= std::uint64_t{1} << p;
         if (shapes[j].size() != 3 || shapes[j][0] != shapes[0][0] || shapes[j][1] != shapes[0][1]) return false;
     }
-    sh.k = static_cast<int>(in.size()); sh.S = ext(shapes[0][0]); sh.B = ext(shapes[0][1]);
-    for (std::size_t j = 0; j < in.size(); ++j) sh.n[j] = ext(shapes[j][2]);
+    sh.k = static_cast<int>(E.nin); sh.S = ext(shapes[0][0]); sh.B = ext(shapes[0][1]);
+    for (std::size_t j = 0; j < E.nin; ++j) sh.n[j] = ext(shapes[j][2]);
     return true;
 }
-bool parse_chain3(const std::string& eq, const std::vector<std::vector<std::int64_t>>& shapes, ChainShape& sh) {
-    std::vector<std::string> in; std::string out;
-    if (!split_eq(eq, in, out) || in.size() != 3 || shapes.size() != 3 || out.size() != 2) return false;
-    for (const auto& l : in) if (l.size() != 2) return false;
-    const char a = in[0][0], b = in[0][1], c = in[1][1], d = in[2][1];
-    if (in[1][0] != b || in[2][0] != c || out[0] != a || out[1] != d) return false;
-    const char L[4] = {a, b, c, d};
+bool parse_chain3(const coo::Equation& E, const std::vector<std::vector<std::int64_t>>& shapes, ChainShape& sh) {
+    if (!E.valid || E.nin != 3 || shapes.size() != 3 || E.nout != 2) return false;
+    for (std::size_t j = 0; j < 3; ++j) if (E.rank[j] != 2) return false;
+    const int a = E.lab[0][0], b = E.lab[0][1], c = E.lab[1][1], d = E.lab[2][1];
+    if (E.lab[1][0] != b || E.lab[2][0] != c || E.out[0] != a || E.out[1] != d) return false;
+    const int L[4] = {a, b, c, d};
     for (int i = 0; i < 4; ++i) for (int j = i + 1; j < 4; ++j) if (L[i] == L[j]) return false;
     for (const auto& s : shapes) if (s.size() != 2) return false;
     if (shapes[0][1] != shapes[1][0] || shapes[1][1] != shapes[2][0]) return false;
@@ -57,17 +47,18 @@ bool parse_chain3(const std::string& eq, const std::vector<std::vector<std::int6
     return true;
 }
 
-bool parse_star_bwd(const std::string& eq, const std::vector<std::vector<std::int64_t>>& shapes, StarBwdShape& sh) {
-    std::vector<std::string> in; std::string out;
-    if (!split_eq(eq, in, out) || in.size() < 3 || in.size() > 5 || shapes.size() != in.size() || out.size() != 3) return false;
-    const char s = out[0], b = out[1], y = out[2];
-    if (in[0].size() != 1 || in[0][0] != s || in.back().size() != 1 || in.back()[0] != y || s == b || s == y || b == y) return false;
-    const int m = static_cast<int>(in.size()) - 2;
-    std::string priv;
+bool parse_star_bwd(const coo::Equation& E, const std::vector<std::vector<std::int64_t>>& shapes, StarBwdShape& sh) {
+    if (!E.valid || E.nin < 3 || E.nin > 5 || shapes.size() != E.nin || E.nout != 3) return false;
+    const int s = E.out[0], b = E.out[1], y = E.out[2], last = static_cast<int>(E.nin) - 1;
+    if (E.rank[0] != 1 || E.lab[0][0] != s || E.rank[static_cast<std::size_t>(last)] != 1 || E.lab[static_cast<std::size_t>(last)][0] != y || s == b || s == y || b == y) return false;
+    const int m = static_cast<int>(E.nin) - 2;
+    std::uint64_t priv = 0;
     for (int j = 0; j < m; ++j) {
-        const std::string& l = in[static_cast<std::size_t>(j) + 1]; const auto& d = shapes[static_cast<std::size_t>(j) + 1];
-        if (l.size() != 3 || l[0] != s || l[1] != b || l[2] == s || l[2] == b || l[2] == y || priv.find(l[2]) != std::string::npos || d.size() != 3 || d[0] != shapes[0][0] || d[1] != shapes[1][1]) return false;
-        priv += l[2];
+        const std::size_t q = static_cast<std::size_t>(j) + 1; const auto& d = shapes[q];
+        if (E.rank[q] != 3 || E.lab[q][0] != s || E.lab[q][1] != b) return false;
+        const int p = E.lab[q][2];
+        if (p == s || p == b || p == y || ((priv >> p) & 1u) || d.size() != 3 || d[0] != shapes[0][0] || d[1] != shapes[1][1]) return false;
+        priv |= std::uint64_t{1} << p;
     }
     if (shapes[0].size() != 1 || shapes.back().size() != 1) return false;
     sh.m = m; sh.S = ext(shapes[0][0]); sh.B = ext(shapes[1][1]); sh.ny = ext(shapes.back()[0]);
@@ -152,41 +143,41 @@ Kernel choose_chain(const ChainShape& sh) {
     return best;
 }
 
-bool run_kernel(Kernel k, const std::string& eq, const std::vector<std::vector<std::int64_t>>& shapes, const float* const* op, std::vector<float>& out, std::vector<std::int64_t>& out_shape) {
+bool run_kernel(Kernel k, const coo::Equation& E, const std::vector<std::vector<std::int64_t>>& shapes, const float* const* op, std::vector<float>& out, std::vector<std::int64_t>& out_shape) {
     StarShape ss; ChainShape cs;
     if (k == Kernel::StarFused || k == Kernel::StarPresum) {
-        if (!parse_star(eq, shapes, ss)) return false;
+        if (!parse_star(E, shapes, ss)) return false;
         out.assign(ss.S, 0.f); out_shape = {static_cast<std::int64_t>(ss.S)};
         if (ss.S == 0) return true;
         (k == Kernel::StarFused ? star_fused : star_presum)(ss, op, out.data()); return true;
     }
     if (k == Kernel::ChainRowblock || k == Kernel::ChainAssoc || k == Kernel::ChainTile) {
-        if (!parse_chain3(eq, shapes, cs)) return false;
+        if (!parse_chain3(E, shapes, cs)) return false;
         out.assign(cs.A * cs.D, 0.f); out_shape = {static_cast<std::int64_t>(cs.A), static_cast<std::int64_t>(cs.D)};
         (k == Kernel::ChainRowblock ? chain3_rowblock : k == Kernel::ChainAssoc ? chain3_assoc : chain3_tile)(cs, op[0], op[1], op[2], out.data()); return true;
     }
     return false;
 }
-bool plan(const std::string& eq, const std::vector<std::vector<std::int64_t>>& shapes, Kernel& k, std::vector<std::int64_t>& out_shape) {
+bool plan(const coo::Equation& E, const std::vector<std::vector<std::int64_t>>& shapes, Kernel& k, std::vector<std::int64_t>& out_shape) {
     StarShape ss; ChainShape cs;
-    if (parse_star(eq, shapes, ss)) { k = choose_star(ss); out_shape = {static_cast<std::int64_t>(ss.S)}; return true; }
+    if (parse_star(E, shapes, ss)) { k = choose_star(ss); out_shape = {static_cast<std::int64_t>(ss.S)}; return true; }
     StarBwdShape bs;
-    if (parse_star_bwd(eq, shapes, bs)) { k = Kernel::StarBwd; out_shape = {static_cast<std::int64_t>(bs.S), static_cast<std::int64_t>(bs.B), static_cast<std::int64_t>(bs.ny)}; return true; }
-    if (parse_chain3(eq, shapes, cs)) { k = choose_chain(cs); out_shape = {static_cast<std::int64_t>(cs.A), static_cast<std::int64_t>(cs.D)}; return true; }
+    if (parse_star_bwd(E, shapes, bs)) { k = Kernel::StarBwd; out_shape = {static_cast<std::int64_t>(bs.S), static_cast<std::int64_t>(bs.B), static_cast<std::int64_t>(bs.ny)}; return true; }
+    if (parse_chain3(E, shapes, cs)) { k = choose_chain(cs); out_shape = {static_cast<std::int64_t>(cs.A), static_cast<std::int64_t>(cs.D)}; return true; }
     return false;
 }
-void run_into(Kernel k, const std::string& eq, const std::vector<std::vector<std::int64_t>>& shapes, const float* const* op, float* out) {
+void run_into(Kernel k, const coo::Equation& E, const std::vector<std::vector<std::int64_t>>& shapes, const float* const* op, float* out) {
     StarShape ss; ChainShape cs; StarBwdShape bs;
-    if (k == Kernel::StarBwd) { if (parse_star_bwd(eq, shapes, bs)) star_bwd(bs, op[0], op + 1, op[bs.m + 1], out); return; }
-    if (k == Kernel::StarFused || k == Kernel::StarPresum) { if (parse_star(eq, shapes, ss) && ss.S) (k == Kernel::StarFused ? star_fused : star_presum)(ss, op, out); return; }
-    if (parse_chain3(eq, shapes, cs)) (k == Kernel::ChainRowblock ? chain3_rowblock : k == Kernel::ChainAssoc ? chain3_assoc : chain3_tile)(cs, op[0], op[1], op[2], out);
+    if (k == Kernel::StarBwd) { if (parse_star_bwd(E, shapes, bs)) star_bwd(bs, op[0], op + 1, op[bs.m + 1], out); return; }
+    if (k == Kernel::StarFused || k == Kernel::StarPresum) { if (parse_star(E, shapes, ss) && ss.S) (k == Kernel::StarFused ? star_fused : star_presum)(ss, op, out); return; }
+    if (parse_chain3(E, shapes, cs)) (k == Kernel::ChainRowblock ? chain3_rowblock : k == Kernel::ChainAssoc ? chain3_assoc : chain3_tile)(cs, op[0], op[1], op[2], out);
 }
-bool try_run(const std::string& eq, const std::vector<std::vector<std::int64_t>>& shapes, const float* const* op, std::vector<float>& out, std::vector<std::int64_t>& out_shape, Kernel* used) {
+bool try_run(const coo::Equation& E, const std::vector<std::vector<std::int64_t>>& shapes, const float* const* op, std::vector<float>& out, std::vector<std::int64_t>& out_shape, Kernel* used) {
     StarShape ss; ChainShape cs; Kernel k = Kernel::None;
-    if (parse_star(eq, shapes, ss)) k = choose_star(ss); else if (parse_chain3(eq, shapes, cs)) k = choose_chain(cs); else return false;
+    if (parse_star(E, shapes, ss)) k = choose_star(ss); else if (parse_chain3(E, shapes, cs)) k = choose_chain(cs); else return false;
     if (used) *used = k;
     if (k == Kernel::None) return false;   // the library path runs
-    return run_kernel(k, eq, shapes, op, out, out_shape);
+    return run_kernel(k, E, shapes, op, out, out_shape);
 }
 
 }  // namespace logds::AGREE::dense_fused

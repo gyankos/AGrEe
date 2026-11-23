@@ -13,6 +13,7 @@ enum class Layout : std::uint8_t { Absent = 0, Dense = 1, Coo = 2, Csf = 3, RowS
 
 constexpr std::uint32_t layout_bit(Layout l) { return 1u << static_cast<unsigned>(l); }
 constexpr std::uint32_t kDenseOnly = layout_bit(Layout::Dense);
+constexpr std::uint32_t kAnySparse = layout_bit(Layout::Coo) | layout_bit(Layout::Csf) | layout_bit(Layout::RowSparse) | layout_bit(Layout::Stream);
 
 // Counters of the layout machinery (relaxed atomics, read by tests and by the benchmarks to see where a graph pays a conversion).
 struct LayoutStats {

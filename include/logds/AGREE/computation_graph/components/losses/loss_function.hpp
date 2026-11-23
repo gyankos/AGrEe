@@ -8,6 +8,7 @@
 
 #include "logds/AGREE/computation_graph/operands/backends.hpp"
 #include "logds/AGREE/utilities/params.hpp"
+#include "logds/AGREE/computation_graph/components/losses/loss_coo.hpp"
 #include "logds/AGREE/design_patterns/registry.hpp"
 
 namespace logds::AGREE {
@@ -20,6 +21,10 @@ public:
     virtual bool needs_target() const = 0;
     virtual const LossParams& effective_params() const = 0;
     virtual A backward(const A& pred, const A* target, const Backend<A>& b) const = 0;
+    // The declared input format (parsed once, at the edge; Dense unless the loss has a Coo kernel) and that kernel: the gradient as a Coo from a Coo prediction and a Coo target (the target
+    // may be empty for a target-free loss). nullptr = not applicable for these operands (the tape then runs backward()).
+    virtual loss_coo::LossInput input() const { return loss_coo::LossInput::Dense; }
+    virtual std::shared_ptr<coo::Coo> backward_coo(const coo::Coo&, const coo::Coo*) const { return nullptr; }
 };
 
 // CRTP: Derived supplies kName, kNeedsTarget, kDefaults and
@@ -31,6 +36,13 @@ public:
     std::string_view type_name() const final { return Derived::kName; }
     bool needs_target() const final { return Derived::kNeedsTarget; }
     const LossParams& effective_params() const final { return params_; }
+    loss_coo::LossInput input() const final { if constexpr (requires { Derived::kInput; }) return Derived::kInput; else return loss_coo::LossInput::Dense; }
+    std::shared_ptr<coo::Coo> backward_coo(const coo::Coo& pred, const coo::Coo* target) const final {
+        if constexpr (requires { Derived::apply_coo(pred, target, params_); }) {
+            if (Derived::kNeedsTarget && !target) return nullptr;
+            return Derived::apply_coo(pred, target, params_);
+        } else return nullptr;
+    }
     A backward(const A& pred, const A* target, const Backend<A>& b) const final {
         if (Derived::kNeedsTarget && !target)
             throw std::invalid_argument(std::format("La loss '{}' richiede un target", Derived::kName));

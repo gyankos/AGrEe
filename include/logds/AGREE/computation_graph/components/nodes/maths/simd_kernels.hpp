@@ -7,6 +7,7 @@
 //
 // The ranges are split among the OpenMP threads by the inline wrappers (only above a size threshold and only if more than one thread).
 #pragma once
+#include "logds/AGREE/sync.hpp"
 #include <algorithm>
 #include <cstddef>
 
@@ -56,7 +57,7 @@ void col_sum_range(const float* x, float* out, std::size_t rows, std::size_t col
 // ---- wrappers: chunk over threads ----
 template <class F>
 inline void chunked(std::size_t n, std::size_t threshold, F&& f) {
-#ifdef _OPENMP
+#if defined(_OPENMP) && LOGDS_CONCURRENCY
     if (n > threshold && omp_get_max_threads() > 1 && !omp_in_parallel()) {
         constexpr std::int64_t K = 8192;
         const std::int64_t chunks = (static_cast<std::int64_t>(n) + K - 1) / K;
@@ -73,7 +74,7 @@ inline void chunked(std::size_t n, std::size_t threshold, F&& f) {
 // row-blocked split for the epilogue kernels: f(first_row, row_count)
 template <class F>
 inline void rows_parallel(std::size_t rows, std::size_t cols, F&& f) {
-#ifdef _OPENMP
+#if defined(_OPENMP) && LOGDS_CONCURRENCY
     if (rows * cols > kernels::kParallelMinTranscendental && omp_get_max_threads() > 1 && !omp_in_parallel()) {
         const std::int64_t R = static_cast<std::int64_t>(rows), blk = 64;
 #pragma omp parallel for schedule(static)

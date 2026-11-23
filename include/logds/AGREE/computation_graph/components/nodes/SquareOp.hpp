@@ -24,12 +24,17 @@ public:
         return detail::unary_shape(s, kName);
     }
 
+    bool zero_preserving() const override { return true; }
+    A map_values(const A& v) const override { return this->b().square(v); }
+    A map_grad(const A& x, const A& up) const override { auto& b = this->b(); return b.mul(up, b.muls(x, 2.0)); }
+
     const TensorPtr& forward() override {
         [[maybe_unused]] auto& b = this->b();
         [[maybe_unused]] auto x = [this](std::size_t i) -> const A& { return this->data_of(i); };
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto sp = [this](const A& v) { return this->safe_softplus(v); };
         [[maybe_unused]] auto& out_t = *this->output_;
+        if (this->sparse_map_forward()) return this->output_;
         if (b.inplace() && b.supports_unary()) { b.unary_into(unary_kind::square, out_t.emit(), x(0), 0.0, nullptr); return this->output_; }
         out_t.set_data(b.square(x(0)));
         return this->output_;

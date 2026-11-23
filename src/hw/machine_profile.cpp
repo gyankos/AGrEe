@@ -1,3 +1,4 @@
+#include "logds/AGREE/sync.hpp"
 #include "logds/AGREE/hw/machine_profile.hpp"
 #include "logds/AGREE/utilities/checked_file.hpp"
 

@@ -1,0 +1,50 @@
+dot_blocked  20000 16 256 1         meas       62537 pred       92765    +48%
+dot_blocked  20000 16 256 4         meas       41725 pred       65669    +57%
+dot_blocked  20000 16 8192 1        meas       68055 pred      105797    +55%
+dot_blocked  20000 16 8192 4        meas       46180 pred       67351    +46%
+dot_blocked  20000 16 65536 1       meas      187775 pred      230451    +23%
+dot_blocked  20000 16 65536 4       meas      141295 pred       72454    -49%
+dot_blocked  20000 64 256 1         meas      143464 pred      165449    +15%
+dot_blocked  20000 64 256 4         meas       93507 pred       99319     +6%
+dot_blocked  20000 64 8192 1        meas      380737 pred      338689    -11%
+dot_blocked  20000 64 8192 4        meas      211911 pred      101991    -52%
+dot_blocked  20000 64 65536 1       meas      525621 pred      580511    +10%
+dot_blocked  20000 64 65536 4       meas      348914 pred      251517    -28%
+dot_blocked  20000 256 256 1        meas      555589 pred      412895    -26%
+dot_blocked  20000 256 256 4        meas      346969 pred      248100    -28%
+dot_blocked  20000 256 8192 1       meas     1790593 pred     1689228     -6%
+dot_blocked  20000 256 8192 4       meas     1192726 pred      969869    -19%
+dot_blocked  20000 256 65536 1      meas     2324603 pred     2404524     +3%
+dot_blocked  20000 256 65536 4      meas     1467425 pred      978752    -33%
+dot_cells    20000 16 1024 0        meas      175492 pred      226800    +29%
+dot_cells    20000 16 1024 1        meas      256259 pred      303511    +18%
+dot_cells    20000 16 32768 0       meas      530692 pred      542051     +2%
+dot_cells    20000 16 32768 1       meas     1540178 pred      933879    -39%
+dot_cells    20000 16 262144 0      meas     1362647 pred     1304051     -4%
+dot_cells    20000 16 262144 1      meas     4070652 pred     2457927    -40%
+dot_cells    20000 64 1024 0        meas      756729 pred      916172    +21%
+dot_cells    20000 64 1024 1        meas      910145 pred     1219406    +34%
+dot_cells    20000 64 32768 0       meas     5215873 pred     5245205     +1%
+dot_cells    20000 64 32768 1       meas    11154740 pred     9788314    -12%
+dot_cells    20000 64 262144 0      meas    10631226 pred    15102759    +42%
+dot_cells    20000 64 262144 1      meas    20438410 pred    29501174    +44%
+dot_cells    20000 256 1024 0       meas     4815851 pred     4053247    -16%
+dot_cells    20000 256 1024 1       meas    13043532 pred     5687152    -56%
+dot_cells    20000 256 32768 0      meas    33935282 pred    22779673    -33%
+dot_cells    20000 256 32768 1      meas    67543906 pred    42788756    -37%
+dot_cells    20000 256 262144 0     meas    71861228 pred    70491503     -2%
+dot_cells    20000 256 262144 1     meas   148171592 pred   138069827     -7%
+outer        64 64                  meas         240 pred         171    -29%
+outer        256 1024               meas       44374 pred       26629    -40%
+outer        1024 1024              meas      206003 pred      214774     +4%
+outer        4096 1024              meas      837473 pred      891876     +6%
+outer        1024 16384             meas     4291601 pred     3960909     -8%
+outer        256 65536              meas     4278664 pred     4002232     -6%
+outer        2048 4096              meas     1769481 pred     1782172     +1%
+outer        16384 256              meas      905807 pred      895044     -1%
+outer        8 262144               meas      647771 pred      500273    -23%
+outer        65536 16               meas      250931 pred      231402     -8%
+kernel         n    med/max |err|   span derived/real (med)
+dot_blocked   18    26.8% /  57.4%                     1.000  (min 0.076 max 1.000)
+dot_cells     18    25.2% /  56.4%                     1.000  (min 0.942 max 1.000)
+outer         10     7.1% /  40.0%                     1.000  (min 1.000 max 1.000)

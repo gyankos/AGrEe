@@ -1,10 +1,10 @@
 // csf_kernels.cpp - the dense scans and the sort-merge multiway join on CSF trees (see csf_kernels.hpp; the representation is operands/intermediate/csf.cpp).
+#include "logds/AGREE/sync.hpp"
 #include "logds/AGREE/utilities/simd_pragma.hpp"
 #include "logds/AGREE/computation_graph/operands/intermediate/csf.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/csf_kernels.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/csf_simd.hpp"
 
-#include <deque>
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -13,7 +13,7 @@
 #include <cstring>
 #include <string>
 #include <stdexcept>
-#ifdef _OPENMP
+#if defined(_OPENMP) && LOGDS_CONCURRENCY
 #include <omp.h>
 #endif
 
@@ -690,7 +690,7 @@ std::size_t join_impl(const std::vector<std::int64_t>& size, const std::vector<O
     const bool free_order = J.free_;
     const int n_out = J.n_out;
     int max_threads = 1;
-#ifdef _OPENMP
+#if defined(_OPENMP) && LOGDS_CONCURRENCY
     max_threads = omp_get_max_threads();
 #endif
     if (free_order) {
@@ -708,13 +708,13 @@ std::size_t join_impl(const std::vector<std::int64_t>& size, const std::vector<O
             });
             std::size_t visits = J.visits;
             std::vector<SparseOut> parts(work.size());
-#ifdef _OPENMP
+#if defined(_OPENMP) && LOGDS_CONCURRENCY
 #pragma omp parallel reduction(+ : visits)
 #endif
             {
                 Join T = J;
                 T.visits = 0;
-#ifdef _OPENMP
+#if defined(_OPENMP) && LOGDS_CONCURRENCY
 #pragma omp for schedule(dynamic, 1)
 #endif
                 for (std::int64_t i = 0; i < static_cast<std::int64_t>(work.size()); ++i) {
@@ -753,14 +753,14 @@ std::size_t join_impl(const std::vector<std::int64_t>& size, const std::vector<O
         });
         std::size_t visits = J.visits;
         std::vector<SparseOut> parts(sink ? work.size() : 0);
-#ifdef _OPENMP
+#if defined(_OPENMP) && LOGDS_CONCURRENCY
 #pragma omp parallel reduction(+ : visits)
 #endif
         {
             Join T = J;
             T.visits = 0;
             if (!T.scratch.empty()) T.out = T.scratch.data();
-#ifdef _OPENMP
+#if defined(_OPENMP) && LOGDS_CONCURRENCY
 #pragma omp for schedule(dynamic, 1)
 #endif
             for (std::int64_t i = 0; i < static_cast<std::int64_t>(work.size()); ++i) {
@@ -793,7 +793,7 @@ struct JoinStream::Impl {
     std::vector<Operand> ops;
     Join J;
     SparseOut sink;
-    std::deque<Snapshot> todo;
+    std::vector<Snapshot> todo;   // a stack: the NEXT snapshot is the last element (children are pushed in reverse, so the traversal order is the old front-insert order)
     bool empty = false, started = false;
     // aggregating mode (free loop order, sorted unique result): slabs of the leading output label, each aggregated (stable radix sort, duplicates summed in double) in a bounded buffer
     bool agg = false;
@@ -804,7 +804,7 @@ struct JoinStream::Impl {
     std::vector<float> agg_vals, tmp_vals;
     std::size_t agg_off = 0;
     // merge mode: one lazy sorted run per value of the single leading contracted label, k-way merged by a min-heap
-    struct Run { std::deque<Snapshot> todo; std::vector<std::uint64_t> k; std::vector<float> v; std::size_t pos = 0; };
+    struct Run { std::vector<Snapshot> todo; std::vector<std::uint64_t> k; std::vector<float> v; std::size_t pos = 0; };
     bool merge = false;
     std::vector<Run> runs;
     std::vector<std::pair<std::uint64_t, std::uint32_t>> heap;   // (current key, run) ; std::greater ordering
@@ -929,15 +929,15 @@ static bool refill_run(JoinStream::Impl& I, JoinStream::Impl::Run& R) {
     I.sink.keys.clear(); I.sink.vals.clear();
     J.so = &I.sink;
     while (!R.todo.empty() && I.sink.keys.empty()) {
-        Snapshot sn = R.todo.front();
-        R.todo.pop_front();
+        Snapshot sn = R.todo.back();
+        R.todo.pop_back();
         I.load(sn);
         const int next = sn.depth + 1;
         const int limit = J.D - 1;
         if (next < limit && next < I.split_to) {
             std::vector<Snapshot> kids;
             J.iterate(next, [&](std::int64_t v) { Snapshot k; JoinStream::Impl::save(J, k); k.ooff = sn.ooff + v * J.out_stride[next]; k.depth = next; kids.push_back(k); });
-            R.todo.insert(R.todo.begin(), kids.begin(), kids.end());
+            R.todo.insert(R.todo.end(), kids.rbegin(), kids.rend());
             continue;
         }
         J.emit_all(next, sn.ooff);
@@ -1002,12 +1002,13 @@ bool JoinStream::pull(SparseOut& out, std::size_t cap) {
         if (J.n_out == 0 && !free_) { Snapshot sn; Impl::save(J, sn); sn.ooff = 0; sn.depth = -1; I.todo.push_back(sn); }
         else {
             J.iterate(0, [&](std::int64_t v) { Snapshot sn; Impl::save(J, sn); sn.ooff = v * J.out_stride[0]; sn.depth = 0; I.todo.push_back(sn); });
+            std::reverse(I.todo.begin(), I.todo.end());   // first root last: it is popped first
             if (I.expected > 0 && !I.todo.empty()) for (auto& sn : I.todo) sn.est = I.expected / static_cast<double>(I.todo.size());
         }
     }
     while (!I.todo.empty() && I.sink.keys.size() < cap) {
-        Snapshot sn = I.todo.front();
-        I.todo.pop_front();
+        Snapshot sn = I.todo.back();
+        I.todo.pop_back();
         I.load(sn);
         const int next = sn.depth + 1;
         const int limit = free_ ? J.D - 1 : J.n_out;   // snapshots can be split down to the last loop level (free order) / the last outer output label
@@ -1015,7 +1016,7 @@ bool JoinStream::pull(SparseOut& out, std::size_t cap) {
             std::vector<Snapshot> kids;
             J.iterate(next, [&](std::int64_t v) { Snapshot k; Impl::save(J, k); k.ooff = sn.ooff + v * J.out_stride[next]; k.depth = next; kids.push_back(k); });
             for (auto& k : kids) k.est = sn.est > 0 ? sn.est / static_cast<double>(kids.size()) : 0;
-            I.todo.insert(I.todo.begin(), kids.begin(), kids.end());
+            I.todo.insert(I.todo.end(), kids.rbegin(), kids.rend());
             continue;
         }
         const std::size_t before = I.sink.keys.size();

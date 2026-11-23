@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Compose the simulated machine from measured constants (calibrate_machine.py output), by parameter setting and object composition only: the classes of machine_sim/hw.py are
+never changed. usage: build_machine.py machine_constants.json [--code] [--set name=value ...]
+  --code   print the explicit constructor expression (HardwarePlatform(core=..., mem=MemorySubsystem(...), ...)) with the measured values, to read or edit by hand
+  --set    override any parameter (names printed by --code, or component.attribute: pwc.walkers=6, pwc.pte_index=FOLDED, pwc.starts_at=L1, mmu.virtualization=NESTED, mshrs.hits_consume_entry=true): used to test a structural hypothesis
+Importable: platform_from_constants(path, **overrides) -> (HardwarePlatform, parameters, provenance)."""
+import json, os, sys
+from enum import Enum
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from machine_sim.adapters import generic_platform
+from machine_sim.hw import PageWalkCache, Prefetcher, VirtualMemoryMMU
+
+
+def coerce(v):
+    """command-line value -> int, float, bool or enumerator name (str)"""
+    for f in (int, float):
+        try: return f(v)
+        except ValueError: pass
+    return {'true': True, 'false': False}.get(v.lower(), v)
+
+
+def parameters(constants):
+    """measured constants -> the keyword parameters of adapters.generic_platform (cycles = ns x clock). Returns (params, provenance); anything not measured is absent (generic default)."""
+    c = {k: v['value'] for k, v in constants['constants'].items() if v['value'] is not None}; pv = {k: v['prov'] for k, v in constants['constants'].items()}
+    clock = c.get('clock_ghz', 1.0); P = {'clock_ghz': clock}; src = {'clock_ghz': pv.get('clock_ghz', 'default')}
+    def put(name, value, how): P[name] = value; src[name] = how
+    for a, b in (('line', 'line'), ('page_size', 'page_size'), ('huge_page_size', 'huge_page_size'), ('l1_size_bytes', 'l1_size_bytes'), ('l2_size_bytes', 'l2_size_bytes'), ('llc_size_bytes', 'llc_size_bytes'),
+                 ('l1_assoc', 'l1_assoc'), ('l2_assoc', 'l2_assoc'), ('llc_assoc', 'llc_assoc'), ('mshr_entries', 'mshr_entries'), ('rob_entries', 'rob_entries'), ('scheduler_entries', 'scheduler_entries'), ('dtlb_l1_entries', 'dtlb_l1_entries'),
+                 ('dtlb_l2_entries', 'dtlb_l2_entries'), ('dram_latency_ns', 'dram_ns'), ('dram_bandwidth_gbps', 'dram_bandwidth_gbps')):
+        if b in c: put(a, int(c[b]) if isinstance(c[b], (int,)) or a.endswith(('_bytes', '_assoc', '_entries', 'size')) else c[b], pv[b])
+    for a, b in (('l1_cycles', 'l1_ns'), ('l2_cycles', 'l2_ns'), ('llc_cycles', 'llc_ns'), ('dtlb_l2_latency', 'dtlb_l2_latency_ns'), ('fma_latency_cycles', 'fma_lat_ns')):
+        if b in c: put(a, c[b] * clock, pv[b] + ' (ns x clock)')
+    if 'fma_tp_ns' in c: put('fma_units', max(1, round(1.0 / (c['fma_tp_ns'] * clock))), 'derived (1 / (throughput ns x clock))')
+    return P, src
+
+
+def platform_from_constants(path, **overrides):
+    constants = json.load(open(path)); P, src = parameters(constants); nested = {k: v for k, v in overrides.items() if '.' in k}; P.update({k: v for k, v in overrides.items() if '.' not in k})
+    hp = generic_platform(**P)
+    for k, v in nested.items():
+        comp, attr = k.split('.', 1); obj = {'pwc': hp.mem.mmu.pwc, 'prefetcher': hp.mem.prefetcher, 'mmu': hp.mem.mmu, 'mshrs': hp.mem.mshrs, 'os': hp.os_mm, 'core': hp.core, 'dram': hp.mem.dram}[comp]
+        old = getattr(obj, attr)
+        if isinstance(old, Enum) and isinstance(v, str): v = type(old)[v.upper()]
+        setattr(obj, attr, v)
+    return hp, {**P, **nested}, src
+
+
+def emit_code(P):
+    g = lambda k, d: P.get(k, d)
+    return f"""hw = HardwarePlatform(
+    core=CorePipeline(rob_entries={g('rob_entries', 256)}, fma_units={g('fma_units', 2)}, clock_ghz={g('clock_ghz', 3.0)}, fma_latency_cycles={g('fma_latency_cycles', 4.0):.3f}, scheduler_entries={g('scheduler_entries', None)}),
+    mem=MemorySubsystem(
+        mmu=VirtualMemoryMMU(page_size={g('page_size', 4096)}, thp_enabled=False, huge_page_size={g('huge_page_size', 2 << 20)},
+                             dtlb_l1=TLB("dTLB_L1", entries={g('dtlb_l1_entries', 64)}, associativity=4),
+                             dtlb_l2=TLB("dTLB_L2", entries={g('dtlb_l2_entries', 1024)}, associativity=8, hit_latency={g('dtlb_l2_latency', 7.0):.3f}),
+                             pwc=PageWalkCache()),
+        l1_data=CacheLevel("L1D", {g('l1_size_bytes', 32768)}, {g('line', 64)}, {g('l1_assoc', 8)}, {g('l1_cycles', 4.0):.3f}, is_vipt=True, has_4k_aliasing=True),
+        l2_unified=CacheLevel("L2", {g('l2_size_bytes', 524288)}, {g('line', 64)}, {g('l2_assoc', 8)}, {g('l2_cycles', 14.0):.3f}),
+        llc=CacheLevel("LLC", {g('llc_size_bytes', 16777216)}, {g('line', 64)}, {g('llc_assoc', 16)}, {g('llc_cycles', 45.0):.3f}),
+        dram=DRAMController(base_latency_ns={g('dram_latency_ns', 65.0):.2f}, peak_bandwidth_gbps={g('dram_bandwidth_gbps', 40.0):.2f}, line_size={g('line', 64)}),
+        prefetcher=Prefetcher(),
+        mshrs=MSHRFile(max_entries={g('mshr_entries', 16)}),
+    ),
+    os_mm=OSPageManager(),
+    fabric=CoherenceFabric(),
+)"""
+
+
+if __name__ == '__main__':
+    if len(sys.argv) < 2: sys.exit(__doc__)
+    ov = {}
+    for i, x in enumerate(sys.argv):
+        if x == '--set':
+            k, v = sys.argv[i + 1].split('='); ov[k] = coerce(v)
+    hp, P, src = platform_from_constants(sys.argv[1], **ov)
+    if '--code' in sys.argv: print(emit_code(P))
+    else:
+        for k in sorted(P): print(f'{k:22s} {P[k]!s:>16s}   {src.get(k, "override")}')
+        print('generic defaults (not measured):', 'prefetcher.*, pwc.entries, pwc.walkers, mmu.nested_factor, TLB ways, l2/llc ways when absent')

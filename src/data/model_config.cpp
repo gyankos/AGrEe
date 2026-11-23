@@ -1,3 +1,4 @@
+#include <magic_enum/magic_enum.hpp>
 #include "logds/AGREE/data/model_config.hpp"
 
 #include "logds/AGREE/utilities/yaml_util.hpp"
@@ -35,6 +36,11 @@ std::shared_ptr<ModelConfig> ModelConfig::from_file(const std::string& path) {
         l.node = n["node"].as<std::string>();
         l.type = n["type"].as<std::string>();
         if (n["target"]) l.target = n["target"].as<std::string>();
+        if (n["input"]) {
+            const auto v = magic_enum::enum_cast<loss_coo::LossInput>(n["input"].as<std::string>(), magic_enum::case_insensitive);
+            if (!v) throw std::invalid_argument("loss '" + l.type + "' on node '" + l.node + "': input must be dense or coo");
+            l.input = *v;
+        }
         l.params = yaml::bag_from_yaml(n["params"]);
         c->losses.push_back(std::move(l));
     }

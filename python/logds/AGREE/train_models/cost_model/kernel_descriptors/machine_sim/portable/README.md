@@ -1,0 +1,21 @@
+# Cross-validation of the generic machine simulation (logds/AGREE)
+
+Needs: Linux, Python 3.8+, a C compiler (gcc or clang). No other dependency. Run on an idle machine (core selection, SMT-sibling handling and the optional shield are the project's `bench_cores.py` (fastest physical core by a measured spin loop, cpu 0 avoided, isolated cores preferred; `--core auto` default, `--core N` to fix it, `--shield` to isolate it with sudo); every probe also verifies its own affinity and the cpu it ran on and the run aborts otherwise).
+
+```
+cd machine_sim/portable
+python3 calibrate_machine.py --out machine_constants.json        # 1) measure the constants of THIS machine (about 1 minute)
+python3 build_machine.py machine_constants.json --code           #    the composed architecture as an explicit constructor expression
+python3 validate_machine.py --constants machine_constants.json --out validation_report.json     # 2) real time vs simulated time (about 3 minutes; --quick for a short run)
+```
+
+Please send back `machine_constants.json` and `validation_report.json` (and the printed summary).
+
+* `calibrate_machine.py` writes every constant with its provenance (os = sysfs/sysconf, measured = a probe, derived) and the method. Not measured, and therefore generic defaults of
+  the simulator: prefetcher geometry, page-walk cache size, number of page walkers, nested-walk factor (and associativities where sysfs is silent).
+* `validate_machine.py` times access patterns on the real machine (`probes.c`, one process per case, median of `--reps` = 3, with the spread printed; `NOISY` = spread above 25 %) and replays the
+  same patterns in the simulator. `calibration` rows are patterns the constants were derived from (a consistency check, not evidence); `heldout` rows are patterns used for no constant
+  (parallelism, 4 KiB vs huge pages, TLB reach, set conflicts, runs under compute, strides). Error = simulated / real - 1.
+* To test a structural hypothesis without touching the code: `--set pwc.walkers=8`, `--set pwc.pte_index=FOLDED`, `--set pwc.starts_at=L1`, `--set mmu.virtualization=NESTED`,
+  `--set mshrs.hits_consume_entry=true`, `--set l2_assoc=8`, `--set prefetcher.max_stride_bytes=64` (names: `build_machine.py ... --code`, component.attribute).
+* Self-checks of the simulator mechanisms (no machine needed): `python3 ../../check_machine_sim.py`.

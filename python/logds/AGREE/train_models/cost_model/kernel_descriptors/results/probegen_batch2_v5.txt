@@ -1,0 +1,33 @@
+star_bwd     1 64 64 16             meas       13349 pred        6896    -48%
+star_bwd     1 64 64 64             meas       34703 pred       27214    -22%
+star_bwd     1 64 64 256            meas      183776 pred      214846    +17%
+star_bwd     1 256 256 16           meas      204471 pred      223850     +9%
+star_bwd     1 256 256 64           meas      842642 pred      898172     +7%
+star_bwd     1 256 256 256          meas     8562064 pred     3570182    -58%
+star_bwd     1 1024 1024 16         meas    10237687 pred     3773204    -63%
+star_bwd     1 1024 1024 64         meas    39200205 pred    28440625    -27%
+star_bwd     3 64 64 16             meas       16423 pred        8357    -49%
+star_bwd     3 64 64 64             meas       28550 pred       28122     -2%
+star_bwd     3 64 64 256            meas      229278 pred      215324     -6%
+star_bwd     3 256 256 16           meas      295072 pred      239228    -19%
+star_bwd     3 256 256 64           meas     1042669 pred      908401    -13%
+star_bwd     3 256 256 256          meas     9028184 pred     3579079    -60%
+star_bwd     3 1024 1024 16         meas    10651518 pred     4137686    -61%
+star_bwd     3 1024 1024 64         meas    41017422 pred    28696106    -30%
+chain_tile   64 128 128 64 0        meas       74117 pred       84349    +14%
+chain_tile   64 128 128 64 50       meas       93280 pred       84349    -10%
+chain_tile   256 256 256 64 0       meas     1165899 pred      850287    -27%
+chain_tile   256 256 256 64 50      meas     1229834 pred      850287    -31%
+chain_tile   1024 64 256 256 0      meas     6630142 pred     7418624    +12%
+chain_tile   1024 64 256 256 50     meas     6746745 pred     7418624    +10%
+chain_tile   64 1024 1024 128 0     meas    10943254 pred     5045230    -54%
+chain_tile   64 1024 1024 128 50    meas    10734897 pred     5045230    -53%
+chain_tile   4096 32 64 32 0        meas     1243755 pred     1158296     -7%
+chain_tile   4096 32 64 32 50       meas     1371006 pred     1158296    -16%
+chain_tile   256 512 64 512 0       meas     1166425 pred     1081117     -7%
+chain_tile   256 512 64 512 50      meas     1274704 pred     1081117    -15%
+chain_tile   16 256 1024 16 0       meas      253799 pred      176902    -30%
+chain_tile   16 256 1024 16 50      meas      244901 pred      176902    -28%
+kernel         n    med/max |err|   span derived/real (med)
+star_bwd      16    24.5% /  63.1%                     1.000  (min 1.000 max 1.000)
+chain_tile    14    15.4% /  53.9%                     1.000  (min 1.000 max 1.000)

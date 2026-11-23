@@ -30,6 +30,9 @@ public:
     bool accepts_coo() const override { return true; }
     bool can_emit_coo() const override { return true; }
 
+    bool zero_preserving() const override { return true; }
+    A map_values(const A& v) const override { auto& b = this->b(); return b.where(b.gts(v, 0.0), v, 0.0); }
+
     const TensorPtr& forward() override {
         [[maybe_unused]] auto& b = this->b();
         [[maybe_unused]] auto x = [this](std::size_t i) -> const A& { return this->data_of(i); };
@@ -43,9 +46,21 @@ public:
                 return this->output_;
             }
         }
+        if (this->sparse_map_forward()) return this->output_;   // RowSparse / Stream / Csf inputs (the Coo case above is the specialised kernel)
         if (b.inplace() && b.supports_unary()) { b.unary_into(unary_kind::relu, out_t.emit(), x(0), 0.0, nullptr); return this->output_; }  // JIT: one pass, persistent output
         out_t.set_data(b.where(b.gts(x(0), 0.0), x(0), 0.0));
         return this->output_;
+    }
+
+    bool backward_accepts_coo() const override { return std::is_same_v<A, NdVec>; }
+    void backward_coo([[maybe_unused]] const coo::Coo& up) override {
+        if constexpr (std::is_same_v<A, NdVec>) {
+            auto& X = *this->inputs_[0];
+            if (!X.requires_grad) return;
+            // f'(x) is 0 or 1 (always finite): the gradient is up where x > 0, nothing elsewhere, for any values of up
+            if (auto gc = sparse_ew::relu_grad_from_coo(up, X)) { this->accumulate_grad_coo(X, std::move(gc)); layout_stats().sparse_bwd.fetch_add(1, std::memory_order_relaxed); return; }
+            A d(IntShape(up.dims.begin(), up.dims.end()), 0.f); sparse_ew::scatter_add(d, up); backward(d);   // fallback: the dense backward
+        }
     }
 
     void backward([[maybe_unused]] const A& up) override {
@@ -59,9 +74,10 @@ public:
         auto& X = *in[0];
         if constexpr (std::is_same_v<A, NdVec>) {
             // f'(0) = 0: the gradient is confined to the pattern of X (exact when the upstream gradient is finite: 0 * inf would be NaN in the dense product)
-            if (const coo::Coo* c = this->coo_in(0)) {
+            if (const coo::Coo* c = this->coo_bwd(0)) {
                 if (!X.requires_grad) return;
                 if (sparse_ew::finite(up)) {
+                    if (auto gc = sparse_ew::relu_grad_from_dense(*c, up)) { this->accumulate_grad_coo(X, std::move(gc)); layout_stats().sparse_bwd.fetch_add(1, std::memory_order_relaxed); return; }   // a Coo gradient: no dense buffer
                     A g = b.zeros_like(up); sparse_ew::relu_backward(*c, up, g); acc(X, g);
                     layout_stats().sparse_bwd.fetch_add(1, std::memory_order_relaxed);
                     return;

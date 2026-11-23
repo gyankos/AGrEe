@@ -1,4 +1,5 @@
 // case_features.cpp - see case_features.hpp. The definitions moved here from tune.cpp (they were computed inline while writing the table); the table and the decision now share this one function.
+#include "logds/AGREE/sync.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/case_features.hpp"
 #include <algorithm>
 #include <cmath>
@@ -11,8 +12,8 @@
 namespace logds::AGREE::coo::routes {
 namespace {
 // live-row counts are a pass with a sort over the sparse operand: kept per tensor pattern (the O(1) fingerprint of Coo::pattern_hash, nnz, dims, kept axes), so a repeated query (a training loop) pays it once
-struct LiveCache { std::mutex mu; std::unordered_map<std::string, double> m; };
-struct LiveCacheN { std::mutex mu; std::unordered_map<std::uint64_t, double> m; };   // the same, keyed by a number (the decision path builds no string)
+struct LiveCache { logds::sync::Mutex mu; std::unordered_map<std::string, double> m; };
+struct LiveCacheN { logds::sync::Mutex mu; std::unordered_map<std::uint64_t, double> m; };   // the same, keyed by a number (the decision path builds no string)
 LiveCacheN& live_cache_n() { static LiveCacheN c; return c; }
 constexpr const char* kCFNames[kCFCount] = {"nnz", "nA", "nB", "cA", "cB", "N", "nnzN", "out_cells", "out_far", "dflops", "anumel", "bwd", "nsp", "nde", "opat", "pat_nnz", "pat_work.real", "q.nops", "q.nlabels", "q.ncontr", "q.out_rank", "q.nbatch", "q.nrep", "q.id", "k.real", "nsh.real", "tcells.real", "red.real", "ws_cells.real", "live.real", "liveN.real", "rowsNZ.real", "P4.real", "H2.real", "pat_ratio", "pat_rows",
     "q.s0", "q.z0", "q.nc0", "q.cl0", "q.ct0", "q.in0", "q.ord0", "q.s1", "q.z1", "q.nc1", "q.cl1", "q.ct1", "q.in1", "q.ord1", "q.s2", "q.z2", "q.nc2", "q.cl2", "q.ct2", "q.in2", "q.ord2", "q.c2", "q.big"};
@@ -123,13 +124,13 @@ CaseFeatures case_features(const Equation& E, const std::vector<Arg>& args, bool
                 else {   // distinct projections of the sparse operand's entries on its axes that appear in the output
                     std::string ck = std::to_string(S.pattern_hash()) + ':' + std::to_string(S.nnz()); for (auto d : dm) ck += ',' + std::to_string(d); ck += '|'; for (std::size_t q : keep) ck += std::to_string(q) + ',';
                     bool hit = false;
-                    { LiveCache& lc = live_cache(); std::lock_guard<std::mutex> lk(lc.mu); const auto it = lc.m.find(ck); if (it != lc.m.end()) { live = it->second; hit = true; } }
+                    { LiveCache& lc = live_cache(); logds::sync::Guard<logds::sync::Mutex> lk(lc.mu); const auto it = lc.m.find(ck); if (it != lc.m.end()) { live = it->second; hit = true; } }
                     if (!hit) {
                     std::vector<std::uint64_t> stride(dm.size(), 1); for (std::size_t q = dm.size(); q-- > 1;) stride[q - 1] = stride[q] * static_cast<std::uint64_t>(dm[q]);
                     std::vector<std::uint64_t> pk; pk.reserve(S.nnz());
                     for (std::size_t i = 0; i < S.nnz(); ++i) { const std::uint64_t k = S.original_key(i); std::uint64_t pr = 0; for (std::size_t q : keep) pr = pr * static_cast<std::uint64_t>(dm[q]) + (k / stride[q]) % static_cast<std::uint64_t>(dm[q]); pk.push_back(pr); }
                     std::sort(pk.begin(), pk.end()); live = static_cast<double>(std::unique(pk.begin(), pk.end()) - pk.begin());
-                    LiveCache& lc = live_cache(); std::lock_guard<std::mutex> lk(lc.mu); if (lc.m.size() > 256) lc.m.clear(); lc.m[ck] = live;
+                    LiveCache& lc = live_cache(); logds::sync::Guard<logds::sync::Mutex> lk(lc.mu); if (lc.m.size() > 256) lc.m.clear(); lc.m[ck] = live;
                     }
                 }
             } else { for (std::size_t q : keep) live *= static_cast<double>(dm[q]); }
@@ -249,13 +250,13 @@ bool case_features_fast(const Equation& E, const std::vector<Arg>& args, bool st
                 else {
                     std::uint64_t ck = 1469598103934665603ull; fnv(ck, S.pattern_hash()); fnv(ck, S.nnz()); for (auto d : dm) fnv(ck, static_cast<std::uint64_t>(d)); fnv(ck, 0xFFFF); for (int i = 0; i < nk; ++i) fnv(ck, static_cast<std::uint64_t>(keep[i]));
                     bool hit = false;
-                    { LiveCacheN& lc = live_cache_n(); std::lock_guard<std::mutex> lk(lc.mu); const auto it = lc.m.find(ck); if (it != lc.m.end()) { live = it->second; hit = true; } }
+                    { LiveCacheN& lc = live_cache_n(); logds::sync::Guard<logds::sync::Mutex> lk(lc.mu); const auto it = lc.m.find(ck); if (it != lc.m.end()) { live = it->second; hit = true; } }
                     if (!hit) {
                         std::vector<std::uint64_t> stride(dm.size(), 1); for (std::size_t q = dm.size(); q-- > 1;) stride[q - 1] = stride[q] * static_cast<std::uint64_t>(dm[q]);
                         std::vector<std::uint64_t> pk; pk.reserve(S.nnz());
                         for (std::size_t i = 0; i < S.nnz(); ++i) { const std::uint64_t k = S.original_key(i); std::uint64_t pr = 0; for (int j = 0; j < nk; ++j) { const std::size_t q = static_cast<std::size_t>(keep[j]); pr = pr * static_cast<std::uint64_t>(dm[q]) + (k / stride[q]) % static_cast<std::uint64_t>(dm[q]); } pk.push_back(pr); }
                         std::sort(pk.begin(), pk.end()); live = static_cast<double>(std::unique(pk.begin(), pk.end()) - pk.begin());
-                        LiveCacheN& lc = live_cache_n(); std::lock_guard<std::mutex> lk(lc.mu); if (lc.m.size() > 256) lc.m.clear(); lc.m[ck] = live;
+                        LiveCacheN& lc = live_cache_n(); logds::sync::Guard<logds::sync::Mutex> lk(lc.mu); if (lc.m.size() > 256) lc.m.clear(); lc.m[ck] = live;
                     }
                 }
             } else { for (int i = 0; i < nk; ++i) live *= static_cast<double>(dm[static_cast<std::size_t>(keep[i])]); }

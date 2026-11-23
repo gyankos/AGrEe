@@ -1,0 +1,9 @@
+# Axpy (l1_workspace) per call, 65536 calls, C=1 row (x and y one N*4-byte row each): ns/call, ns/16-lane vector, model
+N=16: 3.75 (3.75)   N=64: 5.35 (1.34)   N=256: 18.90 (1.18)   N=1024: 84.95 (1.33)   -> no fixed per-call overhead; ~1.2-1.34 ns per vector
+# model (port floor + start): 2.01 / 4.07 / 12.31 / 45.29 ns per call (0.54-0.76 of measured)
+# standalone noinline Axpy, y - x offset mod 4096 (see axpy_alias.cpp): 0 -> 0.70 ns/vec; 16 -> 0.98; 32 -> 0.97; 64 -> 0.74; 128 -> 0.75; 1024 -> 0.70; 2048 -> 0.70
+
+# Csc N=64 cost per ENTRY by G span, 4 vs 32 entries per column (ns/entry): 0.03 MB 2.8/2.2; 0.52 MB 4.8/4.4; 8.4 MB 17.7/17.3; 134 MB 21.2/22.9 -> no per-column overhead; cost follows entries.
+# Csc source: accumulators in registers (a0..a3) over a row's entries, ONE store of out per row -> no scatter-accumulate store-forwarding chain.
+# Summing the footprint of ALL operands for cache residency (share_all) was worse: 20% median, worst 4.83x (L2 level 0.78 -> 1.18): a hot re-read G stays resident while a large out streams once per call.
+# Matched sorted-vs-random pairs: 18/24 all; significant (>10% gap) 10/11; 13 near-ties. Only real miss: csc 2000 4 64 524288 (measured 0.88).

@@ -52,12 +52,21 @@ public:
         return out;
     }
 
+    bool index_map() const override { return true; }
+    std::shared_ptr<coo::Coo> map_coo(const coo::Coo& c) const override {
+        coo::Dims nd(new_shape_.begin(), new_shape_.end()); std::int64_t known = 1; int unk = -1;
+        for (std::size_t i = 0; i < nd.size(); ++i) { if (nd[i] == -1) unk = static_cast<int>(i); else known *= nd[i]; }
+        if (unk >= 0) { if (known == 0) return nullptr; nd[static_cast<std::size_t>(unk)] = static_cast<std::int64_t>(c.numel()) / known; }
+        return sparse_ew::reshape_coo(c, nd);
+    }
+    std::shared_ptr<coo::Coo> unmap_coo(const coo::Coo& up, const coo::Dims& in_dims) const override { return sparse_ew::reshape_coo(up, in_dims); }
     const TensorPtr& forward() override {
         [[maybe_unused]] auto& b = this->b();
         [[maybe_unused]] auto x = [this](std::size_t i) -> const A& { return this->data_of(i); };
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto sp = [this](const A& v) { return this->safe_softplus(v); };
         [[maybe_unused]] auto& out_t = *this->output_;
+        if (this->sparse_index_forward()) return this->output_;
         out_t.set_data(b.reshape(x(0), IntShape(new_shape_.begin(), new_shape_.end())));
         return this->output_;
     }

@@ -1,5 +1,6 @@
 // gradient_tape.hpp - GradientTape<A>: forward / backward over the DAG, losses, optimiser factory, .dot export.
 #pragma once
+#include "logds/AGREE/sync.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -7,13 +8,14 @@
 #include <unordered_set>
 #include <format>
 #include <iostream>
-#ifdef _OPENMP
+#if defined(_OPENMP) && LOGDS_CONCURRENCY
 #include <omp.h>
 #endif
 #include <sstream>
 
 #include "logds/AGREE/computation_graph/components/nodes/maths/dense_kernels.hpp"
 #include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/sparse_ew.hpp"
 #include "logds/AGREE/computation_graph/graph/graph_state.hpp"
 #include "logds/AGREE/computation_graph/components/losses.hpp"
 #include "logds/AGREE/computation_graph/components/optimizers.hpp"
@@ -50,9 +52,14 @@ public:
     // that received no contribution, and by readers that look at gradients between forward and backward (Python bindings).
     // true: the gradient of a sparse parameter with a fixed mask stays nnz floats after backward (Tensor::cg); the optimisers of this library materialise it on first read. false (default): densified at the end of backward.
     void set_keep_compact_grads(bool on) { keep_compact_ = on; }
+    // true: the Coo gradient an intermediate tensor ends the backward pass with stays a Coo (no densification of activations' gradients nobody reads); parameters and inputs always get dense gradients.
+    // false (default): every gradient is dense after backward, as before (readers of an intermediate's .grad rely on it). The YAML trainer turns it on.
+    void set_keep_sparse_grads(bool on) { keep_sparse_grads_ = on; }
     void materialize_grads() {
         for_each_graph_tensor([&](Tensor<A>& t) {
             if (t.cg.valid) { if (!keep_compact_) t.materialize_compact(*b_); return; }   // keep_compact_: the nnz-sized gradient stays compact until somebody reads the dense one
+            if (t.kind == TensorKind::Intermediate && !t.has_grad() && !t.has_grad_coo() && t.has_data() && !b_->inplace()) { t.set_grad(b_->zeros_like(t.data)); t.grad_stale = false; return; }
+            if constexpr (LayoutOps<A>::kSparse) { if (t.has_grad_coo()) { if (!(keep_sparse_grads_ && t.kind == TensorKind::Intermediate)) sparse_ew::densify_grad(t); return; } }
             t.ensure_zero_grad(*b_);
         });
     }
@@ -126,28 +133,79 @@ public:
         for (auto& [name, c] : sparse) {
             if (!g_->tensors.contains(name)) throw std::invalid_argument(std::format("L'input '{}' non esiste nel registro del grafo.", name));
             auto& t = *g_->tensors.at(name);
-            { std::lock_guard<std::mutex> lk(t.cache->mu); if (t.cache->pinned == c) continue; }   // already bound to this very COO: nothing to rebuild (the dense mirror is the expensive part)
+            { logds::sync::Guard<logds::sync::Mutex> lk(t.cache->mu); if (t.cache->pinned == c) continue; }   // already bound to this very COO: nothing to rebuild (the dense mirror is the expensive part)
             auto mirror = std::make_shared<FloatBuf>(c->dense_mirror());
             IntShape shp(c->dims.begin(), c->dims.end());
             t.set_data(b_->from_buffer(mirror->data(), shp, mirror));
-            std::lock_guard<std::mutex> lk(t.cache->mu);
+            logds::sync::Guard<logds::sync::Mutex> lk(t.cache->mu);
             t.cache->pinned = c;
         }
     }
     // Layout negotiation, once per graph (at the first forward; the graph is final by then): the output of an operator that can write a Coo is emitted as Coo only when EVERY
     // consumer can read one (so no conversion back is needed) and the node is not a sink (the sinks are what the caller reads: always dense). Which layout a value really has is
     // still decided at run time by the operators (a dense input simply gives a dense output); this only says where a Coo is welcome.
+    // Allow Stream deliveries between operators (forward / inference graphs: a stream feeds one consumer and is not kept for the backward pass). Call before the first forward.
+    // The layouts a sink (a node with no consumer) may deliver, as layout_bit masks of the sparse layouts (Dense is always possible): the preferred input format of whatever reads the output,
+    // e.g. set from the YAML configuration. Default kDenseOnly. The tensor is then read with tensor(name) (its `layout` says what was delivered; value_of() densifies, counted).
+    void set_sink_layouts(const std::string& node, std::uint32_t mask) { sink_layouts_[node] = mask; layouts_negotiated_ = false; }
+    void set_default_sink_layouts(std::uint32_t mask) { default_sink_layouts_ = mask; layouts_negotiated_ = false; }
+    void set_stream_delivery(bool on) { stream_delivery_ = on; layouts_negotiated_ = false; }
     void negotiate_layouts() {
         if (layouts_negotiated_) return;
         layouts_negotiated_ = true;
+        deferred_sinks_.clear();
         if constexpr (LayoutOps<A>::kSparse) {
-            for (auto node : g_->topological_order()) {
-                auto& op = g_->op_of[node];
-                bool ok = op->can_emit_coo();
+            const auto& topo = g_->topological_order();
+            // (1) which nodes are downstream of an Einsum (its output layout is decided at run time: nothing there is fixed a priori)
+            std::map<Digraph::Node, bool> after_blocker;
+            for (auto node : topo) {
+                bool f = false;
+                for (auto a : g_->in_arcs(node)) { auto p = g_->graph.source(a); f = f || after_blocker[p] || g_->op_of[p]->blocks_layout(); }
+                after_blocker[node] = f;
+            }
+            // (2) required layouts, backwards from the sinks; an Einsum (and everything after it) puts no requirement
+            std::map<Digraph::Node, std::uint32_t> required;
+            for (auto it = topo.rbegin(); it != topo.rend(); ++it) {
+                const auto node = *it; auto& op = g_->op_of[node];
                 const auto arcs = g_->out_arcs(node);
-                ok = ok && !arcs.empty();
-                for (auto a : arcs) ok = ok && g_->op_of[g_->graph.target(a)]->accepts_coo();
-                op->set_emit_coo(ok);
+                std::uint32_t r = ~0u;
+                if (!op->blocks_layout() && !after_blocker[node]) {
+                    if (arcs.empty()) { r = sink_mask_of(g_->name_of[node]); }
+                    for (auto a : arcs) r &= g_->op_of[g_->graph.target(a)]->input_mask_for(required[g_->graph.target(a)]);
+                }
+                required[node] = r;
+            }
+            // (3) the emit mask: what the node can deliver, every consumer can read, and the requirement allows
+            for (auto node : topo) {
+                auto& op = g_->op_of[node];
+                std::uint32_t m = op->deliver_mask() & required[node];
+                const auto arcs = g_->out_arcs(node);
+                if (arcs.empty() && after_blocker[node]) {   // a sink behind an Einsum stays flexible; its declared format is applied when the value arrives (apply_sink_layouts)
+                    const std::string& nm = g_->name_of[node];
+                    const auto f = sink_layouts_.find(nm); const std::uint32_t own = f != sink_layouts_.end() ? f->second : default_sink_layouts_;
+                    deferred_sinks_.push_back({op->output(), sink_mask_of(nm), (own & layout_bit(Layout::Coo)) == 0});   // accept_only: the Coo is welcome (a loss reads it) but a dense value is not compacted for it
+                    m = op->deliver_mask();
+                }
+                for (auto a : arcs) m &= g_->op_of[g_->graph.target(a)]->accepts_mask();
+                if (!stream_delivery_ || arcs.size() != 1) m &= ~layout_bit(Layout::Stream);   // a stream is re-run on each read: only for a single consumer, and only when asked for
+                op->set_emit_mask(m);
+            }
+        }
+    }
+    // The format of a sink that sits behind an Einsum is applied on arrival: Dense wanted -> densify (counted), otherwise a Coo when one is allowed (a sparse layout is read as its Coo, a dense value is
+    // compacted); a layout the sink allows is left alone.
+    void apply_sink_layouts() {
+        if constexpr (LayoutOps<A>::kSparse) {
+            for (auto& [t, mask, accept_only] : deferred_sinks_) {
+                if (!t->has_value() || (mask & layout_bit(t->layout))) continue;
+                if (accept_only && t->layout == Layout::Dense) continue;
+                if (mask & layout_bit(Layout::Dense)) { t->densify(); continue; }
+                if (!(mask & layout_bit(Layout::Coo))) continue;
+                if (t->layout == Layout::Dense) {
+                    const auto sh = t->data.shape(); coo::Dims dims(sh.begin(), sh.end());
+                    LayoutOps<A>::set_coo(*t, std::make_shared<coo::Coo>(coo::Coo::from_dense(t->data.values().data(), dims)));
+                    layout_stats().converted.fetch_add(1, std::memory_order_relaxed);
+                } else if (LayoutOps<A>::as_coo(*t)) t->layout = Layout::Coo;
             }
         }
     }
@@ -155,7 +213,7 @@ public:
         negotiate_layouts();
         bump_step_epoch();   // everything cached about the previous step's tensors (operand_cache.hpp) is stale
         for (auto& [name, batch] : inputs_mapping)
-            if (g_->tensors.contains(name)) { auto& t = *g_->tensors.at(name); t.set_data(batch); std::lock_guard<std::mutex> lk(t.cache->mu); t.cache->pinned.reset(); }   // a dense rebind ends a sparse binding
+            if (g_->tensors.contains(name)) { auto& t = *g_->tensors.at(name); t.set_data(batch); logds::sync::Guard<logds::sync::Mutex> lk(t.cache->mu); t.cache->pinned.reset(); }   // a dense rebind ends a sparse binding
         if (layer_parallel_) {
             const auto& L = g_->layers();
             for (const auto& layer : L.nodes) run_layer(layer, [&](Digraph::Node n) { g_->op_of[n]->forward(); });
@@ -169,6 +227,7 @@ public:
                 r[2] += 1;
             }
         }
+        apply_sink_layouts();
         reset_graph_grads();
     }
 
@@ -204,6 +263,7 @@ public:
         }
         const auto& topo = g_->topological_order();
         for (auto node : topo) g_->op_of[node]->forward();
+        apply_sink_layouts();
         reset_graph_grads();  // after the forward sweep: see forward()
         std::map<std::string, A> outputs;
         for (auto node : topo)
@@ -214,8 +274,15 @@ public:
     // Attaches a loss (gradient function) and its target to a node; `target` is empty for target-less losses.
     void add_loss(const std::string& node_name, LossFn<A> loss_backward_fn) { add_loss_impl(node_name, std::move(loss_backward_fn), nullptr); }
     void add_loss(const std::string& node_name, LossFn<A> loss_backward_fn, const A& target) { add_loss_impl(node_name, std::move(loss_backward_fn), &target); }
-    void add_loss(const std::string& node_name, std::shared_ptr<const LossFunction<A>> loss) { add_loss(node_name, loss_fn(std::move(loss))); }
-    void add_loss(const std::string& node_name, std::shared_ptr<const LossFunction<A>> loss, const A& target) { add_loss(node_name, loss_fn(std::move(loss)), target); }
+    void add_loss(const std::string& node_name, std::shared_ptr<const LossFunction<A>> loss) { add_loss_impl(node_name, loss_fn(loss), nullptr, loss); }
+    void add_loss(const std::string& node_name, std::shared_ptr<const LossFunction<A>> loss, const A& target) { add_loss_impl(node_name, loss_fn(loss), &target, loss); }
+    // The input format a loss on this node reads (default: the loss's own declaration, LossFunction::input(); YAML `input:` overrides it). Coo lets a sink deliver a Coo prediction and the loss
+    // emit a Coo gradient (no dense prediction, no dense gradient, no dense target scan beyond the one conversion); Dense is the usual path. Call before the first forward (it sets the sink layouts).
+    void declare_loss_input(const std::string& node_name, loss_coo::LossInput in) {
+        loss_inputs_[node_name] = in;
+        if (in == loss_coo::LossInput::Coo) { loss_accepts_[node_name] |= layout_bit(Layout::Coo); layouts_negotiated_ = false; }   // ACCEPTS a Coo: a dense value is never compacted for the loss (it stays dense and the dense loss runs)
+        else if (auto f = loss_accepts_.find(node_name); f != loss_accepts_.end()) { loss_accepts_.erase(f); layouts_negotiated_ = false; }
+    }
 
     // DISCREPANCY[D23] (graph backward, fan-out): Python distributed gradients with
     //     inter_node_grads[pred] += pred_op.output.grad
@@ -309,7 +376,7 @@ private:
 
     template <class F>
     static void run_layer(const std::vector<Digraph::Node>& layer, F&& f) {
-#ifdef _OPENMP
+#if defined(_OPENMP) && LOGDS_CONCURRENCY
         const int n = static_cast<int>(layer.size());
         if (n > 1 && omp_get_max_threads() > 1 && !omp_in_parallel()) {
             kernels::BlasSerialGuard serial_blas;
@@ -352,32 +419,88 @@ private:
         materialize_grads();  // tensors that received no contribution hold zeros (lazy reset), so optimisers and users read real values
     }
 
+    // A loss with a Coo kernel on a sparse prediction: the gradient is computed on the union of the prediction's and the target's cells and joins the node's gradient as a Coo (or, when it
+    // already has a dense one, is scattered into it): no dense prediction, no dense loss gradient. Returns true when the loss term is in the node's gradient (the dense loss then must not run).
+    // The target is read as a Coo once per step (a dense target: one Highway compaction pass). Exact for any values (loss_coo.hpp). Not applicable (false): not a Coo-declared loss, an operand not in
+    // the identity order, a target of another shape.
+    bool coo_loss_gradient([[maybe_unused]] const std::string& name, [[maybe_unused]] Tensor<A>& O) {
+        if constexpr (LayoutOps<A>::kSparse) {
+            auto l = registered_losses_.find(name);
+            if (l == registered_losses_.end() || !l->second.obj) return false;
+            auto& R = l->second;
+            const auto decl = loss_inputs_.find(name);
+            if ((decl != loss_inputs_.end() ? decl->second : R.obj->input()) != loss_coo::LossInput::Coo) return false;
+            if (R.obj->needs_target() && !R.has_target) return false;
+            const coo::Coo* pred = O.layout == Layout::Coo ? LayoutOps<A>::facet(O) : LayoutOps<A>::as_coo(O);
+            if (!pred) return false;
+            if (R.has_target && !R.target_coo) {
+                const auto sh = R.target.shape(); coo::Dims dims(sh.begin(), sh.end());
+                if (dims != pred->dims) return false;
+                R.target_coo = std::make_shared<coo::Coo>(coo::Coo::from_dense(R.target.values().data(), dims));
+                layout_stats().converted.fetch_add(1, std::memory_order_relaxed);
+            }
+            auto g = R.obj->backward_coo(*pred, R.has_target ? R.target_coo.get() : nullptr);
+            if (!g) return false;
+            if (O.has_grad()) { O.ensure_zero_grad(*b_); sparse_ew::scatter_add(O.grad, *g); }
+            else if (O.has_grad_coo()) {
+                if (auto sum = sparse_ew::coo_add(*O.cache->gcoo, *g)) O.cache->gcoo = std::move(sum);
+                else { sparse_ew::densify_grad(O); sparse_ew::scatter_add(O.grad, *g); }
+            } else { O.cache->gcoo = std::move(g); O.grad_layout = Layout::Coo; }
+            layout_stats().sparse_bwd.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+        return false;
+    }
     void backward_node(Digraph::Node node, const std::map<std::string, A>* external) {
         auto& b = *b_;
         {
             auto& op = g_->op_of[node];
             const std::string& name = g_->name_of[node];
-            const A& out = value_of(*op->output(), "output del nodo");
+            bool loss_in_grad = false;   // the registered loss's gradient was already folded into the output's gradient by the Coo loss kernel
+            if constexpr (LayoutOps<A>::kSparse) {
+                // the node's accumulated gradient is a Coo (delivered by confined backward kernels): an operator with a Coo kernel reads it as it is; otherwise it is densified (counted) and the usual path runs
+                Tensor<A>& O = *op->output();
+                if (!b.inplace() && O.is_sparse_layout() && !(external && external->count(name))) loss_in_grad = coo_loss_gradient(name, O);
+                if (!b.inplace() && O.has_grad_coo()) {
+                    const bool extra = (!loss_in_grad && registered_losses_.count(name)) || (external && external->count(name));
+                    if (!extra && op->backward_accepts_coo()) {
+                        auto g = std::make_shared<coo::Coo>(*O.cache->gcoo);
+                        if (!std::isinf(g_->grad_clip.node)) sparse_ew::clip_values(*g, g_->grad_clip.node);
+                        op->backward_coo(*g);
+                        return;
+                    }
+                    sparse_ew::densify_grad(O);
+                }
+            }
+            // The node's value is read only when something needs its numbers (a loss on a dense path, the in-place buffers). The dense path of a sparse node needs just its shape for the zero
+            // gradient: reading value_of() would densify the whole activation (counted) for nothing.
+            const bool loss_needs_out = registered_losses_.count(name) && !loss_in_grad;
+            const A* out_ptr = nullptr;
+            IntShape out_shape;
+            if constexpr (LayoutOps<A>::kSparse) {
+                if (!b.inplace() && !loss_needs_out && op->output()->is_sparse_layout()) out_shape = LayoutOps<A>::shape_of(*op->output());
+                else out_ptr = &value_of(*op->output(), "output del nodo");
+            } else out_ptr = &value_of(*op->output(), "output del nodo");
             if (b.inplace()) {
                 // JIT / in-place mode: the accumulated output gradient is completed and clipped in its own buffer (no zeros_like, no copies)
                 A loss_term;
                 std::vector<const A*> terms;
                 if (auto l = registered_losses_.find(name); l != registered_losses_.end()) {
-                    loss_term = l->second.fn(out, l->second.has_target ? &l->second.target : nullptr, b);
+                    loss_term = l->second.fn(*out_ptr, l->second.has_target ? &l->second.target : nullptr, b);
                     terms.push_back(&loss_term);
                 }
                 if (external) if (auto e = external->find(name); e != external->end()) terms.push_back(&e->second);
                 bool fits = true;
-                for (auto* t : terms) fits = fits && broadcasts_into(b.shape(*t), b.shape(out));
+                for (auto* t : terms) fits = fits && broadcasts_into(b.shape(*t), b.shape(*out_ptr));
                 if (fits) {
                     A& g = op->output()->finish_grad(b, terms, g_->grad_clip.node);
                     op->backward(g);
                     return;
                 }
             }
-            A current = b.zeros_like(out);
-            if (auto l = registered_losses_.find(name); l != registered_losses_.end())
-                current = b.add(current, l->second.fn(out, l->second.has_target ? &l->second.target : nullptr, b));
+            A current = out_ptr ? b.zeros_like(*out_ptr) : b.zeros(out_shape);
+            if (auto l = registered_losses_.find(name); l != registered_losses_.end() && !loss_in_grad)
+                current = b.add(current, l->second.fn(*out_ptr, l->second.has_target ? &l->second.target : nullptr, b));
             if (external) if (auto e = external->find(name); e != external->end()) current = b.add(current, e->second);
             if (op->output()->has_grad()) current = b.add(current, op->output()->grad);  // total accumulated by the consumers (D23)
             if (!std::isinf(g_->grad_clip.node)) current = b.clip(current, -g_->grad_clip.node, g_->grad_clip.node);
@@ -410,19 +533,32 @@ private:
     std::shared_ptr<GraphState<A>> g_;
     BackendPtr b_;
     std::shared_ptr<const OptimizerRegistry<A>> opt_registry_;
-    struct RegisteredLoss { LossFn<A> fn; A target{}; bool has_target = false; };   // the target is owned here (a copy of the tensor passed to add_loss)
+    struct RegisteredLoss { LossFn<A> fn; A target{}; bool has_target = false; std::shared_ptr<const LossFunction<A>> obj; std::shared_ptr<coo::Coo> target_coo; };
+    std::map<std::string, loss_coo::LossInput> loss_inputs_;   // the target is owned here (a copy of the tensor passed to add_loss)
     std::map<std::string, RegisteredLoss> registered_losses_;
     static LossFn<A> loss_fn(std::shared_ptr<const LossFunction<A>> loss) {
         return [loss](const A& p, const A* t, const Backend<A>& be) { return loss->backward(p, t, be); };
     }
-    void add_loss_impl(const std::string& node_name, LossFn<A> fn, const A* target) {
+    void add_loss_impl(const std::string& node_name, LossFn<A> fn, const A* target, std::shared_ptr<const LossFunction<A>> obj = nullptr) {
         require_live_node(node_name);
         if (!g_->node_by_name.contains(node_name)) throw std::invalid_argument(std::format("Il nodo '{}' non esiste.", node_name));
-        RegisteredLoss r{std::move(fn), target ? *target : A{}, target != nullptr};
+        RegisteredLoss r{std::move(fn), target ? *target : A{}, target != nullptr, std::move(obj), nullptr};
         registered_losses_.insert_or_assign(node_name, std::move(r));
     }
     bool verbose_ = true;
     bool keep_compact_ = false;
+    bool keep_sparse_grads_ = false;
+    bool stream_delivery_ = false;
+    std::map<std::string, std::uint32_t> sink_layouts_;
+    struct DeferredSink { TensorPtr t; std::uint32_t mask; bool accept_only; };
+    std::vector<DeferredSink> deferred_sinks_;
+    std::map<std::string, std::uint32_t> loss_accepts_;   // sinks whose loss declares a Coo input (declare_loss_input)
+    std::uint32_t sink_mask_of(const std::string& node) const {
+        const auto f = sink_layouts_.find(node); std::uint32_t m = f != sink_layouts_.end() ? f->second : default_sink_layouts_;
+        if (const auto a = loss_accepts_.find(node); a != loss_accepts_.end()) m |= a->second;
+        return m;
+    }
+    std::uint32_t default_sink_layouts_ = kDenseOnly;
     bool layouts_negotiated_ = false;
     bool layer_parallel_ = false;
     bool profile_ = false;

@@ -1,0 +1,18 @@
+callee_bindings:
+  - callee_pattern: '\b(axpy|Axpy|axpy_row)\b'
+    arg_map:
+      2: inner_run_elems
+    enclosing_loop_trip: outer_trips
+
+  - callee_pattern: '\b(std::)?(sort|stable_sort)\b'
+    expr_map:
+      sort_slice_len: "max(2, nnz_C / M)"
+    enclosing_loop_trip: outer_trips
+
+  - callee_pattern: '\bmove_last\b'
+    arg_map:
+      2: inner_run_elems
+
+  - callee_pattern: '\b(SumRun|sum_run)\b'
+    arg_map:
+      1: inner_run_elems

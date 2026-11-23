@@ -13,8 +13,9 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
-#include <string>
+#include <string_view>
 #include <vector>
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/equation/equation.hpp"
 
 namespace logds::AGREE::dense_fused {
 
@@ -22,7 +23,7 @@ struct StarShape { int k = 0; std::size_t S = 0, B = 0; std::size_t n[4] = {}; }
 // gradient einsum of one star input, as the tape builds it (EinsumSpec::grad_plan): operands = [up (s), the other m star operands (sb?), the ones-vector of the differentiated input's private label (y)], output = s b y.
 // out[s,b,y] = up[s] * prod_j ( sum_p T_j[s,b,p] ) * v[y]
 struct StarBwdShape { int m = 0; std::size_t S = 0, B = 0, ny = 0; std::size_t n[3] = {}; };
-bool parse_star_bwd(const std::string& eq, const std::vector<std::vector<std::int64_t>>& shapes, StarBwdShape& out);
+bool parse_star_bwd(const coo::Equation& E, const std::vector<std::vector<std::int64_t>>& shapes, StarBwdShape& out);
 void star_bwd(const StarBwdShape& sh, const float* g, const float* const* op, const float* v, float* out);
 // ---- row sums taken once per step (the engine keeps them in the tensor's OperandCache) -----------------------------------------------------------------
 // The forward star and the gradient einsums of its inputs all need the same row sums of the same tensors (sum over the last axis, [S*B] floats). Taken once and shared, a training step reads each
@@ -33,8 +34,8 @@ void star_bwd_from_rowsums(const StarBwdShape& sh, const float* g, const float* 
 struct ChainShape { std::size_t A = 0, B = 0, C = 0, D = 0; };
 
 // recognise the equation (letters are arbitrary; labels must be in canonical order, no transposes) and read the extents from the operand shapes
-bool parse_star(const std::string& eq, const std::vector<std::vector<std::int64_t>>& shapes, StarShape& out);
-bool parse_chain3(const std::string& eq, const std::vector<std::vector<std::int64_t>>& shapes, ChainShape& out);
+bool parse_star(const coo::Equation& E, const std::vector<std::vector<std::int64_t>>& shapes, StarShape& out);
+bool parse_chain3(const coo::Equation& E, const std::vector<std::vector<std::int64_t>>& shapes, ChainShape& out);
 
 void star_fused(const StarShape& sh, const float* const* op, float* out);
 void star_presum(const StarShape& sh, const float* const* op, float* out);
@@ -53,13 +54,22 @@ Kernel choose_star(const StarShape& sh);
 Kernel choose_chain(const ChainShape& sh);
 
 // one call for the engine: if `eq` over `shapes` is a dense star / chain3, run the chosen kernel into `out` (resized to the result) and return true
-bool try_run(const std::string& eq, const std::vector<std::vector<std::int64_t>>& shapes, const float* const* op, std::vector<float>& out, std::vector<std::int64_t>& out_shape, Kernel* used = nullptr);
-bool run_kernel(Kernel k, const std::string& eq, const std::vector<std::vector<std::int64_t>>& shapes, const float* const* op, std::vector<float>& out, std::vector<std::int64_t>& out_shape);
+bool try_run(const coo::Equation& E, const std::vector<std::vector<std::int64_t>>& shapes, const float* const* op, std::vector<float>& out, std::vector<std::int64_t>& out_shape, Kernel* used = nullptr);
+bool run_kernel(Kernel k, const coo::Equation& E, const std::vector<std::vector<std::int64_t>>& shapes, const float* const* op, std::vector<float>& out, std::vector<std::int64_t>& out_shape);
 
 // two-step form for callers that own the output buffer (the engine allocates the result aligned): plan() recognises the equation, picks the kernel (None = leave it to the library) and gives the
 // result extents; run_into() writes prod(out_shape) floats into `out`.
-bool plan(const std::string& eq, const std::vector<std::vector<std::int64_t>>& shapes, Kernel& k, std::vector<std::int64_t>& out_shape);
-void run_into(Kernel k, const std::string& eq, const std::vector<std::vector<std::int64_t>>& shapes, const float* const* op, float* out);
+bool plan(const coo::Equation& E, const std::vector<std::vector<std::int64_t>>& shapes, Kernel& k, std::vector<std::int64_t>& out_shape);
+void run_into(Kernel k, const coo::Equation& E, const std::vector<std::vector<std::int64_t>>& shapes, const float* const* op, float* out);
+
+// ---- edge adapters: compile (intern) the text once, then the Equation overloads above; the kernels themselves never see text ----
+inline bool parse_star(std::string_view eq, const std::vector<std::vector<std::int64_t>>& sh, StarShape& o) { const coo::Equation* E = coo::compile_equation(eq); return E && parse_star(*E, sh, o); }
+inline bool parse_chain3(std::string_view eq, const std::vector<std::vector<std::int64_t>>& sh, ChainShape& o) { const coo::Equation* E = coo::compile_equation(eq); return E && parse_chain3(*E, sh, o); }
+inline bool parse_star_bwd(std::string_view eq, const std::vector<std::vector<std::int64_t>>& sh, StarBwdShape& o) { const coo::Equation* E = coo::compile_equation(eq); return E && parse_star_bwd(*E, sh, o); }
+inline bool try_run(std::string_view eq, const std::vector<std::vector<std::int64_t>>& sh, const float* const* op, std::vector<float>& out, std::vector<std::int64_t>& os, Kernel* used = nullptr) { const coo::Equation* E = coo::compile_equation(eq); return E && try_run(*E, sh, op, out, os, used); }
+inline bool run_kernel(Kernel k, std::string_view eq, const std::vector<std::vector<std::int64_t>>& sh, const float* const* op, std::vector<float>& out, std::vector<std::int64_t>& os) { const coo::Equation* E = coo::compile_equation(eq); return E && run_kernel(k, *E, sh, op, out, os); }
+inline bool plan(std::string_view eq, const std::vector<std::vector<std::int64_t>>& sh, Kernel& k, std::vector<std::int64_t>& os) { const coo::Equation* E = coo::compile_equation(eq); return E && plan(*E, sh, k, os); }
+inline void run_into(Kernel k, std::string_view eq, const std::vector<std::vector<std::int64_t>>& sh, const float* const* op, float* out) { if (const coo::Equation* E = coo::compile_equation(eq)) run_into(k, *E, sh, op, out); }
 
 struct Constants { double star_fused_ns_per_elem = 0.35, star_presum_ns_per_elem = 0.30, gemm_ns_per_flop = 0.012, tile_ns_per_flop = 0.02, call_ns = 3000, presum_max_bytes = 262144; bool chain_enabled = false; };
 Constants& constants();

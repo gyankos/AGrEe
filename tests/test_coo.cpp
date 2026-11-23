@@ -2938,3 +2938,28 @@ TEST_CASE("chainsp: one sparse operand x dense operands equals the dense referen
         ++ci;
     }
 }
+
+// Not run by default: the planner's join estimate against the measured time for the same contraction written with the dense-only label leading (b h, k h -> b k: strided inner loop) and trailing
+// (h b, k h -> k b: contiguous inner loop). Used to calibrate the estimate (tests/ ... [.plan_layout]).
+TEST_CASE("planner join estimate vs measured time by operand layout", "[.plan_layout]") {
+    using namespace logds::AGREE::coo;
+    memory::set_budget_for_test(0);
+    const std::int64_t K = 16384, H = 128, B = std::getenv("LOGDS_PLAN_B") ? std::atoll(std::getenv("LOGDS_PLAN_B")) : 128;
+    for (const char* eq : {"bh,kh->bk", "hb,kh->kb", "bh,kh->kb", "hb,kh->bk"}) {
+        const bool xb_first = eq[0] == 'b';
+        Dims dp{K, H}, dx = xb_first ? Dims{B, H} : Dims{H, B};
+        const Triplets TP = make_triplets(dp, 0.02, 0.0, 0.0, 5), TX = make_triplets(dx, 1.0, 0.0, 0.0, 6);
+        Coo P = Coo::from_triplets(dp, TP.coords.data(), TP.vals.data(), TP.vals.size());
+        std::vector<Arg> args(2); args[0].dense = TX.dense.data(); args[0].dense_dims = dx; args[1].sparse = &P;
+        for (Strategy st : {Strategy::SparseJoin, Strategy::MklSpmm, Strategy::DenseFull}) {
+            AutoOptions o; o.routes = false; o.force = static_cast<int>(st); PlanInfo pi;
+            try {
+                (void)einsum_auto_dense(eq, args, &pi, o);   // warm
+                const auto t0 = std::chrono::steady_clock::now();
+                for (int r = 0; r < 3; ++r) (void)einsum_auto_dense(eq, args, &pi, o);
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 3;
+                std::printf("PLAN %-10s %-11s measured=%8.3f ms   est_sparse=%7.3f ms est_dense=%7.3f ms\n", eq, strategy_name(st), ms, pi.est_sparse_ns * 1e-6, pi.est_dense_ns * 1e-6);
+            } catch (const std::exception& e) { std::printf("PLAN %-10s %-11s n/a (%s)\n", eq, strategy_name(st), e.what()); }
+        }
+    }
+}

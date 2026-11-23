@@ -26,12 +26,18 @@ public:
         return s[0];
     }
 
+    int merge_kind() const override { return 1; }
+    bool backward_accepts_coo() const override { return std::is_same_v<A, NdVec>; }
+    void backward_coo([[maybe_unused]] const coo::Coo& up) override { this->product2_backward_coo(up); }
+    A combine(const A& a, const A& c) const override { return this->b().mul(a, c); }
+
     const TensorPtr& forward() override {
         [[maybe_unused]] auto& b = this->b();
         [[maybe_unused]] auto x = [this](std::size_t i) -> const A& { return this->data_of(i); };
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto sp = [this](const A& v) { return this->safe_softplus(v); };
         [[maybe_unused]] auto& out_t = *this->output_;
+        if (this->sparse_merge_forward()) return this->output_;
         if (b.inplace()) {
             std::vector<const A*> ins{&x(0), &x(1)};
             if (ew::same_shape_raw(b, ins)) {

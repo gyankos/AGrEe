@@ -13,6 +13,7 @@
 #include "logds/AGREE/computation_graph/components/nodes/maths/dense_kernels.hpp"
 
 namespace logds::AGREE {
+namespace coo { struct Equation; }   // the compiled einsum (ForeSum/equation/equation.hpp)
 
 class NdVec {
 public:
@@ -145,6 +146,8 @@ public:
     // density and the cost model say so - a sort-merge multiway join over Compressed Sparse Fibers. `sparse_candidates` is a bit mask of the
     // operands that may be sparsified (the JIT clears the bits of operands it knows to be dense); the default allows every operand.
     static NdVec einsum(std::string_view equation, const std::vector<NdVec>& operands, std::uint32_t sparse_candidates = ~0u);
+    // The compiled form: no text is parsed or compared; the dense program cache is keyed by the equation's numeric structure hash and the shapes.
+    static NdVec einsum(const coo::Equation& equation, const std::vector<NdVec>& operands, std::uint32_t sparse_candidates = ~0u);
     struct EinsumReport {  // what the last einsum() of this thread did (tests, benchmarks)
         const char* path = "reference";   // "reference" | "dense" | "sparse"
         const char* strategy = "reference"; // "dense" | "multiway" (one CSF join over all operands) | "factorised" (pairwise tree, dense or CSF per step)
@@ -167,6 +170,7 @@ public:
         double sparse_numel = 0;    // elements of the operands that would be densified (sparse_mask) -- the zero-fill of a densify
         double sparse_nnz = 0;      // their non-zeros -- the scatter of a densify
     };
+    static EinsumCost estimate_einsum_cost(const coo::Equation& equation, const std::vector<IntShape>& shapes, const std::vector<double>& density, const std::vector<bool>& sparse_mask, bool coo, const std::vector<bool>& indexed = {});
     static EinsumCost estimate_einsum_cost(std::string_view equation, const std::vector<IntShape>& shapes, const std::vector<double>& density, const std::vector<bool>& sparse_mask, bool coo, const std::vector<bool>& indexed = {});  // indexed[k]: operand k's CSF index is already built (its conversion costs nothing)
     // mac, copy, scan, node_sparse, node_dense, inner, seek, term (ns). Linear in these, which is how they are fitted to measurements.
     static std::vector<double> einsum_cost_constants();

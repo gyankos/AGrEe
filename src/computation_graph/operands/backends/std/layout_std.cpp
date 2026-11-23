@@ -17,13 +17,13 @@ const coo::Coo* LayoutOps<NdVec>::as_coo(Tensor<NdVec>& t) {
 }
 
 void LayoutOps<NdVec>::set_coo(Tensor<NdVec>& t, std::shared_ptr<coo::Coo> c, Layout l) {
-    t.drop_facets(); t.layout = l; t.cache->pinned = std::move(c);
+    t.drop_facets(); t.layout = l; t.cache->pinned = std::move(c); t.cache->resident = true;
 }
 void LayoutOps<NdVec>::set_rows(Tensor<NdVec>& t, std::shared_ptr<coo::RowSparse> r) {
-    t.drop_facets(); t.layout = Layout::RowSparse; t.cache->rows = std::move(r);
+    t.drop_facets(); t.layout = Layout::RowSparse; t.cache->rows = std::move(r); t.cache->resident = true;
 }
 void LayoutOps<NdVec>::set_stream(Tensor<NdVec>& t, std::shared_ptr<StreamSource> s) {
-    t.drop_facets(); t.layout = Layout::Stream; t.cache->stream = std::move(s);
+    t.drop_facets(); t.layout = Layout::Stream; t.cache->stream = std::move(s); t.cache->resident = true;
 }
 
 IntShape LayoutOps<NdVec>::shape_of(const Tensor<NdVec>& t) {
@@ -48,6 +48,7 @@ void LayoutOps<NdVec>::densify(Tensor<NdVec>& t) {
         c->to_dense(out.values().data()); numel = c->numel();
     }
     t.data = std::move(out);
+    t.cache->resident = false;
     t.layout = Layout::Dense;   // the sparse facets stay: they are still the representation of the same value
     st.densified.fetch_add(1, std::memory_order_relaxed);
     st.densified_elems.fetch_add(numel, std::memory_order_relaxed);

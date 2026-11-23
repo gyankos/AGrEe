@@ -1,0 +1,24 @@
+# A: M alone (N=2048,K=2048,ra=4,rb=4)
+M=2000 K=2048 N=2048 ra=4 rb=4 | nnzA=7995 nnzB=8185 flops=31959 nnzC=31859 | numeric 435225 ns (13.62 ns/flop, 54.4 ns/start, 13.7 ns/Cnnz) symbolic 198605 ns
+M=5000 K=2048 N=2048 ra=4 rb=4 | nnzA=19985 nnzB=8185 flops=79880 nnzC=79652 | numeric 1123342 ns (14.06 ns/flop, 56.2 ns/start, 14.1 ns/Cnnz) symbolic 586045 ns
+M=10000 K=2048 N=2048 ra=4 rb=4 | nnzA=39967 nnzB=8185 flops=159739 nnzC=159277 | numeric 2101416 ns (13.16 ns/flop, 52.6 ns/start, 13.2 ns/Cnnz) symbolic 971451 ns
+M=20000 K=2048 N=2048 ra=4 rb=4 | nnzA=79938 nnzB=8185 flops=319498 nnzC=318595 | numeric 4573984 ns (14.32 ns/flop, 57.2 ns/start, 14.4 ns/Cnnz) symbolic 1973018 ns
+M=40000 K=2048 N=2048 ra=4 rb=4 | nnzA=159891 nnzB=8185 flops=639051 nnzC=637242 | numeric 8060442 ns (12.61 ns/flop, 50.4 ns/start, 12.6 ns/Cnnz) symbolic 3649186 ns
+# B1: N alone, bitmap, 64 flops/row (M=2000,K=4096,ra=8,rb=8)
+M=2000 K=4096 N=1024 ra=8 rb=8 | nnzA=15987 nnzB=32658 flops=127440 nnzC=123928 | numeric 558477 ns (4.38 ns/flop, 34.9 ns/start, 4.5 ns/Cnnz) symbolic 229424 ns
+M=2000 K=4096 N=4096 ra=8 rb=8 | nnzA=15987 nnzB=32734 flops=127748 nnzC=126831 | numeric 969454 ns (7.59 ns/flop, 60.6 ns/start, 7.6 ns/Cnnz) symbolic 383054 ns
+M=2000 K=4096 N=8192 ra=8 rb=8 | nnzA=15987 nnzB=32751 flops=127824 nnzC=127367 | numeric 1328990 ns (10.40 ns/flop, 83.1 ns/start, 10.4 ns/Cnnz) symbolic 625401 ns
+M=2000 K=4096 N=16384 ra=8 rb=8 | nnzA=15987 nnzB=32757 flops=127853 nnzC=127614 | numeric 1620039 ns (12.67 ns/flop, 101.3 ns/start, 12.7 ns/Cnnz) symbolic 1021563 ns
+M=2000 K=4096 N=30000 ra=8 rb=8 | nnzA=15987 nnzB=32764 flops=127878 nnzC=127756 | numeric 2174019 ns (17.00 ns/flop, 136.0 ns/start, 17.0 ns/Cnnz) symbolic 2104866 ns
+# B2: N alone, bitmap, 4096 flops/row (M=200,K=1024,ra=64,rb=64)
+M=200 K=1024 N=16384 ra=64 rb=64 | nnzA=12445 nnzB=65411 flops=794974 nnzC=707052 | numeric 2266253 ns (2.85 ns/flop, 182.1 ns/start, 3.2 ns/Cnnz) symbolic 913146 ns
+M=200 K=1024 N=65536 ra=64 rb=64 | nnzA=12445 nnzB=65503 flops=796096 nnzC=772661 | numeric 3489307 ns (4.38 ns/flop, 280.4 ns/start, 4.5 ns/Cnnz) symbolic 1171287 ns
+M=200 K=1024 N=262144 ra=64 rb=64 | nnzA=12445 nnzB=65525 flops=796343 nnzC=790263 | numeric 8047892 ns (10.11 ns/flop, 646.7 ns/start, 10.2 ns/Cnnz) symbolic 2248176 ns
+M=200 K=1024 N=1048576 ra=64 rb=64 | nnzA=12445 nnzB=65535 flops=796466 nnzC=794844 | numeric 12478582 ns (15.67 ns/flop, 1002.7 ns/start, 15.7 ns/Cnnz) symbolic 6645159 ns
+# C: B span alone (M=2000,N=4096,ra=8,rb=8)
+M=2000 K=4096 N=4096 ra=8 rb=8 | nnzA=15987 nnzB=32734 flops=127748 nnzC=126831 | numeric 1045337 ns (8.18 ns/flop, 65.4 ns/start, 8.2 ns/Cnnz) symbolic 405240 ns
+M=2000 K=16384 N=4096 ra=8 rb=8 | nnzA=15996 nnzB=130973 flops=127866 nnzC=126960 | numeric 1230206 ns (9.62 ns/flop, 76.9 ns/start, 9.7 ns/Cnnz) symbolic 419266 ns
+M=2000 K=65536 N=4096 ra=8 rb=8 | nnzA=15999 nnzB=523841 flops=127866 nnzC=126995 | numeric 1440912 ns (11.27 ns/flop, 90.1 ns/start, 11.3 ns/Cnnz) symbolic 639870 ns
+M=2000 K=262144 N=4096 ra=8 rb=8 | nnzA=16000 nnzB=2095385 flops=127878 nnzC=127013 | numeric 1710788 ns (13.38 ns/flop, 106.9 ns/start, 13.5 ns/Cnnz) symbolic 744068 ns
+M=2000 K=1048576 N=4096 ra=8 rb=8 | nnzA=16000 nnzB=8381332 flops=127864 nnzC=126992 | numeric 1805806 ns (14.12 ns/flop, 112.9 ns/start, 14.2 ns/Cnnz) symbolic 865801 ns
+M=2000 K=2097152 N=4096 ra=8 rb=8 | nnzA=16000 nnzB=16762712 flops=127856 nnzC=127010 | numeric 2232936 ns (17.46 ns/flop, 139.6 ns/start, 17.6 ns/Cnnz) symbolic 987703 ns

@@ -45,9 +45,11 @@ public:
             std::shared_ptr<const LossFunction<A>> fn = losses_->create(l.type, l.params);
             if (!fn) throw std::invalid_argument(std::format("Loss '{}' non riconosciuta", l.type));
             if (fn->needs_target() && !l.target) throw std::invalid_argument(std::format("La loss '{}' sul nodo '{}' richiede 'target'", l.type, l.node));
+            tape->declare_loss_input(l.node, l.input.value_or(fn->input()));   // before the first forward: a Coo-reading loss lets its sink deliver a Coo
             if (l.target) losses.push_back({fn, l.node, loader_->matrix(*l.target), true});
             else losses.push_back({fn, l.node, A{}, false});
         }
+        tape->set_keep_sparse_grads(true);
         tape->check_compliance_before_forward(feed);
         tape->set_verbose(false);
         if (!cfg_->dot.empty()) {

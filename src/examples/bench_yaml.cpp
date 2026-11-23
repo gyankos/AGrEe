@@ -193,7 +193,7 @@ int run_case(const Args& A, const YAML::Node& cfg, const YAML::Node& cs, const f
         else if (ph == "cold_first_fwd_bwd") st = {t_ffb_ms, t_ffb_ms, 1};
         else { std::cerr << "unknown phase " << ph << "\n"; return 2; }
         const auto s = einsum_engine_stats();
-        std::ostringstream extra; extra << "auto_used=" << s.auto_used << "|gated_dense=" << s.gated_dense << "|memo_hits=" << s.memo_hits << "|convert_ms=" << s.convert_ms << "|pinned_hits=" << s.pinned_hits << "|sparse_inputs=" << sparse.size() << "|gated_legacy=" << s.gated_legacy << "|dense_fused=" << s.dense_fused << "|calls=" << s.calls << params_extra(A);
+        std::ostringstream extra; extra << "auto_used=" << s.auto_used << "|gated_dense=" << s.gated_dense << "|memo_hits=" << s.memo_hits << "|convert_ms=" << s.convert_ms << "|auto_ms=" << s.auto_ms << "|pinned_hits=" << s.pinned_hits << "|sparse_inputs=" << sparse.size() << "|gated_legacy=" << s.gated_legacy << "|dense_fused=" << s.dense_fused << "|calls=" << s.calls << params_extra(A);
         *os << suite << ',' << case_name << ',' << attrs_string(!cs.IsNull() ? cs["attrs"] : YAML::Node()) << ',' << "logds-" << Bk::kName << ',' << (jit ? "jit" : "plain") << ',' << (A.engine + (A.engine != "auto" ? "" : coo::routes::cold() ? "-cold" : (!einsum_engine_params().meta_gate && !g_open_gate) ? "-prev" : A.sparse_inputs ? "+bound" : "") + (A.engine == "auto" && g_open_gate ? "+open" : "") + (A.engine == "auto" && coo::routes::param("routes.prior") != 0 ? "+prior" : "")) << ',' << ph << ',' << threads << ','
             << st.reps << ',' << st.median_ms << ',' << st.min_ms << ',' << err_out << ',' << err_grad << ',' << extra.str() << '\n';
     }

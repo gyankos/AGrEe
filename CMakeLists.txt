@@ -167,6 +167,10 @@ set(LOGDS_BLAS_LIBRARY "" CACHE FILEPATH "BLAS library file (optional, otherwise
 set(LOGDS_BLAS_INCLUDE_DIR "" CACHE PATH "directory with cblas.h / mkl_cblas.h (optional)")
 set(LOGDS_BLAS_SYMBOL_PREFIX "" CACHE STRING "prefix of the exported symbols (scipy-openblas wheels use scipy_)")
 option(LOGDS_OPENMP "Parallelise element-wise loops with OpenMP" OFF)
+option(LOGDS_CONCURRENCY "Keep mutexes, std::thread workers and OpenMP loops (include/logds/AGREE/sync.hpp); OFF = single threaded, all compiled out" OFF)
+if(LOGDS_CONCURRENCY)
+  target_compile_definitions(logds_deps INTERFACE LOGDS_CONCURRENCY=1)
+endif()
 if(LOGDS_OPENMP)
   find_package(OpenMP REQUIRED COMPONENTS CXX)
   target_link_libraries(logds_deps INTERFACE OpenMP::OpenMP_CXX)
@@ -242,13 +246,20 @@ target_include_directories(logds_routes PUBLIC $<TARGET_PROPERTY:logds_agree,INT
 # Drivers: each *.py file of the Python root folder is its own add_executable; tests are drivers too.
 # ---------------------------------------------------------------------------------------------------------------------
 if(LOGDS_BUILD_EXAMPLES)
-  foreach(ex main multiclause integration_test err_arch benchmark_nesy gradcheck test_jit bench_scalability bench_einsum bench_coo bench_coo_sort bench_tune cost_probe bench_highdim bench_overhead bench_mirror bench_scale bench_workloads tune_routes bench_engine bench_layouts bench_yaml calibrate bench_stats probe_visits probe_ss probe_plan probe_outer probe_overhead probe_precision probe_plan_cost probe_decide_loop probe_warm_loop probe_order probe_dense_direct probe_dense_fit probe_mttkrp_plan probe_mkl_shape probe_mkl_batched probe_gemm_shape probe_fused_chain bench_dense_fused fit_gate probe_gated gbm_parity)
+  foreach(ex main multiclause integration_test err_arch benchmark_nesy gradcheck test_jit bench_scalability bench_einsum bench_coo bench_coo_sort bench_tune cost_probe bench_highdim bench_overhead bench_mirror bench_scale bench_workloads tune_routes bench_engine bench_layouts bench_yaml calibrate bench_stats probe_visits probe_ss probe_plan probe_outer probe_kernel_cost probe_spgemm probe_overhead probe_precision probe_plan_cost bench_equation_ab bench_equation_ab_eq probe_decide_loop probe_warm_loop probe_order probe_dense_direct probe_dense_fit probe_mttkrp_plan probe_mkl_shape probe_mkl_batched probe_gemm_shape probe_fused_chain bench_dense_fused fit_gate probe_gated gbm_parity)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/examples/${ex}.cpp")
       add_executable(${ex} src/examples/${ex}.cpp)
       target_link_libraries(${ex} PRIVATE logds_agree PRIVATE MKL::MKL)
       logds_apply_cxx_standard(${ex})
     endif()
   endforeach()
+  # the Gustavson calibration probe: its source lives with the Python calibrator that takes the binary (calibrate_gustavson.py), built here so the re-profile script (reprofile.py) can run it
+  set(_kd_results "${CMAKE_CURRENT_SOURCE_DIR}/python/logds/AGREE/train_models/cost_model/kernel_descriptors/results")
+  if(EXISTS "${_kd_results}/probe_gustavson.cpp")
+    add_executable(probe_gustavson "${_kd_results}/probe_gustavson.cpp")
+    target_link_libraries(probe_gustavson PRIVATE logds_agree)
+    logds_apply_cxx_standard(probe_gustavson)
+  endif()
   # optional Intel MKL sparse-BLAS comparison: cmake -DLOGDS_MKL_ROOT=<prefix containing include/mkl.h and lib/libmkl_rt.so>
   if(LOGDS_MKL_ROOT AND EXISTS "${LOGDS_MKL_ROOT}/include/mkl_spblas.h")
     add_executable(bench_mkl src/examples/bench_mkl.cpp)
@@ -271,16 +282,17 @@ if(LOGDS_BUILD_TESTS)
   enable_testing()
   add_subdirectory(submodules/catch2)
   include(Catch)
-  add_executable(logds_tests tests/test_merge.cpp tests/test_proposals.cpp tests/test_grad_clip.cpp tests/test_inplace.cpp tests/test_einsum.cpp tests/test_coo.cpp tests/test_equation.cpp tests/test_cart.cpp tests/test_dense_fused.cpp tests/test_tape.cpp tests/test_gbm.cpp tests/test_layouts.cpp)
+  add_executable(logds_tests tests/test_merge.cpp tests/test_proposals.cpp tests/test_grad_clip.cpp tests/test_inplace.cpp tests/test_einsum.cpp tests/test_coo.cpp tests/test_equation.cpp tests/test_cart.cpp tests/test_dense_fused.cpp tests/test_tape.cpp tests/test_gbm.cpp tests/test_layouts.cpp tests/test_layout_ops.cpp tests/test_machine.cpp tests/test_index_sketch.cpp)
   target_link_libraries(logds_tests PRIVATE logds_agree Catch2::Catch2WithMain MKL::MKL)
-
-
   if(LOGDS_WITH_TORCH)
     target_sources(logds_tests PRIVATE tests/test_torch_backend.cpp tests/test_coo_torch.cpp)   # Backend<torch::Tensor> against the std backend (+ JIT on torch tensors)
   endif()
   target_compile_definitions(logds_tests PRIVATE LOGDS_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/python/logds/AGREE/parities")   # the parity fixtures live with the Python package that writes them
   logds_apply_cxx_standard(logds_tests)
   catch_discover_tests(logds_tests WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+  # the whole suite again with the Auto einsum engine as the process default (the default is Legacy): the layout machinery (resident operands, native / stream deliveries) is the Auto engine's
+  add_test(NAME logds_tests_einsum_auto COMMAND logds_tests WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+  set_tests_properties(logds_tests_einsum_auto PROPERTIES ENVIRONMENT "LOGDS_EINSUM=auto")
 endif()
 
 # ---------------------------------------------------------------------------------------------------------------------

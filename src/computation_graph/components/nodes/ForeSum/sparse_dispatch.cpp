@@ -1,3 +1,4 @@
+#include "logds/AGREE/sync.hpp"
 #include <atomic>
 #include <deque>
 #include <functional>
@@ -15,7 +16,9 @@
 #include <array>
 #include <algorithm>
 #include <chrono>
+#include <bit>
 #include <cmath>
+#include <span>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -40,8 +43,10 @@ using Clock = std::chrono::steady_clock;
 double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
 constexpr double kInf = 1e300;
 
+using Label = std::uint8_t;   // a label is the Equation's id (first appearance), never a char
+using Ext = std::array<std::int64_t, kEqMaxLabels>;   // extent by label id
 struct Op {
-    std::string lab;
+    LabSeq lab;                    // label ids of the (parent) equation, in axis order
     const Coo* sp = nullptr;       // sparse operand (borrowed or own.get())
     std::unique_ptr<Coo> own;
     const float* dn = nullptr;     // dense operand (borrowed or own_dn)
@@ -49,34 +54,7 @@ struct Op {
     Dims dims;
     bool is_sparse() const { return sp != nullptr; }
 };
-
-struct Eq {
-    std::vector<std::string> in;
-    std::string out;
-};
-Eq parse_eq(std::string_view eq, std::size_t nargs) {
-    std::string s;
-    for (char ch : eq) if (ch != ' ') s += ch;
-    Eq P;
-    const auto arrow = s.find("->");
-    const std::string lhs = arrow == std::string::npos ? s : s.substr(0, arrow);
-    std::size_t b = 0;
-    while (true) {
-        const auto c = lhs.find(',', b);
-        P.in.push_back(lhs.substr(b, c == std::string::npos ? std::string::npos : c - b));
-        if (c == std::string::npos) break;
-        b = c + 1;
-    }
-    if (P.in.size() != nargs) throw std::invalid_argument("einsum_auto: operand count does not match the equation");
-    for (auto& t : P.in) for (char ch : t) if (!std::isalpha(static_cast<unsigned char>(ch))) throw std::invalid_argument("einsum_auto: only letter labels are supported");
-    if (arrow != std::string::npos) P.out = s.substr(arrow + 2);
-    else {
-        std::map<char, int> cnt;
-        for (auto& t : P.in) for (char ch : t) ++cnt[ch];
-        for (auto& [ch, c] : cnt) if (c == 1) P.out += ch;
-    }
-    return P;
-}
+inline bool same_labels(const LabSeq& x, const LabSeq& y) { return x.n == y.n && std::equal(x.v.begin(), x.v.begin() + x.n, y.v.begin()); }
 
 // key -> coordinates of the ORIGINAL axes (keys are packed over the level order of the tensor)
 struct Dec {
@@ -104,38 +82,40 @@ struct Kept {
     std::int64_t new_of(std::int64_t o) const { return ident ? o : inv[static_cast<std::size_t>(o)]; }
 };
 
-std::vector<IntShape> shapes_of(const std::vector<Op>& ops, const std::map<char, std::int64_t>& ext) {
+using KeptTab = std::array<Kept, kEqMaxLabels>;   // by label id
+
+std::vector<IntShape> shapes_of(const std::vector<Op>& ops, const Ext& ext) {
     std::vector<IntShape> sh;
-    for (auto& o : ops) { IntShape s; for (char c : o.lab) s.push_back(ext.at(c)); sh.push_back(std::move(s)); }
+    for (auto& o : ops) { IntShape s; for (int q = 0; q < o.lab.n; ++q) s.push_back(ext[o.lab.v[static_cast<std::size_t>(q)]]); sh.push_back(std::move(s)); }
     return sh;
 }
 
 // ---- private-label pre-reduction -----------------------------------------------------------------------------------------------------------
 // sparse: one-operand join; dense: double accumulation. Returns true when the operand shrank.
-bool prereduce_op(Op& o, const std::string& keep) {
-    if (keep == o.lab || keep.empty()) return false;
+bool prereduce_op(Op& o, const LabSeq& keep, const Equation& red) {   // red: the one-operand equation lab -> keep (derived once, at the plan)
+    if (same_labels(keep, o.lab) || keep.n == 0) return false;
     Dims nd;
-    for (std::size_t a = 0; a < o.lab.size(); ++a) if (keep.find(o.lab[a]) != std::string::npos) nd.push_back(o.dims[a]);
+    for (std::size_t a = 0; a < static_cast<std::size_t>(o.lab.n); ++a) if (keep.has(o.lab.v[a])) nd.push_back(o.dims[a]);
     if (o.sp) {
         Arg a;
         a.sparse = o.sp;
-        o.own = std::make_unique<Coo>(einsum(o.lab + "->" + keep, {a}));
+        o.own = std::make_unique<Coo>(einsum(red, {a}));
         o.sp = o.own.get();
     } else {
-        std::vector<std::int64_t> dstride(o.lab.size(), 0);
+        std::vector<std::int64_t> dstride(static_cast<std::size_t>(o.lab.n), 0);
         std::int64_t s = 1;
-        for (std::size_t a = o.lab.size(); a-- > 0;) {
+        for (std::size_t a = static_cast<std::size_t>(o.lab.n); a-- > 0;) {
             // destination stride follows the order of `keep` (== the order of the kept labels in o.lab)
-            if (keep.find(o.lab[a]) != std::string::npos) { dstride[a] = s; s *= o.dims[a]; }
+            if (keep.has(o.lab.v[a])) { dstride[a] = s; s *= o.dims[a]; }
         }
         std::vector<double> acc(static_cast<std::size_t>(s), 0.0);
-        std::vector<std::int64_t> ix(o.lab.size(), 0);
+        std::vector<std::int64_t> ix(static_cast<std::size_t>(o.lab.n), 0);
         std::int64_t dst = 0;
         std::uint64_t N = 1;
         for (auto d : o.dims) N *= static_cast<std::uint64_t>(d);
         for (std::uint64_t f = 0; f < N; ++f) {
             acc[static_cast<std::size_t>(dst)] += o.dn[f];
-            for (std::size_t a = o.lab.size(); a-- > 0;) {
+            for (std::size_t a = static_cast<std::size_t>(o.lab.n); a-- > 0;) {
                 ++ix[a]; dst += dstride[a];
                 if (ix[a] < o.dims[a]) break;
                 dst -= dstride[a] * o.dims[a]; ix[a] = 0;
@@ -152,22 +132,23 @@ bool prereduce_op(Op& o, const std::string& keep) {
 // ---- the dense engine -----------------------------------------------------------------------------------------------------------------------
 struct DenseRun {
     const std::vector<Op>& ops;
-    const std::string& out;
-    const std::map<char, Kept>& kept;
-    std::string eq;
-    char tile = 0;
+    const LabSeq& out;
+    const KeptTab& kept;
+    const Equation& eq;       // the dense contraction (derived when the operands were pre-reduced)
+    int tile = -1;            // label id of the tiled label, -1 = no tiling
     std::int64_t chunk = 0;   // kept coordinates per slab of the tile label (0 = no tiling)
     bool mirror = false;      // AutoOptions::mirror: build (and keep) a dense mirror of every sparse operand the dense engine reads whole
 
     // local extent of a label in the slab [c0, c1) of the tile label
-    std::int64_t extent(char c, std::int64_t c0, std::int64_t c1) const { return c == tile ? c1 - c0 : kept.at(c).size(); }
+    std::int64_t extent(int c, std::int64_t c0, std::int64_t c1) const { return c == tile ? c1 - c0 : kept[static_cast<std::size_t>(c)].size(); }
+    std::size_t nout() const { return static_cast<std::size_t>(out.n); }
 
     NdVec densify(const Op& o, std::int64_t c0, std::int64_t c1) const {
-        const std::size_t r = o.lab.size();
+        const std::size_t r = static_cast<std::size_t>(o.lab.n);
         IntShape sh;
-        for (char c : o.lab) sh.push_back(extent(c, c0, c1));
+        for (std::size_t a = 0; a < r; ++a) sh.push_back(extent(o.lab.v[a], c0, c1));
         bool plain = true;   // nothing pruned, no slab: positions are the original ones
-        for (char l : o.lab) plain = plain && kept.at(l).ident && l != tile;
+        for (std::size_t a = 0; a < r; ++a) { const int l = o.lab.v[a]; plain = plain && kept[static_cast<std::size_t>(l)].ident && l != tile; }
         if (plain && o.sp && (mirror || o.sp->has_dense_mirror())) return NdVec(sh, o.sp->dense_mirror());   // zero-copy: shared copy-on-write buffer (decided BEFORE allocating: a zero-filled image of this size is ~1 ns per cell)
         NdVec x(sh);
         float* px = x.values().data();
@@ -186,13 +167,13 @@ struct DenseRun {
             const Dec dec(c);
             std::size_t lo = 0, hi = c.key.size();
             // slab of the tile label: contiguous key range when that label is the leading level of the stored order
-            if (tile) {
-                const auto pos = o.lab.find(tile);
+            if (tile >= 0) {
+                const int pos = o.lab.find(tile);
                 const std::vector<int> ord = c.order();
                 const int lead = ord.empty() ? 0 : ord[0];
-                if (pos != std::string::npos && static_cast<int>(pos) == lead) {
-                    const Kept& K = kept.at(tile);
-                    const std::uint64_t S = c.numel() / static_cast<std::uint64_t>(c.dims[pos]);
+                if (pos >= 0 && pos == lead) {
+                    const Kept& K = kept[static_cast<std::size_t>(tile)];
+                    const std::uint64_t S = c.numel() / static_cast<std::uint64_t>(c.dims[static_cast<std::size_t>(pos)]);
                     const std::uint64_t klo = static_cast<std::uint64_t>(K.old_of(c0)) * S, khi = (static_cast<std::uint64_t>(K.old_of(c1 - 1)) + 1) * S;
                     lo = static_cast<std::size_t>(std::lower_bound(c.key.begin(), c.key.end(), klo) - c.key.begin());
                     hi = static_cast<std::size_t>(std::lower_bound(c.key.begin(), c.key.end(), khi) - c.key.begin());
@@ -204,8 +185,8 @@ struct DenseRun {
                 std::int64_t off = 0;
                 bool ok = true;
                 for (std::size_t a = 0; a < r && ok; ++a) {
-                    const char l = o.lab[a];
-                    std::int64_t n = kept.at(l).new_of(co[a]);
+                    const int l = o.lab.v[a];
+                    std::int64_t n = kept[static_cast<std::size_t>(l)].new_of(co[a]);
                     if (l == tile) n -= c0;
                     if (n < 0 || n >= sh[a]) ok = false; else off += n * ns[a];
                 }
@@ -217,8 +198,8 @@ struct DenseRun {
             { std::int64_t s = 1; for (std::size_t a = r; a-- > 0;) { os[a] = s; s *= o.dims[a]; } }
             std::vector<std::vector<std::int64_t>> contrib(r);
             for (std::size_t a = 0; a < r; ++a) {
-                const char l = o.lab[a];
-                const Kept& K = kept.at(l);
+                const int l = o.lab.v[a];
+                const Kept& K = kept[static_cast<std::size_t>(l)];
                 contrib[a].resize(static_cast<std::size_t>(sh[a]));
                 for (std::int64_t n = 0; n < sh[a]; ++n) contrib[a][static_cast<std::size_t>(n)] = K.old_of(l == tile ? n + c0 : n) * os[a];
             }
@@ -250,55 +231,55 @@ struct DenseRun {
         std::vector<bool> cached;
         std::vector<std::uint64_t> ostride;
     };
-    bool step(State& st, std::vector<std::uint64_t>& keys, std::vector<float>& vals, const std::map<char, std::int64_t>& ext, NdVec* dense_out = nullptr) const {
-        const std::int64_t total = tile ? kept.at(tile).size() : 1;
-        const std::int64_t stp = tile ? std::max<std::int64_t>(1, chunk) : 1;
+    bool step(State& st, std::vector<std::uint64_t>& keys, std::vector<float>& vals, const Ext& ext, NdVec* dense_out = nullptr) const {
+        const std::int64_t total = tile >= 0 ? kept[static_cast<std::size_t>(tile)].size() : 1;
+        const std::int64_t stp = tile >= 0 ? std::max<std::int64_t>(1, chunk) : 1;
         if (!st.init) {
             st.init = true;
             st.cache.assign(ops.size(), NdVec());
             st.cached.assign(ops.size(), false);
-            st.ostride.assign(out.size(), 0);
+            st.ostride.assign(nout(), 0);
             std::uint64_t s = 1;
-            for (std::size_t a = out.size(); a-- > 0;) { st.ostride[a] = s; s *= static_cast<std::uint64_t>(ext.at(out[a])); }
+            for (std::size_t a = nout(); a-- > 0;) { st.ostride[a] = s; s *= static_cast<std::uint64_t>(ext[out.v[a]]); }
         }
         if (st.done || !(st.c0 < total || (st.c0 == 0 && total == 0))) { st.done = true; return false; }
         const std::int64_t c0 = st.c0;
-        const std::int64_t c1 = tile ? std::min(total, c0 + stp) : total;
+        const std::int64_t c1 = tile >= 0 ? std::min(total, c0 + stp) : total;
         auto& cache = st.cache;
         auto& cached = st.cached;
         const auto& ostride = st.ostride;
         std::vector<NdVec> ins;
         ins.reserve(ops.size());
         for (std::size_t k = 0; k < ops.size(); ++k) {
-            const bool has_tile = tile && ops[k].lab.find(tile) != std::string::npos;
+            const bool has_tile = tile >= 0 && ops[k].lab.has(tile);
             if (has_tile) ins.push_back(densify(ops[k], c0, c1));
             else {
                 if (!cached[k]) { cache[k] = densify(ops[k], 0, 0); cached[k] = true; }
-                if (tile) ins.push_back(cache[k]); else ins.push_back(std::move(cache[k]));   // one slab = one use
+                if (tile >= 0) ins.push_back(cache[k]); else ins.push_back(std::move(cache[k]));   // one slab = one use
             }
         }
         NdVec y = ops.size() == 1 ? NdVec::einsum(eq, ins) : NdVec::einsum(eq, ins, 0u);
         if (dense_out) {
-            bool whole = !tile;
-            for (char l : out) whole = whole && kept.at(l).ident;
+            bool whole = tile < 0;
+            for (std::size_t a = 0; a < nout(); ++a) whole = whole && kept[out.v[a]].ident;
             if (whole) { *dense_out = std::move(y); st.done = true; return true; }   // the dense result IS the output: nothing is copied
-            if (dense_out->size() == 0) { IntShape osh; for (char l : out) osh.push_back(ext.at(l)); *dense_out = NdVec(osh); }
+            if (dense_out->size() == 0) { IntShape osh; for (std::size_t a = 0; a < nout(); ++a) osh.push_back(ext[out.v[a]]); *dense_out = NdVec(osh); }
         }
         const float* py = y.values().data();
         const std::size_t N = y.size();
-        std::vector<std::int64_t> sz(out.size());
-        for (std::size_t a = 0; a < out.size(); ++a) sz[a] = extent(out[a], c0, c1);
+        std::vector<std::int64_t> sz(nout());
+        for (std::size_t a = 0; a < nout(); ++a) sz[a] = extent(out.v[a], c0, c1);
         // scatter back to the original coordinates: the key of a cell is the sum of one precomputed offset per output label (kept-position -> original coordinate * output stride),
         // so the inner loop along the last label is a gather-add, with no map lookups per element
-        const std::size_t R = out.size();
+        const std::size_t R = nout();
         float* pd = dense_out ? dense_out->values().data() : nullptr;
         auto emit = [&](std::uint64_t key, float v) { if (pd) pd[key] = v; else if (v != 0.f) { keys.push_back(key); vals.push_back(v); } };
         if (R == 0) { if (N > 0) emit(0, py[0]); }
         else {
             std::vector<std::vector<std::uint64_t>> contrib(R);
             for (std::size_t a = 0; a < R; ++a) {
-                const char l = out[a];
-                const Kept& Kl = kept.at(l);
+                const int l = out.v[a];
+                const Kept& Kl = kept[static_cast<std::size_t>(l)];
                 contrib[a].resize(static_cast<std::size_t>(sz[a]));
                 for (std::int64_t i = 0; i < sz[a]; ++i) contrib[a][static_cast<std::size_t>(i)] = static_cast<std::uint64_t>(Kl.old_of(l == tile ? i + c0 : i)) * ostride[a];
             }
@@ -316,10 +297,10 @@ struct DenseRun {
             }
         }
         st.c0 += stp;
-        if (!tile) st.done = true;
+        if (tile < 0) st.done = true;
         return true;
     }
-    void run(std::vector<std::uint64_t>& keys, std::vector<float>& vals, const std::map<char, std::int64_t>& ext, NdVec* dense_out = nullptr) const {
+    void run(std::vector<std::uint64_t>& keys, std::vector<float>& vals, const Ext& ext, NdVec* dense_out = nullptr) const {
         State st;
         while (step(st, keys, vals, ext, dense_out)) {}
     }
@@ -357,10 +338,11 @@ struct JoinCursor final : Cursor {   // the join streams; `ops` keeps the pre-re
 };
 struct DenseCursor final : Cursor {  // slab by slab (DenseTiled) or one slab (DenseFull), delivered in chunks of at most `cap` cells
     std::vector<Op> ops;
-    std::string out, eq;
-    std::map<char, Kept> kept;
-    std::map<char, std::int64_t> ext;
-    char tile = 0;
+    LabSeq out;
+    Equation eq;              // the dense contraction (a copy: the cursor outlives the call)
+    KeptTab kept;
+    Ext ext{};
+    int tile = -1;
     std::int64_t chunk = 0;
     DenseRun::State st;
     bool mirror = false;
@@ -399,12 +381,15 @@ static double dense_numel_of(const Op& o) { double m = 1; for (auto d : o.dims) 
 struct Plan {
     Strategy strat = Strategy::SparseJoin, alt = Strategy::SparseJoin;
     bool has_alt = false;
-    std::vector<std::string> keep;     // labels of every operand after the pre-reduction (== its labels when it is not reduced)
-    std::map<char, Kept> kept;         // pruned labels only
-    char tile_l = 0;
+    std::vector<LabSeq> keep;          // labels of every operand after the pre-reduction (== its labels when it is not reduced)
+    std::vector<Equation> red_eq;      // per operand: the one-operand reduction lab -> keep (derived once; used on every hit)
+    KeptTab kept;                      // pruned labels only (the rest is identity)
+    std::uint64_t kept_mask = 0;       // which entries of `kept` are pruned
+    int tile_l = -1;
     std::int64_t chunk = 0;
     long tiles = 1;
-    std::string eq_used, why;
+    std::string why;
+    Equation eq_used;                  // the contraction of the (pre-reduced) operands; == the caller's equation when nothing was reduced
     coo::JoinPlan jplan;
     double red_sparse_nnz = 0, red_dense_elems = 0;
     double est_sparse = 0, est_dense = 0, est_dense_unf = 0, peak = 0, kept_fraction = 1, est_out_cells = 0;
@@ -415,7 +400,7 @@ struct Plan {
     int runs[3] = {0, 0, 0};
     unsigned long long budget_bucket = 0;
 };
-std::mutex g_mu;
+logds::sync::Mutex g_mu;
 struct KeyHash { std::size_t operator()(const std::pair<std::uint64_t, std::uint64_t>& k) const { return static_cast<std::size_t>(k.first ^ (k.second * 0x9E3779B97F4A7C15ull)); } };
 std::unordered_map<std::pair<std::uint64_t, std::uint64_t>, std::shared_ptr<Plan>, KeyHash> g_cache;
 constexpr std::size_t kCacheCap = 4096;
@@ -423,7 +408,7 @@ constexpr std::size_t kCacheCap = 4096;
 
 static std::unordered_map<std::pair<std::uint64_t, std::uint64_t>, std::array<double, 3>, KeyHash> g_hints;   // persisted measurements, guarded by g_mu
 std::vector<PlanHint> export_plan_hints() {
-    std::lock_guard<std::mutex> lk(g_mu);
+    logds::sync::Guard<logds::sync::Mutex> lk(g_mu);
     std::vector<PlanHint> v;
     for (auto& [k, pl] : g_cache) {
         if (pl->meas[0] <= 0 && pl->meas[1] <= 0 && pl->meas[2] <= 0) continue;
@@ -435,14 +420,14 @@ std::vector<PlanHint> export_plan_hints() {
     return v;
 }
 void import_plan_hints(const std::vector<PlanHint>& hints) {
-    std::lock_guard<std::mutex> lk(g_mu);
+    logds::sync::Guard<logds::sync::Mutex> lk(g_mu);
     g_hints.clear();
     for (auto& h : hints) g_hints[{h.k0, h.k1}] = {h.meas_ms[0], h.meas_ms[1], h.meas_ms[2]};
 }
 static std::atomic<unsigned> g_route_gen{1};   // bumped by clear_plan_cache(): the per-thread route decision caches miss afterwards
-void clear_plan_cache() { std::lock_guard<std::mutex> lk(g_mu); g_cache.clear(); g_route_gen.fetch_add(1, std::memory_order_relaxed); }
+void clear_plan_cache() { logds::sync::Guard<logds::sync::Mutex> lk(g_mu); g_cache.clear(); g_route_gen.fetch_add(1, std::memory_order_relaxed); }
 std::size_t plan_cache_size() {   // distinct plans: a pattern-independent plan is reachable through two keys (full and header-only)
-    std::lock_guard<std::mutex> lk(g_mu);
+    logds::sync::Guard<logds::sync::Mutex> lk(g_mu);
     std::set<const void*> u;
     for (auto& [k, pl] : g_cache) u.insert(pl.get());
     return u.size();
@@ -451,23 +436,30 @@ std::size_t plan_cache_size() {   // distinct plans: a pattern-independent plan 
 namespace {
 struct AutoResult { Coo coo; NdVec dense; std::unique_ptr<Cursor> cursor; };
 struct StreamCfg { std::size_t cap = 65536; bool partial = false; };
-AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, PlanInfo* info, const AutoOptions& opt, const StreamCfg* sc = nullptr);
+AutoResult run_auto(const Equation& E, const std::vector<Arg>& args, PlanInfo* info, const AutoOptions& opt, const StreamCfg* sc = nullptr);
 }  // namespace
 Coo einsum_auto(std::string_view equation, const std::vector<Arg>& args, PlanInfo* info, const AutoOptions& opt) {
+    const Equation* Ec = compile_equation(equation);   // compiled ONCE at the edge: everything below takes the Equation
+    if (!Ec || !Ec->valid) throw std::invalid_argument("einsum_auto: unsupported equation");
+    return einsum_auto(*Ec, args, info, opt);
+}
+Coo einsum_auto(const Equation& E, const std::vector<Arg>& args, PlanInfo* info, const AutoOptions& opt) {
     ensure_profile_loaded();
     AutoOptions o = opt; o.dense_out = false;
+    const Equation* Ec = &E;
+    if (!E.valid) throw std::invalid_argument("einsum_auto: unsupported equation");
     if (opt.routes && opt.force < 0) {   // the route registry: a specialised kernel when its modelled time (+ the conversion to COO) beats the planner's
-        if (const Equation* Ec = compile_equation(equation)) {
+        {
             routes::Output ro; routes::Request rq; rq.want = routes::Format::Coo; routes::RouteInfo ri;
-            if (routes::run_routed(*Ec, args, rq, ro, &ri)) { if (info) { *info = PlanInfo{}; info->strategy = Strategy::Routed; info->route = ri.route; info->equation = std::string(equation); info->exec_ms = ri.ran_ms; info->why = "route " + routes::route_name(ri.route); } return std::move(ro.coo); }
+            if (routes::run_routed(*Ec, args, rq, ro, &ri)) { if (info) { *info = PlanInfo{}; info->strategy = Strategy::Routed; info->route = ri.route; info->equation = std::string(E.text.data(), E.text_len); info->exec_ms = ri.ran_ms; info->why = "route " + routes::route_name(ri.route); } return std::move(ro.coo); }
             if (ri.route != 0) {   // the registry ranked the planner first (or is exploring it): run it and feed its measured time back
                 const auto t0 = std::chrono::steady_clock::now();
-                try { Coo r = std::move(run_auto(equation, args, info, o).coo); routes::record(ri.qkey, ri.route, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()); return r; }
+                try { Coo r = std::move(run_auto(*Ec, args, info, o).coo); routes::record(ri.qkey, ri.route, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()); return r; }
                 catch (const std::bad_alloc&) { throw memory::OutOfBudget("einsum_auto: the allocation for the result failed (the estimate undershot); consume the result with einsum_auto_stream"); }
             }
         }
     }
-    try { return std::move(run_auto(equation, args, info, o).coo); }
+    try { return std::move(run_auto(*Ec, args, info, o).coo); }
     catch (const std::bad_alloc&) {   // an estimate can undershoot: report the failed allocation as what it is, with the way out
         throw memory::OutOfBudget("einsum_auto: the allocation for the result failed (the estimate undershot); consume the result with einsum_auto_stream");
     }
@@ -746,7 +738,7 @@ NdVec einsum_auto_dense(const Equation& E, const std::vector<Arg>& args, PlanInf
             const auto t0 = std::chrono::steady_clock::now();
             if (dense_mp(E, args, info, opt, nullptr, 0, false, r) || chain_route(E, args, info, opt, nullptr, 0, false, r)) { routes::record(ri.qkey, ri.route, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()); return r; }
             AutoOptions o = opt; o.dense_out = true;
-            NdVec y = std::move(run_auto(eq_text(E), args, info, o).dense);
+            NdVec y = std::move(run_auto(E, args, info, o).dense);
             routes::record(ri.qkey, ri.route, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
             return y;
         }
@@ -754,12 +746,12 @@ NdVec einsum_auto_dense(const Equation& E, const std::vector<Arg>& args, PlanInf
     if (E.valid && dense_mp(E, args, info, opt, nullptr, 0, false, r)) return r;
     if (E.valid && chain_route(E, args, info, opt, nullptr, 0, false, r)) return r;
     AutoOptions o = opt; o.dense_out = true;
-    return std::move(run_auto(eq_text(E), args, info, o).dense);
+    return std::move(run_auto(E, args, info, o).dense);
 }
 NdVec einsum_auto_dense(std::string_view equation, const std::vector<Arg>& args, PlanInfo* info, const AutoOptions& opt) {
-    if (const Equation* E = compile_equation(equation)) return einsum_auto_dense(*E, args, info, opt);
-    AutoOptions o = opt; o.dense_out = true;   // an equation the compiler cannot represent: the general planner (it also reports malformed input)
-    return std::move(run_auto(equation, args, info, o).dense);
+    const Equation* E = compile_equation(equation);
+    if (!E || !E->valid) throw std::invalid_argument("einsum_auto: unsupported equation");
+    return einsum_auto_dense(*E, args, info, opt);
 }
 void einsum_auto_dense_into(const Equation& E, const std::vector<Arg>& args, float* out, std::size_t out_n, bool accumulate, PlanInfo* info, const AutoOptions& opt) {
     if (!out) throw std::invalid_argument("einsum_auto_dense_into: null output");
@@ -777,48 +769,43 @@ void einsum_auto_dense_into(const Equation& E, const std::vector<Arg>& args, flo
     if (accumulate) for (std::size_t i = 0; i < out_n; ++i) out[i] += yv[i]; else std::memcpy(out, yv, out_n * sizeof(float));
 }
 void einsum_auto_dense_into(std::string_view equation, const std::vector<Arg>& args, float* out, std::size_t out_n, bool accumulate, PlanInfo* info, const AutoOptions& opt) {
-    if (const Equation* E = compile_equation(equation)) { einsum_auto_dense_into(*E, args, out, out_n, accumulate, info, opt); return; }
-    NdVec y = einsum_auto_dense(equation, args, info, opt);
-    if (!out || y.size() != out_n) throw std::invalid_argument("einsum_auto_dense_into: the output buffer has the wrong size");
-    const float* yv = y.values().data();
-    if (accumulate) for (std::size_t i = 0; i < out_n; ++i) out[i] += yv[i]; else std::memcpy(out, yv, out_n * sizeof(float));
+    const Equation* E = compile_equation(equation);
+    if (!E || !E->valid) throw std::invalid_argument("einsum_auto: unsupported equation");
+    einsum_auto_dense_into(*E, args, out, out_n, accumulate, info, opt);
 }
 namespace {
-AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, PlanInfo* info, const AutoOptions& opt, const StreamCfg* sc) {
+AutoResult run_auto(const Equation& E, const std::vector<Arg>& args, PlanInfo* info, const AutoOptions& opt, const StreamCfg* sc) {
+    const std::string_view equation = eq_text(E);   // text only for the dumps (PlanInfo) and the join edge
     PlanInfo local;
     PlanInfo& I = info ? *info : local;
     I = PlanInfo{};
     const DispatchConstants& K = dispatch_constants();
-    thread_local std::string tl_eq;
-    thread_local Eq tl_P;
-    thread_local std::size_t tl_n = ~std::size_t{0};
-    if (tl_n != args.size() || tl_eq != equation) { tl_P = parse_eq(equation, args.size()); tl_eq.assign(equation); tl_n = args.size(); }
-    const Eq& P = tl_P;
+    if (!E.valid || E.nin != args.size()) throw std::invalid_argument("einsum_auto: operand count does not match the equation");
+    const LabSeq outl = labels_of_output(E);   // label ids, no text: every label below is the equation's id
     const std::size_t n = args.size();
     if (n == 0 || n > static_cast<std::size_t>(csf::kMaxOps)) throw std::invalid_argument("einsum_auto: unsupported operand count");
     auto t_an = Clock::now();
 
     std::vector<Op> ops(n);
-    std::map<char, std::int64_t> ext;   // filled by fill_ext(): at a plan miss and before a dense execution (a hit on the join needs none of it)
+    Ext ext{};                          // extent by label id; ext_mask = the known ones. Filled by fill_ext(): at a plan miss and before a dense execution (a hit on the join needs none of it)
+    std::uint64_t ext_mask = 0;
     bool any_sparse = false;
     for (std::size_t k = 0; k < n; ++k) {
         const Arg& a = args[k];
         if (a.derived || a.ones) throw std::invalid_argument("einsum_auto: derived / ones operands belong to the backward pass");
         Op& o = ops[k];
-        o.lab = P.in[k];
+        o.lab = labels_of_operand(E, k);
         if (a.sparse) { o.sp = a.sparse; o.dims = a.sparse->dims; }
         else if (a.nc_sparse) { o.own = std::make_unique<Coo>(a.nc_sparse->to_coo()); o.sp = o.own.get(); o.dims = o.own->dims; }
         else if (a.dense) { o.dn = a.dense; o.dims = a.dense_dims; }
         else throw std::invalid_argument("einsum_auto: empty operand");
-        if (o.dims.size() != o.lab.size()) throw std::invalid_argument("einsum_auto: operand rank does not match its labels");
+        if (o.dims.size() != static_cast<std::size_t>(o.lab.n)) throw std::invalid_argument("einsum_auto: operand rank does not match its labels");
         any_sparse = any_sparse || o.sp;
-        for (std::size_t q = 0; q < o.lab.size(); ++q)
-            for (std::size_t r = q + 1; r < o.lab.size(); ++r)
-                if (o.lab[q] == o.lab[r]) {   // a repeated label inside one operand is outside the dense-plan machinery: the join (or its error) handles it as before
+        if (std::popcount(o.lab.mask) != o.lab.n) {   // a repeated label inside one operand is outside the dense-plan machinery: the join (or its error) handles it as before
                     I.strategy = Strategy::SparseJoin; I.equation = std::string(equation); I.why = "repeated label inside an operand: join only";
                     auto t = Clock::now();
                     AutoResult ar;
-                    ar.coo = einsum(equation, args);
+                    ar.coo = einsum(E, args);
                     I.exec_ms = ms_since(t);
                     if (opt.dense_out) { IntShape osh(ar.coo.dims.begin(), ar.coo.dims.end()); ar.dense = NdVec(osh); for (std::size_t i = 0; i < ar.coo.key.size(); ++i) ar.dense.values().data()[ar.coo.key[i]] = ar.coo.val[i]; }
                     return ar;
@@ -829,11 +816,12 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
         if (ext_done) return;
         ext_done = true;
         for (auto& o : ops)
-            for (std::size_t q = 0; q < o.lab.size(); ++q) {
-                auto [it, fresh] = ext.emplace(o.lab[q], o.dims[q]);
-                if (!fresh && it->second != o.dims[q]) throw std::invalid_argument("einsum_auto: label extent mismatch");
+            for (std::size_t q = 0; q < static_cast<std::size_t>(o.lab.n); ++q) {
+                const std::size_t l = o.lab.v[q];
+                if (!((ext_mask >> l) & 1u)) { ext_mask |= std::uint64_t{1} << l; ext[l] = o.dims[q]; }
+                else if (ext[l] != o.dims[q]) throw std::invalid_argument("einsum_auto: label extent mismatch");
             }
-        for (char c : P.out) if (!ext.count(c)) throw std::invalid_argument("einsum_auto: output label not in any operand");
+        if (outl.mask & ~ext_mask) throw std::invalid_argument("einsum_auto: output label not in any operand");
     };
 
     // ---- plan cache lookup (the pattern hash of a sparse operand is cached in the tensor: one pass at the first call, then free) ----
@@ -843,7 +831,7 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
     // 128-bit key from two independent mixes of the same fields (no allocation on the hot path)
     std::uint64_t h1 = 0x9E3779B97F4A7C15ull, h2 = 0xC2B2AE3D27D4EB4Full;
     auto feed = [&](std::uint64_t v) { h1 = (h1 ^ v) * 0xFF51AFD7ED558CCDull; h1 ^= h1 >> 29; h2 = (h2 + v + 0x165667B19E3779F9ull) * 0xC4CEB9FE1A85EC53ull; h2 ^= h2 >> 31; };
-    for (char ch : equation) feed(static_cast<unsigned char>(ch));
+    feed(E.id ? E.id : structure_hash(E));
     feed(static_cast<std::uint64_t>(opt.force + 2)); feed(opt.prereduce); feed(opt.prefilter); feed(static_cast<std::uint64_t>(opt.page));
     feed(static_cast<std::uint64_t>(opt.tile_extent)); feed(bucket); feed(static_cast<std::uint64_t>(opt.explore_after)); feed(opt.dense_out); feed(opt.mirror);
     // ---- header key: everything the cost model reads below the statistics threshold is in the tensors' HEADERS (dims, nnz, stored order, mirror), so a small problem is keyed
@@ -862,28 +850,28 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
     const std::pair<std::uint64_t, std::uint64_t> hkey{h1 ^ 0xA5A5A5A5A5A5A5A5ull, h2 + 0x5A5A5A5A5A5A5A5Aull};
     std::shared_ptr<Plan> plan;
     bool header_hit = false;
-    if (opt.use_cache && small) { std::lock_guard<std::mutex> lk(g_mu); auto it = g_cache.find(hkey); if (it != g_cache.end()) { plan = it->second; header_hit = true; } }
+    if (opt.use_cache && small) { logds::sync::Guard<logds::sync::Mutex> lk(g_mu); auto it = g_cache.find(hkey); if (it != g_cache.end()) { plan = it->second; header_hit = true; } }
     std::pair<std::uint64_t, std::uint64_t> key = hkey;
     if (!plan) {   // full key: the header fields above plus the pattern hash of every sparse operand (one pass at the first call, then cached in the tensor)
         for (auto& o : ops) if (o.sp) feed(o.sp->pattern_hash());
         key = {h1, h2};
-        if (opt.use_cache) { std::lock_guard<std::mutex> lk(g_mu); auto it = g_cache.find(key); if (it != g_cache.end()) plan = it->second; }
+        if (opt.use_cache) { logds::sync::Guard<logds::sync::Mutex> lk(g_mu); auto it = g_cache.find(key); if (it != g_cache.end()) plan = it->second; }
     }
     const bool hit = plan != nullptr;
     I.cache_hit = hit;
     I.header_hit = header_hit;
 
     auto dense_numel = [&](const Op& o) { double m = 1; for (auto d : o.dims) m *= static_cast<double>(d); return m; };
-    auto reduce_ops = [&](const std::vector<std::string>& keep) {
+    auto reduce_ops = [&](const std::vector<LabSeq>& keep, const std::vector<Equation>& red_eq) {
         const auto t = Clock::now();
         int cnt = 0;
-        for (std::size_t k = 0; k < n; ++k) if (prereduce_op(ops[k], keep[k])) ++cnt;
+        for (std::size_t k = 0; k < n; ++k) if (prereduce_op(ops[k], keep[k], red_eq[k])) ++cnt;
         I.prereduce_ms = ms_since(t);
         return cnt;
     };
 
     if (hit) {
-        reduce_ops(plan->keep);   // values changed since the plan was made: the reduced operands are recomputed, their pattern is the same
+        reduce_ops(plan->keep, plan->red_eq);   // values changed since the plan was made: the reduced operands are recomputed, their pattern is the same
         I.prereduced_operands = plan->prereduced;
     } else {
         fill_ext();
@@ -891,15 +879,16 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
         plan->budget_bucket = bucket;
         // ---- 0. private labels: PRICED, not always applied ----
         plan->keep.resize(n);
+        plan->red_eq.resize(n);
         for (std::size_t k = 0; k < n; ++k) plan->keep[k] = ops[k].lab;
         if (opt.prereduce && n >= 2 && any_sparse) {
-            std::map<char, int> cnt;
-            for (auto& o : ops) for (char c : o.lab) ++cnt[c];
-            std::vector<std::string> cand(n);
+            std::array<int, kEqMaxLabels> cnt{};
+            for (auto& o : ops) for (int q = 0; q < o.lab.n; ++q) ++cnt[o.lab.v[static_cast<std::size_t>(q)]];
+            std::vector<LabSeq> cand(n);
             bool any_priv = false;
             for (std::size_t k = 0; k < n; ++k) {
-                for (char c : ops[k].lab) if (cnt[c] > 1 || P.out.find(c) != std::string::npos) cand[k] += c;
-                any_priv = any_priv || (cand[k] != ops[k].lab && !cand[k].empty());
+                for (int q = 0; q < ops[k].lab.n; ++q) { const int c = ops[k].lab.v[static_cast<std::size_t>(q)]; if (cnt[static_cast<std::size_t>(c)] > 1 || outl.has(c)) cand[k].add(c); }
+                any_priv = any_priv || (!same_labels(cand[k], ops[k].lab) && cand[k].n > 0);
             }
             if (any_priv) {
                 std::vector<IntShape> sh0;
@@ -911,14 +900,11 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
                     sh0.push_back(s);
                     if (ops[k].sp) { mask0[k] = true; const double nm = dense_numel(ops[k]); rho0[k] = nm > 0 ? static_cast<double>(ops[k].sp->nnz()) / nm : 0; }
                 }
-                std::string eq0;
-                for (std::size_t k = 0; k < n; ++k) { if (k) eq0 += ','; eq0 += ops[k].lab; }
-                eq0 += "->" + P.out;
-                const NdVec::EinsumCost e0 = NdVec::estimate_einsum_cost(eq0, sh0, rho0, mask0, true);
+                const NdVec::EinsumCost e0 = NdVec::estimate_einsum_cost(E, sh0, rho0, mask0, true);   // the operands still carry the equation's own labels here
                 for (std::size_t k = 0; k < n; ++k) {
-                    if (cand[k] == ops[k].lab || cand[k].empty()) continue;
+                    if (same_labels(cand[k], ops[k].lab) || cand[k].n == 0) continue;
                     double kn = 1, priv = 1;
-                    for (std::size_t a = 0; a < ops[k].lab.size(); ++a) (cand[k].find(ops[k].lab[a]) != std::string::npos ? kn : priv) *= static_cast<double>(ops[k].dims[a]);
+                    for (std::size_t a = 0; a < static_cast<std::size_t>(ops[k].lab.n); ++a) (cand[k].has(ops[k].lab.v[a]) ? kn : priv) *= static_cast<double>(ops[k].dims[a]);
                     bool red;
                     if (ops[k].sp) {   // multiplicity of the private fibres: nnz / expected distinct kept coordinates (uniform occupancy)
                         const double nz = static_cast<double>(ops[k].sp->nnz());
@@ -930,19 +916,25 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
                     }
                     if (red) {
                         plan->keep[k] = cand[k];
+                        const LabelList in1[1] = {ops[k].lab.list()};
+                        if (!derive_equation(E, in1, cand[k].list(), plan->red_eq[k])) throw std::invalid_argument("einsum_auto: reduction equation too large");
                         plan->red_ns += ops[k].sp ? static_cast<double>(ops[k].sp->nnz()) * K.reduce_sparse_ns : dense_numel(ops[k]) * K.reduce_dense_ns;   // measured: star
                         if (ops[k].sp) plan->red_sparse_nnz += static_cast<double>(ops[k].sp->nnz()); else plan->red_dense_elems += dense_numel(ops[k]);
                     }
                 }
             }
         }
-        plan->prereduced = reduce_ops(plan->keep);
+        plan->prereduced = reduce_ops(plan->keep, plan->red_eq);
         I.prereduced_operands = plan->prereduced;
     }
-    std::string eq_used;
-    for (std::size_t k = 0; k < n; ++k) { if (k) eq_used += ','; eq_used += ops[k].lab; }
-    eq_used += "->" + P.out;
-    I.equation = eq_used;
+    // the contraction of the (pre-reduced) operands: the caller's own Equation, or the one derived from the reduced label lists (once, at the plan; no text is built per call)
+    if (!hit && plan->prereduced) {
+        LabSeq ls[kEqMaxOps]; LabelList lists[kEqMaxOps];
+        for (std::size_t k = 0; k < n; ++k) { ls[k] = ops[k].lab; lists[k] = ls[k].list(); }
+        if (!derive_equation(E, std::span<const LabelList>(lists, n), outl.list(), plan->eq_used)) throw std::invalid_argument("einsum_auto: reduced equation too large");
+    }
+    const Equation& Eu = plan->prereduced ? plan->eq_used : E;
+    I.equation.assign(Eu.text.data(), Eu.text_len);
 
     std::vector<IntShape> sh;
     unsigned long long resident = 0;
@@ -955,14 +947,17 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
     I.budget_bytes = budget0;
     if (opt.dense_out) {   // the caller asked for a dense result: it must fit (the sparse result stays available through einsum_auto)
         double on = 1;
-        for (char c : P.out) { fill_ext(); on *= static_cast<double>(ext.at(c)); }
+        fill_ext();
+        for (int q = 0; q < outl.n; ++q) on *= static_cast<double>(ext[outl.v[static_cast<std::size_t>(q)]]);
         memory::require(memory::dense_bytes(static_cast<unsigned long long>(std::min(on, 1.8e19)), 4), resident, "einsum_auto_dense");
     }
 
     auto full_kept = [&](const Plan& pl) {
-        std::map<char, Kept> kp;
-        for (auto& [c, e] : ext) { Kept kk; kk.E = e; kp[c] = kk; }
-        for (auto& [c, kk] : pl.kept) kp[c] = kk;
+        KeptTab kp;
+        for (std::size_t c = 0; c < static_cast<std::size_t>(kEqMaxLabels); ++c) {
+            if ((pl.kept_mask >> c) & 1u) kp[c] = pl.kept[c];
+            else if ((ext_mask >> c) & 1u) kp[c].E = ext[c];
+        }
         return kp;
     };
 
@@ -983,7 +978,7 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
         std::vector<bool> idxd(n, false);
         for (std::size_t k = 0; k < n; ++k) idxd[k] = ops[k].sp && ops[k].sp->index_cached();
         NdVec::set_dense_gemm_model(K.gemm_call_ns, K.gemm_mac_ns, K.dense_kn_ns, 0.0, K.gemm_ridge_n, K.gemm_naive_ns, K.dense_perm_ns, K.dense_alloc_ns, K.dense_alloc_far_ns, K.llc_cells, K.dense_node_model);
-        NdVec::EinsumCost est = NdVec::estimate_einsum_cost(eq_used, sh, rho, mask, true, idxd);
+        NdVec::EinsumCost est = NdVec::estimate_einsum_cost(Eu, sh, rho, mask, true, idxd);
         // header-only bound: a join pays at least one step of fixed cost, whatever the data. If the density-model dense route (header-only inputs: dims, nnz) is already
         // below that floor, the data-driven plan cannot change the decision, so it is skipped (cost first; exact, no margin needed because the floor is a lower bound)
         bool header_decided = false, header_join = false;
@@ -999,13 +994,13 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
                 const Op* dn = (sp == &ops[0]) ? &ops[1] : &ops[0];
                 if (sp && !dn->sp) {
                     double rin = 1;
-                    for (std::size_t q = 0; q < dn->lab.size(); ++q) if (sp->lab.find(dn->lab[q]) == std::string::npos) rin *= static_cast<double>(dn->dims[q]);
+                    for (std::size_t q = 0; q < static_cast<std::size_t>(dn->lab.n); ++q) if (sp->lab.find(dn->lab.v[q]) == std::string::npos) rin *= static_cast<double>(dn->dims[q]);
                     const double nz = static_cast<double>(sp->sp->nnz());
-                    const double outs = [&] { double v = 1; fill_ext(); for (char c : P.out) v *= static_cast<double>(ext.at(c)); return v; }();
+                    const double outs = [&] { double v = 1; fill_ext(); for (int q = 0; q < outl.n; ++q) v *= static_cast<double>(ext[outl.v[static_cast<std::size_t>(q)]]); return v; }();
                     const double out_hi = std::min(outs, nz * rin), mac = K.join_mac_ns * nz * rin;
                     const double out_term_hi = opt.dense_out ? K.dense_target * outs + K.dense_target_far * std::max(0.0, outs - K.llc_cells) : K.out_cell * out_hi;
                     const double s_lo = floor_ns + K.join_visit_ns * nz + mac;
-                    const double s_hi = floor_ns + K.join_visit_ns * nz * static_cast<double>(sp->lab.size()) + mac + out_term_hi;
+                    const double s_hi = floor_ns + K.join_visit_ns * nz * static_cast<double>(static_cast<std::size_t>(sp->lab.n)) + mac + out_term_hi;
                     constexpr double kMargin = 1.5;
                     if (d_hdr * kMargin < s_lo) header_decided = true;                 // dense decisive
                     else if (s_hi * kMargin < d_hdr) { header_decided = true; header_join = true; }   // join decisive
@@ -1017,7 +1012,7 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
             try {
                 std::vector<coo::Arg> ar(n);
                 for (std::size_t k = 0; k < n; ++k) { if (ops[k].sp) ar[k].sparse = ops[k].sp; else { ar[k].dense = ops[k].dn; ar[k].dense_dims = ops[k].dims; } }
-                const coo::JoinPlan jp = coo::plan_einsum(eq_used, ar);
+                const coo::JoinPlan jp = coo::plan_einsum(Eu, ar);
                 pl.jplan = jp;
                 if (jp.single || jp.pairwise) {   // t = alpha*steps + beta_v*visits + beta_m*inner elements + beta_c*intermediate cells (the output term is added by sparse_total)
                     est.sparse_ns = K.join_fixed_us * 1e3 * jp.steps + K.join_visit_ns * jp.visits + (jp.inner_nd >= 2 ? K.join_mac_multi_ns * jp.inner_nd : K.join_mac_ns) * jp.inner + K.join_cell_ns * jp.interm_cells;   // >= 2 dense factors in the inner row: generic multi-factor kernel, one multiply and one strided load per factor and element
@@ -1031,7 +1026,7 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
         pl.est_sparse = s_ns + pl.red_ns; pl.est_dense_unf = d_ns + pl.red_ns;
 
         // ---- 1. lossy page prefilter, only when dense is a contender ----
-        std::map<char, Kept> kept = full_kept(pl);
+        KeptTab kept = full_kept(pl);
         NdVec::EinsumCost est_d = est;
         std::vector<IntShape> sh_d = sh;
         const bool contender = opt.force == 1 || opt.force == 2 || !any_sparse || d_ns < K.dense_gate * s_ns;
@@ -1043,10 +1038,10 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
                 if (!o.sp || worth_filtering) continue;
                 const Dec dec(*o.sp);
                 const std::size_t m = o.sp->key.size();
-                std::vector<std::vector<std::uint8_t>> bits(o.lab.size());
+                std::vector<std::vector<std::uint8_t>> bits(static_cast<std::size_t>(o.lab.n));
                 std::size_t max_pages = 1;
-                for (std::size_t a = 0; a < o.lab.size(); ++a) {
-                    bits[a].assign(static_cast<std::size_t>((ext.at(o.lab[a]) + pg0 - 1) / pg0), 0);
+                for (std::size_t a = 0; a < static_cast<std::size_t>(o.lab.n); ++a) {
+                    bits[a].assign(static_cast<std::size_t>((ext[o.lab.v[a]] + pg0 - 1) / pg0), 0);
                     max_pages = std::max(max_pages, bits[a].size());
                 }
                 // pseudo-random positions (a fixed stride aliases with power-of-two extents: stride 256 over a row of 512 sees two columns and never fills the label's pages, so the exact pass ran
@@ -1057,7 +1052,7 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
                 for (std::size_t j = 0; j < ns; ++j) {
                     const std::size_t i = ns == m ? j : static_cast<std::size_t>(smix(j + 1) % m);
                     dec(o.sp->key[i], co);
-                    for (std::size_t a = 0; a < o.lab.size(); ++a) bits[a][static_cast<std::size_t>(co[a] / pg0)] = 1;
+                    for (std::size_t a = 0; a < static_cast<std::size_t>(o.lab.n); ++a) bits[a][static_cast<std::size_t>(co[a] / pg0)] = 1;
                 }
                 for (auto& b : bits) for (auto x : b) if (!x) { worth_filtering = true; break; }
             }
@@ -1065,26 +1060,28 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
         if (opt.prefilter && any_sparse && contender && opt.force != 0 && (worth_filtering || opt.force >= 0)) {
             const auto t = Clock::now();
             const std::int64_t pg = std::max(1, opt.page);
-            std::map<char, std::vector<std::uint8_t>> allowed;   // 1 = page may hold a join cell
-            for (auto& [c, e] : ext) allowed[c].assign(static_cast<std::size_t>((e + pg - 1) / pg), 1);
+            std::array<std::vector<std::uint8_t>, kEqMaxLabels> allowed;   // by label id; 1 = page may hold a join cell
+            for (std::size_t c = 0; c < static_cast<std::size_t>(kEqMaxLabels); ++c) if ((ext_mask >> c) & 1u) allowed[c].assign(static_cast<std::size_t>((ext[c] + pg - 1) / pg), 1);
             for (auto& o : ops) {
                 if (!o.sp) continue;
                 const Dec dec(*o.sp);
-                std::vector<std::vector<std::uint8_t>> bits(o.lab.size());
-                for (std::size_t a = 0; a < o.lab.size(); ++a) bits[a].assign(allowed[o.lab[a]].size(), 0);
+                std::vector<std::vector<std::uint8_t>> bits(static_cast<std::size_t>(o.lab.n));
+                for (std::size_t a = 0; a < static_cast<std::size_t>(o.lab.n); ++a) bits[a].assign(allowed[o.lab.v[a]].size(), 0);
                 std::int64_t co[csf::kMaxDepth];
                 for (std::size_t i = 0; i < o.sp->key.size(); ++i) {
                     dec(o.sp->key[i], co);
-                    for (std::size_t a = 0; a < o.lab.size(); ++a) bits[a][static_cast<std::size_t>(co[a] / pg)] = 1;
+                    for (std::size_t a = 0; a < static_cast<std::size_t>(o.lab.n); ++a) bits[a][static_cast<std::size_t>(co[a] / pg)] = 1;
                 }
-                for (std::size_t a = 0; a < o.lab.size(); ++a) {
-                    auto& al = allowed[o.lab[a]];
+                for (std::size_t a = 0; a < static_cast<std::size_t>(o.lab.n); ++a) {
+                    auto& al = allowed[o.lab.v[a]];
                     for (std::size_t q = 0; q < al.size(); ++q) al[q] &= bits[a][q];
                 }
             }
             double frac = 1;
             bool pruned = false;
-            for (auto& [c, e] : ext) {
+            for (std::size_t c = 0; c < static_cast<std::size_t>(kEqMaxLabels); ++c) {
+                if (!((ext_mask >> c) & 1u)) continue;
+                const std::int64_t e = ext[c];
                 const auto& al = allowed[c];
                 std::int64_t cntk = 0;
                 for (std::int64_t x = 0; x < e; ++x) cntk += al[static_cast<std::size_t>(x / pg)];
@@ -1097,11 +1094,12 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
                     if (al[static_cast<std::size_t>(x / pg)]) { kk.inv[static_cast<std::size_t>(x)] = static_cast<std::int32_t>(kk.list.size()); kk.list.push_back(static_cast<std::int32_t>(x)); }
                 frac *= e > 0 ? static_cast<double>(cntk) / static_cast<double>(e) : 1.0;
                 pl.kept[c] = kk;
+                pl.kept_mask |= std::uint64_t{1} << c;
             }
             pl.prefiltered = true; pl.kept_fraction = frac;
             if (pruned) {
-                std::map<char, std::int64_t> ext2;
-                for (auto& [c, kk] : kept) ext2[c] = kk.size();
+                Ext ext2{};
+                for (std::size_t c = 0; c < static_cast<std::size_t>(kEqMaxLabels); ++c) if ((ext_mask >> c) & 1u) ext2[c] = kept[c].size();
                 sh_d = shapes_of(ops, ext2);
                 std::vector<double> rho2(n, 1.0);
                 for (std::size_t k = 0; k < n; ++k) {
@@ -1112,14 +1110,14 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
                     for (std::size_t i = 0; i < ops[k].sp->key.size(); ++i) {
                         dec(ops[k].sp->key[i], co);
                         bool ok = true;
-                        for (std::size_t a = 0; a < ops[k].lab.size() && ok; ++a) ok = kept[ops[k].lab[a]].new_of(co[a]) >= 0;
+                        for (std::size_t a = 0; a < static_cast<std::size_t>(ops[k].lab.n) && ok; ++a) ok = kept[ops[k].lab.v[a]].new_of(co[a]) >= 0;
                         surv += ok;
                     }
                     double numel = 1;
                     for (auto s : sh_d[k]) numel *= static_cast<double>(s);
                     rho2[k] = numel > 0 ? static_cast<double>(surv) / numel : 0;
                 }
-                est_d = NdVec::estimate_einsum_cost(eq_used, sh_d, rho2, mask, true, idxd);
+                est_d = NdVec::estimate_einsum_cost(Eu, sh_d, rho2, mask, true, idxd);
                 d_ns = dense_total(est_d);
                 for (std::size_t k = 0; k < n; ++k) if (!ops[k].sp) {   // gather of a dense operand's kept slice
                     double nm = 1;
@@ -1139,19 +1137,20 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
         auto plan_tiles = [&]() {
             if (tiles_done) return tiles_ok;
             tiles_done = true;
-            for (char l : P.out) {
-                const std::int64_t E = kept[l].size();
-                if (E <= 0) continue;
+            for (int qo = 0; qo < outl.n; ++qo) {
+                const int l = outl.v[static_cast<std::size_t>(qo)];
+                const std::int64_t Ex = kept[static_cast<std::size_t>(l)].size();
+                if (Ex <= 0) continue;
                 auto peak_for = [&](std::int64_t t) {
                     std::vector<IntShape> s2 = sh_d;
-                    for (std::size_t k = 0; k < n; ++k) for (std::size_t a = 0; a < ops[k].lab.size(); ++a) if (ops[k].lab[a] == l) s2[k][a] = t;
-                    return 4.0 * NdVec::estimate_einsum_cost(eq_used, s2, std::vector<double>(n, 1.0), std::vector<bool>(n, false), true).dense_peak_elems;
+                    for (std::size_t k = 0; k < n; ++k) for (std::size_t a = 0; a < static_cast<std::size_t>(ops[k].lab.n); ++a) if (ops[k].lab.v[a] == l) s2[k][a] = t;
+                    return 4.0 * NdVec::estimate_einsum_cost(Eu, s2, std::vector<double>(n, 1.0), std::vector<bool>(n, false), true).dense_peak_elems;
                 };
                 auto fits_t = [&](std::int64_t t) { return memory::fits(static_cast<unsigned long long>(std::min(peak_for(t), 1.8e19)), resident); };
                 if (!fits_t(1)) continue;
-                std::int64_t lo = 1, hi = E;
+                std::int64_t lo = 1, hi = Ex;
                 while (lo < hi) { const std::int64_t mid = (lo + hi + 1) / 2; if (fits_t(mid)) lo = mid; else hi = mid - 1; }
-                pl.tile_l = l; pl.chunk = lo; pl.tiles = (E + lo - 1) / lo;
+                pl.tile_l = l; pl.chunk = lo; pl.tiles = (Ex + lo - 1) / lo;
                 tiles_ok = true;
                 return true;
             }
@@ -1184,10 +1183,9 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
                 else if (plan_tiles()) { pl.alt = Strategy::DenseTiled; pl.has_alt = true; }
             } else { pl.alt = Strategy::SparseJoin; pl.has_alt = true; }
         }
-        if (strat != Strategy::DenseTiled && !(pl.has_alt && pl.alt == Strategy::DenseTiled)) { pl.tile_l = 0; pl.chunk = 0; pl.tiles = 1; }
-        pl.eq_used = eq_used;
+        if (strat != Strategy::DenseTiled && !(pl.has_alt && pl.alt == Strategy::DenseTiled)) { pl.tile_l = -1; pl.chunk = 0; pl.tiles = 1; }
         if (opt.use_cache && opt.force < 0 && pl.has_alt) {   // persisted measurements of an earlier run refine the choice (they never replace the model: no hint = the model's plan)
-            std::lock_guard<std::mutex> lk(g_mu);
+            logds::sync::Guard<logds::sync::Mutex> lk(g_mu);
             auto hit = g_hints.find(key);
             if (hit != g_hints.end()) {
                 const auto& m = hit->second;
@@ -1196,7 +1194,7 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
                 if (m[s] > 0 && m[a] > 0 && m[a] < 0.9 * m[s]) { std::swap(pl.strat, pl.alt); pl.why += "; persisted measurements prefer the alternative"; }
             }
         }
-        if (opt.use_cache) { std::lock_guard<std::mutex> lk(g_mu); if (g_cache.size() >= kCacheCap) g_cache.clear(); g_cache[key] = plan; if (small && plan->kept.empty()) g_cache[hkey] = plan; }   // nothing pattern-specific in the plan: valid for every pattern with this header
+        if (opt.use_cache) { logds::sync::Guard<logds::sync::Mutex> lk(g_mu); if (g_cache.size() >= kCacheCap) g_cache.clear(); g_cache[key] = plan; if (small && plan->kept_mask == 0) g_cache[hkey] = plan; }   // nothing pattern-specific in the plan: valid for every pattern with this header
     }
     Plan& pl = *plan;
 
@@ -1230,7 +1228,7 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
         }
         if (sc) {   // streaming: the join runs lazily, pulled by the consumer
             auto jc = std::make_unique<JoinCursor>();
-            jc->es = einsum_stream(eq_used, ar, pl.est_out_cells, sc->partial);
+            jc->es = einsum_stream(Eu, ar, pl.est_out_cells, sc->partial);
             jc->ops = std::move(ops);
             jc->cap = sc->cap;
             jc->dims = jc->es->dims();
@@ -1245,11 +1243,11 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
         if (opt.dense_out) {   // accumulate straight into the dense output (single-join plans)
             fill_ext();
             IntShape osh;
-            for (char c : P.out) osh.push_back(ext.at(c));
+            for (int q = 0; q < outl.n; ++q) osh.push_back(ext[outl.v[static_cast<std::size_t>(q)]]);
             NdVec y(osh);
-            if (einsum_into(eq_used, ar, y.values().data())) { result.dense = std::move(y); done = true; }
+            if (einsum_into(Eu, ar, y.values().data())) { result.dense = std::move(y); done = true; }
         }
-        if (!done) result.coo = einsum(eq_used, ar);
+        if (!done) result.coo = einsum(Eu, ar);
         if (opt.dense_out && !done) {
             IntShape osh(result.coo.dims.begin(), result.coo.dims.end());
             result.dense = NdVec(osh);
@@ -1259,28 +1257,28 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
         }
     } else {
         fill_ext();
-        const std::map<char, Kept> kept = full_kept(pl);
+        const KeptTab kept = full_kept(pl);
         if (sc) {   // streaming: one slab per pull
             auto dc = std::make_unique<DenseCursor>();
             dc->ops = std::move(ops);
-            dc->out = P.out; dc->eq = eq_used; dc->kept = kept; dc->ext = ext; dc->cap = sc->cap; dc->mirror = opt.mirror;
-            if (run == Strategy::DenseTiled) { dc->tile = pl.tile_l; dc->chunk = pl.chunk; I.tile_label = pl.tile_l; I.tile_extent = pl.chunk; I.tiles = pl.tiles; }
-            for (char c : P.out) dc->dims.push_back(ext.at(c));
-            dc->sorted = run != Strategy::DenseTiled || P.out.empty() || pl.tile_l == P.out[0];
+            dc->out = outl; dc->eq = Eu; dc->kept = kept; dc->ext = ext; dc->cap = sc->cap; dc->mirror = opt.mirror;
+            if (run == Strategy::DenseTiled) { dc->tile = pl.tile_l; dc->chunk = pl.chunk; I.tile_label = E.chr[static_cast<std::size_t>(pl.tile_l)]; I.tile_extent = pl.chunk; I.tiles = pl.tiles; }
+            for (int q = 0; q < outl.n; ++q) dc->dims.push_back(ext[outl.v[static_cast<std::size_t>(q)]]);
+            dc->sorted = run != Strategy::DenseTiled || outl.n == 0 || pl.tile_l == outl.v[0];
             I.exec_ms = ms_since(t_ex);
             AutoResult r;
             r.cursor = std::move(dc);
             return r;
         }
-        DenseRun R{ops, P.out, kept, eq_used};
+        DenseRun R{ops, outl, kept, Eu};
         R.mirror = opt.mirror;
-        if (run == Strategy::DenseTiled) { R.tile = pl.tile_l; R.chunk = pl.chunk; I.tile_label = pl.tile_l; I.tile_extent = pl.chunk; I.tiles = pl.tiles; }
+        if (run == Strategy::DenseTiled) { R.tile = pl.tile_l; R.chunk = pl.chunk; I.tile_label = E.chr[static_cast<std::size_t>(pl.tile_l)]; I.tile_extent = pl.chunk; I.tiles = pl.tiles; }
         std::vector<std::uint64_t> keys;
         std::vector<float> vals;
         R.run(keys, vals, ext, opt.dense_out ? &result.dense : nullptr);
         Dims od;
-        for (char c : P.out) od.push_back(ext.at(c));
-        if (run == Strategy::DenseTiled && !P.out.empty() && pl.tile_l != P.out[0]) {   // slabs of a non-leading label interleave: sort once
+        for (int q = 0; q < outl.n; ++q) od.push_back(ext[outl.v[static_cast<std::size_t>(q)]]);
+        if (run == Strategy::DenseTiled && outl.n > 0 && pl.tile_l != outl.v[0]) {   // slabs of a non-leading label interleave: sort once
             std::vector<std::size_t> ord(keys.size());
             for (std::size_t i = 0; i < ord.size(); ++i) ord[i] = i;
             std::sort(ord.begin(), ord.end(), [&](std::size_t a, std::size_t b) { return keys[a] < keys[b]; });
@@ -1295,7 +1293,7 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
 
     // ---- feedback: warm runs only (the first run of a strategy pays one-off conversions), EMA; switch to the measured winner when it is clearly faster ----
     if (opt.use_cache && opt.force < 0) {
-        std::lock_guard<std::mutex> lk(g_mu);
+        logds::sync::Guard<logds::sync::Mutex> lk(g_mu);
         const int r = static_cast<int>(run);
         if (pl.runs[r]++ > 0) pl.meas[r] = pl.meas[r] == 0 ? I.exec_ms : 0.7 * pl.meas[r] + 0.3 * I.exec_ms;
         if (pl.has_alt) {
@@ -1310,13 +1308,19 @@ AutoResult run_auto(std::string_view equation, const std::vector<Arg>& args, Pla
 }  // namespace
 
 std::unique_ptr<Cursor> einsum_auto_stream(std::string_view equation, const std::vector<Arg>& args, const AutoOptions& opt, const StreamOptions& sopt) {
+    const Equation* Ec = compile_equation(equation);   // once, at the edge
+    if (!Ec || !Ec->valid) throw std::invalid_argument("einsum_auto_stream: unsupported equation");
+    return einsum_auto_stream(*Ec, args, opt, sopt);
+}
+std::unique_ptr<Cursor> einsum_auto_stream(const Equation& E, const std::vector<Arg>& args, const AutoOptions& opt, const StreamOptions& sopt) {
     ensure_profile_loaded();
+    if (!E.valid) throw std::invalid_argument("einsum_auto_stream: unsupported equation");
     AutoOptions o = opt; o.dense_out = false;
     StreamCfg sc;
     sc.cap = std::max<std::size_t>(1, sopt.batch_cells);
     sc.partial = sopt.allow_partial_sums;
     PlanInfo info;
-    AutoResult r = run_auto(equation, args, &info, o, &sc);
+    AutoResult r = run_auto(E, args, &info, o, &sc);
     std::unique_ptr<Cursor> c = std::move(r.cursor);
     if (!c) {   // a materialised special case (repeated label inside an operand): chunk it
         auto cc = std::make_unique<CooCursor>();

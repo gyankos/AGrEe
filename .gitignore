@@ -16,6 +16,9 @@ __pycache__/
 /experiments/
 /results/
 config/machine.conf
+config/machine.fingerprint
+config/machine.conf.*.bak
+config/probe_*.bin
 __pycache__/
 *.pyc
 

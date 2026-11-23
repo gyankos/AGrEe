@@ -32,12 +32,31 @@ public:
         return Shape{sh_x[0], detail::dim(sh_k, 1)};
     }
 
+    // a Coo X with a finite dense kernel: spmm, never densifying X; dK = X^T . up in the backward (same kernels as Linear)
+    bool accepts_coo() const override { return true; }
+    std::uint32_t accepts_mask() const override { return layout_bit(Layout::Coo); }
+    bool sparse_forward() {
+        if constexpr (LayoutOps<A>::kSparse) {
+            if (this->b().inplace()) return false;
+            Tensor<A>& X = *this->inputs_[0]; Tensor<A>& K = *this->inputs_[1];
+            const coo::Coo* c = LayoutOps<A>::facet(X);
+            if (!c || K.layout != Layout::Dense || !sparse_ew::dense_finite(K)) return false;
+            auto y = sparse_ew::spmm(*c, K.data);
+            if (!y) return false;
+            this->output_->set_data(*y);
+            layout_stats().sparse_fwd.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+        return false;
+    }
+
     const TensorPtr& forward() override {
         [[maybe_unused]] auto& b = this->b();
         [[maybe_unused]] auto x = [this](std::size_t i) -> const A& { return this->data_of(i); };
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto sp = [this](const A& v) { return this->safe_softplus(v); };
         [[maybe_unused]] auto& out_t = *this->output_;
+        if (sparse_forward()) return this->output_;
         if (b.inplace()) {  // JIT mode: GEMM straight into the persistent output buffer
             b.gemm(out_t.emit(), x(0), x(1), false, false, 0.0);
         } else {
@@ -77,7 +96,13 @@ public:
             }
             return;
         }
-        if (K.requires_grad) acc(K, b.dot(b.transpose(val(0)), up));
+        if (K.requires_grad) {
+            bool done = false;
+            if constexpr (LayoutOps<A>::kSparse) {
+                if (const coo::Coo* c = LayoutOps<A>::facet(X)) if (sparse_ew::finite(up)) if (auto gk = sparse_ew::spmm_t(*c, up)) { acc(K, *gk); layout_stats().sparse_bwd.fetch_add(1, std::memory_order_relaxed); done = true; }
+            }
+            if (!done) acc(K, b.dot(b.transpose(val(0)), up));
+        }
         if (X.requires_grad) acc(X, b.dot(up, b.transpose(val(1))));
     }
 };

@@ -1,3 +1,4 @@
+#include "logds/AGREE/sync.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/mkl/mkl_route.hpp"
 
 #include <algorithm>
@@ -39,7 +40,7 @@ namespace {
 struct Csr {
     std::vector<MKL_INT> rows, cols;
 };
-std::mutex g_mu;
+logds::sync::Mutex g_mu;
 std::map<std::tuple<std::uint64_t, std::int64_t, std::size_t>, std::shared_ptr<Csr>> g_csr;   // (pattern hash, K, nnz) -> indices; FIFO of 16
 std::vector<std::tuple<std::uint64_t, std::int64_t, std::size_t>> g_fifo;
 }  // namespace
@@ -53,7 +54,7 @@ bool spmm(const Coo& S, const float* B, std::int64_t M, std::int64_t K, std::int
     const auto key = std::make_tuple(S.pattern_hash(), K * 1000003 + batch * 7919 + M, S.nnz());
     std::shared_ptr<Csr> csr;
     {
-        std::lock_guard<std::mutex> lk(g_mu);
+        logds::sync::Guard<logds::sync::Mutex> lk(g_mu);
         auto it = g_csr.find(key);
         if (it != g_csr.end()) csr = it->second;
     }
@@ -63,7 +64,7 @@ bool spmm(const Coo& S, const float* B, std::int64_t M, std::int64_t K, std::int
         csr->cols.resize(S.nnz());
         for (std::size_t i = 0; i < S.nnz(); ++i) { const std::uint64_t k = S.key[i]; ++csr->rows[k / static_cast<std::uint64_t>(K) + 1]; csr->cols[i] = static_cast<MKL_INT>((k / static_cast<std::uint64_t>(M * K)) * static_cast<std::uint64_t>(K) + k % static_cast<std::uint64_t>(K)); }
         for (std::int64_t i = 0; i < MR; ++i) csr->rows[static_cast<std::size_t>(i) + 1] += csr->rows[static_cast<std::size_t>(i)];
-        std::lock_guard<std::mutex> lk(g_mu);
+        logds::sync::Guard<logds::sync::Mutex> lk(g_mu);
         if (g_fifo.size() >= 16) { g_csr.erase(g_fifo.front()); g_fifo.erase(g_fifo.begin()); }
         g_csr[key] = csr; g_fifo.push_back(key);
     }

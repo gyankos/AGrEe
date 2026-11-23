@@ -24,33 +24,55 @@ public:
     using typename Base::BackendPtr;
     using typename Base::TensorPtr;
 
+    enum class Mode : std::uint8_t { Gt, Ge, Lt, Le, Eq, Ne };
+    // the symbol is parsed ONCE here (the edge: the YAML spells the comparison with its symbol); everything else branches on the enumerator
+    static Mode parse_mode(const std::string& t) {
+        if (t == ">") return Mode::Gt;
+        if (t == ">=") return Mode::Ge;
+        if (t == "<") return Mode::Lt;
+        if (t == "<=") return Mode::Le;
+        if (t == "=") return Mode::Eq;
+        if (t == "!=") return Mode::Ne;
+        throw std::invalid_argument(std::format("Modalità filtro '{}' non supportata.", t));
+    }
+    bool holds(double v) const {   // the scalar comparison of the filter
+        switch (mode_) { case Mode::Gt: return v > constant_; case Mode::Ge: return v >= constant_; case Mode::Lt: return v < constant_; case Mode::Le: return v <= constant_; case Mode::Eq: return v == constant_; default: return v != constant_; }
+    }
+    // an absent cell is 0: the filter is zero-preserving when 0 does NOT satisfy it; the dense formula (and its surrogate gradient) drive the sparse paths
+    bool zero_preserving() const override { return !holds(0.0) && std::isfinite(constant_); }
+    A map_values(const A& v) const override { return forward_dense(v); }
+    A map_grad(const A& x, const A& up) const override { return surrogate_grad(x, up); }
+
     FilterOp(std::string name, std::vector<TensorPtr> inputs, BackendPtr backend, const OpParams& p = {})
         : Base(std::move(name), std::move(inputs), std::move(backend), p),
-          mode_(this->params_.get_string("mode", ">")),
+          mode_(parse_mode(this->params_.get_string("mode", ">"))),
           constant_(this->params_.get_double("constant", 0.0)),
           temperature_(this->params_.get_double("temperature", 0.1)) {
-        if (mode_ != ">" && mode_ != ">=" && mode_ != "<" && mode_ != "<=" && mode_ != "=" && mode_ != "!=")
-            throw std::invalid_argument(std::format("Modalità filtro '{}' non supportata.", mode_));
     }
 
     static Shape static_shape_inference([[maybe_unused]] const std::vector<Shape>& s, [[maybe_unused]] const OpParams& P) {
         return detail::unary_shape(s, kName);
     }
 
-    const TensorPtr& forward() override {
-        [[maybe_unused]] auto& b = this->b();
-        [[maybe_unused]] auto x = [this](std::size_t i) -> const A& { return this->data_of(i); };
-        [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
-        [[maybe_unused]] auto sp = [this](const A& v) { return this->safe_softplus(v); };
-        [[maybe_unused]] auto& out_t = *this->output_;
-        const A& xv = x(0);
+    A forward_dense(const A& xv) const {
+        auto& b = this->b();
         A c = b.full_like(xv, constant_);
-        if (mode_ == ">") out_t.set_data(b.gt(xv, c));
-        else if (mode_ == ">=") out_t.set_data(b.ge(xv, c));
-        else if (mode_ == "<") out_t.set_data(b.lt(xv, c));
-        else if (mode_ == "<=") out_t.set_data(b.le(xv, c));
-        else if (mode_ == "=") out_t.set_data(b.eq(xv, c));
-        else out_t.set_data(b.ne(xv, c));
+        switch (mode_) { case Mode::Gt: return b.gt(xv, c); case Mode::Ge: return b.ge(xv, c); case Mode::Lt: return b.lt(xv, c); case Mode::Le: return b.le(xv, c); case Mode::Eq: return b.eq(xv, c); default: return b.ne(xv, c); }
+    }
+    A surrogate_grad(const A& xv, const A& up) const {
+        auto& b = this->b();
+        A centered = b.divs(b.subs(xv, constant_), temperature_);
+        A s = this->safe_sigmoid(centered);                          // clipped to [-15, 15] like Python
+        A surrogate = b.divs(b.mul(s, b.rsubs(1.0, s)), temperature_);
+        if (mode_ == Mode::Lt || mode_ == Mode::Le) surrogate = b.neg(surrogate);   // inverted direction -> inverted sign
+        return b.mul(up, surrogate);
+    }
+
+    const TensorPtr& forward() override {
+        [[maybe_unused]] auto& out_t = *this->output_;
+        [[maybe_unused]] auto x = [this](std::size_t i) -> const A& { return this->data_of(i); };
+        if (this->sparse_map_forward()) return this->output_;
+        out_t.set_data(forward_dense(x(0)));
         return this->output_;
     }
 
@@ -63,17 +85,11 @@ public:
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto spd = [this](const A& v) { return this->safe_softplus_derivative(v); };
         auto& X = *in[0];
-        if (X.requires_grad) {
-            A centered = b.divs(b.subs(val(0), constant_), temperature_);
-            A s = sig(centered);                                         // clipped to [-15, 15] like Python
-            A surrogate = b.divs(b.mul(s, b.rsubs(1.0, s)), temperature_);
-            if (mode_ == "<" || mode_ == "<=") surrogate = b.neg(surrogate);  // inverted direction -> inverted sign
-            acc(X, b.mul(up, surrogate));
-        }
+        if (X.requires_grad) acc(X, surrogate_grad(val(0), up));
     }
 
 private:
-    std::string mode_;
+    Mode mode_;
     double constant_;
     double temperature_;
 };

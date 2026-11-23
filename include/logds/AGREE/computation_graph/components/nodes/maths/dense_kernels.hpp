@@ -8,6 +8,7 @@
 // Everything is header-only inline; with neither switch the code is plain portable C++ (the GEMM then uses a cache-blocked
 // i-k-j kernel, which is still ~10x faster than the textbook triple loop).
 #pragma once
+#include "logds/AGREE/sync.hpp"
 #include "logds/AGREE/utilities/simd_pragma.hpp"
 #include <algorithm>
 #include <cstddef>
@@ -22,7 +23,7 @@
 #include <mkl_service.h>
 #endif
 #endif
-#ifdef _OPENMP
+#if defined(_OPENMP) && LOGDS_CONCURRENCY
 #include <omp.h>
 #endif
 
@@ -33,7 +34,7 @@ inline constexpr std::size_t kParallelMinTranscendental = 1u << 11;
 
 // ---- threads -----------------------------------------------------------------------------------------------------------
 inline void set_threads(int n) {
-#ifdef _OPENMP
+#if defined(_OPENMP) && LOGDS_CONCURRENCY
     omp_set_num_threads(n);
 #endif
 #if defined(LOGDS_HAVE_CBLAS) && defined(LOGDS_CBLAS_SET_THREADS)
@@ -46,7 +47,7 @@ inline void set_threads(int n) {
 struct BlasSerialGuard {
     int saved;
     BlasSerialGuard() : saved(0) {
-#ifdef _OPENMP
+#if defined(_OPENMP) && LOGDS_CONCURRENCY
         saved = omp_get_max_threads();
 #endif
 #if defined(LOGDS_HAVE_CBLAS) && defined(LOGDS_CBLAS_SET_THREADS)
@@ -60,7 +61,7 @@ struct BlasSerialGuard {
     }
 };
 inline int max_threads() {
-#ifdef _OPENMP
+#if defined(_OPENMP) && LOGDS_CONCURRENCY
     return omp_get_max_threads();
 #else
     return 1;
@@ -104,7 +105,7 @@ inline void sgemm(bool ta, bool tb, std::size_t M, std::size_t N, std::size_t K,
         B = bt.data();
     }
     constexpr std::size_t KB = 256;
-#ifdef _OPENMP
+#if defined(_OPENMP) && LOGDS_CONCURRENCY
 #pragma omp parallel for schedule(static) if (M * N * K > (1u << 18))
 #endif
     for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(M); ++ii) {
@@ -131,7 +132,7 @@ LOGDS_OMP_SIMD()
 // Parallel chunks run the same simd loop inside (bodies must be independent per index).
 template <class F>
 inline void for_each_index(std::size_t n, F&& f, std::size_t threshold = kParallelMin) {
-#ifdef _OPENMP
+#if defined(_OPENMP) && LOGDS_CONCURRENCY
     if (n > threshold && omp_get_max_threads() > 1 && !omp_in_parallel()) {
         constexpr std::int64_t K = 8192;
         const std::int64_t chunks = (static_cast<std::int64_t>(n) + K - 1) / K;
@@ -151,7 +152,7 @@ LOGDS_OMP_SIMD()
 // f(r) for r in [0, rows) where each call does its own inner loop (row / column broadcast): parallel across rows, no simd on the outer loop
 template <class F>
 inline void for_each_row(std::size_t rows, std::size_t row_len, F&& f) {
-#ifdef _OPENMP
+#if defined(_OPENMP) && LOGDS_CONCURRENCY
     if (rows * row_len > kParallelMin && omp_get_max_threads() > 1 && !omp_in_parallel()) {
 #pragma omp parallel for schedule(static)
         for (std::int64_t r = 0; r < static_cast<std::int64_t>(rows); ++r) f(static_cast<std::size_t>(r));

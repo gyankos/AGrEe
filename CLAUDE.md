@@ -8,6 +8,10 @@ These were set by the project owner and apply to all future development.
 * Nowhere else may a string be built, compared, hashed or looked up: no `route.rfind("legacy.")` (use `Route::legacy` / `route_is_legacy`), no `base_route()`/`route_key()` round trips, no string maps keyed by route (use `std::map<RouteKey,..>` or sorted vectors), no `std::string` basis/status (use enums, e.g. `Basis`), no `std::string* why` error out-parameters (use enums, e.g. `experts::LoadError`).
 * Per-route properties that the decision needs (legacy flag, expert family id, native format, ...) are computed once at registration and stored in `Route`.
 
+## Enums, never string comparisons (everywhere, tests included)
+* A closed set of alternatives (operator kind, merge kind, layout, mode, status, test case kind) is an `enum class`; code branches on the enumerator (`switch`, `==`), never on `std::string` / `const char*` equality (no `name == "HadamardProduct"`, no `mode == "ADD"` in a hot or decision path). Strings are parsed ONCE at the edge (YAML, registry, CSV) into the enum.
+* When the text of an enumerator is needed (dump, log, test message, file format) use `magic_enum::enum_name(value)` (constexpr, already a project dependency, see CMakeLists.txt) and `magic_enum::enum_cast<E>(text)` at the edge; do not hand-write name tables.
+
 ## Model objects
 * The experts and the student live in ONE singleton, `experts::DecisionModel`, which owns them (`unique_ptr`). They are set up once at initialisation (`init`, or LOGDS_EXPERTS / LOGDS_STUDENT at registry start), strictly before any query: loading is never part of a decision and never part of a timing. Auto nodes only read (plain pointer loads, no locks, no reference counts). A model may be replaced between experiments only (nobody runs); the old one is simply destroyed.
 * Tables that are read many times and written once are flat vectors filled in bulk, sorted once, searched by binary search (or direct index), never node-based maps keyed by strings.
@@ -25,3 +29,12 @@ These were set by the project owner and apply to all future development.
 
 ## Methodology (from the project's start)
 * The result equals the dense reference; report honestly (failures separate from picks that ran); discuss big changes before making them; never exceed ~7 GB RAM; time on core 0 (`taskset -c 0`), build/test on core 1, never build while timing; one process per timed case; learning uses measured times as labels and structural features as inputs; the owner's suggestions are the last priority when they conflict with measured evidence, but state the evidence.
+
+## Python environment
+* ONE Python environment for everything (extraction, probe generation, calibration, learning): `/tmp/pt_env` (torch, numpy, scipy, tree-sitter, tree-sitter-cpp). Install any new package there; never create a second venv, and run the scripts with `/tmp/pt_env/bin/python -I`.
+
+## Machine profile and fingerprint (the profile is trusted only on the machine it was measured on)
+* `config/machine.conf` and everything calibrated from it describe ONE machine in ONE state (a VM can land on another host after a restart, and alternates between core-speed states within seconds). `config/machine.fingerprint` (hardware identity: CPU model/flags, cache sizes, page and line size, CPUs, THP; plus the core / DRAM speed ranges seen while profiling) is written with every profile and checked before it is used: `probe_kernel_cost fingerprint` (exit 0 match, 2 none, 3 other hardware, 4 conditions drifted, 5 stages pending), `kernel_descriptors/reprofile.py` measures again (old profile kept as `.bak`).
+* The timing harnesses (`validate_costs.py`, `probegen/batch1.py run`) call `reprofile.ensure_profile` first and tag every timing row with the `machine` id; never score timings from one machine against the profile of another, and never assume an old profile or old timings still hold after a restart.
+* Every timed case is bracketed by `probe_kernel_cost clock_ref` (ns per vector FMA); cache-resident timings are rescaled to the profile's clock state (`clockref.py`). Require two agreeing sessions before calling a model change an improvement.
+* OS page size and cache-line size come from the machine (`sysconf` / the fingerprint), never from the literals 4096 / 64; the chain count is swept, never fixed.

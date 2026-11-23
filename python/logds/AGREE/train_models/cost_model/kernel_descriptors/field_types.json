@@ -1,0 +1,15116 @@
+{
+ "AbsOp": {
+  "fields": {},
+  "methods": {
+   "zero_preserving": "int"
+  }
+ },
+ "Actual": {
+  "fields": {
+   "nnz": [
+    "fp",
+    0
+   ],
+   "rows": [
+    "fp",
+    0
+   ],
+   "stored": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "AdamW": {
+  "fields": {
+   "t_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "state_scalars": "fp"
+  }
+ },
+ "AlgorithmEntry": {
+  "fields": {
+   "priority": [
+    "int",
+    0
+   ],
+   "taken": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "AlternativeFuzzyLogicOp": {
+  "fields": {},
+  "methods": {
+   "backward_accepts_coo": "int",
+   "merge_kind": "int"
+  }
+ },
+ "Arg": {
+  "fields": {
+   "dense": [
+    "fp",
+    1
+   ],
+   "derived": [
+    "int",
+    0
+   ],
+   "ones": [
+    "int",
+    0
+   ],
+   "twin": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "Args": {
+  "fields": {
+   "grad_pattern": [
+    "int",
+    0
+   ],
+   "keep_compact": [
+    "int",
+    0
+   ],
+   "list": [
+    "int",
+    0
+   ],
+   "min_time": [
+    "fp",
+    0
+   ],
+   "profile": [
+    "int",
+    0
+   ],
+   "sparse_inputs": [
+    "int",
+    0
+   ],
+   "threads": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Array": {
+  "fields": {
+   "data": [
+    "fp",
+    0
+   ],
+   "shape": [
+    "int",
+    1
+   ]
+  },
+  "methods": {
+   "size": "int"
+  }
+ },
+ "AutoOptions": {
+  "fields": {
+   "chain": [
+    "int",
+    0
+   ],
+   "dense_out": [
+    "int",
+    0
+   ],
+   "explore_after": [
+    "int",
+    0
+   ],
+   "force": [
+    "int",
+    0
+   ],
+   "mirror": [
+    "int",
+    0
+   ],
+   "mkl": [
+    "int",
+    0
+   ],
+   "page": [
+    "int",
+    0
+   ],
+   "prefilter": [
+    "int",
+    0
+   ],
+   "prereduce": [
+    "int",
+    0
+   ],
+   "routes": [
+    "int",
+    0
+   ],
+   "tile_extent": [
+    "int",
+    0
+   ],
+   "use_cache": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "AutoRegisterAlgorithm": {
+  "fields": {
+   "priority": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Axis": {
+  "fields": {
+   "csf": [
+    "int",
+    0
+   ],
+   "name": [
+    "int",
+    1
+   ],
+   "values": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "AxisAggregationOp": {
+  "fields": {
+   "axes_": [
+    "int",
+    1
+   ],
+   "retained_": [
+    "int",
+    1
+   ],
+   "sparse_fwd_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "accepts_coo": "int",
+   "accepts_mask": "int",
+   "sparse_forward": "int"
+  }
+ },
+ "Backend": {
+  "fields": {
+   "inplace_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "has_einsum_pattern": "int",
+   "has_einsum_pattern_values": "int",
+   "inplace": "int",
+   "plans_einsum": "int",
+   "sum_all": "fp",
+   "supports_unary": "int"
+  }
+ },
+ "Batch": {
+  "fields": {
+   "keys": [
+    "int",
+    1
+   ],
+   "n": [
+    "int",
+    0
+   ],
+   "vals": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "BatchedStreamTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "BatchedTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Bcast": {
+  "fields": {
+   "strides": [
+    "int",
+    2
+   ]
+  },
+  "methods": {}
+ },
+ "Best": {
+  "fields": {
+   "bad": [
+    "int",
+    0
+   ],
+   "cls": [
+    "int",
+    0
+   ],
+   "cost": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "BindScope": {
+  "fields": {
+   "prev_pinned": [
+    "int",
+    0
+   ],
+   "prev_stream": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "BindSpec": {
+  "fields": {
+   "fresh": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Bits": {
+  "fields": {
+   "pre": [
+    "int",
+    1
+   ],
+   "w": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "BlasSerialGuard": {
+  "fields": {
+   "saved": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Blk": {
+  "fields": {
+   "off": [
+    "int",
+    0
+   ],
+   "size": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "BlkR": {
+  "fields": {
+   "block": [
+    "int",
+    0
+   ],
+   "bytes": [
+    "int",
+    0
+   ],
+   "cell_bytes": [
+    "int",
+    0
+   ],
+   "ms": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "BlockCoo": {
+  "fields": {
+   "block": [
+    "int",
+    0
+   ],
+   "key": [
+    "int",
+    1
+   ],
+   "val": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {
+   "bytes": "int",
+   "cells": "int",
+   "rows": "int"
+  }
+ },
+ "Bound": {
+  "fields": {
+   "has_target": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Buf": {
+  "fields": {
+   "n": [
+    "int",
+    0
+   ],
+   "p": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "Builder": {
+  "fields": {
+   "gdim": [
+    "int",
+    1
+   ],
+   "nslots": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "CachePoint": {
+  "fields": {
+   "bytes": [
+    "int",
+    0
+   ],
+   "ns": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "CacheProfile": {
+  "fields": {
+   "cliffs_found": [
+    "int",
+    0
+   ],
+   "dram_ns": [
+    "fp",
+    0
+   ],
+   "l1_bytes": [
+    "fp",
+    0
+   ],
+   "l1_ns": [
+    "fp",
+    0
+   ],
+   "l2_bytes": [
+    "fp",
+    0
+   ],
+   "l3_bytes": [
+    "fp",
+    0
+   ],
+   "l3_knee_bytes": [
+    "fp",
+    0
+   ],
+   "l3_sat_bytes": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "CalibrateOptions": {
+  "fields": {
+   "apply": [
+    "int",
+    0
+   ],
+   "budget_s": [
+    "fp",
+    0
+   ],
+   "reps": [
+    "int",
+    0
+   ],
+   "seed": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "CalibrateReport": {
+  "fields": {
+   "accepted": [
+    "int",
+    0
+   ],
+   "held_out": [
+    "int",
+    0
+   ],
+   "held_out_correct": [
+    "int",
+    0
+   ],
+   "points": [
+    "int",
+    0
+   ],
+   "regret_geo": [
+    "fp",
+    0
+   ],
+   "regret_worst": [
+    "fp",
+    0
+   ],
+   "seconds": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Candidate": {
+  "fields": {
+   "conversion_ms": [
+    "fp",
+    0
+   ],
+   "expert_mean": [
+    "fp",
+    0
+   ],
+   "expert_pok": [
+    "fp",
+    0
+   ],
+   "expert_sd": [
+    "fp",
+    0
+   ],
+   "measured": [
+    "int",
+    0
+   ],
+   "neighbour_dist": [
+    "fp",
+    0
+   ],
+   "predicted_ms": [
+    "fp",
+    0
+   ],
+   "ratio_max": [
+    "fp",
+    0
+   ],
+   "ratio_mean": [
+    "fp",
+    0
+   ],
+   "ratio_min": [
+    "fp",
+    0
+   ],
+   "reliable": [
+    "int",
+    0
+   ],
+   "threads": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "CaseFeat": {
+  "fields": {
+   "avail": [
+    "int",
+    0
+   ],
+   "v": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "CaseFeatArr": {
+  "fields": {
+   "avail": [
+    "int",
+    1
+   ],
+   "present": [
+    "int",
+    0
+   ],
+   "v": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {
+   "has": "int"
+  }
+ },
+ "Cell": {
+  "fields": {
+   "data": [
+    "fp",
+    2
+   ],
+   "density": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Cells": {
+  "fields": {
+   "identity": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "operator()": "int"
+  }
+ },
+ "Cfg": {
+  "fields": {
+   "batch": [
+    "int",
+    0
+   ],
+   "depth": [
+    "int",
+    0
+   ],
+   "min_time": [
+    "fp",
+    0
+   ],
+   "threads": [
+    "int",
+    0
+   ],
+   "width": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "ChainDec": {
+  "fields": {
+   "Bt": [
+    "int",
+    0
+   ],
+   "K": [
+    "int",
+    0
+   ],
+   "M": [
+    "int",
+    0
+   ],
+   "N": [
+    "int",
+    0
+   ],
+   "Zn": [
+    "int",
+    0
+   ],
+   "d": [
+    "int",
+    0
+   ],
+   "key": [
+    "int",
+    1
+   ],
+   "kind": [
+    "int",
+    0
+   ],
+   "t_fused": [
+    "fp",
+    0
+   ],
+   "t_pair": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "ChainShape": {
+  "fields": {
+   "A": [
+    "int",
+    0
+   ],
+   "B": [
+    "int",
+    0
+   ],
+   "C": [
+    "int",
+    0
+   ],
+   "D": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "ChainspTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "ClipOp": {
+  "fields": {
+   "max_val_": [
+    "fp",
+    0
+   ],
+   "min_val_": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {
+   "zero_preserving": "int"
+  }
+ },
+ "Cls": {
+  "fields": {
+   "batch": [
+    "int",
+    0
+   ],
+   "contracted": [
+    "int",
+    0
+   ],
+   "freeidx": [
+    "int",
+    0
+   ],
+   "ops": [
+    "int",
+    0
+   ],
+   "out": [
+    "int",
+    0
+   ],
+   "sparse": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Cluster": {
+  "fields": {
+   "head_sum": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Comp": {
+  "fields": {
+   "dense_ns": [
+    "fp",
+    0
+   ],
+   "members": [
+    "int",
+    1
+   ],
+   "out_numel": [
+    "fp",
+    0
+   ],
+   "sparse_ns": [
+    "fp",
+    0
+   ],
+   "use_sparse": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "CompLayout": {
+  "fields": {
+   "n_outer": [
+    "int",
+    0
+   ],
+   "out_stride": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "CompactGrad": {
+  "fields": {
+   "order": [
+    "int",
+    1
+   ],
+   "reorders": [
+    "int",
+    0
+   ],
+   "v": [
+    "fp",
+    1
+   ],
+   "valid": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Comparison": {
+  "fields": {
+   "cases": [
+    "int",
+    0
+   ],
+   "losses": [
+    "int",
+    0
+   ],
+   "other_total": [
+    "fp",
+    0
+   ],
+   "ours_total": [
+    "fp",
+    0
+   ],
+   "wins": [
+    "int",
+    0
+   ],
+   "worst": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "Constants": {
+  "fields": {
+   "call_ns": [
+    "fp",
+    0
+   ],
+   "chain_enabled": [
+    "int",
+    0
+   ],
+   "gemm_ns_per_flop": [
+    "fp",
+    0
+   ],
+   "presum_max_bytes": [
+    "fp",
+    0
+   ],
+   "star_fused_ns_per_elem": [
+    "fp",
+    0
+   ],
+   "star_presum_ns_per_elem": [
+    "fp",
+    0
+   ],
+   "tile_ns_per_flop": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Conv1DOp": {
+  "fields": {},
+  "methods": {
+   "accepts_coo": "int",
+   "accepts_mask": "int",
+   "sparse_forward": "int"
+  }
+ },
+ "Coo": {
+  "fields": {
+   "ad_": [
+    "fp",
+    1
+   ],
+   "ad_ok_": [
+    "int",
+    0
+   ],
+   "bytes_": [
+    "int",
+    0
+   ],
+   "cap_": [
+    "int",
+    0
+   ],
+   "csf_ready_": [
+    "int",
+    0
+   ],
+   "csf_root_": [
+    "int",
+    0
+   ],
+   "has_scratch_": [
+    "int",
+    0
+   ],
+   "key": [
+    "int",
+    1
+   ],
+   "order_": [
+    "int",
+    1
+   ],
+   "pc_": [
+    "int",
+    1
+   ],
+   "pc_ok_": [
+    "int",
+    0
+   ],
+   "phash_": [
+    "int",
+    0
+   ],
+   "reorders_": [
+    "int",
+    0
+   ],
+   "slack_bytes_": [
+    "int",
+    0
+   ],
+   "slack_off_": [
+    "int",
+    0
+   ],
+   "val": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {
+   "bitmap_bytes": "int",
+   "bitmap_fibres": "int",
+   "build_bitmaps": "int",
+   "bytes": "int",
+   "csf_ints_bound": "int",
+   "dense_bytes": "int",
+   "derived_bytes": "int",
+   "has_dense_mirror": "int",
+   "index_cached": "int",
+   "nnz": "int",
+   "numel": "int",
+   "original_key": "int",
+   "pattern_hash": "int",
+   "reorders": "int",
+   "slack_bytes": "int"
+  }
+ },
+ "Coo::Bitmaps": {
+  "fields": {
+   "bits": [
+    "int",
+    2
+   ],
+   "bytes": [
+    "int",
+    0
+   ],
+   "fibres": [
+    "int",
+    0
+   ],
+   "order": [
+    "int",
+    1
+   ],
+   "pre": [
+    "int",
+    2
+   ],
+   "slot": [
+    "int",
+    2
+   ],
+   "words": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "CostModel": {
+  "fields": {
+   "copy": [
+    "fp",
+    0
+   ],
+   "inner": [
+    "fp",
+    0
+   ],
+   "mac": [
+    "fp",
+    0
+   ],
+   "max_density": [
+    "fp",
+    0
+   ],
+   "node_dense": [
+    "fp",
+    0
+   ],
+   "node_sparse": [
+    "fp",
+    0
+   ],
+   "row": [
+    "fp",
+    0
+   ],
+   "scan": [
+    "fp",
+    0
+   ],
+   "seek": [
+    "fp",
+    0
+   ],
+   "term": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Costs": {
+  "fields": {
+   "dense": [
+    "fp",
+    0
+   ],
+   "sparse": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "CountingAllocator": {
+  "fields": {
+   "bytes": [
+    "int",
+    0
+   ],
+   "count": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "CrossEntropyLoss": {
+  "fields": {
+   "kNeedsTarget": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Csr": {
+  "fields": {
+   "cols": [
+    "int",
+    1
+   ],
+   "rp": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "Cursor": {
+  "fields": {
+   "cells": [
+    "int",
+    0
+   ],
+   "peak_batch_cells": [
+    "int",
+    0
+   ],
+   "sorted": [
+    "int",
+    0
+   ],
+   "unique": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "next": "int"
+  }
+ },
+ "Cutoffs": {
+  "fields": {
+   "by_class": [
+    "int",
+    0
+   ],
+   "min_dflops": [
+    "fp",
+    0
+   ],
+   "min_out": [
+    "fp",
+    0
+   ],
+   "min_work": [
+    "fp",
+    0
+   ],
+   "thr": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "DT": {
+  "fields": {
+   "dim": [
+    "int",
+    1
+   ],
+   "v": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "Dec": {
+  "fields": {
+   "axis": [
+    "int",
+    1
+   ],
+   "ld": [
+    "int",
+    1
+   ],
+   "r": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "DecParams": {
+  "fields": {
+   "canon": [
+    "fp",
+    0
+   ],
+   "canon_legacy": [
+    "fp",
+    0
+   ],
+   "experts": [
+    "fp",
+    0
+   ],
+   "explore_unreliable": [
+    "fp",
+    0
+   ],
+   "fast": [
+    "fp",
+    0
+   ],
+   "features": [
+    "fp",
+    0
+   ],
+   "gate": [
+    "fp",
+    0
+   ],
+   "gate_verify": [
+    "fp",
+    0
+   ],
+   "gateway": [
+    "fp",
+    0
+   ],
+   "gbm": [
+    "fp",
+    0
+   ],
+   "kmax": [
+    "fp",
+    0
+   ],
+   "lambda": [
+    "fp",
+    0
+   ],
+   "mask_ns_cell": [
+    "fp",
+    0
+   ],
+   "min_ok": [
+    "fp",
+    0
+   ],
+   "planner_density": [
+    "fp",
+    0
+   ],
+   "prior": [
+    "fp",
+    0
+   ],
+   "risk": [
+    "fp",
+    0
+   ],
+   "router": [
+    "fp",
+    0
+   ],
+   "small_dflops": [
+    "fp",
+    0
+   ],
+   "student": [
+    "fp",
+    0
+   ],
+   "tape": [
+    "fp",
+    0
+   ],
+   "topk": [
+    "fp",
+    0
+   ],
+   "tree": [
+    "fp",
+    0
+   ],
+   "veto_m": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "DecisionReport": {
+  "fields": {
+   "best_ms": [
+    "fp",
+    0
+   ],
+   "cases": [
+    "int",
+    0
+   ],
+   "chosen_ms": [
+    "fp",
+    0
+   ],
+   "regrets": [
+    "int",
+    0
+   ],
+   "worst_regret_ratio": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "DecisionSlot": {
+  "fields": {
+   "age": [
+    "int",
+    0
+   ],
+   "cand_mask": [
+    "int",
+    0
+   ],
+   "decisions": [
+    "int",
+    0
+   ],
+   "key": [
+    "int",
+    0
+   ],
+   "replay": [
+    "int",
+    0
+   ],
+   "replays": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Decomp": {
+  "fields": {
+   "carrier": [
+    "int",
+    0
+   ],
+   "t_cells": [
+    "fp",
+    0
+   ],
+   "t_flops": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "DeferredSink": {
+  "fields": {
+   "accept_only": [
+    "int",
+    0
+   ],
+   "mask": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "DenseCursor": {
+  "fields": {
+   "cap": [
+    "int",
+    0
+   ],
+   "chunk": [
+    "int",
+    0
+   ],
+   "ext": [
+    "int",
+    0
+   ],
+   "kept": [
+    "int",
+    0
+   ],
+   "keys": [
+    "int",
+    1
+   ],
+   "mirror": [
+    "int",
+    0
+   ],
+   "off": [
+    "int",
+    0
+   ],
+   "tile": [
+    "int",
+    0
+   ],
+   "vals": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "DenseGemmModel": {
+  "fields": {
+   "alloc": [
+    "fp",
+    0
+   ],
+   "alloc_far": [
+    "fp",
+    0
+   ],
+   "call": [
+    "fp",
+    0
+   ],
+   "kn": [
+    "fp",
+    0
+   ],
+   "llc": [
+    "fp",
+    0
+   ],
+   "mac": [
+    "fp",
+    0
+   ],
+   "mn": [
+    "fp",
+    0
+   ],
+   "naive": [
+    "fp",
+    0
+   ],
+   "node_model": [
+    "fp",
+    0
+   ],
+   "perm": [
+    "fp",
+    0
+   ],
+   "ridge": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "DenseProg": {
+  "fields": {
+   "numels": [
+    "fp",
+    1
+   ],
+   "size": [
+    "int",
+    0
+   ],
+   "unary": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "DenseRun": {
+  "fields": {
+   "chunk": [
+    "int",
+    0
+   ],
+   "mirror": [
+    "int",
+    0
+   ],
+   "tile": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "extent": "int"
+  }
+ },
+ "DenseWork": {
+  "fields": {
+   "alloc": [
+    "fp",
+    0
+   ],
+   "alloc_far": [
+    "fp",
+    0
+   ],
+   "calls": [
+    "fp",
+    0
+   ],
+   "kn": [
+    "fp",
+    0
+   ],
+   "mac": [
+    "fp",
+    0
+   ],
+   "mn": [
+    "fp",
+    0
+   ],
+   "naive": [
+    "fp",
+    0
+   ],
+   "perm": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Derived": {
+  "fields": {
+   "ints": [
+    "int",
+    1
+   ],
+   "level_axis": [
+    "int",
+    1
+   ],
+   "perm": [
+    "int",
+    1
+   ],
+   "root": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Design": {
+  "fields": {
+   "X": [
+    "fp",
+    2
+   ],
+   "aw": [
+    "fp",
+    0
+   ],
+   "y": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "DfstarTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "dense_args": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "DiceF1Loss": {
+  "fields": {
+   "kNeedsTarget": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "DispatchConstants": {
+  "fields": {
+   "dense_alloc_far_ns": [
+    "fp",
+    0
+   ],
+   "dense_alloc_ns": [
+    "fp",
+    0
+   ],
+   "dense_gate": [
+    "fp",
+    0
+   ],
+   "dense_kn_ns": [
+    "fp",
+    0
+   ],
+   "dense_node_model": [
+    "fp",
+    0
+   ],
+   "dense_perm_ns": [
+    "fp",
+    0
+   ],
+   "dense_target": [
+    "fp",
+    0
+   ],
+   "dense_target_far": [
+    "fp",
+    0
+   ],
+   "extract_mis": [
+    "fp",
+    0
+   ],
+   "extract_nnz": [
+    "fp",
+    0
+   ],
+   "extract_scan": [
+    "fp",
+    0
+   ],
+   "fused_cell_ns": [
+    "fp",
+    0
+   ],
+   "fused_fixed_us": [
+    "fp",
+    0
+   ],
+   "fused_mac_ns": [
+    "fp",
+    0
+   ],
+   "fused_row_ns": [
+    "fp",
+    0
+   ],
+   "gemm_call_ns": [
+    "fp",
+    0
+   ],
+   "gemm_fixed_us": [
+    "fp",
+    0
+   ],
+   "gemm_kn_ns": [
+    "fp",
+    0
+   ],
+   "gemm_mac_ns": [
+    "fp",
+    0
+   ],
+   "gemm_mn_ns": [
+    "fp",
+    0
+   ],
+   "gemm_naive_ns": [
+    "fp",
+    0
+   ],
+   "gemm_ridge_n": [
+    "fp",
+    0
+   ],
+   "heap_visit": [
+    "fp",
+    0
+   ],
+   "inner_visit_ns": [
+    "fp",
+    0
+   ],
+   "join_cell_ns": [
+    "fp",
+    0
+   ],
+   "join_fixed_us": [
+    "fp",
+    0
+   ],
+   "join_mac_multi_ns": [
+    "fp",
+    0
+   ],
+   "join_mac_ns": [
+    "fp",
+    0
+   ],
+   "join_visit_ns": [
+    "fp",
+    0
+   ],
+   "llc_cells": [
+    "fp",
+    0
+   ],
+   "merge_sorted": [
+    "fp",
+    0
+   ],
+   "mkl_cell_ns": [
+    "fp",
+    0
+   ],
+   "mkl_fixed_us": [
+    "fp",
+    0
+   ],
+   "mkl_mac_ns": [
+    "fp",
+    0
+   ],
+   "mkl_row_ns": [
+    "fp",
+    0
+   ],
+   "out_cell": [
+    "fp",
+    0
+   ],
+   "reduce_dense_ns": [
+    "fp",
+    0
+   ],
+   "reduce_sparse_ns": [
+    "fp",
+    0
+   ],
+   "rows_far_ns": [
+    "fp",
+    0
+   ],
+   "rows_fixed_us": [
+    "fp",
+    0
+   ],
+   "rows_nnzN_ns": [
+    "fp",
+    0
+   ],
+   "rows_rowNZ_ns": [
+    "fp",
+    0
+   ],
+   "rows_row_ns": [
+    "fp",
+    0
+   ],
+   "scatter": [
+    "fp",
+    0
+   ],
+   "stats_min_nnz": [
+    "fp",
+    0
+   ],
+   "tile_overhead": [
+    "fp",
+    0
+   ],
+   "zero": [
+    "fp",
+    0
+   ],
+   "zero_far": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "EinsteinSumOp": {
+  "fields": {
+   "engine_": [
+    "int",
+    0
+   ],
+   "grad_pattern_": [
+    "int",
+    0
+   ],
+   "sparse_mask_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "accepts_coo": "int",
+   "backward_accepts_coo": "int",
+   "blocks_layout": "int",
+   "can_emit_coo": "int",
+   "deliver_mask": "int",
+   "grad_pattern": "int"
+  }
+ },
+ "EinsumCost": {
+  "fields": {
+   "dense_ns": [
+    "fp",
+    0
+   ],
+   "dense_peak_elems": [
+    "fp",
+    0
+   ],
+   "factorised_ns": [
+    "fp",
+    0
+   ],
+   "out_cells": [
+    "fp",
+    0
+   ],
+   "out_elems": [
+    "fp",
+    0
+   ],
+   "sparse_nnz": [
+    "fp",
+    0
+   ],
+   "sparse_ns": [
+    "fp",
+    0
+   ],
+   "sparse_numel": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "EinsumDelivery": {
+  "fields": {
+   "allowed": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "EinsumEngineParams": {
+  "fields": {
+   "convert_ns_per_elem": [
+    "fp",
+    0
+   ],
+   "dense_fused": [
+    "int",
+    0
+   ],
+   "gate_ratio": [
+    "fp",
+    0
+   ],
+   "memo_revalidate": [
+    "int",
+    0
+   ],
+   "meta_gate": [
+    "int",
+    0
+   ],
+   "min_dense_work_ns": [
+    "fp",
+    0
+   ],
+   "min_numel": [
+    "int",
+    0
+   ],
+   "node_memo": [
+    "int",
+    0
+   ],
+   "share_rowsums": [
+    "int",
+    0
+   ],
+   "sparse_max_density": [
+    "fp",
+    0
+   ],
+   "spmm_over_gemm": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "EinsumEngineScope": {
+  "fields": {
+   "prev_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "EinsumEngineStats": {
+  "fields": {
+   "auto_ms": [
+    "fp",
+    0
+   ],
+   "auto_used": [
+    "int",
+    0
+   ],
+   "calls": [
+    "int",
+    0
+   ],
+   "convert_ms": [
+    "fp",
+    0
+   ],
+   "count_hits": [
+    "int",
+    0
+   ],
+   "dense_fused": [
+    "int",
+    0
+   ],
+   "fallback_dense": [
+    "int",
+    0
+   ],
+   "fallback_other": [
+    "int",
+    0
+   ],
+   "gated_dense": [
+    "int",
+    0
+   ],
+   "gated_legacy": [
+    "int",
+    0
+   ],
+   "gated_tiny": [
+    "int",
+    0
+   ],
+   "memo_hits": [
+    "int",
+    0
+   ],
+   "node_hits": [
+    "int",
+    0
+   ],
+   "pinned_hits": [
+    "int",
+    0
+   ],
+   "view_hits": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "EinsumPlan": {
+  "fields": {
+   "dp": [
+    "int",
+    0
+   ],
+   "flops": [
+    "fp",
+    0
+   ],
+   "naive_flops": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "EinsumPlanner": {
+  "fields": {
+   "kMaxDp": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "EinsumReport": {
+  "fields": {
+   "dense_ns": [
+    "fp",
+    0
+   ],
+   "factorised_ns": [
+    "fp",
+    0
+   ],
+   "occupancy_used": [
+    "int",
+    0
+   ],
+   "path": [
+    "int",
+    1
+   ],
+   "sparse_ns": [
+    "fp",
+    0
+   ],
+   "sparse_operands": [
+    "int",
+    0
+   ],
+   "strategy": [
+    "int",
+    1
+   ],
+   "visits": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "EinsumStats": {
+  "fields": {
+   "bitmap_bytes": [
+    "int",
+    0
+   ],
+   "bitmap_fibres": [
+    "int",
+    0
+   ],
+   "convert_ms": [
+    "fp",
+    0
+   ],
+   "finish_ms": [
+    "fp",
+    0
+   ],
+   "join_ms": [
+    "fp",
+    0
+   ],
+   "out_nnz": [
+    "int",
+    0
+   ],
+   "out_sorted_for_free": [
+    "int",
+    0
+   ],
+   "reorders": [
+    "int",
+    0
+   ],
+   "visits": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "EinsumStream": {
+  "fields": {},
+  "methods": {
+   "passes": "int",
+   "peak_cells": "int",
+   "pull": "int",
+   "sorted": "int",
+   "unique": "int",
+   "visits": "int"
+  }
+ },
+ "Entry": {
+  "fields": {
+   "hash": [
+    "int",
+    0
+   ],
+   "idx": [
+    "int",
+    1
+   ],
+   "nnz": [
+    "int",
+    0
+   ],
+   "perm": [
+    "int",
+    1
+   ],
+   "src_order": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "Equation": {
+  "fields": {
+   "chr": [
+    "int",
+    1
+   ],
+   "has_repeat": [
+    "int",
+    0
+   ],
+   "id": [
+    "int",
+    0
+   ],
+   "in_mask": [
+    "int",
+    1
+   ],
+   "lab": [
+    "int",
+    2
+   ],
+   "nin": [
+    "int",
+    0
+   ],
+   "nlab": [
+    "int",
+    0
+   ],
+   "nout": [
+    "int",
+    0
+   ],
+   "out": [
+    "int",
+    1
+   ],
+   "out_mask": [
+    "int",
+    0
+   ],
+   "rank": [
+    "int",
+    1
+   ],
+   "text": [
+    "int",
+    1
+   ],
+   "text_len": [
+    "int",
+    0
+   ],
+   "valid": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "in": "int",
+   "kept": "int"
+  }
+ },
+ "Est": {
+  "fields": {
+   "batches": [
+    "int",
+    0
+   ],
+   "ok": [
+    "int",
+    0
+   ],
+   "spread": [
+    "fp",
+    0
+   ],
+   "v": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Ex": {
+  "fields": {
+   "a": [
+    "int",
+    0
+   ],
+   "b": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Expert": {
+  "fields": {
+   "const_time": [
+    "fp",
+    0
+   ],
+   "has_const_time": [
+    "int",
+    0
+   ],
+   "has_okconst": [
+    "int",
+    0
+   ],
+   "okconst": [
+    "fp",
+    0
+   ],
+   "rows": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Factory": {
+  "fields": {
+   "creators_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "add": "int"
+  }
+ },
+ "Fb": {
+  "fields": {
+   "ms": [
+    "fp",
+    0
+   ],
+   "n": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "FbState": {
+  "fields": {
+   "calls": [
+    "int",
+    0
+   ],
+   "m": [
+    "int",
+    0
+   ],
+   "queries": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Feat": {
+  "fields": {
+   "v": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "FeatTable": {
+  "fields": {
+   "id": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Field": {
+  "fields": {
+   "Machine": [
+    "fp",
+    0
+   ],
+   "name": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "FilterOp": {
+  "fields": {
+   "constant_": [
+    "fp",
+    0
+   ],
+   "temperature_": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {
+   "holds": "int",
+   "zero_preserving": "int"
+  }
+ },
+ "Fit": {
+  "fields": {
+   "coef": [
+    "fp",
+    1
+   ],
+   "n": [
+    "int",
+    0
+   ],
+   "rms_log": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "FitOptions": {
+  "fields": {
+   "abs_weight": [
+    "fp",
+    0
+   ],
+   "max_terms": [
+    "int",
+    0
+   ],
+   "min_gain": [
+    "fp",
+    0
+   ],
+   "min_ms": [
+    "fp",
+    0
+   ],
+   "nonneg": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "FitResult": {
+  "fields": {
+   "baseline_error": [
+    "fp",
+    0
+   ],
+   "cv_error": [
+    "fp",
+    0
+   ],
+   "fit_error": [
+    "fp",
+    0
+   ],
+   "n": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "FloatBuf": {
+  "fields": {
+   "foreign_": [
+    "int",
+    0
+   ],
+   "mem_": [
+    "fp",
+    0
+   ],
+   "n_": [
+    "int",
+    0
+   ],
+   "p_": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {
+   "aligned": "int",
+   "empty": "int",
+   "is_view": "int",
+   "shared": "int",
+   "size": "int"
+  }
+ },
+ "FocalLoss": {
+  "fields": {
+   "kNeedsTarget": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Forest": {
+  "fields": {
+   "feat": [
+    "int",
+    1
+   ],
+   "left": [
+    "int",
+    1
+   ],
+   "right": [
+    "int",
+    1
+   ],
+   "root": [
+    "int",
+    1
+   ],
+   "thr": [
+    "fp",
+    1
+   ],
+   "val": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {
+   "empty": "int"
+  }
+ },
+ "FusedChainOp": {
+  "fields": {
+   "epilogue_ok_": [
+    "int",
+    0
+   ],
+   "scratch_ok_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "fuse_disabled": "int"
+  }
+ },
+ "FusedMergedOp": {
+  "fields": {
+   "grad_pattern_": [
+    "int",
+    0
+   ],
+   "sparse_mask_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "FusedPointwiseOp": {
+  "fields": {
+   "c2f_": [
+    "fp",
+    0
+   ],
+   "c5f_": [
+    "fp",
+    0
+   ],
+   "generic_": [
+    "int",
+    0
+   ],
+   "kBlock": [
+    "int",
+    0
+   ],
+   "kLn10F": [
+    "fp",
+    0
+   ],
+   "kLn2F": [
+    "fp",
+    0
+   ],
+   "kMaxStages": [
+    "int",
+    0
+   ],
+   "kSqrt2OverPiF": [
+    "fp",
+    0
+   ],
+   "linear_": [
+    "int",
+    0
+   ],
+   "z_": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {
+   "clipf": "fp",
+   "gelu_tanh": "fp",
+   "sigm": "fp"
+  }
+ },
+ "FusedScalarAffineOp": {
+  "fields": {
+   "c_": [
+    "fp",
+    0
+   ],
+   "m_": [
+    "fp",
+    0
+   ],
+   "multipliers_": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {
+   "offset": "fp",
+   "slope": "fp"
+  }
+ },
+ "FuzzyHingeLoss": {
+  "fields": {
+   "kNeedsTarget": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "FuzzyImplicationOp": {
+  "fields": {
+   "exact_mask_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "GELUOp": {
+  "fields": {
+   "stale_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "zero_preserving": "int"
+  }
+ },
+ "GateMask": {
+  "fields": {
+   "n": [
+    "int",
+    0
+   ],
+   "w": [
+    "int",
+    1
+   ]
+  },
+  "methods": {
+   "test": "int"
+  }
+ },
+ "Gateway": {
+  "fields": {
+   "kLin": [
+    "int",
+    0
+   ],
+   "kPad": [
+    "int",
+    0
+   ],
+   "kSeg": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "empty": "int",
+   "key": "int",
+   "padded": "int",
+   "routes": "int",
+   "score": "int"
+  }
+ },
+ "GatewayPick": {
+  "fields": {
+   "score": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "GatewayX": {
+  "fields": {
+   "d": [
+    "fp",
+    0
+   ],
+   "de": [
+    "fp",
+    0
+   ],
+   "nd": [
+    "fp",
+    0
+   ],
+   "ns": [
+    "fp",
+    0
+   ],
+   "oc": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "GatherNdOp": {
+  "fields": {},
+  "methods": {
+   "accepts_coo": "int",
+   "accepts_mask": "int",
+   "sparse_forward": "int"
+  }
+ },
+ "GbmBooster": {
+  "fields": {
+   "cat_end": [
+    "int",
+    1
+   ],
+   "cat_off": [
+    "int",
+    1
+   ],
+   "cat_val": [
+    "int",
+    1
+   ],
+   "feat": [
+    "int",
+    1
+   ],
+   "flag": [
+    "int",
+    1
+   ],
+   "left": [
+    "int",
+    1
+   ],
+   "right": [
+    "int",
+    1
+   ],
+   "root": [
+    "int",
+    1
+   ],
+   "thr": [
+    "fp",
+    1
+   ],
+   "val": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {
+   "empty": "int",
+   "raw": "fp"
+  }
+ },
+ "GbmModel": {
+  "fields": {
+   "has_ok": [
+    "int",
+    0
+   ],
+   "i25": [
+    "int",
+    0
+   ],
+   "i50": [
+    "int",
+    0
+   ],
+   "i75": [
+    "int",
+    0
+   ],
+   "init": [
+    "fp",
+    1
+   ],
+   "ok_const": [
+    "fp",
+    0
+   ],
+   "order": [
+    "int",
+    1
+   ],
+   "routes": [
+    "int",
+    1
+   ],
+   "special": [
+    "int",
+    1
+   ],
+   "taus": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {
+   "code": "int",
+   "empty": "int",
+   "predict": "fp"
+  }
+ },
+ "GbmParity": {
+  "fields": {
+   "max_ok": [
+    "fp",
+    0
+   ],
+   "max_q": [
+    "fp",
+    0
+   ],
+   "rows": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "GoedelAndOp": {
+  "fields": {},
+  "methods": {
+   "backward_accepts_coo": "int",
+   "merge_kind": "int"
+  }
+ },
+ "GoedelOrOp": {
+  "fields": {},
+  "methods": {
+   "backward_accepts_coo": "int",
+   "merge_kind": "int"
+  }
+ },
+ "GradClip": {
+  "fields": {
+   "contribution": [
+    "fp",
+    0
+   ],
+   "node": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {
+   "active": "int",
+   "nested_idempotent": "int"
+  }
+ },
+ "GradResult": {
+  "fields": {
+   "grad": [
+    "fp",
+    2
+   ]
+  },
+  "methods": {}
+ },
+ "GradientTape": {
+  "fields": {
+   "default_sink_layouts_": [
+    "int",
+    0
+   ],
+   "keep_compact_": [
+    "int",
+    0
+   ],
+   "keep_sparse_grads_": [
+    "int",
+    0
+   ],
+   "layer_parallel_": [
+    "int",
+    0
+   ],
+   "layouts_negotiated_": [
+    "int",
+    0
+   ],
+   "loss_accepts_": [
+    "int",
+    0
+   ],
+   "prof_": [
+    "fp",
+    1
+   ],
+   "profile_": [
+    "int",
+    0
+   ],
+   "sink_layouts_": [
+    "int",
+    0
+   ],
+   "stream_delivery_": [
+    "int",
+    0
+   ],
+   "verbose_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "layer_parallel": "int"
+  }
+ },
+ "GraphState": {
+  "fields": {
+   "feeds": [
+    "int",
+    1
+   ],
+   "layers_arcs_": [
+    "int",
+    0
+   ],
+   "layers_nodes_": [
+    "int",
+    0
+   ],
+   "layers_valid_": [
+    "int",
+    0
+   ],
+   "topo_arcs_": [
+    "int",
+    0
+   ],
+   "topo_nodes_": [
+    "int",
+    0
+   ],
+   "topo_valid_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "acyclic": "int"
+  }
+ },
+ "GwRank": {
+  "fields": {
+   "nr": [
+    "int",
+    0
+   ],
+   "sc": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "HeaderNums": {
+  "fields": {
+   "anumel": [
+    "fp",
+    0
+   ],
+   "dflops": [
+    "fp",
+    0
+   ],
+   "out_cells": [
+    "fp",
+    0
+   ],
+   "summed": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Held": {
+  "fields": {
+   "dense": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "HuberLoss": {
+  "fields": {
+   "kNeedsTarget": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "IdSnap": {
+  "fields": {
+   "v": [
+    "int",
+    2
+   ]
+  },
+  "methods": {}
+ },
+ "Ids": {
+  "fields": {
+   "H2": [
+    "int",
+    0
+   ],
+   "N": [
+    "int",
+    0
+   ],
+   "P4": [
+    "int",
+    0
+   ],
+   "cells": [
+    "int",
+    0
+   ],
+   "flops": [
+    "int",
+    0
+   ],
+   "k": [
+    "int",
+    0
+   ],
+   "live": [
+    "int",
+    0
+   ],
+   "liveN": [
+    "int",
+    0
+   ],
+   "nA": [
+    "int",
+    0
+   ],
+   "nB": [
+    "int",
+    0
+   ],
+   "nnz": [
+    "int",
+    0
+   ],
+   "nnzN": [
+    "int",
+    0
+   ],
+   "nsh": [
+    "int",
+    0
+   ],
+   "out_cells": [
+    "int",
+    0
+   ],
+   "out_nnz": [
+    "int",
+    0
+   ],
+   "out_stored": [
+    "int",
+    0
+   ],
+   "red": [
+    "int",
+    0
+   ],
+   "rowsNZ": [
+    "int",
+    0
+   ],
+   "rowsZ": [
+    "int",
+    0
+   ],
+   "rows_ne": [
+    "int",
+    0
+   ],
+   "tcells": [
+    "int",
+    0
+   ],
+   "touch": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "InitSpec": {
+  "fields": {
+   "scale": [
+    "fp",
+    0
+   ],
+   "seed": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Inputs": {
+  "fields": {
+   "bound": [
+    "fp",
+    0
+   ],
+   "bwd": [
+    "fp",
+    0
+   ],
+   "dense_ns": [
+    "fp",
+    0
+   ],
+   "fact_ns": [
+    "fp",
+    0
+   ],
+   "nops": [
+    "fp",
+    0
+   ],
+   "numel_flag": [
+    "fp",
+    0
+   ],
+   "out_elems": [
+    "fp",
+    0
+   ],
+   "rho": [
+    "fp",
+    0
+   ],
+   "rho_max": [
+    "fp",
+    0
+   ],
+   "rho_min": [
+    "fp",
+    0
+   ],
+   "sparse_ns": [
+    "fp",
+    0
+   ],
+   "star": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Item": {
+  "fields": {
+   "dense": [
+    "fp",
+    1
+   ],
+   "derived": [
+    "int",
+    0
+   ],
+   "ones": [
+    "int",
+    0
+   ],
+   "own_dense": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {
+   "is_sparse": "int"
+  }
+ },
+ "JitCompiler": {
+  "fields": {
+   "assigned_": [
+    "int",
+    1
+   ],
+   "consumers_": [
+    "int",
+    1
+   ],
+   "may_sparse_": [
+    "int",
+    1
+   ],
+   "producers_": [
+    "int",
+    1
+   ],
+   "topo_pos_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "JitOptions": {
+  "fields": {
+   "inplace": [
+    "int",
+    0
+   ],
+   "layers": [
+    "int",
+    0
+   ],
+   "pointwise": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Join": {
+  "fields": {
+   "D": [
+    "int",
+    0
+   ],
+   "cell_off": [
+    "int",
+    1
+   ],
+   "dense": [
+    "fp",
+    2
+   ],
+   "doff": [
+    "int",
+    1
+   ],
+   "dop": [
+    "int",
+    2
+   ],
+   "drow": [
+    "fp",
+    1
+   ],
+   "dstride": [
+    "int",
+    2
+   ],
+   "fid": [
+    "int",
+    1
+   ],
+   "free_": [
+    "int",
+    0
+   ],
+   "frow": [
+    "fp",
+    1
+   ],
+   "grp_ok_": [
+    "int",
+    0
+   ],
+   "gs_": [
+    "int",
+    0
+   ],
+   "gt_": [
+    "int",
+    0
+   ],
+   "hard_cap_": [
+    "int",
+    0
+   ],
+   "has_range": [
+    "int",
+    1
+   ],
+   "hi": [
+    "int",
+    1
+   ],
+   "hit": [
+    "int",
+    0
+   ],
+   "last_level": [
+    "int",
+    1
+   ],
+   "leaf": [
+    "int",
+    1
+   ],
+   "lo": [
+    "int",
+    1
+   ],
+   "n_contr_end": [
+    "int",
+    0
+   ],
+   "n_out": [
+    "int",
+    0
+   ],
+   "nd": [
+    "int",
+    1
+   ],
+   "nops": [
+    "int",
+    0
+   ],
+   "ns": [
+    "int",
+    1
+   ],
+   "out": [
+    "fp",
+    1
+   ],
+   "out_stride": [
+    "int",
+    1
+   ],
+   "overflow_": [
+    "int",
+    0
+   ],
+   "perm": [
+    "int",
+    2
+   ],
+   "rhi": [
+    "int",
+    1
+   ],
+   "rlo": [
+    "int",
+    1
+   ],
+   "rowcnt_": [
+    "int",
+    0
+   ],
+   "rowmode_": [
+    "int",
+    0
+   ],
+   "scratch": [
+    "fp",
+    1
+   ],
+   "size": [
+    "int",
+    1
+   ],
+   "slot_": [
+    "int",
+    1
+   ],
+   "sop": [
+    "int",
+    2
+   ],
+   "strat_": [
+    "int",
+    0
+   ],
+   "vals": [
+    "fp",
+    2
+   ],
+   "visits": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "finish": "fp",
+   "leafval": "fp",
+   "scatter_group": "int"
+  }
+ },
+ "JoinCursor": {
+  "fields": {
+   "cap": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "JoinPlan": {
+  "fields": {
+   "inner": [
+    "fp",
+    0
+   ],
+   "inner_nd": [
+    "int",
+    0
+   ],
+   "interm_cells": [
+    "fp",
+    0
+   ],
+   "leaf": [
+    "fp",
+    0
+   ],
+   "leaves": [
+    "fp",
+    0
+   ],
+   "out_cells": [
+    "fp",
+    0
+   ],
+   "out_elems": [
+    "fp",
+    0
+   ],
+   "pairwise": [
+    "int",
+    0
+   ],
+   "scan": [
+    "fp",
+    0
+   ],
+   "single": [
+    "int",
+    0
+   ],
+   "steps": [
+    "int",
+    0
+   ],
+   "visits": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "JoinPrep": {
+  "fields": {
+   "convert_ms": [
+    "fp",
+    0
+   ],
+   "dry": [
+    "int",
+    0
+   ],
+   "lead": [
+    "int",
+    0
+   ],
+   "n_outer": [
+    "int",
+    0
+   ],
+   "no_runs": [
+    "int",
+    0
+   ],
+   "ones_store": [
+    "fp",
+    2
+   ],
+   "ostride": [
+    "int",
+    1
+   ],
+   "partial": [
+    "int",
+    0
+   ],
+   "pred_inner": [
+    "fp",
+    0
+   ],
+   "pred_inner_nd": [
+    "int",
+    0
+   ],
+   "pred_leaf_sp": [
+    "fp",
+    0
+   ],
+   "pred_leaves": [
+    "fp",
+    0
+   ],
+   "pred_out_cells": [
+    "fp",
+    0
+   ],
+   "pred_scan": [
+    "fp",
+    0
+   ],
+   "pred_visits": [
+    "fp",
+    0
+   ],
+   "runs_ok": [
+    "int",
+    0
+   ],
+   "single": [
+    "int",
+    0
+   ],
+   "sz": [
+    "int",
+    1
+   ],
+   "want_runs": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "JoinStream": {
+  "fields": {
+   "free_": [
+    "int",
+    0
+   ],
+   "sorted_unique_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "passes": "int",
+   "peak_cells": "int",
+   "pull": "int",
+   "pull_agg": "int",
+   "pull_merge": "int",
+   "sorted": "int",
+   "unique": "int",
+   "visits": "int"
+  }
+ },
+ "JoinStream::Impl": {
+  "fields": {
+   "agg": [
+    "int",
+    0
+   ],
+   "agg_keys": [
+    "int",
+    1
+   ],
+   "agg_off": [
+    "int",
+    0
+   ],
+   "agg_vals": [
+    "fp",
+    1
+   ],
+   "empty": [
+    "int",
+    0
+   ],
+   "expected": [
+    "fp",
+    0
+   ],
+   "extent": [
+    "int",
+    0
+   ],
+   "heap": [
+    "int",
+    1
+   ],
+   "lead": [
+    "int",
+    0
+   ],
+   "merge": [
+    "int",
+    0
+   ],
+   "merged_pops": [
+    "int",
+    0
+   ],
+   "out_stride": [
+    "int",
+    1
+   ],
+   "passes": [
+    "int",
+    0
+   ],
+   "peak_cells": [
+    "int",
+    0
+   ],
+   "run_cap": [
+    "int",
+    0
+   ],
+   "size": [
+    "int",
+    1
+   ],
+   "slab_leaves": [
+    "int",
+    0
+   ],
+   "slab_lo": [
+    "int",
+    0
+   ],
+   "split_to": [
+    "int",
+    0
+   ],
+   "started": [
+    "int",
+    0
+   ],
+   "tmp_keys": [
+    "int",
+    1
+   ],
+   "tmp_vals": [
+    "fp",
+    1
+   ],
+   "visits_done": [
+    "int",
+    0
+   ],
+   "width": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Kept": {
+  "fields": {
+   "E": [
+    "int",
+    0
+   ],
+   "ident": [
+    "int",
+    0
+   ],
+   "inv": [
+    "int",
+    1
+   ],
+   "list": [
+    "int",
+    1
+   ]
+  },
+  "methods": {
+   "new_of": "int",
+   "old_of": "int",
+   "size": "int"
+  }
+ },
+ "KlDivergenceLogitsLoss": {
+  "fields": {
+   "kNeedsTarget": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "L3Estimate": {
+  "fields": {
+   "knee_bytes": [
+    "fp",
+    0
+   ],
+   "midpoint_bytes": [
+    "fp",
+    0
+   ],
+   "ok": [
+    "int",
+    0
+   ],
+   "saturation_bytes": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Layer": {
+  "fields": {
+   "B": [
+    "int",
+    0
+   ],
+   "H": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Layers": {
+  "fields": {
+   "conflict_free": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "Layout": {
+  "fields": {
+   "dim": [
+    "int",
+    1
+   ],
+   "lab": [
+    "int",
+    1
+   ],
+   "mask": [
+    "int",
+    0
+   ],
+   "rank": [
+    "int",
+    0
+   ],
+   "repeat": [
+    "int",
+    0
+   ],
+   "stride": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "LayoutOps": {
+  "fields": {
+   "kSparse": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "LayoutOps<NdVec>": {
+  "fields": {
+   "kSparse": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "LayoutStats": {
+  "fields": {
+   "converted": [
+    "int",
+    0
+   ],
+   "densified": [
+    "int",
+    0
+   ],
+   "densified_elems": [
+    "int",
+    0
+   ],
+   "sparse_bwd": [
+    "int",
+    0
+   ],
+   "sparse_fwd": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "LeakyReLUOp": {
+  "fields": {
+   "alpha_": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {
+   "zero_preserving": "int"
+  }
+ },
+ "LinearOp": {
+  "fields": {},
+  "methods": {
+   "accepts_coo": "int",
+   "accepts_mask": "int",
+   "sparse_forward": "int"
+  }
+ },
+ "Live": {
+  "fields": {
+   "col": [
+    "int",
+    1
+   ],
+   "ptr": [
+    "int",
+    1
+   ],
+   "rows": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "LiveCache": {
+  "fields": {
+   "m": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "LiveCacheN": {
+  "fields": {
+   "m": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Loaded": {
+  "fields": {
+   "dn": [
+    "fp",
+    2
+   ],
+   "tw": [
+    "fp",
+    2
+   ]
+  },
+  "methods": {}
+ },
+ "LoadedModel": {
+  "fields": {
+   "metrics": [
+    "fp",
+    0
+   ],
+   "step": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "LogicalOp": {
+  "fields": {},
+  "methods": {
+   "backward_accepts_coo": "int",
+   "merge_kind": "int"
+  }
+ },
+ "LossCRTP": {
+  "fields": {},
+  "methods": {
+   "needs_target": "int"
+  }
+ },
+ "LossFunction": {
+  "fields": {},
+  "methods": {
+   "needs_target": "int"
+  }
+ },
+ "Lp": {
+  "fields": {
+   "dim": [
+    "int",
+    0
+   ],
+   "sa": [
+    "int",
+    0
+   ],
+   "sb": [
+    "int",
+    0
+   ],
+   "sc": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "LukasiewiczAndLogitOp": {
+  "fields": {
+   "fwd_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "LukasiewiczOrLogitOp": {
+  "fields": {
+   "eps_": [
+    "fp",
+    0
+   ],
+   "fwd_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Machine": {
+  "fields": {
+   "dram_ns": [
+    "fp",
+    0
+   ],
+   "from_file": [
+    "int",
+    0
+   ],
+   "hp2_us": [
+    "fp",
+    0
+   ],
+   "hp4_us": [
+    "fp",
+    0
+   ],
+   "kLatMinLog2": [
+    "int",
+    0
+   ],
+   "kLatN": [
+    "int",
+    0
+   ],
+   "l1_bytes": [
+    "fp",
+    0
+   ],
+   "l1_ns": [
+    "fp",
+    0
+   ],
+   "l2_bytes": [
+    "fp",
+    0
+   ],
+   "l3_bytes": [
+    "fp",
+    0
+   ],
+   "l3_knee_bytes": [
+    "fp",
+    0
+   ],
+   "l3_sat_bytes": [
+    "fp",
+    0
+   ],
+   "lat_ns": [
+    "fp",
+    1
+   ],
+   "llc_cells": [
+    "fp",
+    0
+   ],
+   "llc_eff_cells": [
+    "fp",
+    0
+   ],
+   "min_dflops": [
+    "fp",
+    0
+   ],
+   "simd_f32_lanes": [
+    "fp",
+    0
+   ],
+   "simd_f64_lanes": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {
+   "latency_ns": "fp",
+   "llc_spill": "fp",
+   "llc_utilization": "fp"
+  }
+ },
+ "MaeLoss": {
+  "fields": {
+   "kNeedsTarget": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "MapCursor": {
+  "fields": {
+   "buf_": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "MeasureOptions": {
+  "fields": {
+   "kept": [
+    "int",
+    0
+   ],
+   "max_dense_cells": [
+    "fp",
+    0
+   ],
+   "rep_rows": [
+    "int",
+    0
+   ],
+   "reps": [
+    "int",
+    0
+   ],
+   "session": [
+    "int",
+    0
+   ],
+   "stream": [
+    "int",
+    0
+   ],
+   "threads": [
+    "int",
+    1
+   ],
+   "verify": [
+    "int",
+    0
+   ],
+   "verify_max_cells": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "MemEntry": {
+  "fields": {
+   "lc": [
+    "fp",
+    0
+   ],
+   "ld": [
+    "fp",
+    0
+   ],
+   "lw": [
+    "fp",
+    0
+   ],
+   "ms": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "MergeBuild": {
+  "fields": {
+   "ids": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Model": {
+  "fields": {
+   "sig": [
+    "fp",
+    0
+   ],
+   "w": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "ModelConfig": {
+  "fields": {
+   "data": [
+    "fp",
+    2
+   ]
+  },
+  "methods": {}
+ },
+ "NAndCellWiseSumOp": {
+  "fields": {},
+  "methods": {
+   "backward_accepts_coo": "int",
+   "merge_kind": "int"
+  }
+ },
+ "NAndHadamardProductOp": {
+  "fields": {},
+  "methods": {
+   "accepts_coo": "int",
+   "backward_accepts_coo": "int",
+   "can_emit_coo": "int",
+   "merge_kind": "int",
+   "sparse_factor": "int"
+  }
+ },
+ "NamedParam": {
+  "fields": {
+   "DispatchConstants": [
+    "fp",
+    0
+   ],
+   "name": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "NcArray": {
+  "fields": {},
+  "methods": {
+   "nc": "fp",
+   "operator()": "fp",
+   "size": "int"
+  }
+ },
+ "NcCoo": {
+  "fields": {},
+  "methods": {
+   "nnz": "int"
+  }
+ },
+ "NcCooImpl": {
+  "fields": {
+   "key": [
+    "int",
+    0
+   ],
+   "val": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "NcCsf": {
+  "fields": {},
+  "methods": {
+   "nnz": "int"
+  }
+ },
+ "NcCsfImpl": {
+  "fields": {
+   "idx": [
+    "int",
+    1
+   ],
+   "ptr": [
+    "int",
+    1
+   ],
+   "vals": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "NdVec": {
+  "fields": {},
+  "methods": {
+   "rank": "int",
+   "size": "int"
+  }
+ },
+ "NdvecEinsumTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "NeuroSymbolicLion": {
+  "fields": {
+   "kDefaultMaxNorm": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "NpyArray": {
+  "fields": {
+   "f32": [
+    "fp",
+    1
+   ],
+   "f64": [
+    "fp",
+    1
+   ],
+   "i64": [
+    "int",
+    1
+   ],
+   "shape": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "NumCppBackend": {
+  "fields": {},
+  "methods": {
+   "act_bias_into": "int",
+   "has_einsum_pattern": "int",
+   "plans_einsum": "int",
+   "sum_all": "fp",
+   "supports_unary": "int"
+  }
+ },
+ "NumpyLegacyRandn": {
+  "fields": {
+   "gauss_": [
+    "fp",
+    0
+   ],
+   "has_gauss_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "next": "fp",
+   "random_double": "fp",
+   "uniform": "fp"
+  }
+ },
+ "Offs": {
+  "fields": {
+   "key": [
+    "int",
+    0
+   ],
+   "ob": [
+    "int",
+    1
+   ],
+   "tb": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "OneHotEncodingOp": {
+  "fields": {
+   "depth_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "OpCtx": {
+  "fields": {
+   "top": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "OpNode": {
+  "fields": {
+   "emit_coo_": [
+    "int",
+    0
+   ],
+   "emit_mask_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "accepts_coo": "int",
+   "accepts_mask": "int",
+   "backward_accepts_coo": "int",
+   "blocks_layout": "int",
+   "can_emit_coo": "int",
+   "deliver_mask": "int",
+   "emit_allows": "int",
+   "emit_coo": "int",
+   "emit_mask": "int",
+   "index_map": "int",
+   "input_mask_for": "int",
+   "map_grad_reads_x": "int",
+   "merge_kind": "int",
+   "sparse_index_forward": "int",
+   "sparse_map_forward": "int",
+   "sparse_merge_forward": "int",
+   "zero_preserving": "int"
+  }
+ },
+ "OpStat": {
+  "fields": {
+   "calls": [
+    "int",
+    0
+   ],
+   "ms": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Operand": {
+  "fields": {
+   "dense": [
+    "fp",
+    1
+   ],
+   "level_of_depth": [
+    "int",
+    1
+   ],
+   "stride_of_depth": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "OperandCache": {
+  "fields": {
+   "coo_epoch": [
+    "int",
+    0
+   ],
+   "fin": [
+    "int",
+    0
+   ],
+   "fin_epoch": [
+    "int",
+    0
+   ],
+   "n": [
+    "int",
+    0
+   ],
+   "nz": [
+    "int",
+    0
+   ],
+   "resident": [
+    "int",
+    0
+   ],
+   "rs": [
+    "fp",
+    1
+   ],
+   "rs_epoch": [
+    "int",
+    0
+   ],
+   "rs_n": [
+    "int",
+    0
+   ],
+   "rs_rows": [
+    "int",
+    0
+   ],
+   "stats_epoch": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Optimizer": {
+  "fields": {},
+  "methods": {
+   "clip_grad_and_step": "fp",
+   "clip_grad_norm": "fp",
+   "default_max_norm": "fp",
+   "get_total_grad_norm": "fp",
+   "lr": "fp",
+   "state_scalars": "fp",
+   "weight_decay": "fp"
+  }
+ },
+ "OptimizerCRTP": {
+  "fields": {},
+  "methods": {
+   "default_max_norm": "fp"
+  }
+ },
+ "OptimizerParams": {
+  "fields": {
+   "alpha": [
+    "fp",
+    0
+   ],
+   "beta1": [
+    "fp",
+    0
+   ],
+   "beta2": [
+    "fp",
+    0
+   ],
+   "eps": [
+    "fp",
+    0
+   ],
+   "growth_rate": [
+    "fp",
+    0
+   ],
+   "kCount": [
+    "int",
+    0
+   ],
+   "lr": [
+    "fp",
+    0
+   ],
+   "momentum": [
+    "fp",
+    0
+   ],
+   "push_sign": [
+    "fp",
+    0
+   ],
+   "threshold": [
+    "fp",
+    0
+   ],
+   "weight_decay": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Options": {
+  "fields": {
+   "resume_demo": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Opts": {
+  "fields": {
+   "densities": [
+    "fp",
+    1
+   ],
+   "min_time": [
+    "fp",
+    0
+   ],
+   "scale": [
+    "fp",
+    0
+   ],
+   "threads": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "OrderedMap": {
+  "fields": {
+   "index_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "size": "int"
+  }
+ },
+ "OuterDenseTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "OuterEmitTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "PE": {
+  "fields": {
+   "key": [
+    "int",
+    0
+   ],
+   "ok": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "PairCls": {
+  "fields": {
+   "Bt": [
+    "int",
+    0
+   ],
+   "K": [
+    "int",
+    0
+   ],
+   "M": [
+    "int",
+    0
+   ],
+   "N": [
+    "int",
+    0
+   ],
+   "b": [
+    "int",
+    1
+   ],
+   "k": [
+    "int",
+    1
+   ],
+   "m": [
+    "int",
+    1
+   ],
+   "n": [
+    "int",
+    1
+   ],
+   "nb": [
+    "int",
+    0
+   ],
+   "nk": [
+    "int",
+    0
+   ],
+   "nm": [
+    "int",
+    0
+   ],
+   "nn": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "PairPlan": {
+  "fields": {
+   "axA": [
+    "int",
+    1
+   ],
+   "axB": [
+    "int",
+    1
+   ],
+   "axC": [
+    "int",
+    1
+   ],
+   "k": [
+    "int",
+    0
+   ],
+   "m": [
+    "int",
+    0
+   ],
+   "n": [
+    "int",
+    0
+   ],
+   "naive": [
+    "int",
+    0
+   ],
+   "nb": [
+    "int",
+    0
+   ],
+   "ta": [
+    "int",
+    0
+   ],
+   "tb": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "ParamBag": {
+  "fields": {},
+  "methods": {
+   "empty": "int",
+   "get_bool": "int",
+   "get_double": "fp",
+   "get_int": "int",
+   "has": "int"
+  }
+ },
+ "ParamOptions": {
+  "fields": {
+   "requires_grad": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "ParamSpec": {
+  "fields": {
+   "requires_grad": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "ParamValue": {
+  "fields": {},
+  "methods": {
+   "as_bool": "int",
+   "as_double": "fp",
+   "as_int": "int"
+  }
+ },
+ "Params": {
+  "fields": {
+   "list": [
+    "fp",
+    2
+   ]
+  },
+  "methods": {}
+ },
+ "Partial": {
+  "fields": {
+   "err_u": [
+    "fp",
+    0
+   ],
+   "ms": [
+    "fp",
+    0
+   ],
+   "terms": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Pat": {
+  "fields": {
+   "Bt": [
+    "int",
+    0
+   ],
+   "C": [
+    "int",
+    0
+   ],
+   "R": [
+    "int",
+    0
+   ],
+   "bptr": [
+    "int",
+    1
+   ],
+   "ccol": [
+    "int",
+    1
+   ],
+   "cgrow": [
+    "int",
+    1
+   ],
+   "csrc": [
+    "int",
+    1
+   ],
+   "grow": [
+    "int",
+    1
+   ],
+   "has_csc": [
+    "int",
+    0
+   ],
+   "hash": [
+    "int",
+    0
+   ],
+   "k0": [
+    "int",
+    0
+   ],
+   "k1": [
+    "int",
+    0
+   ],
+   "km": [
+    "int",
+    0
+   ],
+   "nnz": [
+    "int",
+    0
+   ],
+   "optr": [
+    "int",
+    1
+   ],
+   "ord": [
+    "int",
+    1
+   ],
+   "orow": [
+    "int",
+    1
+   ],
+   "perm": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "PatternCost": {
+  "fields": {
+   "cells": [
+    "fp",
+    0
+   ],
+   "contracted": [
+    "fp",
+    0
+   ],
+   "fused_work": [
+    "fp",
+    0
+   ],
+   "nnz": [
+    "fp",
+    0
+   ],
+   "t_cells": [
+    "fp",
+    0
+   ],
+   "t_flops": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Pending": {
+  "fields": {
+   "cv": [
+    "fp",
+    0
+   ],
+   "into": [
+    "int",
+    0
+   ],
+   "tc": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "PermuteAxesOp": {
+  "fields": {
+   "perm_": [
+    "int",
+    1
+   ]
+  },
+  "methods": {
+   "index_map": "int"
+  }
+ },
+ "PhaseScope": {
+  "fields": {
+   "prev": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Plan": {
+  "fields": {
+   "budget_bucket": [
+    "int",
+    0
+   ],
+   "chunk": [
+    "int",
+    0
+   ],
+   "dense_fits": [
+    "int",
+    0
+   ],
+   "est_dense": [
+    "fp",
+    0
+   ],
+   "est_dense_unf": [
+    "fp",
+    0
+   ],
+   "est_out_cells": [
+    "fp",
+    0
+   ],
+   "est_sparse": [
+    "fp",
+    0
+   ],
+   "has_alt": [
+    "int",
+    0
+   ],
+   "kept": [
+    "int",
+    0
+   ],
+   "kept_fraction": [
+    "fp",
+    0
+   ],
+   "meas": [
+    "fp",
+    1
+   ],
+   "peak": [
+    "fp",
+    0
+   ],
+   "prefiltered": [
+    "int",
+    0
+   ],
+   "prereduced": [
+    "int",
+    0
+   ],
+   "red_dense_elems": [
+    "fp",
+    0
+   ],
+   "red_ns": [
+    "fp",
+    0
+   ],
+   "red_sparse_nnz": [
+    "fp",
+    0
+   ],
+   "runs": [
+    "int",
+    1
+   ],
+   "tile_l": [
+    "int",
+    0
+   ],
+   "tiles": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "PlanHint": {
+  "fields": {
+   "k0": [
+    "int",
+    0
+   ],
+   "k1": [
+    "int",
+    0
+   ],
+   "meas_ms": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "PlanInfo": {
+  "fields": {
+   "analyse_ms": [
+    "fp",
+    0
+   ],
+   "budget_bytes": [
+    "int",
+    0
+   ],
+   "cache_hit": [
+    "int",
+    0
+   ],
+   "dense_fits": [
+    "int",
+    0
+   ],
+   "dense_peak_bytes": [
+    "fp",
+    0
+   ],
+   "est_dense_ns": [
+    "fp",
+    0
+   ],
+   "est_dense_unfiltered_ns": [
+    "fp",
+    0
+   ],
+   "est_out_cells": [
+    "fp",
+    0
+   ],
+   "est_sparse_ns": [
+    "fp",
+    0
+   ],
+   "exec_ms": [
+    "fp",
+    0
+   ],
+   "explored": [
+    "int",
+    0
+   ],
+   "header_decided": [
+    "int",
+    0
+   ],
+   "header_hit": [
+    "int",
+    0
+   ],
+   "kept_fraction": [
+    "fp",
+    0
+   ],
+   "meas_ms_dense": [
+    "fp",
+    0
+   ],
+   "meas_ms_sparse": [
+    "fp",
+    0
+   ],
+   "prefilter_ms": [
+    "fp",
+    0
+   ],
+   "prefiltered": [
+    "int",
+    0
+   ],
+   "prereduce_ms": [
+    "fp",
+    0
+   ],
+   "prereduced_operands": [
+    "int",
+    0
+   ],
+   "reduce_dense_elems": [
+    "fp",
+    0
+   ],
+   "reduce_sparse_nnz": [
+    "fp",
+    0
+   ],
+   "route": [
+    "int",
+    0
+   ],
+   "tile_extent": [
+    "int",
+    0
+   ],
+   "tile_label": [
+    "int",
+    0
+   ],
+   "tiles": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Point": {
+  "fields": {
+   "K": [
+    "fp",
+    0
+   ],
+   "M": [
+    "fp",
+    0
+   ],
+   "N": [
+    "fp",
+    0
+   ],
+   "bare": [
+    "fp",
+    0
+   ],
+   "group": [
+    "int",
+    0
+   ],
+   "nnz": [
+    "fp",
+    0
+   ],
+   "t": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "PrecGuard": {
+  "fields": {
+   "on": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Prediction": {
+  "fields": {
+   "leaf": [
+    "int",
+    0
+   ],
+   "margin": [
+    "fp",
+    0
+   ],
+   "samples": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Prior": {
+  "fields": {
+   "feats": [
+    "int",
+    1
+   ],
+   "kappa": [
+    "fp",
+    0
+   ],
+   "mu": [
+    "fp",
+    1
+   ],
+   "ok": [
+    "int",
+    0
+   ],
+   "routes": [
+    "int",
+    0
+   ],
+   "sd": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "ProductAndOp": {
+  "fields": {},
+  "methods": {
+   "backward_accepts_coo": "int",
+   "merge_kind": "int"
+  }
+ },
+ "ProductOrOp": {
+  "fields": {},
+  "methods": {
+   "backward_accepts_coo": "int",
+   "merge_kind": "int"
+  }
+ },
+ "Progress": {
+  "fields": {},
+  "methods": {
+   "bar_visible": "int"
+  }
+ },
+ "Progress::Impl": {
+  "fields": {
+   "done": [
+    "int",
+    0
+   ],
+   "finished": [
+    "int",
+    0
+   ],
+   "last_percent": [
+    "int",
+    0
+   ],
+   "total": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Provider": {
+  "fields": {
+   "resolving": [
+    "int",
+    0
+   ],
+   "singleton": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Q": {
+  "fields": {
+   "chosen": [
+    "fp",
+    0
+   ],
+   "flops": [
+    "fp",
+    0
+   ],
+   "legacy": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "QuantifierAggregationOp": {
+  "fields": {
+   "reduce_": [
+    "int",
+    1
+   ]
+  },
+  "methods": {
+   "accepts_coo": "int",
+   "accepts_mask": "int",
+   "sparse_forward": "int"
+  }
+ },
+ "RK": {
+  "fields": {
+   "T": [
+    "int",
+    0
+   ],
+   "id": [
+    "int",
+    0
+   ],
+   "ri": [
+    "int",
+    0
+   ],
+   "s": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Range": {
+  "fields": {
+   "hi": [
+    "fp",
+    0
+   ],
+   "id": [
+    "int",
+    0
+   ],
+   "lo": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "ReLUOp": {
+  "fields": {},
+  "methods": {
+   "accepts_coo": "int",
+   "backward_accepts_coo": "int",
+   "can_emit_coo": "int",
+   "zero_preserving": "int"
+  }
+ },
+ "Rec": {
+  "fields": {
+   "out": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "Red": {
+  "fields": {
+   "key": [
+    "int",
+    1
+   ],
+   "val": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "Reg": {
+  "fields": {
+   "params": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "RegisteredLoss": {
+  "fields": {
+   "has_target": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "RegretTree": {
+  "fields": {},
+  "methods": {
+   "empty": "int",
+   "size": "int"
+  }
+ },
+ "Report": {
+  "fields": {
+   "best_constant": [
+    "fp",
+    0
+   ],
+   "n": [
+    "int",
+    0
+   ],
+   "oracle": [
+    "fp",
+    0
+   ],
+   "tree": [
+    "fp",
+    0
+   ],
+   "wrong": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Request": {
+  "fields": {
+   "allow_specialised": [
+    "int",
+    0
+   ],
+   "explore_after": [
+    "int",
+    0
+   ],
+   "phase": [
+    "int",
+    0
+   ],
+   "threads": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "RequestScope": {
+  "fields": {
+   "prev_phase": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Res": {
+  "fields": {
+   "nreg": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "ReshapeOp": {
+  "fields": {
+   "new_shape_": [
+    "int",
+    1
+   ]
+  },
+  "methods": {
+   "index_map": "int"
+  }
+ },
+ "Restore": {
+  "fields": {
+   "on": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Result": {
+  "fields": {
+   "grad": [
+    "fp",
+    1
+   ],
+   "out": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "Rg": {
+  "fields": {
+   "hi": [
+    "fp",
+    0
+   ],
+   "lo": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Route": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "dense_args": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "id": [
+    "int",
+    0
+   ],
+   "index": [
+    "int",
+    0
+   ],
+   "legacy": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ],
+   "probe": [
+    "int",
+    1
+   ],
+   "probe_id": [
+    "int",
+    0
+   ],
+   "run": [
+    "int",
+    1
+   ],
+   "tspmm": [
+    "int",
+    0
+   ],
+   "xfam": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "RouteCoverage": {
+  "fields": {
+   "failed_rows": [
+    "int",
+    0
+   ],
+   "ok_cases": [
+    "int",
+    0
+   ],
+   "ok_rows": [
+    "int",
+    0
+   ],
+   "placeholder_model": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "RouteInfo": {
+  "fields": {
+   "explored": [
+    "int",
+    0
+   ],
+   "measured": [
+    "int",
+    0
+   ],
+   "predicted_ms": [
+    "fp",
+    0
+   ],
+   "qkey": [
+    "int",
+    0
+   ],
+   "ran_ms": [
+    "fp",
+    0
+   ],
+   "specialised": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "RouteMeta": {
+  "fields": {
+   "witness_bwd": [
+    "int",
+    0
+   ],
+   "witness_mirror": [
+    "int",
+    0
+   ],
+   "witness_pattern": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "RouteTree": {
+  "fields": {},
+  "methods": {
+   "depth": "int",
+   "depth_of": "int",
+   "empty": "int",
+   "size": "int"
+  }
+ },
+ "Row": {
+  "fields": {
+   "avail": [
+    "int",
+    0
+   ],
+   "err": [
+    "fp",
+    0
+   ],
+   "est_ms": [
+    "fp",
+    0
+   ],
+   "feat": [
+    "fp",
+    0
+   ],
+   "ms": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "RowSparse": {
+  "fields": {
+   "dims": [
+    "int",
+    1
+   ],
+   "nprefix": [
+    "int",
+    0
+   ],
+   "row": [
+    "int",
+    1
+   ],
+   "tail": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "bytes": "int",
+   "rows": "int"
+  }
+ },
+ "RowsChainTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "RowsCursor": {
+  "fields": {
+   "k_": [
+    "int",
+    1
+   ],
+   "pos_": [
+    "int",
+    0
+   ],
+   "rows_per_batch_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "RowsShape": {
+  "fields": {
+   "N": [
+    "fp",
+    0
+   ],
+   "Zn": [
+    "fp",
+    0
+   ],
+   "nnz": [
+    "fp",
+    0
+   ],
+   "out_cells": [
+    "fp",
+    0
+   ],
+   "rows": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Run": {
+  "fields": {
+   "k": [
+    "int",
+    1
+   ],
+   "pos": [
+    "int",
+    0
+   ],
+   "v": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "RunsR": {
+  "fields": {
+   "cells": [
+    "int",
+    0
+   ],
+   "err_u": [
+    "fp",
+    0
+   ],
+   "ms": [
+    "fp",
+    0
+   ],
+   "peak": [
+    "int",
+    0
+   ],
+   "sorted": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "S2": {
+  "fields": {
+   "n": [
+    "int",
+    1
+   ]
+  },
+  "methods": {
+   "(*f)": "int"
+  }
+ },
+ "Sample": {
+  "fields": {
+   "cost": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "ScalarAlgebraOp": {
+  "fields": {
+   "lhs_": [
+    "int",
+    0
+   ],
+   "scalar_": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {
+   "map_grad_reads_x": "int",
+   "zero_preserving": "int"
+  }
+ },
+ "SddmmBlockedCooTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "SddmmBlockedTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "SddmmCellvecCooTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "SddmmCellvecTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "SddmmColsortedCooTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "SddmmColsortedDenseTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "SddmmCooTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "SddmmFusedCooTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "SddmmFusedDenseTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "SddmmPatternTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "SddmmStripCooTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "SddmmStripDenseTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "SddmmTiledTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "SddmmTilemaskCooTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "SddmmTilemaskDenseTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "SemanticConsistencyLoss": {
+  "fields": {
+   "kNeedsTarget": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "SiLUOp": {
+  "fields": {
+   "stale_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "zero_preserving": "int"
+  }
+ },
+ "SigKey": {
+  "fields": {
+   "a": [
+    "int",
+    0
+   ],
+   "b": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "SliceTensorOp": {
+  "fields": {
+   "dim_": [
+    "int",
+    0
+   ],
+   "end_": [
+    "int",
+    0
+   ],
+   "start_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "index_map": "int"
+  }
+ },
+ "Slot": {
+  "fields": {
+   "h": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Slots": {
+  "fields": {
+   "v": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "Snapshot": {
+  "fields": {
+   "depth": [
+    "int",
+    0
+   ],
+   "doff": [
+    "int",
+    1
+   ],
+   "est": [
+    "fp",
+    0
+   ],
+   "fid": [
+    "int",
+    1
+   ],
+   "hi": [
+    "int",
+    1
+   ],
+   "leaf": [
+    "int",
+    1
+   ],
+   "lo": [
+    "int",
+    1
+   ],
+   "ooff": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "SoftmaxOp": {
+  "fields": {
+   "axis_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Source": {
+  "fields": {
+   "verified": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "SparseOut": {
+  "fields": {
+   "block": [
+    "int",
+    0
+   ],
+   "keys": [
+    "int",
+    1
+   ],
+   "sorted": [
+    "int",
+    0
+   ],
+   "vals": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "SpgemmTwoPhaseTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "SquareOp": {
+  "fields": {},
+  "methods": {
+   "zero_preserving": "int"
+  }
+ },
+ "SqueezeAxesOp": {
+  "fields": {
+   "axis_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "index_map": "int"
+  }
+ },
+ "Src": {
+  "fields": {
+   "verified": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "St": {
+  "fields": {
+   "n": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "StackOp": {
+  "fields": {
+   "axis_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "accepts_coo": "int",
+   "accepts_mask": "int",
+   "backward_accepts_coo": "int",
+   "can_emit_coo": "int",
+   "deliver_mask": "int",
+   "sparse_forward": "int"
+  }
+ },
+ "Stage": {
+  "fields": {
+   "p": [
+    "fp",
+    0
+   ],
+   "q": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "StageT": {
+  "fields": {
+   "fp": [
+    "fp",
+    1
+   ],
+   "n": [
+    "int",
+    0
+   ],
+   "sub": [
+    "fp",
+    1
+   ],
+   "t": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "StarBwdShape": {
+  "fields": {
+   "B": [
+    "int",
+    0
+   ],
+   "S": [
+    "int",
+    0
+   ],
+   "m": [
+    "int",
+    0
+   ],
+   "n": [
+    "int",
+    1
+   ],
+   "ny": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "StarShape": {
+  "fields": {
+   "B": [
+    "int",
+    0
+   ],
+   "S": [
+    "int",
+    0
+   ],
+   "k": [
+    "int",
+    0
+   ],
+   "n": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "StarTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Stat": {
+  "fields": {
+   "median_ms": [
+    "fp",
+    0
+   ],
+   "min_ms": [
+    "fp",
+    0
+   ],
+   "reps": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "State": {
+  "fields": {
+   "c0": [
+    "int",
+    0
+   ],
+   "cached": [
+    "int",
+    1
+   ],
+   "done": [
+    "int",
+    0
+   ],
+   "init": [
+    "int",
+    0
+   ],
+   "ostride": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "StdBackend": {
+  "fields": {},
+  "methods": {
+   "act_bias_into": "int",
+   "has_einsum_pattern": "int",
+   "has_einsum_pattern_values": "int",
+   "plans_einsum": "int",
+   "sum_all": "fp",
+   "supports_unary": "int"
+  }
+ },
+ "Step": {
+  "fields": {
+   "in": [
+    "int",
+    1
+   ],
+   "inner": [
+    "int",
+    0
+   ],
+   "nin": [
+    "int",
+    0
+   ],
+   "out": [
+    "int",
+    0
+   ],
+   "out_numel": [
+    "int",
+    0
+   ],
+   "outer": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "StepPred": {
+  "fields": {
+   "cells": [
+    "fp",
+    0
+   ],
+   "inner": [
+    "fp",
+    0
+   ],
+   "leaf": [
+    "fp",
+    0
+   ],
+   "nnz": [
+    "fp",
+    0
+   ],
+   "visits": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "StrategyDoc": {
+  "fields": {
+   "space": [
+    "int",
+    1
+   ],
+   "summary": [
+    "int",
+    1
+   ],
+   "time": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "StreamAgg": {
+  "fields": {
+   "lead_depth": [
+    "int",
+    0
+   ],
+   "merge_runs": [
+    "int",
+    0
+   ],
+   "slab_leaves": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "StreamAutoTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "StreamCfg": {
+  "fields": {
+   "cap": [
+    "int",
+    0
+   ],
+   "partial": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "StreamOptions": {
+  "fields": {
+   "allow_partial_sums": [
+    "int",
+    0
+   ],
+   "batch_cells": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "StreamResult": {
+  "fields": {
+   "cells": [
+    "int",
+    0
+   ],
+   "err_u": [
+    "fp",
+    0
+   ],
+   "first_ms": [
+    "fp",
+    0
+   ],
+   "ms": [
+    "fp",
+    0
+   ],
+   "peak_batch": [
+    "int",
+    0
+   ],
+   "rss_mb": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "StreamSource": {
+  "fields": {
+   "sorted": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "StridedPlan": {
+  "fields": {
+   "depth": [
+    "int",
+    0
+   ],
+   "dim": [
+    "int",
+    1
+   ],
+   "has_b": [
+    "int",
+    0
+   ],
+   "sa": [
+    "int",
+    1
+   ],
+   "sb": [
+    "int",
+    1
+   ],
+   "sc": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "Struct": {
+  "fields": {
+   "c_a": [
+    "int",
+    1
+   ],
+   "c_b": [
+    "int",
+    1
+   ],
+   "c_e": [
+    "int",
+    1
+   ],
+   "c_ready": [
+    "int",
+    0
+   ],
+   "flat": [
+    "int",
+    1
+   ],
+   "key": [
+    "int",
+    0
+   ],
+   "off": [
+    "int",
+    2
+   ],
+   "t_col": [
+    "int",
+    1
+   ],
+   "t_e": [
+    "int",
+    1
+   ],
+   "t_flat": [
+    "int",
+    1
+   ],
+   "t_ptr": [
+    "int",
+    1
+   ],
+   "t_ready": [
+    "int",
+    0
+   ],
+   "t_row": [
+    "int",
+    1
+   ],
+   "used": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Student": {
+  "fields": {
+   "delta": [
+    "fp",
+    0
+   ],
+   "has_heads": [
+    "int",
+    0
+   ],
+   "index": [
+    "int",
+    1
+   ],
+   "mu": [
+    "fp",
+    1
+   ],
+   "ood_tau": [
+    "fp",
+    0
+   ],
+   "order": [
+    "int",
+    1
+   ],
+   "p_min": [
+    "fp",
+    0
+   ],
+   "sd": [
+    "fp",
+    1
+   ],
+   "tau": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {
+   "empty": "int",
+   "find": "int",
+   "ood": "fp"
+  }
+ },
+ "Swap": {
+  "fields": {
+   "on": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Table": {
+  "fields": {
+   "index": [
+    "int",
+    2
+   ]
+  },
+  "methods": {}
+ },
+ "TanhOp": {
+  "fields": {},
+  "methods": {
+   "zero_preserving": "int"
+  }
+ },
+ "Tape": {
+  "fields": {
+   "nin": [
+    "int",
+    0
+   ],
+   "nsteps": [
+    "int",
+    0
+   ],
+   "out_dim": [
+    "int",
+    1
+   ],
+   "out_numel": [
+    "int",
+    0
+   ],
+   "out_rank": [
+    "int",
+    0
+   ],
+   "slot_off": [
+    "int",
+    1
+   ],
+   "ws_floats": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "TapeCacheEntry": {
+  "fields": {
+   "dims": [
+    "int",
+    2
+   ],
+   "id": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "TapeTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Term": {
+  "fields": {
+   "coef": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "TilePlan": {
+  "fields": {
+   "K": [
+    "int",
+    0
+   ],
+   "M": [
+    "int",
+    0
+   ],
+   "N": [
+    "int",
+    0
+   ],
+   "bdepth": [
+    "int",
+    0
+   ],
+   "bdim": [
+    "int",
+    1
+   ],
+   "bsa": [
+    "int",
+    1
+   ],
+   "bsb": [
+    "int",
+    1
+   ],
+   "bsc": [
+    "int",
+    1
+   ],
+   "sAk": [
+    "int",
+    0
+   ],
+   "sAm": [
+    "int",
+    0
+   ],
+   "sBk": [
+    "int",
+    0
+   ],
+   "sBn": [
+    "int",
+    0
+   ],
+   "sCm": [
+    "int",
+    0
+   ],
+   "sCn": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Timing": {
+  "fields": {
+   "median": [
+    "fp",
+    0
+   ],
+   "min": [
+    "fp",
+    0
+   ],
+   "reps": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "TorchBackend": {
+  "fields": {},
+  "methods": {
+   "can_steal": "int",
+   "sum_all": "fp"
+  }
+ },
+ "TorchRef": {
+  "fields": {
+   "grad": [
+    "fp",
+    1
+   ],
+   "out": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "TrainParams": {
+  "fields": {
+   "diffs": [
+    "int",
+    0
+   ],
+   "max_depth": [
+    "int",
+    0
+   ],
+   "min_gain": [
+    "fp",
+    0
+   ],
+   "min_samples": [
+    "int",
+    0
+   ],
+   "products": [
+    "int",
+    0
+   ],
+   "ratios": [
+    "int",
+    0
+   ],
+   "sums": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "TrainingSpec": {
+  "fields": {
+   "log_every": [
+    "int",
+    0
+   ],
+   "max_norm": [
+    "fp",
+    0
+   ],
+   "progress": [
+    "int",
+    0
+   ],
+   "steps": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "TreeData": {
+  "fields": {
+   "est": [
+    "fp",
+    2
+   ],
+   "ms": [
+    "fp",
+    2
+   ],
+   "x": [
+    "fp",
+    2
+   ]
+  },
+  "methods": {}
+ },
+ "TreeOptions": {
+  "fields": {
+   "automatic_only": [
+    "int",
+    0
+   ],
+   "cap": [
+    "fp",
+    0
+   ],
+   "floor_ms": [
+    "fp",
+    0
+   ],
+   "log_cost": [
+    "int",
+    0
+   ],
+   "max_err": [
+    "fp",
+    0
+   ],
+   "ratio": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "TreeParams": {
+  "fields": {
+   "max_depth": [
+    "int",
+    0
+   ],
+   "min_gain": [
+    "fp",
+    0
+   ],
+   "min_samples": [
+    "int",
+    0
+   ],
+   "products": [
+    "int",
+    0
+   ],
+   "ratios": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "TreeReport": {
+  "fields": {
+   "const_ms": [
+    "fp",
+    0
+   ],
+   "exact": [
+    "fp",
+    0
+   ],
+   "mean_ratio": [
+    "fp",
+    0
+   ],
+   "n": [
+    "int",
+    0
+   ],
+   "oracle_ms": [
+    "fp",
+    0
+   ],
+   "tree_ms": [
+    "fp",
+    0
+   ],
+   "within5": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "TreeSample": {
+  "fields": {
+   "cost": [
+    "fp",
+    1
+   ],
+   "x": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "TspmmTraits": {
+  "fields": {
+   "L1": [
+    "int",
+    0
+   ],
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "TuneCase": {
+  "fields": {
+   "phase": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Tuning": {
+  "fields": {
+   "adaptive": [
+    "int",
+    0
+   ],
+   "bitmaps": [
+    "int",
+    0
+   ],
+   "bm_div": [
+    "int",
+    0
+   ],
+   "bm_min": [
+    "int",
+    0
+   ],
+   "flush": [
+    "int",
+    0
+   ],
+   "fma": [
+    "int",
+    0
+   ],
+   "group": [
+    "int",
+    0
+   ],
+   "precision": [
+    "int",
+    0
+   ],
+   "ratio": [
+    "int",
+    0
+   ],
+   "simd_min": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "V": {
+  "fields": {
+   "force": [
+    "int",
+    0
+   ],
+   "name": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "VItem": {
+  "fields": {
+   "nnz": [
+    "fp",
+    0
+   ],
+   "sparse": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "View": {
+  "fields": {
+   "bm_bits": [
+    "int",
+    2
+   ],
+   "bm_pre": [
+    "int",
+    2
+   ],
+   "bm_slot": [
+    "int",
+    2
+   ],
+   "bm_words": [
+    "int",
+    1
+   ],
+   "idx": [
+    "int",
+    2
+   ],
+   "nnz": [
+    "int",
+    0
+   ],
+   "order": [
+    "int",
+    0
+   ],
+   "perm": [
+    "int",
+    1
+   ],
+   "ptr": [
+    "int",
+    2
+   ],
+   "root": [
+    "int",
+    0
+   ],
+   "vals": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "W": {
+  "fields": {
+   "eq": [
+    "int",
+    1
+   ],
+   "name": [
+    "int",
+    1
+   ],
+   "roles": [
+    "int",
+    1
+   ],
+   "size": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "WL": {
+  "fields": {
+   "a": [
+    "int",
+    1
+   ],
+   "n": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "empty": "int"
+  }
+ },
+ "Witness": {
+  "fields": {
+   "bwd": [
+    "int",
+    0
+   ],
+   "mirror": [
+    "int",
+    0
+   ],
+   "pattern": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "WitnessCase": {
+  "fields": {
+   "dense": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "WitnessResult": {
+  "fields": {
+   "err": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "Workload": {
+  "fields": {
+   "size": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "_consts": {
+  "CH": "int",
+  "CT": "int",
+  "K": "int",
+  "KB": "int",
+  "KT": "int",
+  "MT": "int",
+  "N": "int",
+  "NT": "int",
+  "NV": "int",
+  "RT": "int",
+  "T": "int",
+  "count_v": "int",
+  "epochs": "int",
+  "exp_clipped": "int",
+  "feature_dim": "int",
+  "kAnySparse": "int",
+  "kBits": "int",
+  "kBlk": "int",
+  "kBuckets": "int",
+  "kBudgetCells": "int",
+  "kCacheCap": "int",
+  "kCacheMax": "int",
+  "kChunk": "int",
+  "kDenseOnly": "int",
+  "kDfstar": "int",
+  "kDigit": "int",
+  "kEqMaxLabels": "int",
+  "kEqMaxOps": "int",
+  "kEqMaxRank": "int",
+  "kEqMaxText": "int",
+  "kExactMax": "int",
+  "kFallbackBudget": "int",
+  "kGeluCubic": "fp",
+  "kGeluCubic3": "fp",
+  "kHuge": "int",
+  "kIn": "int",
+  "kInf": "fp",
+  "kMargin": "fp",
+  "kMaxChain": "int",
+  "kMaxDepth": "int",
+  "kMaxFeat": "int",
+  "kMaxNary": "int",
+  "kMaxOps": "int",
+  "kMaxRank": "int",
+  "kMaxScores": "int",
+  "kMaxSlots": "int",
+  "kMaxSteps": "int",
+  "kMin": "int",
+  "kNumFeatures": "int",
+  "kOut": "int",
+  "kParallelMin": "int",
+  "kParallelMinTranscendental": "int",
+  "kPre": "int",
+  "kQClasses": "int",
+  "kSample": "int",
+  "kSimdAlign": "int",
+  "kSqrt2OverPi": "fp",
+  "kSqrt2OverPiF": "fp",
+  "kSteps": "int",
+  "kUnknown": "int",
+  "kZero": "fp",
+  "leaky": "int",
+  "num_samples": "int",
+  "relu": "int",
+  "scale": "int",
+  "silu": "int",
+  "square": "int"
+ },
+ "_enums": [
+  "Basis",
+  "C",
+  "CF",
+  "EinsumEngine",
+  "F",
+  "Format",
+  "Kernel",
+  "Kind",
+  "Layout",
+  "LoadError",
+  "LossInput",
+  "Mode",
+  "Op",
+  "OpType",
+  "PatKernel",
+  "Pattern",
+  "Phase",
+  "QClass",
+  "Red",
+  "ReduceKind",
+  "SortAlgo",
+  "SourceKind",
+  "Strategy",
+  "TNorm",
+  "TensorKind",
+  "UnaryKind",
+  "Verdict"
+ ],
+ "_returns": {
+  "adopt": "FloatBuf",
+  "classify": "Layout",
+  "classify_sig": "Cls",
+  "classify_sig_raw": "Cls",
+  "contiguous": "Layout",
+  "contract": "DT",
+  "coo_bwd": "Coo",
+  "coo_in": "Coo",
+  "copy_of": "FloatBuf",
+  "cost_of": "Costs",
+  "cross_validate": "Report",
+  "dense_work": "DenseWork",
+  "evaluate": "Report",
+  "expert_model": "Model",
+  "facet": "Coo",
+  "filled": "FloatBuf",
+  "find": "Expert",
+  "from_nc": "NcArray",
+  "gate_key": "SigKey",
+  "gate_mask": "GateMask",
+  "gateway": "Gateway",
+  "gbm": "GbmModel",
+  "grad_pattern_of": "Coo",
+  "header_nums": "HeaderNums",
+  "make_cell": "Cell",
+  "make_model": "Model",
+  "make_route": "Route",
+  "map": "NdVec",
+  "off": "GradClip",
+  "operator\"\"_eq": "Equation",
+  "parse_equation": "Equation",
+  "plan": "EinsumPlan",
+  "plan_decomposition": "Decomp",
+  "predict_step": "StepPred",
+  "read": "Array",
+  "reduce": "NdVec",
+  "resolve": "OptimizerParams",
+  "run_libtorch": "TorchRef",
+  "sparse_pair": "Item",
+  "stable": "Est",
+  "strategy_doc": "StrategyDoc",
+  "student": "Student",
+  "uninitialised": "NcArray",
+  "view": "FloatBuf",
+  "zeroed": "FloatBuf",
+  "zip": "NdVec",
+  "zip3": "NdVec"
+ },
+ "logds::AGREE::AbsOp": {
+  "fields": {},
+  "methods": {
+   "zero_preserving": "int"
+  }
+ },
+ "logds::AGREE::AdamW": {
+  "fields": {
+   "t_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "state_scalars": "fp"
+  }
+ },
+ "logds::AGREE::AlternativeFuzzyLogicOp": {
+  "fields": {},
+  "methods": {
+   "backward_accepts_coo": "int",
+   "merge_kind": "int"
+  }
+ },
+ "logds::AGREE::AxisAggregationOp": {
+  "fields": {
+   "axes_": [
+    "int",
+    1
+   ],
+   "retained_": [
+    "int",
+    1
+   ],
+   "sparse_fwd_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "accepts_coo": "int",
+   "accepts_mask": "int",
+   "sparse_forward": "int"
+  }
+ },
+ "logds::AGREE::Backend": {
+  "fields": {
+   "inplace_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "has_einsum_pattern": "int",
+   "has_einsum_pattern_values": "int",
+   "inplace": "int",
+   "plans_einsum": "int",
+   "sum_all": "fp",
+   "supports_unary": "int"
+  }
+ },
+ "logds::AGREE::Bcast": {
+  "fields": {
+   "strides": [
+    "int",
+    2
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::Bound": {
+  "fields": {
+   "has_target": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::ClipOp": {
+  "fields": {
+   "max_val_": [
+    "fp",
+    0
+   ],
+   "min_val_": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {
+   "zero_preserving": "int"
+  }
+ },
+ "logds::AGREE::Cluster": {
+  "fields": {
+   "head_sum": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::Comp": {
+  "fields": {
+   "dense_ns": [
+    "fp",
+    0
+   ],
+   "members": [
+    "int",
+    1
+   ],
+   "out_numel": [
+    "fp",
+    0
+   ],
+   "sparse_ns": [
+    "fp",
+    0
+   ],
+   "use_sparse": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::CompLayout": {
+  "fields": {
+   "n_outer": [
+    "int",
+    0
+   ],
+   "out_stride": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::CompactGrad": {
+  "fields": {
+   "order": [
+    "int",
+    1
+   ],
+   "reorders": [
+    "int",
+    0
+   ],
+   "v": [
+    "fp",
+    1
+   ],
+   "valid": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::Conv1DOp": {
+  "fields": {},
+  "methods": {
+   "accepts_coo": "int",
+   "accepts_mask": "int",
+   "sparse_forward": "int"
+  }
+ },
+ "logds::AGREE::CooCursor": {
+  "fields": {
+   "batch_": [
+    "int",
+    0
+   ],
+   "identity_": [
+    "int",
+    0
+   ],
+   "kbuf_": [
+    "int",
+    1
+   ],
+   "pos_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::CostModel": {
+  "fields": {
+   "copy": [
+    "fp",
+    0
+   ],
+   "inner": [
+    "fp",
+    0
+   ],
+   "mac": [
+    "fp",
+    0
+   ],
+   "max_density": [
+    "fp",
+    0
+   ],
+   "node_dense": [
+    "fp",
+    0
+   ],
+   "node_sparse": [
+    "fp",
+    0
+   ],
+   "row": [
+    "fp",
+    0
+   ],
+   "scan": [
+    "fp",
+    0
+   ],
+   "seek": [
+    "fp",
+    0
+   ],
+   "term": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::CrossEntropyLoss": {
+  "fields": {
+   "kNeedsTarget": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::DeferredSink": {
+  "fields": {
+   "accept_only": [
+    "int",
+    0
+   ],
+   "mask": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::DenseGemmModel": {
+  "fields": {
+   "alloc": [
+    "fp",
+    0
+   ],
+   "alloc_far": [
+    "fp",
+    0
+   ],
+   "call": [
+    "fp",
+    0
+   ],
+   "kn": [
+    "fp",
+    0
+   ],
+   "llc": [
+    "fp",
+    0
+   ],
+   "mac": [
+    "fp",
+    0
+   ],
+   "mn": [
+    "fp",
+    0
+   ],
+   "naive": [
+    "fp",
+    0
+   ],
+   "node_model": [
+    "fp",
+    0
+   ],
+   "perm": [
+    "fp",
+    0
+   ],
+   "ridge": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::DenseProg": {
+  "fields": {
+   "numels": [
+    "fp",
+    1
+   ],
+   "size": [
+    "int",
+    0
+   ],
+   "unary": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::DenseWork": {
+  "fields": {
+   "alloc": [
+    "fp",
+    0
+   ],
+   "alloc_far": [
+    "fp",
+    0
+   ],
+   "calls": [
+    "fp",
+    0
+   ],
+   "kn": [
+    "fp",
+    0
+   ],
+   "mac": [
+    "fp",
+    0
+   ],
+   "mn": [
+    "fp",
+    0
+   ],
+   "naive": [
+    "fp",
+    0
+   ],
+   "perm": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::DiceF1Loss": {
+  "fields": {
+   "kNeedsTarget": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::EinsteinSumOp": {
+  "fields": {
+   "engine_": [
+    "int",
+    0
+   ],
+   "grad_pattern_": [
+    "int",
+    0
+   ],
+   "sparse_mask_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "accepts_coo": "int",
+   "backward_accepts_coo": "int",
+   "blocks_layout": "int",
+   "can_emit_coo": "int",
+   "deliver_mask": "int",
+   "grad_pattern": "int"
+  }
+ },
+ "logds::AGREE::EinsumCost": {
+  "fields": {
+   "dense_ns": [
+    "fp",
+    0
+   ],
+   "dense_peak_elems": [
+    "fp",
+    0
+   ],
+   "factorised_ns": [
+    "fp",
+    0
+   ],
+   "out_cells": [
+    "fp",
+    0
+   ],
+   "out_elems": [
+    "fp",
+    0
+   ],
+   "sparse_nnz": [
+    "fp",
+    0
+   ],
+   "sparse_ns": [
+    "fp",
+    0
+   ],
+   "sparse_numel": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::EinsumDelivery": {
+  "fields": {
+   "allowed": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::EinsumEngineParams": {
+  "fields": {
+   "convert_ns_per_elem": [
+    "fp",
+    0
+   ],
+   "dense_fused": [
+    "int",
+    0
+   ],
+   "gate_ratio": [
+    "fp",
+    0
+   ],
+   "memo_revalidate": [
+    "int",
+    0
+   ],
+   "meta_gate": [
+    "int",
+    0
+   ],
+   "min_dense_work_ns": [
+    "fp",
+    0
+   ],
+   "min_numel": [
+    "int",
+    0
+   ],
+   "node_memo": [
+    "int",
+    0
+   ],
+   "share_rowsums": [
+    "int",
+    0
+   ],
+   "sparse_max_density": [
+    "fp",
+    0
+   ],
+   "spmm_over_gemm": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::EinsumEngineScope": {
+  "fields": {
+   "prev_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::EinsumEngineStats": {
+  "fields": {
+   "auto_ms": [
+    "fp",
+    0
+   ],
+   "auto_used": [
+    "int",
+    0
+   ],
+   "calls": [
+    "int",
+    0
+   ],
+   "convert_ms": [
+    "fp",
+    0
+   ],
+   "count_hits": [
+    "int",
+    0
+   ],
+   "dense_fused": [
+    "int",
+    0
+   ],
+   "fallback_dense": [
+    "int",
+    0
+   ],
+   "fallback_other": [
+    "int",
+    0
+   ],
+   "gated_dense": [
+    "int",
+    0
+   ],
+   "gated_legacy": [
+    "int",
+    0
+   ],
+   "gated_tiny": [
+    "int",
+    0
+   ],
+   "memo_hits": [
+    "int",
+    0
+   ],
+   "node_hits": [
+    "int",
+    0
+   ],
+   "pinned_hits": [
+    "int",
+    0
+   ],
+   "view_hits": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::EinsumPlan": {
+  "fields": {
+   "dp": [
+    "int",
+    0
+   ],
+   "flops": [
+    "fp",
+    0
+   ],
+   "naive_flops": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::EinsumPlanner": {
+  "fields": {
+   "kMaxDp": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::EinsumReport": {
+  "fields": {
+   "dense_ns": [
+    "fp",
+    0
+   ],
+   "factorised_ns": [
+    "fp",
+    0
+   ],
+   "occupancy_used": [
+    "int",
+    0
+   ],
+   "path": [
+    "int",
+    1
+   ],
+   "sparse_ns": [
+    "fp",
+    0
+   ],
+   "sparse_operands": [
+    "int",
+    0
+   ],
+   "strategy": [
+    "int",
+    1
+   ],
+   "visits": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::Entry": {
+  "fields": {
+   "cost": [
+    "fp",
+    0
+   ],
+   "left": [
+    "int",
+    0
+   ],
+   "mem": [
+    "fp",
+    0
+   ],
+   "ok": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::Factory": {
+  "fields": {
+   "creators_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "add": "int"
+  }
+ },
+ "logds::AGREE::FilterOp": {
+  "fields": {
+   "constant_": [
+    "fp",
+    0
+   ],
+   "temperature_": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {
+   "holds": "int",
+   "zero_preserving": "int"
+  }
+ },
+ "logds::AGREE::FloatBuf": {
+  "fields": {
+   "foreign_": [
+    "int",
+    0
+   ],
+   "mem_": [
+    "fp",
+    0
+   ],
+   "n_": [
+    "int",
+    0
+   ],
+   "p_": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {
+   "aligned": "int",
+   "empty": "int",
+   "is_view": "int",
+   "shared": "int",
+   "size": "int"
+  }
+ },
+ "logds::AGREE::FocalLoss": {
+  "fields": {
+   "kNeedsTarget": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::FusedChainOp": {
+  "fields": {
+   "epilogue_ok_": [
+    "int",
+    0
+   ],
+   "scratch_ok_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "fuse_disabled": "int"
+  }
+ },
+ "logds::AGREE::FusedMergedOp": {
+  "fields": {
+   "grad_pattern_": [
+    "int",
+    0
+   ],
+   "sparse_mask_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::FusedPointwiseOp": {
+  "fields": {
+   "c2f_": [
+    "fp",
+    0
+   ],
+   "c5f_": [
+    "fp",
+    0
+   ],
+   "generic_": [
+    "int",
+    0
+   ],
+   "kBlock": [
+    "int",
+    0
+   ],
+   "kLn10F": [
+    "fp",
+    0
+   ],
+   "kLn2F": [
+    "fp",
+    0
+   ],
+   "kMaxStages": [
+    "int",
+    0
+   ],
+   "kSqrt2OverPiF": [
+    "fp",
+    0
+   ],
+   "linear_": [
+    "int",
+    0
+   ],
+   "z_": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {
+   "clipf": "fp",
+   "gelu_tanh": "fp",
+   "sigm": "fp"
+  }
+ },
+ "logds::AGREE::FusedScalarAffineOp": {
+  "fields": {
+   "c_": [
+    "fp",
+    0
+   ],
+   "m_": [
+    "fp",
+    0
+   ],
+   "multipliers_": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {
+   "offset": "fp",
+   "slope": "fp"
+  }
+ },
+ "logds::AGREE::FuzzyHingeLoss": {
+  "fields": {
+   "kNeedsTarget": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::FuzzyImplicationOp": {
+  "fields": {
+   "exact_mask_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::GELUOp": {
+  "fields": {
+   "stale_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "zero_preserving": "int"
+  }
+ },
+ "logds::AGREE::GatherNdOp": {
+  "fields": {},
+  "methods": {
+   "accepts_coo": "int",
+   "accepts_mask": "int",
+   "sparse_forward": "int"
+  }
+ },
+ "logds::AGREE::GoedelAndOp": {
+  "fields": {},
+  "methods": {
+   "backward_accepts_coo": "int",
+   "merge_kind": "int"
+  }
+ },
+ "logds::AGREE::GoedelOrOp": {
+  "fields": {},
+  "methods": {
+   "backward_accepts_coo": "int",
+   "merge_kind": "int"
+  }
+ },
+ "logds::AGREE::GradClip": {
+  "fields": {
+   "contribution": [
+    "fp",
+    0
+   ],
+   "node": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {
+   "active": "int",
+   "nested_idempotent": "int"
+  }
+ },
+ "logds::AGREE::GradientTape": {
+  "fields": {
+   "default_sink_layouts_": [
+    "int",
+    0
+   ],
+   "keep_compact_": [
+    "int",
+    0
+   ],
+   "keep_sparse_grads_": [
+    "int",
+    0
+   ],
+   "layer_parallel_": [
+    "int",
+    0
+   ],
+   "layouts_negotiated_": [
+    "int",
+    0
+   ],
+   "loss_accepts_": [
+    "int",
+    0
+   ],
+   "prof_": [
+    "fp",
+    1
+   ],
+   "profile_": [
+    "int",
+    0
+   ],
+   "sink_layouts_": [
+    "int",
+    0
+   ],
+   "stream_delivery_": [
+    "int",
+    0
+   ],
+   "verbose_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "layer_parallel": "int"
+  }
+ },
+ "logds::AGREE::GraphState": {
+  "fields": {
+   "feeds": [
+    "int",
+    1
+   ],
+   "layers_arcs_": [
+    "int",
+    0
+   ],
+   "layers_nodes_": [
+    "int",
+    0
+   ],
+   "layers_valid_": [
+    "int",
+    0
+   ],
+   "topo_arcs_": [
+    "int",
+    0
+   ],
+   "topo_nodes_": [
+    "int",
+    0
+   ],
+   "topo_valid_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "acyclic": "int"
+  }
+ },
+ "logds::AGREE::HuberLoss": {
+  "fields": {
+   "kNeedsTarget": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::InitSpec": {
+  "fields": {
+   "scale": [
+    "fp",
+    0
+   ],
+   "seed": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::JitCompiler": {
+  "fields": {
+   "assigned_": [
+    "int",
+    1
+   ],
+   "consumers_": [
+    "int",
+    1
+   ],
+   "may_sparse_": [
+    "int",
+    1
+   ],
+   "producers_": [
+    "int",
+    1
+   ],
+   "topo_pos_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::JitOptions": {
+  "fields": {
+   "inplace": [
+    "int",
+    0
+   ],
+   "layers": [
+    "int",
+    0
+   ],
+   "pointwise": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::KlDivergenceLogitsLoss": {
+  "fields": {
+   "kNeedsTarget": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::Layers": {
+  "fields": {
+   "conflict_free": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::LayoutOps": {
+  "fields": {
+   "kSparse": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::LayoutOps<NdVec>": {
+  "fields": {
+   "kSparse": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::LayoutStats": {
+  "fields": {
+   "converted": [
+    "int",
+    0
+   ],
+   "densified": [
+    "int",
+    0
+   ],
+   "densified_elems": [
+    "int",
+    0
+   ],
+   "sparse_bwd": [
+    "int",
+    0
+   ],
+   "sparse_fwd": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::LeakyReLUOp": {
+  "fields": {
+   "alpha_": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {
+   "zero_preserving": "int"
+  }
+ },
+ "logds::AGREE::LinearOp": {
+  "fields": {},
+  "methods": {
+   "accepts_coo": "int",
+   "accepts_mask": "int",
+   "sparse_forward": "int"
+  }
+ },
+ "logds::AGREE::Live": {
+  "fields": {
+   "node": [
+    "int",
+    0
+   ],
+   "set": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::LoadedModel": {
+  "fields": {
+   "metrics": [
+    "fp",
+    0
+   ],
+   "step": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::LogicalOp": {
+  "fields": {},
+  "methods": {
+   "backward_accepts_coo": "int",
+   "merge_kind": "int"
+  }
+ },
+ "logds::AGREE::LossCRTP": {
+  "fields": {},
+  "methods": {
+   "needs_target": "int"
+  }
+ },
+ "logds::AGREE::LossFunction": {
+  "fields": {},
+  "methods": {
+   "needs_target": "int"
+  }
+ },
+ "logds::AGREE::LukasiewiczAndLogitOp": {
+  "fields": {
+   "fwd_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::LukasiewiczOrLogitOp": {
+  "fields": {
+   "eps_": [
+    "fp",
+    0
+   ],
+   "fwd_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::MaeLoss": {
+  "fields": {
+   "kNeedsTarget": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::MapCursor": {
+  "fields": {
+   "buf_": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::MergeBuild": {
+  "fields": {
+   "ids": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::ModelConfig": {
+  "fields": {
+   "data": [
+    "fp",
+    2
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::NAndCellWiseSumOp": {
+  "fields": {},
+  "methods": {
+   "backward_accepts_coo": "int",
+   "merge_kind": "int"
+  }
+ },
+ "logds::AGREE::NAndHadamardProductOp": {
+  "fields": {},
+  "methods": {
+   "accepts_coo": "int",
+   "backward_accepts_coo": "int",
+   "can_emit_coo": "int",
+   "merge_kind": "int",
+   "sparse_factor": "int"
+  }
+ },
+ "logds::AGREE::NcArray": {
+  "fields": {},
+  "methods": {
+   "nc": "fp",
+   "operator()": "fp",
+   "size": "int"
+  }
+ },
+ "logds::AGREE::NdVec": {
+  "fields": {},
+  "methods": {
+   "rank": "int",
+   "size": "int"
+  }
+ },
+ "logds::AGREE::NeuroSymbolicLion": {
+  "fields": {
+   "kDefaultMaxNorm": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::Node": {
+  "fields": {
+   "leaf": [
+    "int",
+    0
+   ],
+   "left": [
+    "int",
+    0
+   ],
+   "right": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::NumCppBackend": {
+  "fields": {},
+  "methods": {
+   "act_bias_into": "int",
+   "has_einsum_pattern": "int",
+   "plans_einsum": "int",
+   "sum_all": "fp",
+   "supports_unary": "int"
+  }
+ },
+ "logds::AGREE::NumpyLegacyRandn": {
+  "fields": {
+   "gauss_": [
+    "fp",
+    0
+   ],
+   "has_gauss_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "next": "fp",
+   "random_double": "fp",
+   "uniform": "fp"
+  }
+ },
+ "logds::AGREE::OneHotEncodingOp": {
+  "fields": {
+   "depth_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::OpNode": {
+  "fields": {
+   "emit_coo_": [
+    "int",
+    0
+   ],
+   "emit_mask_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "accepts_coo": "int",
+   "accepts_mask": "int",
+   "backward_accepts_coo": "int",
+   "blocks_layout": "int",
+   "can_emit_coo": "int",
+   "deliver_mask": "int",
+   "emit_allows": "int",
+   "emit_coo": "int",
+   "emit_mask": "int",
+   "index_map": "int",
+   "input_mask_for": "int",
+   "map_grad_reads_x": "int",
+   "merge_kind": "int",
+   "sparse_index_forward": "int",
+   "sparse_map_forward": "int",
+   "sparse_merge_forward": "int",
+   "zero_preserving": "int"
+  }
+ },
+ "logds::AGREE::OperandCache": {
+  "fields": {
+   "coo_epoch": [
+    "int",
+    0
+   ],
+   "fin": [
+    "int",
+    0
+   ],
+   "fin_epoch": [
+    "int",
+    0
+   ],
+   "n": [
+    "int",
+    0
+   ],
+   "nz": [
+    "int",
+    0
+   ],
+   "resident": [
+    "int",
+    0
+   ],
+   "rs": [
+    "fp",
+    1
+   ],
+   "rs_epoch": [
+    "int",
+    0
+   ],
+   "rs_n": [
+    "int",
+    0
+   ],
+   "rs_rows": [
+    "int",
+    0
+   ],
+   "stats_epoch": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::Optimizer": {
+  "fields": {},
+  "methods": {
+   "clip_grad_and_step": "fp",
+   "clip_grad_norm": "fp",
+   "default_max_norm": "fp",
+   "get_total_grad_norm": "fp",
+   "lr": "fp",
+   "state_scalars": "fp",
+   "weight_decay": "fp"
+  }
+ },
+ "logds::AGREE::OptimizerCRTP": {
+  "fields": {},
+  "methods": {
+   "default_max_norm": "fp"
+  }
+ },
+ "logds::AGREE::OptimizerParams": {
+  "fields": {
+   "alpha": [
+    "fp",
+    0
+   ],
+   "beta1": [
+    "fp",
+    0
+   ],
+   "beta2": [
+    "fp",
+    0
+   ],
+   "eps": [
+    "fp",
+    0
+   ],
+   "growth_rate": [
+    "fp",
+    0
+   ],
+   "kCount": [
+    "int",
+    0
+   ],
+   "lr": [
+    "fp",
+    0
+   ],
+   "momentum": [
+    "fp",
+    0
+   ],
+   "push_sign": [
+    "fp",
+    0
+   ],
+   "threshold": [
+    "fp",
+    0
+   ],
+   "weight_decay": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::OrderedMap": {
+  "fields": {
+   "index_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "size": "int"
+  }
+ },
+ "logds::AGREE::PairPlan": {
+  "fields": {
+   "axA": [
+    "int",
+    1
+   ],
+   "axB": [
+    "int",
+    1
+   ],
+   "axC": [
+    "int",
+    1
+   ],
+   "k": [
+    "int",
+    0
+   ],
+   "m": [
+    "int",
+    0
+   ],
+   "n": [
+    "int",
+    0
+   ],
+   "naive": [
+    "int",
+    0
+   ],
+   "nb": [
+    "int",
+    0
+   ],
+   "ta": [
+    "int",
+    0
+   ],
+   "tb": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::ParamBag": {
+  "fields": {},
+  "methods": {
+   "empty": "int",
+   "get_bool": "int",
+   "get_double": "fp",
+   "get_int": "int",
+   "has": "int"
+  }
+ },
+ "logds::AGREE::ParamOptions": {
+  "fields": {
+   "requires_grad": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::ParamSpec": {
+  "fields": {
+   "requires_grad": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::ParamValue": {
+  "fields": {},
+  "methods": {
+   "as_bool": "int",
+   "as_double": "fp",
+   "as_int": "int"
+  }
+ },
+ "logds::AGREE::Parsed": {
+  "fields": {
+   "ok": [
+    "int",
+    0
+   ],
+   "size": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::PermuteAxesOp": {
+  "fields": {
+   "perm_": [
+    "int",
+    1
+   ]
+  },
+  "methods": {
+   "index_map": "int"
+  }
+ },
+ "logds::AGREE::ProductAndOp": {
+  "fields": {},
+  "methods": {
+   "backward_accepts_coo": "int",
+   "merge_kind": "int"
+  }
+ },
+ "logds::AGREE::ProductOrOp": {
+  "fields": {},
+  "methods": {
+   "backward_accepts_coo": "int",
+   "merge_kind": "int"
+  }
+ },
+ "logds::AGREE::Progress": {
+  "fields": {},
+  "methods": {
+   "bar_visible": "int"
+  }
+ },
+ "logds::AGREE::Progress::Impl": {
+  "fields": {
+   "done": [
+    "int",
+    0
+   ],
+   "finished": [
+    "int",
+    0
+   ],
+   "last_percent": [
+    "int",
+    0
+   ],
+   "total": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::QuantifierAggregationOp": {
+  "fields": {
+   "reduce_": [
+    "int",
+    1
+   ]
+  },
+  "methods": {
+   "accepts_coo": "int",
+   "accepts_mask": "int",
+   "sparse_forward": "int"
+  }
+ },
+ "logds::AGREE::ReLUOp": {
+  "fields": {},
+  "methods": {
+   "accepts_coo": "int",
+   "backward_accepts_coo": "int",
+   "can_emit_coo": "int",
+   "zero_preserving": "int"
+  }
+ },
+ "logds::AGREE::RegisteredLoss": {
+  "fields": {
+   "has_target": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::ReshapeOp": {
+  "fields": {
+   "new_shape_": [
+    "int",
+    1
+   ]
+  },
+  "methods": {
+   "index_map": "int"
+  }
+ },
+ "logds::AGREE::RowsCursor": {
+  "fields": {
+   "k_": [
+    "int",
+    1
+   ],
+   "pos_": [
+    "int",
+    0
+   ],
+   "rows_per_batch_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::ScalarAlgebraOp": {
+  "fields": {
+   "lhs_": [
+    "int",
+    0
+   ],
+   "scalar_": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {
+   "map_grad_reads_x": "int",
+   "zero_preserving": "int"
+  }
+ },
+ "logds::AGREE::SemanticConsistencyLoss": {
+  "fields": {
+   "kNeedsTarget": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::SiLUOp": {
+  "fields": {
+   "stale_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "zero_preserving": "int"
+  }
+ },
+ "logds::AGREE::SliceTensorOp": {
+  "fields": {
+   "dim_": [
+    "int",
+    0
+   ],
+   "end_": [
+    "int",
+    0
+   ],
+   "start_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "index_map": "int"
+  }
+ },
+ "logds::AGREE::SoftmaxOp": {
+  "fields": {
+   "axis_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::SquareOp": {
+  "fields": {},
+  "methods": {
+   "zero_preserving": "int"
+  }
+ },
+ "logds::AGREE::SqueezeAxesOp": {
+  "fields": {
+   "axis_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "index_map": "int"
+  }
+ },
+ "logds::AGREE::StackOp": {
+  "fields": {
+   "axis_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "accepts_coo": "int",
+   "accepts_mask": "int",
+   "backward_accepts_coo": "int",
+   "can_emit_coo": "int",
+   "deliver_mask": "int",
+   "sparse_forward": "int"
+  }
+ },
+ "logds::AGREE::Stage": {
+  "fields": {
+   "p": [
+    "fp",
+    0
+   ],
+   "q": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::StdBackend": {
+  "fields": {},
+  "methods": {
+   "act_bias_into": "int",
+   "has_einsum_pattern": "int",
+   "has_einsum_pattern_values": "int",
+   "plans_einsum": "int",
+   "sum_all": "fp",
+   "supports_unary": "int"
+  }
+ },
+ "logds::AGREE::StreamSource": {
+  "fields": {
+   "sorted": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::Swap": {
+  "fields": {
+   "on": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::TanhOp": {
+  "fields": {},
+  "methods": {
+   "zero_preserving": "int"
+  }
+ },
+ "logds::AGREE::Tensor": {
+  "fields": {
+   "cg": [
+    "fp",
+    8
+   ],
+   "grad_present": [
+    "int",
+    0
+   ],
+   "grad_stale": [
+    "int",
+    0
+   ],
+   "requires_grad": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "has_data": "int",
+   "has_grad": "int",
+   "has_grad_coo": "int",
+   "has_value": "int",
+   "is_sparse_layout": "int"
+  }
+ },
+ "logds::AGREE::TorchBackend": {
+  "fields": {},
+  "methods": {
+   "can_steal": "int",
+   "sum_all": "fp"
+  }
+ },
+ "logds::AGREE::TrainingSpec": {
+  "fields": {
+   "log_every": [
+    "int",
+    0
+   ],
+   "max_norm": [
+    "fp",
+    0
+   ],
+   "progress": [
+    "int",
+    0
+   ],
+   "steps": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::Arg": {
+  "fields": {
+   "dense": [
+    "fp",
+    1
+   ],
+   "derived": [
+    "int",
+    0
+   ],
+   "ones": [
+    "int",
+    0
+   ],
+   "twin": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::AutoOptions": {
+  "fields": {
+   "chain": [
+    "int",
+    0
+   ],
+   "dense_out": [
+    "int",
+    0
+   ],
+   "explore_after": [
+    "int",
+    0
+   ],
+   "force": [
+    "int",
+    0
+   ],
+   "mirror": [
+    "int",
+    0
+   ],
+   "mkl": [
+    "int",
+    0
+   ],
+   "page": [
+    "int",
+    0
+   ],
+   "prefilter": [
+    "int",
+    0
+   ],
+   "prereduce": [
+    "int",
+    0
+   ],
+   "routes": [
+    "int",
+    0
+   ],
+   "tile_extent": [
+    "int",
+    0
+   ],
+   "use_cache": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::Batch": {
+  "fields": {
+   "keys": [
+    "int",
+    1
+   ],
+   "n": [
+    "int",
+    0
+   ],
+   "vals": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::BlockCoo": {
+  "fields": {
+   "block": [
+    "int",
+    0
+   ],
+   "key": [
+    "int",
+    1
+   ],
+   "val": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {
+   "bytes": "int",
+   "cells": "int",
+   "rows": "int"
+  }
+ },
+ "logds::AGREE::coo::CalibrateOptions": {
+  "fields": {
+   "apply": [
+    "int",
+    0
+   ],
+   "budget_s": [
+    "fp",
+    0
+   ],
+   "reps": [
+    "int",
+    0
+   ],
+   "seed": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::CalibrateReport": {
+  "fields": {
+   "accepted": [
+    "int",
+    0
+   ],
+   "held_out": [
+    "int",
+    0
+   ],
+   "held_out_correct": [
+    "int",
+    0
+   ],
+   "points": [
+    "int",
+    0
+   ],
+   "regret_geo": [
+    "fp",
+    0
+   ],
+   "regret_worst": [
+    "fp",
+    0
+   ],
+   "seconds": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::Case": {
+  "fields": {
+   "K": [
+    "int",
+    0
+   ],
+   "M": [
+    "int",
+    0
+   ],
+   "N": [
+    "int",
+    0
+   ],
+   "dens": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::ChainDec": {
+  "fields": {
+   "Bt": [
+    "int",
+    0
+   ],
+   "K": [
+    "int",
+    0
+   ],
+   "M": [
+    "int",
+    0
+   ],
+   "N": [
+    "int",
+    0
+   ],
+   "Zn": [
+    "int",
+    0
+   ],
+   "d": [
+    "int",
+    0
+   ],
+   "key": [
+    "int",
+    1
+   ],
+   "kind": [
+    "int",
+    0
+   ],
+   "t_fused": [
+    "fp",
+    0
+   ],
+   "t_pair": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::Coo": {
+  "fields": {
+   "ad_": [
+    "fp",
+    1
+   ],
+   "ad_ok_": [
+    "int",
+    0
+   ],
+   "bytes_": [
+    "int",
+    0
+   ],
+   "cap_": [
+    "int",
+    0
+   ],
+   "csf_ready_": [
+    "int",
+    0
+   ],
+   "csf_root_": [
+    "int",
+    0
+   ],
+   "has_scratch_": [
+    "int",
+    0
+   ],
+   "key": [
+    "int",
+    1
+   ],
+   "order_": [
+    "int",
+    1
+   ],
+   "pc_": [
+    "int",
+    1
+   ],
+   "pc_ok_": [
+    "int",
+    0
+   ],
+   "phash_": [
+    "int",
+    0
+   ],
+   "reorders_": [
+    "int",
+    0
+   ],
+   "slack_bytes_": [
+    "int",
+    0
+   ],
+   "slack_off_": [
+    "int",
+    0
+   ],
+   "val": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {
+   "bitmap_bytes": "int",
+   "bitmap_fibres": "int",
+   "build_bitmaps": "int",
+   "bytes": "int",
+   "csf_ints_bound": "int",
+   "dense_bytes": "int",
+   "derived_bytes": "int",
+   "has_dense_mirror": "int",
+   "index_cached": "int",
+   "nnz": "int",
+   "numel": "int",
+   "original_key": "int",
+   "pattern_hash": "int",
+   "reorders": "int",
+   "slack_bytes": "int"
+  }
+ },
+ "logds::AGREE::coo::Coo::Bitmaps": {
+  "fields": {
+   "bits": [
+    "int",
+    2
+   ],
+   "bytes": [
+    "int",
+    0
+   ],
+   "fibres": [
+    "int",
+    0
+   ],
+   "order": [
+    "int",
+    1
+   ],
+   "pre": [
+    "int",
+    2
+   ],
+   "slot": [
+    "int",
+    2
+   ],
+   "words": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::CooCursor": {
+  "fields": {
+   "cap": [
+    "int",
+    0
+   ],
+   "off": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::Cursor": {
+  "fields": {
+   "cells": [
+    "int",
+    0
+   ],
+   "peak_batch_cells": [
+    "int",
+    0
+   ],
+   "sorted": [
+    "int",
+    0
+   ],
+   "unique": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "next": "int"
+  }
+ },
+ "logds::AGREE::coo::Dec": {
+  "fields": {
+   "axis": [
+    "int",
+    1
+   ],
+   "ld": [
+    "int",
+    1
+   ],
+   "r": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::Decomp": {
+  "fields": {
+   "carrier": [
+    "int",
+    0
+   ],
+   "t_cells": [
+    "fp",
+    0
+   ],
+   "t_flops": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::DenseCursor": {
+  "fields": {
+   "cap": [
+    "int",
+    0
+   ],
+   "chunk": [
+    "int",
+    0
+   ],
+   "ext": [
+    "int",
+    0
+   ],
+   "kept": [
+    "int",
+    0
+   ],
+   "keys": [
+    "int",
+    1
+   ],
+   "mirror": [
+    "int",
+    0
+   ],
+   "off": [
+    "int",
+    0
+   ],
+   "tile": [
+    "int",
+    0
+   ],
+   "vals": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::DenseRun": {
+  "fields": {
+   "chunk": [
+    "int",
+    0
+   ],
+   "mirror": [
+    "int",
+    0
+   ],
+   "tile": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "extent": "int"
+  }
+ },
+ "logds::AGREE::coo::Derived": {
+  "fields": {
+   "ints": [
+    "int",
+    1
+   ],
+   "level_axis": [
+    "int",
+    1
+   ],
+   "perm": [
+    "int",
+    1
+   ],
+   "root": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::DispatchConstants": {
+  "fields": {
+   "dense_alloc_far_ns": [
+    "fp",
+    0
+   ],
+   "dense_alloc_ns": [
+    "fp",
+    0
+   ],
+   "dense_gate": [
+    "fp",
+    0
+   ],
+   "dense_kn_ns": [
+    "fp",
+    0
+   ],
+   "dense_node_model": [
+    "fp",
+    0
+   ],
+   "dense_perm_ns": [
+    "fp",
+    0
+   ],
+   "dense_target": [
+    "fp",
+    0
+   ],
+   "dense_target_far": [
+    "fp",
+    0
+   ],
+   "extract_mis": [
+    "fp",
+    0
+   ],
+   "extract_nnz": [
+    "fp",
+    0
+   ],
+   "extract_scan": [
+    "fp",
+    0
+   ],
+   "fused_cell_ns": [
+    "fp",
+    0
+   ],
+   "fused_fixed_us": [
+    "fp",
+    0
+   ],
+   "fused_mac_ns": [
+    "fp",
+    0
+   ],
+   "fused_row_ns": [
+    "fp",
+    0
+   ],
+   "gemm_call_ns": [
+    "fp",
+    0
+   ],
+   "gemm_fixed_us": [
+    "fp",
+    0
+   ],
+   "gemm_kn_ns": [
+    "fp",
+    0
+   ],
+   "gemm_mac_ns": [
+    "fp",
+    0
+   ],
+   "gemm_mn_ns": [
+    "fp",
+    0
+   ],
+   "gemm_naive_ns": [
+    "fp",
+    0
+   ],
+   "gemm_ridge_n": [
+    "fp",
+    0
+   ],
+   "heap_visit": [
+    "fp",
+    0
+   ],
+   "inner_visit_ns": [
+    "fp",
+    0
+   ],
+   "join_cell_ns": [
+    "fp",
+    0
+   ],
+   "join_fixed_us": [
+    "fp",
+    0
+   ],
+   "join_mac_multi_ns": [
+    "fp",
+    0
+   ],
+   "join_mac_ns": [
+    "fp",
+    0
+   ],
+   "join_visit_ns": [
+    "fp",
+    0
+   ],
+   "llc_cells": [
+    "fp",
+    0
+   ],
+   "merge_sorted": [
+    "fp",
+    0
+   ],
+   "mkl_cell_ns": [
+    "fp",
+    0
+   ],
+   "mkl_fixed_us": [
+    "fp",
+    0
+   ],
+   "mkl_mac_ns": [
+    "fp",
+    0
+   ],
+   "mkl_row_ns": [
+    "fp",
+    0
+   ],
+   "out_cell": [
+    "fp",
+    0
+   ],
+   "reduce_dense_ns": [
+    "fp",
+    0
+   ],
+   "reduce_sparse_ns": [
+    "fp",
+    0
+   ],
+   "rows_far_ns": [
+    "fp",
+    0
+   ],
+   "rows_fixed_us": [
+    "fp",
+    0
+   ],
+   "rows_nnzN_ns": [
+    "fp",
+    0
+   ],
+   "rows_rowNZ_ns": [
+    "fp",
+    0
+   ],
+   "rows_row_ns": [
+    "fp",
+    0
+   ],
+   "scatter": [
+    "fp",
+    0
+   ],
+   "stats_min_nnz": [
+    "fp",
+    0
+   ],
+   "tile_overhead": [
+    "fp",
+    0
+   ],
+   "zero": [
+    "fp",
+    0
+   ],
+   "zero_far": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::EinsumStats": {
+  "fields": {
+   "bitmap_bytes": [
+    "int",
+    0
+   ],
+   "bitmap_fibres": [
+    "int",
+    0
+   ],
+   "convert_ms": [
+    "fp",
+    0
+   ],
+   "finish_ms": [
+    "fp",
+    0
+   ],
+   "join_ms": [
+    "fp",
+    0
+   ],
+   "out_nnz": [
+    "int",
+    0
+   ],
+   "out_sorted_for_free": [
+    "int",
+    0
+   ],
+   "reorders": [
+    "int",
+    0
+   ],
+   "visits": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::EinsumStream": {
+  "fields": {},
+  "methods": {
+   "passes": "int",
+   "peak_cells": "int",
+   "pull": "int",
+   "sorted": "int",
+   "unique": "int",
+   "visits": "int"
+  }
+ },
+ "logds::AGREE::coo::Equation": {
+  "fields": {
+   "chr": [
+    "int",
+    1
+   ],
+   "has_repeat": [
+    "int",
+    0
+   ],
+   "id": [
+    "int",
+    0
+   ],
+   "in_mask": [
+    "int",
+    1
+   ],
+   "lab": [
+    "int",
+    2
+   ],
+   "nin": [
+    "int",
+    0
+   ],
+   "nlab": [
+    "int",
+    0
+   ],
+   "nout": [
+    "int",
+    0
+   ],
+   "out": [
+    "int",
+    1
+   ],
+   "out_mask": [
+    "int",
+    0
+   ],
+   "rank": [
+    "int",
+    1
+   ],
+   "text": [
+    "int",
+    1
+   ],
+   "text_len": [
+    "int",
+    0
+   ],
+   "valid": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "in": "int",
+   "kept": "int"
+  }
+ },
+ "logds::AGREE::coo::Fit": {
+  "fields": {
+   "coef": [
+    "fp",
+    1
+   ],
+   "n": [
+    "int",
+    0
+   ],
+   "rms_log": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::GradResult": {
+  "fields": {
+   "grad": [
+    "fp",
+    2
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::Item": {
+  "fields": {
+   "dense": [
+    "fp",
+    1
+   ],
+   "derived": [
+    "int",
+    0
+   ],
+   "ones": [
+    "int",
+    0
+   ],
+   "own_dense": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {
+   "is_sparse": "int"
+  }
+ },
+ "logds::AGREE::coo::JoinCursor": {
+  "fields": {
+   "cap": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::JoinPlan": {
+  "fields": {
+   "inner": [
+    "fp",
+    0
+   ],
+   "inner_nd": [
+    "int",
+    0
+   ],
+   "interm_cells": [
+    "fp",
+    0
+   ],
+   "leaf": [
+    "fp",
+    0
+   ],
+   "leaves": [
+    "fp",
+    0
+   ],
+   "out_cells": [
+    "fp",
+    0
+   ],
+   "out_elems": [
+    "fp",
+    0
+   ],
+   "pairwise": [
+    "int",
+    0
+   ],
+   "scan": [
+    "fp",
+    0
+   ],
+   "single": [
+    "int",
+    0
+   ],
+   "steps": [
+    "int",
+    0
+   ],
+   "visits": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::JoinPrep": {
+  "fields": {
+   "convert_ms": [
+    "fp",
+    0
+   ],
+   "dry": [
+    "int",
+    0
+   ],
+   "lead": [
+    "int",
+    0
+   ],
+   "n_outer": [
+    "int",
+    0
+   ],
+   "no_runs": [
+    "int",
+    0
+   ],
+   "ones_store": [
+    "fp",
+    2
+   ],
+   "ostride": [
+    "int",
+    1
+   ],
+   "partial": [
+    "int",
+    0
+   ],
+   "pred_inner": [
+    "fp",
+    0
+   ],
+   "pred_inner_nd": [
+    "int",
+    0
+   ],
+   "pred_leaf_sp": [
+    "fp",
+    0
+   ],
+   "pred_leaves": [
+    "fp",
+    0
+   ],
+   "pred_out_cells": [
+    "fp",
+    0
+   ],
+   "pred_scan": [
+    "fp",
+    0
+   ],
+   "pred_visits": [
+    "fp",
+    0
+   ],
+   "runs_ok": [
+    "int",
+    0
+   ],
+   "single": [
+    "int",
+    0
+   ],
+   "sz": [
+    "int",
+    1
+   ],
+   "want_runs": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::Kept": {
+  "fields": {
+   "E": [
+    "int",
+    0
+   ],
+   "ident": [
+    "int",
+    0
+   ],
+   "inv": [
+    "int",
+    1
+   ],
+   "list": [
+    "int",
+    1
+   ]
+  },
+  "methods": {
+   "new_of": "int",
+   "old_of": "int",
+   "size": "int"
+  }
+ },
+ "logds::AGREE::coo::NamedParam": {
+  "fields": {
+   "DispatchConstants": [
+    "fp",
+    0
+   ],
+   "name": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::NcCoo": {
+  "fields": {},
+  "methods": {
+   "nnz": "int"
+  }
+ },
+ "logds::AGREE::coo::NcCooImpl": {
+  "fields": {
+   "key": [
+    "int",
+    0
+   ],
+   "val": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::NcCsf": {
+  "fields": {},
+  "methods": {
+   "nnz": "int"
+  }
+ },
+ "logds::AGREE::coo::NcCsfImpl": {
+  "fields": {
+   "idx": [
+    "int",
+    1
+   ],
+   "ptr": [
+    "int",
+    1
+   ],
+   "vals": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::NpyArray": {
+  "fields": {
+   "f32": [
+    "fp",
+    1
+   ],
+   "f64": [
+    "fp",
+    1
+   ],
+   "i64": [
+    "int",
+    1
+   ],
+   "shape": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::Op": {
+  "fields": {
+   "dn": [
+    "fp",
+    1
+   ],
+   "own_dn": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {
+   "is_sparse": "int"
+  }
+ },
+ "logds::AGREE::coo::PairCls": {
+  "fields": {
+   "Bt": [
+    "int",
+    0
+   ],
+   "K": [
+    "int",
+    0
+   ],
+   "M": [
+    "int",
+    0
+   ],
+   "N": [
+    "int",
+    0
+   ],
+   "b": [
+    "int",
+    1
+   ],
+   "k": [
+    "int",
+    1
+   ],
+   "m": [
+    "int",
+    1
+   ],
+   "n": [
+    "int",
+    1
+   ],
+   "nb": [
+    "int",
+    0
+   ],
+   "nk": [
+    "int",
+    0
+   ],
+   "nm": [
+    "int",
+    0
+   ],
+   "nn": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::PatternCost": {
+  "fields": {
+   "cells": [
+    "fp",
+    0
+   ],
+   "contracted": [
+    "fp",
+    0
+   ],
+   "fused_work": [
+    "fp",
+    0
+   ],
+   "nnz": [
+    "fp",
+    0
+   ],
+   "t_cells": [
+    "fp",
+    0
+   ],
+   "t_flops": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::Plan": {
+  "fields": {
+   "budget_bucket": [
+    "int",
+    0
+   ],
+   "chunk": [
+    "int",
+    0
+   ],
+   "dense_fits": [
+    "int",
+    0
+   ],
+   "est_dense": [
+    "fp",
+    0
+   ],
+   "est_dense_unf": [
+    "fp",
+    0
+   ],
+   "est_out_cells": [
+    "fp",
+    0
+   ],
+   "est_sparse": [
+    "fp",
+    0
+   ],
+   "has_alt": [
+    "int",
+    0
+   ],
+   "kept": [
+    "int",
+    0
+   ],
+   "kept_fraction": [
+    "fp",
+    0
+   ],
+   "meas": [
+    "fp",
+    1
+   ],
+   "peak": [
+    "fp",
+    0
+   ],
+   "prefiltered": [
+    "int",
+    0
+   ],
+   "prereduced": [
+    "int",
+    0
+   ],
+   "red_dense_elems": [
+    "fp",
+    0
+   ],
+   "red_ns": [
+    "fp",
+    0
+   ],
+   "red_sparse_nnz": [
+    "fp",
+    0
+   ],
+   "runs": [
+    "int",
+    1
+   ],
+   "tile_l": [
+    "int",
+    0
+   ],
+   "tiles": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::PlanHint": {
+  "fields": {
+   "k0": [
+    "int",
+    0
+   ],
+   "k1": [
+    "int",
+    0
+   ],
+   "meas_ms": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::PlanInfo": {
+  "fields": {
+   "analyse_ms": [
+    "fp",
+    0
+   ],
+   "budget_bytes": [
+    "int",
+    0
+   ],
+   "cache_hit": [
+    "int",
+    0
+   ],
+   "dense_fits": [
+    "int",
+    0
+   ],
+   "dense_peak_bytes": [
+    "fp",
+    0
+   ],
+   "est_dense_ns": [
+    "fp",
+    0
+   ],
+   "est_dense_unfiltered_ns": [
+    "fp",
+    0
+   ],
+   "est_out_cells": [
+    "fp",
+    0
+   ],
+   "est_sparse_ns": [
+    "fp",
+    0
+   ],
+   "exec_ms": [
+    "fp",
+    0
+   ],
+   "explored": [
+    "int",
+    0
+   ],
+   "header_decided": [
+    "int",
+    0
+   ],
+   "header_hit": [
+    "int",
+    0
+   ],
+   "kept_fraction": [
+    "fp",
+    0
+   ],
+   "meas_ms_dense": [
+    "fp",
+    0
+   ],
+   "meas_ms_sparse": [
+    "fp",
+    0
+   ],
+   "prefilter_ms": [
+    "fp",
+    0
+   ],
+   "prefiltered": [
+    "int",
+    0
+   ],
+   "prereduce_ms": [
+    "fp",
+    0
+   ],
+   "prereduced_operands": [
+    "int",
+    0
+   ],
+   "reduce_dense_elems": [
+    "fp",
+    0
+   ],
+   "reduce_sparse_nnz": [
+    "fp",
+    0
+   ],
+   "route": [
+    "int",
+    0
+   ],
+   "tile_extent": [
+    "int",
+    0
+   ],
+   "tile_label": [
+    "int",
+    0
+   ],
+   "tiles": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::Point": {
+  "fields": {
+   "K": [
+    "fp",
+    0
+   ],
+   "M": [
+    "fp",
+    0
+   ],
+   "N": [
+    "fp",
+    0
+   ],
+   "bare": [
+    "fp",
+    0
+   ],
+   "group": [
+    "int",
+    0
+   ],
+   "nnz": [
+    "fp",
+    0
+   ],
+   "t": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::PrecGuard": {
+  "fields": {
+   "on": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::RowSparse": {
+  "fields": {
+   "dims": [
+    "int",
+    1
+   ],
+   "nprefix": [
+    "int",
+    0
+   ],
+   "row": [
+    "int",
+    1
+   ],
+   "tail": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "bytes": "int",
+   "rows": "int"
+  }
+ },
+ "logds::AGREE::coo::RowsShape": {
+  "fields": {
+   "N": [
+    "fp",
+    0
+   ],
+   "Zn": [
+    "fp",
+    0
+   ],
+   "nnz": [
+    "fp",
+    0
+   ],
+   "out_cells": [
+    "fp",
+    0
+   ],
+   "rows": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::Slot": {
+  "fields": {
+   "h": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::State": {
+  "fields": {
+   "c0": [
+    "int",
+    0
+   ],
+   "cached": [
+    "int",
+    1
+   ],
+   "done": [
+    "int",
+    0
+   ],
+   "init": [
+    "int",
+    0
+   ],
+   "ostride": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::StepPred": {
+  "fields": {
+   "cells": [
+    "fp",
+    0
+   ],
+   "inner": [
+    "fp",
+    0
+   ],
+   "leaf": [
+    "fp",
+    0
+   ],
+   "nnz": [
+    "fp",
+    0
+   ],
+   "visits": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::StreamCfg": {
+  "fields": {
+   "cap": [
+    "int",
+    0
+   ],
+   "partial": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::StreamOptions": {
+  "fields": {
+   "allow_partial_sums": [
+    "int",
+    0
+   ],
+   "batch_cells": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::Struct": {
+  "fields": {
+   "c_a": [
+    "int",
+    1
+   ],
+   "c_b": [
+    "int",
+    1
+   ],
+   "c_e": [
+    "int",
+    1
+   ],
+   "c_ready": [
+    "int",
+    0
+   ],
+   "flat": [
+    "int",
+    1
+   ],
+   "key": [
+    "int",
+    0
+   ],
+   "off": [
+    "int",
+    2
+   ],
+   "t_col": [
+    "int",
+    1
+   ],
+   "t_e": [
+    "int",
+    1
+   ],
+   "t_flat": [
+    "int",
+    1
+   ],
+   "t_ptr": [
+    "int",
+    1
+   ],
+   "t_ready": [
+    "int",
+    0
+   ],
+   "t_row": [
+    "int",
+    1
+   ],
+   "used": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::Table": {
+  "fields": {
+   "index": [
+    "int",
+    2
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::VItem": {
+  "fields": {
+   "nnz": [
+    "fp",
+    0
+   ],
+   "sparse": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::batched::Live": {
+  "fields": {
+   "col": [
+    "int",
+    1
+   ],
+   "ptr": [
+    "int",
+    1
+   ],
+   "rows": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::batched::Shape": {
+  "fields": {
+   "Bt": [
+    "int",
+    0
+   ],
+   "K": [
+    "int",
+    0
+   ],
+   "M": [
+    "int",
+    0
+   ],
+   "N": [
+    "int",
+    0
+   ],
+   "nprefix": [
+    "int",
+    0
+   ],
+   "si": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::batched::Stats": {
+  "fields": {
+   "N": [
+    "fp",
+    0
+   ],
+   "live_rows": [
+    "fp",
+    0
+   ],
+   "nnz": [
+    "fp",
+    0
+   ],
+   "rows_total": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::canon::Entry": {
+  "fields": {
+   "hash": [
+    "int",
+    0
+   ],
+   "idx": [
+    "int",
+    1
+   ],
+   "nnz": [
+    "int",
+    0
+   ],
+   "perm": [
+    "int",
+    1
+   ],
+   "src_order": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::canon::Result": {
+  "fields": {
+   "perm": [
+    "int",
+    1
+   ],
+   "permute_ns": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::chainsp::Costs": {
+  "fields": {
+   "dense": [
+    "fp",
+    0
+   ],
+   "sparse": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::chainsp::Offs": {
+  "fields": {
+   "key": [
+    "int",
+    0
+   ],
+   "ob": [
+    "int",
+    1
+   ],
+   "tb": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::chainsp::Parsed": {
+  "fields": {
+   "ok": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::chainsp::Plan": {
+  "fields": {
+   "dense_flops": [
+    "fp",
+    0
+   ],
+   "est_ns": [
+    "fp",
+    0
+   ],
+   "first": [
+    "int",
+    0
+   ],
+   "ok": [
+    "int",
+    0
+   ],
+   "si": [
+    "int",
+    0
+   ],
+   "sparse_flops": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::machine::CachePoint": {
+  "fields": {
+   "bytes": [
+    "int",
+    0
+   ],
+   "ns": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::machine::CacheProfile": {
+  "fields": {
+   "cliffs_found": [
+    "int",
+    0
+   ],
+   "dram_ns": [
+    "fp",
+    0
+   ],
+   "l1_bytes": [
+    "fp",
+    0
+   ],
+   "l1_ns": [
+    "fp",
+    0
+   ],
+   "l2_bytes": [
+    "fp",
+    0
+   ],
+   "l3_bytes": [
+    "fp",
+    0
+   ],
+   "l3_knee_bytes": [
+    "fp",
+    0
+   ],
+   "l3_sat_bytes": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::machine::Est": {
+  "fields": {
+   "batches": [
+    "int",
+    0
+   ],
+   "ok": [
+    "int",
+    0
+   ],
+   "spread": [
+    "fp",
+    0
+   ],
+   "v": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::machine::Field": {
+  "fields": {
+   "Machine": [
+    "fp",
+    0
+   ],
+   "name": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::machine::L3Estimate": {
+  "fields": {
+   "knee_bytes": [
+    "fp",
+    0
+   ],
+   "midpoint_bytes": [
+    "fp",
+    0
+   ],
+   "ok": [
+    "int",
+    0
+   ],
+   "saturation_bytes": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::machine::Machine": {
+  "fields": {
+   "dram_ns": [
+    "fp",
+    0
+   ],
+   "from_file": [
+    "int",
+    0
+   ],
+   "hp2_us": [
+    "fp",
+    0
+   ],
+   "hp4_us": [
+    "fp",
+    0
+   ],
+   "kLatMinLog2": [
+    "int",
+    0
+   ],
+   "kLatN": [
+    "int",
+    0
+   ],
+   "l1_bytes": [
+    "fp",
+    0
+   ],
+   "l1_ns": [
+    "fp",
+    0
+   ],
+   "l2_bytes": [
+    "fp",
+    0
+   ],
+   "l3_bytes": [
+    "fp",
+    0
+   ],
+   "l3_knee_bytes": [
+    "fp",
+    0
+   ],
+   "l3_sat_bytes": [
+    "fp",
+    0
+   ],
+   "lat_ns": [
+    "fp",
+    1
+   ],
+   "llc_cells": [
+    "fp",
+    0
+   ],
+   "llc_eff_cells": [
+    "fp",
+    0
+   ],
+   "min_dflops": [
+    "fp",
+    0
+   ],
+   "simd_f32_lanes": [
+    "fp",
+    0
+   ],
+   "simd_f64_lanes": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {
+   "latency_ns": "fp",
+   "llc_spill": "fp",
+   "llc_utilization": "fp"
+  }
+ },
+ "logds::AGREE::coo::machine::Node": {
+  "fields": {
+   "pad": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::prior::Model": {
+  "fields": {
+   "sig": [
+    "fp",
+    0
+   ],
+   "w": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::prior::Op": {
+  "fields": {
+   "dims": [
+    "fp",
+    1
+   ],
+   "nnz": [
+    "fp",
+    0
+   ],
+   "rho": [
+    "fp",
+    0
+   ],
+   "sparse": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::prior::Prior": {
+  "fields": {
+   "feats": [
+    "int",
+    1
+   ],
+   "kappa": [
+    "fp",
+    0
+   ],
+   "mu": [
+    "fp",
+    1
+   ],
+   "ok": [
+    "int",
+    0
+   ],
+   "routes": [
+    "int",
+    0
+   ],
+   "sd": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::AlgorithmEntry": {
+  "fields": {
+   "priority": [
+    "int",
+    0
+   ],
+   "taken": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::AutoRegisterAlgorithm": {
+  "fields": {
+   "priority": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::BindScope": {
+  "fields": {
+   "prev_pinned": [
+    "int",
+    0
+   ],
+   "prev_stream": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::Candidate": {
+  "fields": {
+   "conversion_ms": [
+    "fp",
+    0
+   ],
+   "expert_mean": [
+    "fp",
+    0
+   ],
+   "expert_pok": [
+    "fp",
+    0
+   ],
+   "expert_sd": [
+    "fp",
+    0
+   ],
+   "measured": [
+    "int",
+    0
+   ],
+   "neighbour_dist": [
+    "fp",
+    0
+   ],
+   "predicted_ms": [
+    "fp",
+    0
+   ],
+   "ratio_max": [
+    "fp",
+    0
+   ],
+   "ratio_mean": [
+    "fp",
+    0
+   ],
+   "ratio_min": [
+    "fp",
+    0
+   ],
+   "reliable": [
+    "int",
+    0
+   ],
+   "threads": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::CaseFeat": {
+  "fields": {
+   "avail": [
+    "int",
+    0
+   ],
+   "v": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::CaseFeatArr": {
+  "fields": {
+   "avail": [
+    "int",
+    1
+   ],
+   "present": [
+    "int",
+    0
+   ],
+   "v": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {
+   "has": "int"
+  }
+ },
+ "logds::AGREE::coo::routes::Cls": {
+  "fields": {
+   "batch": [
+    "int",
+    0
+   ],
+   "contracted": [
+    "int",
+    0
+   ],
+   "freeidx": [
+    "int",
+    0
+   ],
+   "ops": [
+    "int",
+    0
+   ],
+   "out": [
+    "int",
+    0
+   ],
+   "sparse": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::Cutoffs": {
+  "fields": {
+   "by_class": [
+    "int",
+    0
+   ],
+   "min_dflops": [
+    "fp",
+    0
+   ],
+   "min_out": [
+    "fp",
+    0
+   ],
+   "min_work": [
+    "fp",
+    0
+   ],
+   "thr": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::DecParams": {
+  "fields": {
+   "canon": [
+    "fp",
+    0
+   ],
+   "canon_legacy": [
+    "fp",
+    0
+   ],
+   "experts": [
+    "fp",
+    0
+   ],
+   "explore_unreliable": [
+    "fp",
+    0
+   ],
+   "fast": [
+    "fp",
+    0
+   ],
+   "features": [
+    "fp",
+    0
+   ],
+   "gate": [
+    "fp",
+    0
+   ],
+   "gate_verify": [
+    "fp",
+    0
+   ],
+   "gateway": [
+    "fp",
+    0
+   ],
+   "gbm": [
+    "fp",
+    0
+   ],
+   "kmax": [
+    "fp",
+    0
+   ],
+   "lambda": [
+    "fp",
+    0
+   ],
+   "mask_ns_cell": [
+    "fp",
+    0
+   ],
+   "min_ok": [
+    "fp",
+    0
+   ],
+   "planner_density": [
+    "fp",
+    0
+   ],
+   "prior": [
+    "fp",
+    0
+   ],
+   "risk": [
+    "fp",
+    0
+   ],
+   "router": [
+    "fp",
+    0
+   ],
+   "small_dflops": [
+    "fp",
+    0
+   ],
+   "student": [
+    "fp",
+    0
+   ],
+   "tape": [
+    "fp",
+    0
+   ],
+   "topk": [
+    "fp",
+    0
+   ],
+   "tree": [
+    "fp",
+    0
+   ],
+   "veto_m": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::DecisionSlot": {
+  "fields": {
+   "age": [
+    "int",
+    0
+   ],
+   "cand_mask": [
+    "int",
+    0
+   ],
+   "decisions": [
+    "int",
+    0
+   ],
+   "key": [
+    "int",
+    0
+   ],
+   "replay": [
+    "int",
+    0
+   ],
+   "replays": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::Fb": {
+  "fields": {
+   "ms": [
+    "fp",
+    0
+   ],
+   "n": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::FbState": {
+  "fields": {
+   "calls": [
+    "int",
+    0
+   ],
+   "m": [
+    "int",
+    0
+   ],
+   "queries": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::Feat": {
+  "fields": {
+   "v": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::FeatTable": {
+  "fields": {
+   "id": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::GateMask": {
+  "fields": {
+   "n": [
+    "int",
+    0
+   ],
+   "w": [
+    "int",
+    1
+   ]
+  },
+  "methods": {
+   "test": "int"
+  }
+ },
+ "logds::AGREE::coo::routes::GatewayPick": {
+  "fields": {
+   "score": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::GwRank": {
+  "fields": {
+   "nr": [
+    "int",
+    0
+   ],
+   "sc": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::HeaderNums": {
+  "fields": {
+   "anumel": [
+    "fp",
+    0
+   ],
+   "dflops": [
+    "fp",
+    0
+   ],
+   "out_cells": [
+    "fp",
+    0
+   ],
+   "summed": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::IdSnap": {
+  "fields": {
+   "v": [
+    "int",
+    2
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::LiveCache": {
+  "fields": {
+   "m": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::LiveCacheN": {
+  "fields": {
+   "m": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::MemEntry": {
+  "fields": {
+   "lc": [
+    "fp",
+    0
+   ],
+   "ld": [
+    "fp",
+    0
+   ],
+   "lw": [
+    "fp",
+    0
+   ],
+   "ms": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::Model": {
+  "fields": {
+   "coef": [
+    "fp",
+    1
+   ],
+   "cv_error": [
+    "fp",
+    0
+   ],
+   "ids": [
+    "int",
+    2
+   ]
+  },
+  "methods": {
+   "eval": "fp"
+  }
+ },
+ "logds::AGREE::coo::routes::PE": {
+  "fields": {
+   "key": [
+    "int",
+    0
+   ],
+   "ok": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::Pending": {
+  "fields": {
+   "cv": [
+    "fp",
+    0
+   ],
+   "into": [
+    "int",
+    0
+   ],
+   "tc": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::PhaseScope": {
+  "fields": {
+   "prev": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::RK": {
+  "fields": {
+   "T": [
+    "int",
+    0
+   ],
+   "id": [
+    "int",
+    0
+   ],
+   "ri": [
+    "int",
+    0
+   ],
+   "s": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::Range": {
+  "fields": {
+   "hi": [
+    "fp",
+    0
+   ],
+   "id": [
+    "int",
+    0
+   ],
+   "lo": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::Reg": {
+  "fields": {
+   "params": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::Request": {
+  "fields": {
+   "allow_specialised": [
+    "int",
+    0
+   ],
+   "explore_after": [
+    "int",
+    0
+   ],
+   "phase": [
+    "int",
+    0
+   ],
+   "threads": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::RequestScope": {
+  "fields": {
+   "prev_phase": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::Res": {
+  "fields": {
+   "nreg": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::Rg": {
+  "fields": {
+   "hi": [
+    "fp",
+    0
+   ],
+   "lo": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::Route": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "dense_args": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "id": [
+    "int",
+    0
+   ],
+   "index": [
+    "int",
+    0
+   ],
+   "legacy": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ],
+   "probe": [
+    "int",
+    1
+   ],
+   "probe_id": [
+    "int",
+    0
+   ],
+   "run": [
+    "int",
+    1
+   ],
+   "tspmm": [
+    "int",
+    0
+   ],
+   "xfam": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::RouteInfo": {
+  "fields": {
+   "explored": [
+    "int",
+    0
+   ],
+   "measured": [
+    "int",
+    0
+   ],
+   "predicted_ms": [
+    "fp",
+    0
+   ],
+   "qkey": [
+    "int",
+    0
+   ],
+   "ran_ms": [
+    "fp",
+    0
+   ],
+   "specialised": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::RouteMeta": {
+  "fields": {
+   "witness_bwd": [
+    "int",
+    0
+   ],
+   "witness_mirror": [
+    "int",
+    0
+   ],
+   "witness_pattern": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::SigKey": {
+  "fields": {
+   "a": [
+    "int",
+    0
+   ],
+   "b": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::Slots": {
+  "fields": {
+   "v": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::Source": {
+  "fields": {
+   "verified": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::Src": {
+  "fields": {
+   "verified": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::St": {
+  "fields": {
+   "n": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::StageT": {
+  "fields": {
+   "fp": [
+    "fp",
+    1
+   ],
+   "n": [
+    "int",
+    0
+   ],
+   "sub": [
+    "fp",
+    1
+   ],
+   "t": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::StrategyDoc": {
+  "fields": {
+   "space": [
+    "int",
+    1
+   ],
+   "summary": [
+    "int",
+    1
+   ],
+   "time": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::Term": {
+  "fields": {
+   "coef": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::WL": {
+  "fields": {
+   "a": [
+    "int",
+    1
+   ],
+   "n": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "empty": "int"
+  }
+ },
+ "logds::AGREE::coo::routes::Witness": {
+  "fields": {
+   "bwd": [
+    "int",
+    0
+   ],
+   "mirror": [
+    "int",
+    0
+   ],
+   "pattern": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::algo::BatchedStreamTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::algo::BatchedTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::algo::ChainspTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::algo::DfstarTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "dense_args": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::algo::NdvecEinsumTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::algo::OuterDenseTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::algo::OuterEmitTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::algo::RowsChainTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::algo::SddmmBlockedCooTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::algo::SddmmBlockedTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::algo::SddmmCellvecCooTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::algo::SddmmCellvecTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::algo::SddmmColsortedCooTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::algo::SddmmColsortedDenseTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::algo::SddmmCooTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::algo::SddmmFusedCooTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::algo::SddmmFusedDenseTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::algo::SddmmPatternTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::algo::SddmmStripCooTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::algo::SddmmStripDenseTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::algo::SddmmTiledTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::algo::SddmmTilemaskCooTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::algo::SddmmTilemaskDenseTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::algo::SpgemmTwoPhaseTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::algo::StarTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::algo::StreamAutoTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::algo::TapeTraits": {
+  "fields": {
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::algo::TspmmTraits": {
+  "fields": {
+   "L1": [
+    "int",
+    0
+   ],
+   "automatic": [
+    "int",
+    0
+   ],
+   "exploits_pattern": [
+    "int",
+    0
+   ],
+   "parallel": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::experts::Cls": {
+  "fields": {
+   "icpt": [
+    "fp",
+    1
+   ],
+   "key": [
+    "int",
+    1
+   ],
+   "lin": [
+    "fp",
+    1
+   ],
+   "n": [
+    "int",
+    0
+   ],
+   "np": [
+    "int",
+    0
+   ],
+   "slope": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::experts::Expert": {
+  "fields": {
+   "const_time": [
+    "fp",
+    0
+   ],
+   "has_const_time": [
+    "int",
+    0
+   ],
+   "has_okconst": [
+    "int",
+    0
+   ],
+   "okconst": [
+    "fp",
+    0
+   ],
+   "rows": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::experts::Forest": {
+  "fields": {
+   "feat": [
+    "int",
+    1
+   ],
+   "left": [
+    "int",
+    1
+   ],
+   "right": [
+    "int",
+    1
+   ],
+   "root": [
+    "int",
+    1
+   ],
+   "thr": [
+    "fp",
+    1
+   ],
+   "val": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {
+   "empty": "int"
+  }
+ },
+ "logds::AGREE::coo::routes::experts::Gateway": {
+  "fields": {
+   "kLin": [
+    "int",
+    0
+   ],
+   "kPad": [
+    "int",
+    0
+   ],
+   "kSeg": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "empty": "int",
+   "key": "int",
+   "padded": "int",
+   "routes": "int",
+   "score": "int"
+  }
+ },
+ "logds::AGREE::coo::routes::experts::GatewayX": {
+  "fields": {
+   "d": [
+    "fp",
+    0
+   ],
+   "de": [
+    "fp",
+    0
+   ],
+   "nd": [
+    "fp",
+    0
+   ],
+   "ns": [
+    "fp",
+    0
+   ],
+   "oc": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::experts::GbmBooster": {
+  "fields": {
+   "cat_end": [
+    "int",
+    1
+   ],
+   "cat_off": [
+    "int",
+    1
+   ],
+   "cat_val": [
+    "int",
+    1
+   ],
+   "feat": [
+    "int",
+    1
+   ],
+   "flag": [
+    "int",
+    1
+   ],
+   "left": [
+    "int",
+    1
+   ],
+   "right": [
+    "int",
+    1
+   ],
+   "root": [
+    "int",
+    1
+   ],
+   "thr": [
+    "fp",
+    1
+   ],
+   "val": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {
+   "empty": "int",
+   "raw": "fp"
+  }
+ },
+ "logds::AGREE::coo::routes::experts::GbmModel": {
+  "fields": {
+   "has_ok": [
+    "int",
+    0
+   ],
+   "i25": [
+    "int",
+    0
+   ],
+   "i50": [
+    "int",
+    0
+   ],
+   "i75": [
+    "int",
+    0
+   ],
+   "init": [
+    "fp",
+    1
+   ],
+   "ok_const": [
+    "fp",
+    0
+   ],
+   "order": [
+    "int",
+    1
+   ],
+   "routes": [
+    "int",
+    1
+   ],
+   "special": [
+    "int",
+    1
+   ],
+   "taus": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {
+   "code": "int",
+   "empty": "int",
+   "predict": "fp"
+  }
+ },
+ "logds::AGREE::coo::routes::experts::GbmParity": {
+  "fields": {
+   "max_ok": [
+    "fp",
+    0
+   ],
+   "max_q": [
+    "fp",
+    0
+   ],
+   "rows": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::experts::Layer": {
+  "fields": {
+   "b": [
+    "fp",
+    1
+   ],
+   "in": [
+    "int",
+    0
+   ],
+   "out": [
+    "int",
+    0
+   ],
+   "w": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::experts::Model": {
+  "fields": {
+   "list": [
+    "int",
+    1
+   ],
+   "order": [
+    "int",
+    1
+   ],
+   "special": [
+    "int",
+    1
+   ]
+  },
+  "methods": {
+   "empty": "int"
+  }
+ },
+ "logds::AGREE::coo::routes::experts::Student": {
+  "fields": {
+   "delta": [
+    "fp",
+    0
+   ],
+   "has_heads": [
+    "int",
+    0
+   ],
+   "index": [
+    "int",
+    1
+   ],
+   "mu": [
+    "fp",
+    1
+   ],
+   "ood_tau": [
+    "fp",
+    0
+   ],
+   "order": [
+    "int",
+    1
+   ],
+   "p_min": [
+    "fp",
+    0
+   ],
+   "sd": [
+    "fp",
+    1
+   ],
+   "tau": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {
+   "empty": "int",
+   "find": "int",
+   "ood": "fp"
+  }
+ },
+ "logds::AGREE::coo::routes::kernels::Ids": {
+  "fields": {
+   "H2": [
+    "int",
+    0
+   ],
+   "N": [
+    "int",
+    0
+   ],
+   "P4": [
+    "int",
+    0
+   ],
+   "cells": [
+    "int",
+    0
+   ],
+   "flops": [
+    "int",
+    0
+   ],
+   "k": [
+    "int",
+    0
+   ],
+   "live": [
+    "int",
+    0
+   ],
+   "liveN": [
+    "int",
+    0
+   ],
+   "nA": [
+    "int",
+    0
+   ],
+   "nB": [
+    "int",
+    0
+   ],
+   "nnz": [
+    "int",
+    0
+   ],
+   "nnzN": [
+    "int",
+    0
+   ],
+   "nsh": [
+    "int",
+    0
+   ],
+   "out_cells": [
+    "int",
+    0
+   ],
+   "out_nnz": [
+    "int",
+    0
+   ],
+   "out_stored": [
+    "int",
+    0
+   ],
+   "red": [
+    "int",
+    0
+   ],
+   "rowsNZ": [
+    "int",
+    0
+   ],
+   "rowsZ": [
+    "int",
+    0
+   ],
+   "rows_ne": [
+    "int",
+    0
+   ],
+   "tcells": [
+    "int",
+    0
+   ],
+   "touch": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::routes::kernels::TapeCacheEntry": {
+  "fields": {
+   "dims": [
+    "int",
+    2
+   ],
+   "id": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::scratch::Buf": {
+  "fields": {
+   "n": [
+    "int",
+    0
+   ],
+   "p": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::spgemm::Csr": {
+  "fields": {
+   "cols": [
+    "int",
+    1
+   ],
+   "rp": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::spgemm::Stats": {
+  "fields": {
+   "flops": [
+    "fp",
+    0
+   ],
+   "numeric_ms": [
+    "fp",
+    0
+   ],
+   "out_nnz": [
+    "fp",
+    0
+   ],
+   "rows_nonempty": [
+    "fp",
+    0
+   ],
+   "symbolic_ms": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::star::Bits": {
+  "fields": {
+   "pre": [
+    "int",
+    1
+   ],
+   "w": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::star::Red": {
+  "fields": {
+   "key": [
+    "int",
+    1
+   ],
+   "val": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::star::Shape": {
+  "fields": {
+   "cells": [
+    "fp",
+    0
+   ],
+   "k": [
+    "int",
+    0
+   ],
+   "nnz": [
+    "fp",
+    0
+   ],
+   "nsh": [
+    "fp",
+    0
+   ],
+   "out_dims": [
+    "int",
+    1
+   ],
+   "outer": [
+    "fp",
+    0
+   ],
+   "red_est": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::star::Stats": {
+  "fields": {
+   "k": [
+    "int",
+    0
+   ],
+   "matches": [
+    "fp",
+    0
+   ],
+   "merge_ms": [
+    "fp",
+    0
+   ],
+   "nnz_total": [
+    "fp",
+    0
+   ],
+   "red_len_min": [
+    "fp",
+    0
+   ],
+   "red_len_total": [
+    "fp",
+    0
+   ],
+   "reduce_ms": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::tspmm::Pat": {
+  "fields": {
+   "Bt": [
+    "int",
+    0
+   ],
+   "C": [
+    "int",
+    0
+   ],
+   "R": [
+    "int",
+    0
+   ],
+   "bptr": [
+    "int",
+    1
+   ],
+   "ccol": [
+    "int",
+    1
+   ],
+   "cgrow": [
+    "int",
+    1
+   ],
+   "csrc": [
+    "int",
+    1
+   ],
+   "grow": [
+    "int",
+    1
+   ],
+   "has_csc": [
+    "int",
+    0
+   ],
+   "hash": [
+    "int",
+    0
+   ],
+   "k0": [
+    "int",
+    0
+   ],
+   "k1": [
+    "int",
+    0
+   ],
+   "km": [
+    "int",
+    0
+   ],
+   "nnz": [
+    "int",
+    0
+   ],
+   "optr": [
+    "int",
+    1
+   ],
+   "ord": [
+    "int",
+    1
+   ],
+   "orow": [
+    "int",
+    1
+   ],
+   "perm": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::tspmm::Shape": {
+  "fields": {
+   "Bt": [
+    "int",
+    0
+   ],
+   "C": [
+    "int",
+    0
+   ],
+   "N": [
+    "int",
+    0
+   ],
+   "R": [
+    "int",
+    0
+   ],
+   "axB": [
+    "int",
+    1
+   ],
+   "axC": [
+    "int",
+    1
+   ],
+   "axR": [
+    "int",
+    1
+   ],
+   "si": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::tune::Actual": {
+  "fields": {
+   "nnz": [
+    "fp",
+    0
+   ],
+   "rows": [
+    "fp",
+    0
+   ],
+   "stored": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::tune::BindSpec": {
+  "fields": {
+   "fresh": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::tune::C": {
+  "fields": {
+   "legacy": [
+    "fp",
+    0
+   ],
+   "spec": [
+    "fp",
+    0
+   ],
+   "work": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::tune::Comparison": {
+  "fields": {
+   "cases": [
+    "int",
+    0
+   ],
+   "losses": [
+    "int",
+    0
+   ],
+   "other_total": [
+    "fp",
+    0
+   ],
+   "ours_total": [
+    "fp",
+    0
+   ],
+   "wins": [
+    "int",
+    0
+   ],
+   "worst": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::tune::DecisionReport": {
+  "fields": {
+   "best_ms": [
+    "fp",
+    0
+   ],
+   "cases": [
+    "int",
+    0
+   ],
+   "chosen_ms": [
+    "fp",
+    0
+   ],
+   "regrets": [
+    "int",
+    0
+   ],
+   "worst_regret_ratio": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::tune::Design": {
+  "fields": {
+   "X": [
+    "fp",
+    2
+   ],
+   "aw": [
+    "fp",
+    0
+   ],
+   "y": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::tune::FitOptions": {
+  "fields": {
+   "abs_weight": [
+    "fp",
+    0
+   ],
+   "max_terms": [
+    "int",
+    0
+   ],
+   "min_gain": [
+    "fp",
+    0
+   ],
+   "min_ms": [
+    "fp",
+    0
+   ],
+   "nonneg": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::tune::FitResult": {
+  "fields": {
+   "baseline_error": [
+    "fp",
+    0
+   ],
+   "cv_error": [
+    "fp",
+    0
+   ],
+   "fit_error": [
+    "fp",
+    0
+   ],
+   "n": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::tune::Held": {
+  "fields": {
+   "dense": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::tune::MeasureOptions": {
+  "fields": {
+   "kept": [
+    "int",
+    0
+   ],
+   "max_dense_cells": [
+    "fp",
+    0
+   ],
+   "rep_rows": [
+    "int",
+    0
+   ],
+   "reps": [
+    "int",
+    0
+   ],
+   "session": [
+    "int",
+    0
+   ],
+   "stream": [
+    "int",
+    0
+   ],
+   "threads": [
+    "int",
+    1
+   ],
+   "verify": [
+    "int",
+    0
+   ],
+   "verify_max_cells": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::tune::Pt": {
+  "fields": {
+   "cells": [
+    "fp",
+    0
+   ],
+   "ms": [
+    "fp",
+    0
+   ],
+   "stored": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::tune::Restore": {
+  "fields": {
+   "on": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::tune::RouteCoverage": {
+  "fields": {
+   "failed_rows": [
+    "int",
+    0
+   ],
+   "ok_cases": [
+    "int",
+    0
+   ],
+   "ok_rows": [
+    "int",
+    0
+   ],
+   "placeholder_model": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::tune::Row": {
+  "fields": {
+   "avail": [
+    "int",
+    0
+   ],
+   "err": [
+    "fp",
+    0
+   ],
+   "est_ms": [
+    "fp",
+    0
+   ],
+   "feat": [
+    "fp",
+    0
+   ],
+   "ms": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::tune::Table": {
+  "fields": {},
+  "methods": {
+   "has_case": "int",
+   "merge_into_file": "int",
+   "read_csv": "int",
+   "read_wide": "int",
+   "write_csv": "int"
+  }
+ },
+ "logds::AGREE::coo::tune::TreeData": {
+  "fields": {
+   "est": [
+    "fp",
+    2
+   ],
+   "ms": [
+    "fp",
+    2
+   ],
+   "x": [
+    "fp",
+    2
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::tune::TreeOptions": {
+  "fields": {
+   "automatic_only": [
+    "int",
+    0
+   ],
+   "cap": [
+    "fp",
+    0
+   ],
+   "floor_ms": [
+    "fp",
+    0
+   ],
+   "log_cost": [
+    "int",
+    0
+   ],
+   "max_err": [
+    "fp",
+    0
+   ],
+   "ratio": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::tune::TreeReport": {
+  "fields": {
+   "const_ms": [
+    "fp",
+    0
+   ],
+   "exact": [
+    "fp",
+    0
+   ],
+   "mean_ratio": [
+    "fp",
+    0
+   ],
+   "n": [
+    "int",
+    0
+   ],
+   "oracle_ms": [
+    "fp",
+    0
+   ],
+   "tree_ms": [
+    "fp",
+    0
+   ],
+   "within5": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::tune::TuneCase": {
+  "fields": {
+   "phase": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::tune::WitnessCase": {
+  "fields": {
+   "dense": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::coo::tune::WitnessResult": {
+  "fields": {
+   "err": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::csf::Join": {
+  "fields": {
+   "D": [
+    "int",
+    0
+   ],
+   "cell_off": [
+    "int",
+    1
+   ],
+   "dense": [
+    "fp",
+    2
+   ],
+   "doff": [
+    "int",
+    1
+   ],
+   "dop": [
+    "int",
+    2
+   ],
+   "drow": [
+    "fp",
+    1
+   ],
+   "dstride": [
+    "int",
+    2
+   ],
+   "fid": [
+    "int",
+    1
+   ],
+   "free_": [
+    "int",
+    0
+   ],
+   "frow": [
+    "fp",
+    1
+   ],
+   "grp_ok_": [
+    "int",
+    0
+   ],
+   "gs_": [
+    "int",
+    0
+   ],
+   "gt_": [
+    "int",
+    0
+   ],
+   "hard_cap_": [
+    "int",
+    0
+   ],
+   "has_range": [
+    "int",
+    1
+   ],
+   "hi": [
+    "int",
+    1
+   ],
+   "hit": [
+    "int",
+    0
+   ],
+   "last_level": [
+    "int",
+    1
+   ],
+   "leaf": [
+    "int",
+    1
+   ],
+   "lo": [
+    "int",
+    1
+   ],
+   "n_contr_end": [
+    "int",
+    0
+   ],
+   "n_out": [
+    "int",
+    0
+   ],
+   "nd": [
+    "int",
+    1
+   ],
+   "nops": [
+    "int",
+    0
+   ],
+   "ns": [
+    "int",
+    1
+   ],
+   "out": [
+    "fp",
+    1
+   ],
+   "out_stride": [
+    "int",
+    1
+   ],
+   "overflow_": [
+    "int",
+    0
+   ],
+   "perm": [
+    "int",
+    2
+   ],
+   "rhi": [
+    "int",
+    1
+   ],
+   "rlo": [
+    "int",
+    1
+   ],
+   "rowcnt_": [
+    "int",
+    0
+   ],
+   "rowmode_": [
+    "int",
+    0
+   ],
+   "scratch": [
+    "fp",
+    1
+   ],
+   "size": [
+    "int",
+    1
+   ],
+   "slot_": [
+    "int",
+    1
+   ],
+   "sop": [
+    "int",
+    2
+   ],
+   "strat_": [
+    "int",
+    0
+   ],
+   "vals": [
+    "fp",
+    2
+   ],
+   "visits": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "finish": "fp",
+   "leafval": "fp",
+   "scatter_group": "int"
+  }
+ },
+ "logds::AGREE::csf::JoinStream": {
+  "fields": {
+   "free_": [
+    "int",
+    0
+   ],
+   "sorted_unique_": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "passes": "int",
+   "peak_cells": "int",
+   "pull": "int",
+   "pull_agg": "int",
+   "pull_merge": "int",
+   "sorted": "int",
+   "unique": "int",
+   "visits": "int"
+  }
+ },
+ "logds::AGREE::csf::JoinStream::Impl": {
+  "fields": {
+   "agg": [
+    "int",
+    0
+   ],
+   "agg_keys": [
+    "int",
+    1
+   ],
+   "agg_off": [
+    "int",
+    0
+   ],
+   "agg_vals": [
+    "fp",
+    1
+   ],
+   "empty": [
+    "int",
+    0
+   ],
+   "expected": [
+    "fp",
+    0
+   ],
+   "extent": [
+    "int",
+    0
+   ],
+   "heap": [
+    "int",
+    1
+   ],
+   "lead": [
+    "int",
+    0
+   ],
+   "merge": [
+    "int",
+    0
+   ],
+   "merged_pops": [
+    "int",
+    0
+   ],
+   "out_stride": [
+    "int",
+    1
+   ],
+   "passes": [
+    "int",
+    0
+   ],
+   "peak_cells": [
+    "int",
+    0
+   ],
+   "run_cap": [
+    "int",
+    0
+   ],
+   "size": [
+    "int",
+    1
+   ],
+   "slab_leaves": [
+    "int",
+    0
+   ],
+   "slab_lo": [
+    "int",
+    0
+   ],
+   "split_to": [
+    "int",
+    0
+   ],
+   "started": [
+    "int",
+    0
+   ],
+   "tmp_keys": [
+    "int",
+    1
+   ],
+   "tmp_vals": [
+    "fp",
+    1
+   ],
+   "visits_done": [
+    "int",
+    0
+   ],
+   "width": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::csf::Operand": {
+  "fields": {
+   "dense": [
+    "fp",
+    1
+   ],
+   "level_of_depth": [
+    "int",
+    1
+   ],
+   "stride_of_depth": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::csf::Rec": {
+  "fields": {
+   "out": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::csf::Run": {
+  "fields": {
+   "k": [
+    "int",
+    1
+   ],
+   "pos": [
+    "int",
+    0
+   ],
+   "v": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::csf::Snapshot": {
+  "fields": {
+   "depth": [
+    "int",
+    0
+   ],
+   "doff": [
+    "int",
+    1
+   ],
+   "est": [
+    "fp",
+    0
+   ],
+   "fid": [
+    "int",
+    1
+   ],
+   "hi": [
+    "int",
+    1
+   ],
+   "leaf": [
+    "int",
+    1
+   ],
+   "lo": [
+    "int",
+    1
+   ],
+   "ooff": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::csf::SparseOut": {
+  "fields": {
+   "block": [
+    "int",
+    0
+   ],
+   "keys": [
+    "int",
+    1
+   ],
+   "sorted": [
+    "int",
+    0
+   ],
+   "vals": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::csf::StreamAgg": {
+  "fields": {
+   "lead_depth": [
+    "int",
+    0
+   ],
+   "merge_runs": [
+    "int",
+    0
+   ],
+   "slab_leaves": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::csf::Tensor": {
+  "fields": {
+   "dims": [
+    "int",
+    1
+   ],
+   "idx": [
+    "int",
+    2
+   ],
+   "ptr": [
+    "int",
+    2
+   ],
+   "vals": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {
+   "bytes": "int",
+   "nnz": "int",
+   "order": "int"
+  }
+ },
+ "logds::AGREE::csf::Tuning": {
+  "fields": {
+   "adaptive": [
+    "int",
+    0
+   ],
+   "bitmaps": [
+    "int",
+    0
+   ],
+   "bm_div": [
+    "int",
+    0
+   ],
+   "bm_min": [
+    "int",
+    0
+   ],
+   "flush": [
+    "int",
+    0
+   ],
+   "fma": [
+    "int",
+    0
+   ],
+   "group": [
+    "int",
+    0
+   ],
+   "precision": [
+    "int",
+    0
+   ],
+   "ratio": [
+    "int",
+    0
+   ],
+   "simd_min": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::csf::View": {
+  "fields": {
+   "bm_bits": [
+    "int",
+    2
+   ],
+   "bm_pre": [
+    "int",
+    2
+   ],
+   "bm_slot": [
+    "int",
+    2
+   ],
+   "bm_words": [
+    "int",
+    1
+   ],
+   "idx": [
+    "int",
+    2
+   ],
+   "nnz": [
+    "int",
+    0
+   ],
+   "order": [
+    "int",
+    0
+   ],
+   "perm": [
+    "int",
+    1
+   ],
+   "ptr": [
+    "int",
+    2
+   ],
+   "root": [
+    "int",
+    0
+   ],
+   "vals": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::dense_fused::ChainShape": {
+  "fields": {
+   "A": [
+    "int",
+    0
+   ],
+   "B": [
+    "int",
+    0
+   ],
+   "C": [
+    "int",
+    0
+   ],
+   "D": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::dense_fused::Constants": {
+  "fields": {
+   "call_ns": [
+    "fp",
+    0
+   ],
+   "chain_enabled": [
+    "int",
+    0
+   ],
+   "gemm_ns_per_flop": [
+    "fp",
+    0
+   ],
+   "presum_max_bytes": [
+    "fp",
+    0
+   ],
+   "star_fused_ns_per_elem": [
+    "fp",
+    0
+   ],
+   "star_presum_ns_per_elem": [
+    "fp",
+    0
+   ],
+   "tile_ns_per_flop": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::dense_fused::StarBwdShape": {
+  "fields": {
+   "B": [
+    "int",
+    0
+   ],
+   "S": [
+    "int",
+    0
+   ],
+   "m": [
+    "int",
+    0
+   ],
+   "n": [
+    "int",
+    1
+   ],
+   "ny": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::dense_fused::StarShape": {
+  "fields": {
+   "B": [
+    "int",
+    0
+   ],
+   "S": [
+    "int",
+    0
+   ],
+   "k": [
+    "int",
+    0
+   ],
+   "n": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::gate_meta::Inputs": {
+  "fields": {
+   "bound": [
+    "fp",
+    0
+   ],
+   "bwd": [
+    "fp",
+    0
+   ],
+   "dense_ns": [
+    "fp",
+    0
+   ],
+   "fact_ns": [
+    "fp",
+    0
+   ],
+   "nops": [
+    "fp",
+    0
+   ],
+   "numel_flag": [
+    "fp",
+    0
+   ],
+   "out_elems": [
+    "fp",
+    0
+   ],
+   "rho": [
+    "fp",
+    0
+   ],
+   "rho_max": [
+    "fp",
+    0
+   ],
+   "rho_min": [
+    "fp",
+    0
+   ],
+   "sparse_ns": [
+    "fp",
+    0
+   ],
+   "star": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::gate_meta::Model": {
+  "fields": {
+   "d": [
+    "fp",
+    1
+   ],
+   "l": [
+    "fp",
+    1
+   ],
+   "r": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::ioc::Provider": {
+  "fields": {
+   "resolving": [
+    "int",
+    0
+   ],
+   "singleton": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::kernels::BlasSerialGuard": {
+  "fields": {
+   "saved": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::kernels::Layout": {
+  "fields": {
+   "C": [
+    "int",
+    0
+   ],
+   "R": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::meta::Best": {
+  "fields": {
+   "bad": [
+    "int",
+    0
+   ],
+   "cls": [
+    "int",
+    0
+   ],
+   "cost": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::meta::Ex": {
+  "fields": {
+   "a": [
+    "int",
+    0
+   ],
+   "b": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::meta::Node": {
+  "fields": {
+   "leaf": [
+    "int",
+    0
+   ],
+   "left": [
+    "int",
+    0
+   ],
+   "margin": [
+    "fp",
+    0
+   ],
+   "n": [
+    "int",
+    0
+   ],
+   "right": [
+    "int",
+    0
+   ],
+   "thr": [
+    "fp",
+    0
+   ],
+   "total": [
+    "fp",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::meta::Prediction": {
+  "fields": {
+   "leaf": [
+    "int",
+    0
+   ],
+   "margin": [
+    "fp",
+    0
+   ],
+   "samples": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::meta::RegretTree": {
+  "fields": {},
+  "methods": {
+   "empty": "int",
+   "size": "int"
+  }
+ },
+ "logds::AGREE::meta::Report": {
+  "fields": {
+   "best_constant": [
+    "fp",
+    0
+   ],
+   "n": [
+    "int",
+    0
+   ],
+   "oracle": [
+    "fp",
+    0
+   ],
+   "tree": [
+    "fp",
+    0
+   ],
+   "wrong": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::meta::RouteTree": {
+  "fields": {},
+  "methods": {
+   "depth": "int",
+   "depth_of": "int",
+   "empty": "int",
+   "size": "int"
+  }
+ },
+ "logds::AGREE::meta::Sample": {
+  "fields": {
+   "cost": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::meta::TrainParams": {
+  "fields": {
+   "diffs": [
+    "int",
+    0
+   ],
+   "max_depth": [
+    "int",
+    0
+   ],
+   "min_gain": [
+    "fp",
+    0
+   ],
+   "min_samples": [
+    "int",
+    0
+   ],
+   "products": [
+    "int",
+    0
+   ],
+   "ratios": [
+    "int",
+    0
+   ],
+   "sums": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::meta::TreeParams": {
+  "fields": {
+   "max_depth": [
+    "int",
+    0
+   ],
+   "min_gain": [
+    "fp",
+    0
+   ],
+   "min_samples": [
+    "int",
+    0
+   ],
+   "products": [
+    "int",
+    0
+   ],
+   "ratios": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::meta::TreeSample": {
+  "fields": {
+   "cost": [
+    "fp",
+    1
+   ],
+   "x": [
+    "fp",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::npy::Array": {
+  "fields": {
+   "data": [
+    "fp",
+    0
+   ],
+   "shape": [
+    "int",
+    1
+   ]
+  },
+  "methods": {
+   "size": "int"
+  }
+ },
+ "logds::AGREE::sparse_ew::Cells": {
+  "fields": {
+   "identity": [
+    "int",
+    0
+   ]
+  },
+  "methods": {
+   "operator()": "int"
+  }
+ },
+ "logds::AGREE::tape::Blk": {
+  "fields": {
+   "off": [
+    "int",
+    0
+   ],
+   "size": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::tape::Builder": {
+  "fields": {
+   "gdim": [
+    "int",
+    1
+   ],
+   "nslots": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::tape::Layout": {
+  "fields": {
+   "dim": [
+    "int",
+    1
+   ],
+   "lab": [
+    "int",
+    1
+   ],
+   "mask": [
+    "int",
+    0
+   ],
+   "rank": [
+    "int",
+    0
+   ],
+   "repeat": [
+    "int",
+    0
+   ],
+   "stride": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::tape::Lp": {
+  "fields": {
+   "dim": [
+    "int",
+    0
+   ],
+   "sa": [
+    "int",
+    0
+   ],
+   "sb": [
+    "int",
+    0
+   ],
+   "sc": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::tape::Options": {
+  "fields": {
+   "force_strided": [
+    "int",
+    0
+   ],
+   "force_tilepack": [
+    "int",
+    0
+   ],
+   "hadamard": [
+    "int",
+    0
+   ],
+   "tile_min_bytes": [
+    "int",
+    0
+   ],
+   "tile_min_intensity": [
+    "fp",
+    0
+   ],
+   "tilepack": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::tape::Step": {
+  "fields": {
+   "in": [
+    "int",
+    1
+   ],
+   "inner": [
+    "int",
+    0
+   ],
+   "nin": [
+    "int",
+    0
+   ],
+   "out": [
+    "int",
+    0
+   ],
+   "out_numel": [
+    "int",
+    0
+   ],
+   "outer": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::tape::StridedPlan": {
+  "fields": {
+   "depth": [
+    "int",
+    0
+   ],
+   "dim": [
+    "int",
+    1
+   ],
+   "has_b": [
+    "int",
+    0
+   ],
+   "sa": [
+    "int",
+    1
+   ],
+   "sb": [
+    "int",
+    1
+   ],
+   "sc": [
+    "int",
+    1
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::tape::Tape": {
+  "fields": {
+   "nin": [
+    "int",
+    0
+   ],
+   "nsteps": [
+    "int",
+    0
+   ],
+   "out_dim": [
+    "int",
+    1
+   ],
+   "out_numel": [
+    "int",
+    0
+   ],
+   "out_rank": [
+    "int",
+    0
+   ],
+   "slot_off": [
+    "int",
+    1
+   ],
+   "ws_floats": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ },
+ "logds::AGREE::tape::TilePlan": {
+  "fields": {
+   "K": [
+    "int",
+    0
+   ],
+   "M": [
+    "int",
+    0
+   ],
+   "N": [
+    "int",
+    0
+   ],
+   "bdepth": [
+    "int",
+    0
+   ],
+   "bdim": [
+    "int",
+    1
+   ],
+   "bsa": [
+    "int",
+    1
+   ],
+   "bsb": [
+    "int",
+    1
+   ],
+   "bsc": [
+    "int",
+    1
+   ],
+   "sAk": [
+    "int",
+    0
+   ],
+   "sAm": [
+    "int",
+    0
+   ],
+   "sBk": [
+    "int",
+    0
+   ],
+   "sBn": [
+    "int",
+    0
+   ],
+   "sCm": [
+    "int",
+    0
+   ],
+   "sCn": [
+    "int",
+    0
+   ]
+  },
+  "methods": {}
+ }
+}

@@ -1,0 +1,4 @@
+[--dcws --dcbar] dot_blocked   18    26.8% /  57.4%                     1.000  (min 0.076 max 1.000)
+[--dcws --dcbar] dot_cells     18    85.7% /  93.2%                     1.000  (min 0.942 max 1.000)
+[--noarm] dot_blocked   18    18.3% / 101.6%                     1.000  (min 0.076 max 1.000)
+[--noarm] dot_cells     18    25.5% /  56.4%                     1.000  (min 0.942 max 1.000)

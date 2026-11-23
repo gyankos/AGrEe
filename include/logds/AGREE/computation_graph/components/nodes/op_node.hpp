@@ -14,6 +14,7 @@
 #include "logds/AGREE/utilities/params.hpp"
 #include "logds/AGREE/design_patterns/registry.hpp"
 #include "logds/AGREE/computation_graph/operands/tensor.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/sparse_ew.hpp"
 
 namespace logds::AGREE {
 
@@ -45,13 +46,126 @@ public:
     // its own output from pre + bias in one sweep. Returns false (and touches nothing) when it cannot; the chain then adds the bias and calls forward().
     virtual bool forward_fused_bias([[maybe_unused]] A& pre, [[maybe_unused]] const A& bias) { return false; }
     virtual void backward(const A& upstream_grad) = 0;
+    // Coo-valued upstream gradient (absent cells = 0): an operator with a kernel for it says so with backward_accepts_coo() and implements backward_coo; the tape otherwise densifies the gradient (counted)
+    // and calls backward(). The operator delivers its input gradients through accumulate_grad / accumulate_grad_coo, so a confined gradient stays a Coo down to the next operator that cannot read it.
+    // Zero-preserving element-wise maps get a Coo backward for free: map_grad(x, up) is the operator's dense backward formula for the INPUT gradient applied to 1-D arrays (x and the upstream at the
+    // cells of the upstream's pattern); the result is the input gradient on that pattern. Exact when x is finite everywhere (0 * f'(x) = 0 at the cells where the upstream is absent); an operator whose
+    // gradient does not read x says so with map_grad_reads_x() = false.
+    virtual A map_grad([[maybe_unused]] const A& x, [[maybe_unused]] const A& up) const { throw std::logic_error("map_grad: not a zero-preserving map"); }
+    virtual bool map_grad_reads_x() const { return true; }
+    // Shared Coo backward of out = x0 * x1 (Hadamard, Product-AND):
+    // Coo upstream gradient U of out = x0 * x1: the gradient of x_i is U * x_j, nonzero only on the cells of U (a cell where U is absent gives 0 * x_j = 0 provided x_j is finite there).
+    // x_j dense: a value gather at the cells of U (dense_finite); x_j Coo: an intersection product (every stored value finite). Anything else: the dense backward.
+    void product2_backward_coo([[maybe_unused]] const coo::Coo& up) {
+        if constexpr (std::is_same_v<A, NdVec>) {
+            std::shared_ptr<coo::Coo> g[2]; bool ok = true;
+            for (std::size_t i = 0; i < 2 && ok; ++i) {   // check both gates (and build both gradients) BEFORE delivering anything: a failed gate must leave the dense backward a clean slate
+                auto& Xi = *this->inputs_[i]; auto& Xj = *this->inputs_[1 - i];
+                if (!Xi.requires_grad) continue;
+                if (Xj.layout == Layout::Dense && !this->coo_bwd(1 - i)) { if (sparse_ew::dense_finite(Xj)) g[i] = sparse_ew::mul_dense_forward(up, Xj.data); }
+                else if (const coo::Coo* cj = this->coo_bwd(1 - i)) { if (sparse_ew::finite_vals(*cj)) g[i] = sparse_ew::mul_coo_intersect(up, *cj); }
+                ok = g[i] != nullptr;
+            }
+            if (ok) {
+                for (std::size_t i = 0; i < 2; ++i) if (g[i]) this->accumulate_grad_coo(*this->inputs_[i], std::move(g[i]));
+                layout_stats().sparse_bwd.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
+            A d(IntShape(up.dims.begin(), up.dims.end()), 0.f); sparse_ew::scatter_add(d, up); backward(d);   // the dense backward
+        }
+    }
+    // Coo backward of a two-input cell-wise operator whose input gradients are up * d_i(x0, x1) (Goedel, Product-OR, ...): map_grad2(i, x0, x1, up) is the dense formula for input i on 1-D arrays
+    // (the operands and the upstream gathered at the cells of the upstream's pattern). Exact when both operands are finite everywhere (absent upstream -> 0 * finite = 0); otherwise the dense backward.
+    virtual A map_grad2([[maybe_unused]] std::size_t i, [[maybe_unused]] const A& x0, [[maybe_unused]] const A& x1, [[maybe_unused]] const A& up) const { throw std::logic_error("map_grad2: not implemented"); }
+    void binary_backward_coo(const coo::Coo& up) {
+        if constexpr (std::is_same_v<A, NdVec>) {
+            if (inputs_.size() == 2 && sparse_ew::x_finite(*inputs_[0]) && sparse_ew::x_finite(*inputs_[1])) {
+                auto x0 = sparse_ew::gather_at(up, *inputs_[0]); auto x1 = sparse_ew::gather_at(up, *inputs_[1]);
+                if (x0 && x1) {
+                    A uv = A::uninitialised({static_cast<std::int64_t>(up.nnz())});
+                    if (up.nnz()) std::memcpy(uv.values().data(), up.val.data(), up.nnz() * sizeof(float));
+                    for (std::size_t i = 0; i < 2; ++i) if (inputs_[i]->requires_grad) accumulate_grad_coo(*inputs_[i], sparse_ew::with_values(up, map_grad2(i, *x0, *x1, uv)));
+                    layout_stats().sparse_bwd.fetch_add(1, std::memory_order_relaxed);
+                    return;
+                }
+            }
+            A d(IntShape(up.dims.begin(), up.dims.end()), 0.f); sparse_ew::scatter_add(d, up); backward(d);
+        }
+    }
+    // Shared Coo backward of out = sum of the inputs (cell-wise sum): every input receives the upstream pattern as it is (shapes must match; otherwise the dense backward).
+    void sum_backward_coo(const coo::Coo& up) {
+        if constexpr (LayoutOps<A>::kSparse) {
+            bool ok = true;
+            for (auto& t : inputs_) if (t->requires_grad && LayoutOps<A>::shape_of(*t) != IntShape(up.dims.begin(), up.dims.end())) ok = false;
+            if (ok) {
+                for (auto& t : inputs_) if (t->requires_grad) accumulate_grad_coo(*t, std::make_shared<coo::Coo>(up));
+                layout_stats().sparse_bwd.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
+            A d(IntShape(up.dims.begin(), up.dims.end()), 0.f); sparse_ew::scatter_add(d, up); backward(d);
+        }
+    }
+    // PURE INDEX MAP (reshape, squeeze, permute, slice): output cell = input cell moved to another key (or dropped), exact for ANY stored values. map_coo is the forward on a Coo input
+    // (nullptr: not applicable, the dense path runs), unmap_coo the backward: the upstream Coo moved back into the input's extents.
+    virtual bool index_map() const { return false; }
+    virtual std::shared_ptr<coo::Coo> map_coo([[maybe_unused]] const coo::Coo& c) const { return nullptr; }
+    virtual std::shared_ptr<coo::Coo> unmap_coo([[maybe_unused]] const coo::Coo& up, [[maybe_unused]] const coo::Dims& in_dims) const { return nullptr; }
+    virtual bool backward_accepts_coo() const { return zero_preserving() || index_map(); }
+    virtual void backward_coo(const coo::Coo& upstream) {
+        if constexpr (LayoutOps<A>::kSparse) {
+            if (index_map()) {
+                auto& X = *inputs_[0];
+                if (!X.requires_grad) return;
+                const IntShape xs = LayoutOps<A>::shape_of(X);
+                if (auto g = unmap_coo(upstream, coo::Dims(xs.begin(), xs.end()))) { accumulate_grad_coo(X, std::move(g)); layout_stats().sparse_bwd.fetch_add(1, std::memory_order_relaxed); return; }
+                A d(IntShape(upstream.dims.begin(), upstream.dims.end()), 0.f); sparse_ew::scatter_add(d, upstream); backward(d);
+                return;
+            }
+            if (!zero_preserving()) throw std::logic_error("backward_coo: not implemented");
+            auto& X = *inputs_[0];
+            if (!X.requires_grad) return;
+            if (!map_grad_reads_x() || sparse_ew::x_finite(X)) {
+                std::shared_ptr<A> xv = map_grad_reads_x() ? sparse_ew::gather_at(upstream, X) : std::make_shared<A>(A::uninitialised({static_cast<std::int64_t>(upstream.nnz())}));
+                if (xv) {
+                    A uv = A::uninitialised({static_cast<std::int64_t>(upstream.nnz())});
+                    if (upstream.nnz()) std::memcpy(uv.values().data(), upstream.val.data(), upstream.nnz() * sizeof(float));
+                    const A r = map_grad(*xv, uv);
+                    accumulate_grad_coo(X, sparse_ew::with_values(upstream, r));
+                    layout_stats().sparse_bwd.fetch_add(1, std::memory_order_relaxed);
+                    return;
+                }
+            }
+            A d(IntShape(upstream.dims.begin(), upstream.dims.end()), 0.f); sparse_ew::scatter_add(d, upstream); backward(d);   // a gate failed: the dense backward
+        }
+    }
 
     // Layouts (structures/layout.hpp). An operator that can READ a Coo input says so with accepts_coo(); one that can also WRITE a Coo output (zero-preserving: absent stays 0) says
     // so with can_emit_coo(). The tape decides at run time, once per graph, which outputs are emitted as Coo (set_emit_coo): only when every consumer accepts a Coo (so nothing
     // is converted back) and the node is not a sink. An operator with no sparse kernel needs no code at all: its inputs are densified on demand by value_of() (counted).
-    virtual bool accepts_coo() const { return false; }
-    virtual bool can_emit_coo() const { return false; }
-    void set_emit_coo(bool on) { emit_coo_ = on; }
+    // An operator that is an element-wise ZERO-PRESERVING map (f(0) = 0, scalar parameters finite) says so with zero_preserving() and gives its dense formula in map_values(): the
+    // sparse forward in every layout (Coo / Csf / RowSparse / Stream, sparse_ew::map_forward) then comes for free, the layout of the input is the layout of the output.
+    virtual bool zero_preserving() const { return false; }
+    virtual A map_values([[maybe_unused]] const A& v) const { throw std::logic_error("map_values: not a zero-preserving map"); }
+    // An n-ary operator that combines same-shape operands cell by cell: merge_kind() 1 = INTERSECTION (product-like: absent in any operand -> 0, exact for finite values), 2 = UNION
+    // (f(0, 0) = 0: sum, min, max, ...); combine(a, b) is its dense formula for two operands (n-ary operators are folded left to right). sparse_ew::merge_forward does the rest.
+    virtual int merge_kind() const { return 0; }
+    virtual A combine([[maybe_unused]] const A& a, [[maybe_unused]] const A& c) const { throw std::logic_error("combine: not a merge operator"); }
+    virtual bool accepts_coo() const { return zero_preserving() || merge_kind() != 0 || index_map(); }
+    virtual bool can_emit_coo() const { return zero_preserving() || merge_kind() != 0 || index_map(); }
+    // Layout masks (layout_bit): the sparse layouts the operator READS without a conversion, and the ones it CAN DELIVER. The tape negotiates once per graph the layouts a node may emit:
+    // deliver_mask() AND the accepts_mask() of every consumer (Stream only for a single consumer and when the tape allows it: a stream is re-run on each read). Dense is always accepted and
+    // always possible. emit_coo() stays "some sparse layout is allowed".
+    // Static layout inference (the tape, backwards from the sinks, like shape inference): the layouts the INPUTS should arrive in when this node's output must be in `out`. The operators of this library ADAPT (a zero-preserving map delivers a Coo when its consumers cannot read the input layout, an operator that cannot read a layout densifies it once, counted), and
+    // working on the stored values then converting once at the end is never worse than converting first, so the default puts no requirement on the inputs (~0); an operator that cannot adapt overrides it. An operator that decides its own output layout at run time from the operands it receives (the Einsum) returns blocks_layout()
+    // = true: nothing is propagated through it and nothing downstream of it is fixed a priori (the sink applies its format on arrival).
+    virtual bool blocks_layout() const { return false; }
+    virtual std::uint32_t input_mask_for(std::uint32_t out) const { (void)out; return ~0u; }
+    virtual std::uint32_t accepts_mask() const { return index_map() ? layout_bit(Layout::Coo) : accepts_coo() ? kAnySparse : 0u; }
+    virtual std::uint32_t deliver_mask() const { return index_map() ? layout_bit(Layout::Coo) : can_emit_coo() ? kAnySparse : 0u; }
+    void set_emit_mask(std::uint32_t m) { emit_mask_ = m; emit_coo_ = (m & kAnySparse) != 0; }
+    void set_emit_coo(bool on) { set_emit_mask(on ? deliver_mask() : 0u); }
+    std::uint32_t emit_mask() const { return emit_mask_; }
+    bool emit_allows(Layout l) const { return (emit_mask_ & layout_bit(l)) != 0; }
     bool emit_coo() const { return emit_coo_; }
 
     const OpParams& effective_params() const { return params_; }  // user values merged with defaults
@@ -78,14 +192,88 @@ protected:
         if constexpr (LayoutOps<A>::kSparse) { if (!b_->inplace()) return LayoutOps<A>::facet(*inputs_[i]); }
         return nullptr;
     }
+    // the same for the BACKWARD kernels: an input held as RowSparse / Stream is read as a Coo (one counted conversion, cached as the Coo facet) so the confined gradient kernels apply to every sparse layout;
+    // the forward kernels keep coo_in (they handle each layout natively and must not consume a stream)
+    const coo::Coo* coo_bwd(std::size_t i) const {
+        if constexpr (LayoutOps<A>::kSparse) {
+            if (b_->inplace()) return nullptr;
+            Tensor<A>& t = *inputs_[i];
+            return t.is_sparse_layout() ? LayoutOps<A>::as_coo(t) : LayoutOps<A>::facet(t);
+        }
+        return nullptr;
+    }
     bool emit_coo_ = false;
+    std::uint32_t emit_mask_ = 0;
+    // forward of a merge operator whose operands are ALL sparse (any layout): true when it delivered a Coo output
+    bool sparse_merge_forward() {
+        if constexpr (LayoutOps<A>::kSparse) {
+            const int k = merge_kind();
+            if (!k || !emit_coo_ || b_->inplace()) return false;
+            std::vector<Tensor<A>*> ins; for (auto& t : inputs_) ins.push_back(t.get());
+            if (!sparse_ew::merge_forward(ins, *output_, k == 1, [this](const A& a, const A& c) { return combine(a, c); })) return false;
+            layout_stats().sparse_fwd.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+        return false;
+    }
+    // forward of an index map on a sparse input: true when it delivered a Coo output (the input is read as a Coo: a counted conversion when it is in another layout)
+    bool sparse_index_forward() {
+        if constexpr (LayoutOps<A>::kSparse) {
+            if (!emit_coo_ || b_->inplace() || !index_map() || !emit_allows(Layout::Coo)) return false;
+            Tensor<A>& X = *inputs_[0];
+            const coo::Coo* c = LayoutOps<A>::facet(X);   // only a tensor that IS sparse (Coo-resident, or a dense one with a sparse twin): a plain dense input is never converted
+            if (!c) return false;
+            auto y = map_coo(*c);
+            if (!y) return false;
+            LayoutOps<A>::set_coo(*output_, std::move(y), Layout::Coo);
+            layout_stats().sparse_fwd.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+        return false;
+    }
+    // forward of a zero-preserving map on a sparse input (any layout): true when it delivered the output (not in the JIT in-place mode, not when the output is not to be emitted sparse)
+    bool sparse_map_forward() {
+        if constexpr (LayoutOps<A>::kSparse) {
+            if (!emit_coo_ || b_->inplace() || !zero_preserving()) return false;
+            Tensor<A>& X = *inputs_[0];
+            const Layout l = X.layout == Layout::Dense ? Layout::Coo : X.layout;   // a dense tensor with a sparse twin reads as its Coo
+            bool as_coo = false;
+            if (!emit_allows(l)) { if (!emit_allows(Layout::Coo)) return false; as_coo = true; }   // the consumers cannot read the input's layout: deliver a Coo (a counted conversion)
+            if (!sparse_ew::map_forward(X, *output_, as_coo, [this](const A& v) { return map_values(v); })) return false;
+            layout_stats().sparse_fwd.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+        return false;
+    }
 
     // KEPT (intentional stabiliser): every contribution is clipped to [-c, c] (c = 2 by default, GradClip) before accumulation.
     // DISCREPANCY[D22]: Python does `tensor.grad += ...` in place, which raises when the contribution is
     // not broadcastable onto the gradient buffer; with value semantics a mismatched shape would instead
     // silently *grow* the buffer, so the shape is checked explicitly and the same error is raised.
+    // A Coo gradient contribution (a confined backward kernel): merged into the tensor's gradient without a dense buffer when the tensor is an intermediate and the run is not in-place;
+    // parameters / inputs / in-place mode get it scattered into their dense gradient (what optimisers read). Same clip as accumulate_grad (the absent zeros clip to zero).
+    void accumulate_grad_coo(TensorT& tensor, std::shared_ptr<coo::Coo> g) const {
+        if constexpr (LayoutOps<A>::kSparse) {
+            if (!tensor.requires_grad || !g) return;
+            if (!std::isinf(clip_.contribution)) sparse_ew::clip_values(*g, clip_.contribution);
+            if (b().inplace() || tensor.kind != TensorKind::Intermediate) {
+                tensor.materialize_compact(b());
+                if (tensor.has_grad_coo()) sparse_ew::densify_grad(tensor);
+                if (!tensor.has_grad()) { tensor.set_grad(A(IntShape(g->dims.begin(), g->dims.end()), 0.f)); tensor.grad_stale = false; } else tensor.ensure_zero_grad(b());
+                sparse_ew::scatter_add(tensor.grad, *g);
+                return;
+            }
+            if (tensor.has_grad()) { tensor.ensure_zero_grad(b()); sparse_ew::scatter_add(tensor.grad, *g); return; }   // a dense contribution is already there: scatter into it
+            if (tensor.has_grad_coo()) {
+                if (auto sum = sparse_ew::coo_add(*tensor.cache->gcoo, *g)) { tensor.cache->gcoo = std::move(sum); return; }
+                sparse_ew::densify_grad(tensor); sparse_ew::scatter_add(tensor.grad, *g); return;   // a non-identity order: the dense sum
+            }
+            tensor.cache->gcoo = std::move(g); tensor.grad_layout = Layout::Coo;
+        }
+    }
     void accumulate_grad(TensorT& tensor, const A& grad_value) const {
         if (!tensor.requires_grad) return;
+        if constexpr (LayoutOps<A>::kSparse) { if (tensor.has_grad_coo()) sparse_ew::densify_grad(tensor); }   // a dense contribution joins a Coo gradient: make the dense gradient first
         tensor.materialize_compact(b());   // a dense contribution joins a compact one: make the dense gradient first
         if (!tensor.has_grad()) {
             tensor.set_grad(b().zeros_like(tensor.has_data() ? tensor.data : grad_value));
