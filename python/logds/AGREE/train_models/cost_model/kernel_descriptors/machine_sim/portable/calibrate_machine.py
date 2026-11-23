@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Measure the constants of THIS machine for the generic machine simulator (machine_sim/hw.py). Needs only Python 3 and a C compiler (probes.c is compiled here); Linux.
-usage: calibrate_machine.py [--out machine_constants.json] [--core N] [--quick] [--cc gcc]
+usage: calibrate_machine.py [--out machine_constants.json] [--core N] [--quick] [--cc gcc|icx|clang]
 Every constant is written with its provenance (os = sysfs / sysconf, measured = a probe, derived = computed from measured values) and the method. Nothing is taken from a table of CPUs.
 What is measured: latency ladder (cache sizes by knee, plateau latencies, DRAM latency), memory-level parallelism (fill buffers), DRAM bandwidth, TLB reach and latencies, L1 associativity
 (only if sysfs lacks it), FMA latency / throughput, core clock, reorder window and scheduler (waiting-uop) window. What is NOT measured (generic defaults in the simulator, reported as such): L2 / LLC associativity when sysfs
@@ -8,14 +8,14 @@ lacks them, prefetcher geometry, page-walk cache size, number of page walkers, n
 import argparse, contextlib, glob, json, math, os, platform, shutil, statistics, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..', '..'))
+import toolchain
 
 
 class Machine:
     def __init__(self, cc, core, workdir, prefix=None):
         self.core = core; self.prefix = prefix; self.exe = os.path.join(workdir, 'probes')
-        for flags in (['-O2', '-march=native', '-ffp-contract=fast'], ['-O2', '-ffp-contract=fast']):
-            if subprocess.run([cc, *flags, '-o', self.exe, os.path.join(HERE, 'probes.c')], capture_output=True).returncode == 0: break
-        else: raise SystemExit('could not compile probes.c with ' + cc)
+        self.compiler = toolchain.compile_c(os.path.join(HERE, 'probes.c'), self.exe, override=cc)      # $LOGDS_CC / $CC / the C compiler paired with the build's C++ one / gcc; icx, clang, gcc
 
     def run(self, *args, timeout=600):
         # job prefix = the project's (bench_cores.exec_prefix: taskset, inside the shield when there is one); the probe verifies affinity and the cpu it ran on (LOGDS_PROBE_CPU)
@@ -73,7 +73,7 @@ def main():
     sys.path.insert(0, HERE); from pinning import pinned
     ap = argparse.ArgumentParser(); ap.add_argument('--out', default='machine_constants.json'); ap.add_argument('--core', default='auto', help="'auto' (bench_cores: fastest physical core, cpu 0 avoided) or a logical cpu number"); ap.add_argument('--quick', action='store_true')
     ap.add_argument('--shield', action='store_true', help='isolate the core and its SMT siblings for the run (bench_cores.shield, needs sudo)'); 
-    ap.add_argument('--cc', default=os.environ.get('CC', 'gcc')); a = ap.parse_args()
+    ap.add_argument('--cc', default=None, help='C compiler (default: $LOGDS_CC, $CC, else the one paired with the build C++ compiler, else gcc); e.g. icx'); a = ap.parse_args()
     if not hasattr(os, 'sched_setaffinity'): raise SystemExit('this platform cannot pin processes (os.sched_setaffinity missing); results would not be trustworthy')
     with pinned(a.core, a.shield) as pin: run(a, pin)
 
@@ -83,7 +83,7 @@ def run(a, pin):
     work = tempfile.mkdtemp(prefix='msim_'); M = Machine(a.cc, core, work, pin.prefix); C = {}; T = {}; ENV = environment(core); ENV.update(selected_by=pin.how, shielded=pin.shielded, siblings_idle=[s for s in pin.siblings if s != core])
     for w in ENV['warnings']: print('WARNING:', w)
     def put(name, value, prov, method): C[name] = dict(value=value, prov=prov, method=method); print(f'  {name:22s} {value!s:>14s}  [{prov}] {method}', flush=True)
-    print(f'calibrating on core {core}; compiler {a.cc}')
+    print(f"calibrating on core {core}; compiler {M.compiler['family']}: {M.compiler['version']} ({M.compiler['flags']})")
     put('line', line_bytes(), 'os', 'sysfs coherency_line_size (64 if absent)'); put('page_size', os.sysconf('SC_PAGESIZE'), 'os', 'sysconf')
     try: huge = int(open('/sys/kernel/mm/transparent_hugepage/hpage_pmd_size').read()); put('huge_page_size', huge, 'os', 'sysfs transparent_hugepage')
     except OSError: huge = 2 << 20
@@ -165,7 +165,7 @@ def run(a, pin):
         if t1 > 1.5 * t0:
             mid = t0 + 0.5 * (t1 - t0); n = next((n for n, v in rl if v >= mid), rl[-1][0]); put('scheduler_entries', n, 'measured', 'dependent (waiting) FP adds between two independent misses at which the pair time reaches the midpoint: the scheduler holds the waiting uops')
         else: put('scheduler_entries', rl[-1][0], 'measured', 'no serialization up to %d waiting uops: at least that large' % rl[-1][0])
-    meta = dict(cpu=platform.processor() or platform.machine(), python=sys.version.split()[0], core=core, environment=ENV, quick=a.quick, thp=T['thp_mode'], note='not measured (generic defaults in the simulator): prefetcher geometry, page-walk cache, walkers, nested factor, associativity where sysfs is silent')
+    meta = dict(compiler=M.compiler, cpu=platform.processor() or platform.machine(), python=sys.version.split()[0], core=core, environment=ENV, quick=a.quick, thp=T['thp_mode'], note='not measured (generic defaults in the simulator): prefetcher geometry, page-walk cache, walkers, nested factor, associativity where sysfs is silent')
     json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1); print('wrote', a.out)
 
 

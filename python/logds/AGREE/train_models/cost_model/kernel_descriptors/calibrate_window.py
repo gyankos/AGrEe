@@ -11,7 +11,7 @@ import os as _os, sys as _sys; _sys.path.insert(0, _os.path.dirname(_os.path.abs
 HERE = os.path.dirname(os.path.abspath(__file__))
 conf, out = sys.argv[1:3]; core = tc.cpu(sys.argv[3] if len(sys.argv) > 3 else None)
 exe = os.path.join(os.path.dirname(os.path.abspath(out)), 'probe_window.bin')
-subprocess.run(['g++', '-O2', '-std=c++20', '-march=native', os.path.join(HERE, 'results', 'probe_window.cpp'), '-o', exe], check=True)
+import toolchain; COMPILER = toolchain.compile_cxx(os.path.join(HERE, 'results', 'probe_window.cpp'), exe, 'c++20')   # compiler: $LOGDS_CXX / $CXX / the build's CMakeCache / g++
 SPANS = [1 << 14, 1 << 16, 1 << 18, 1 << 20, 1 << 23, 1 << 26, 1 << 29]
 
 

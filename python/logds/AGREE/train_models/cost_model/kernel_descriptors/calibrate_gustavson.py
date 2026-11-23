@@ -24,7 +24,7 @@ conf, exe, out = sys.argv[1:4]; core = tc.cpu(sys.argv[4] if len(sys.argv) > 4 e
 m = ct.read_machine(conf); L1, L2 = m['l1_bytes'], m['l2_bytes']
 # ---- orthogonal micro-probes (results/probe_orth.cpp): each varies ONE dimension at zero other work. Used for LIST rows (acc2 curve); the bitmap rows keep the grid regression (the orthogonal bitmap model scored worse out of sample)
 HERE = os.path.dirname(os.path.abspath(__file__)); ox = os.path.join(os.path.dirname(os.path.abspath(out)), 'probe_orth.bin')
-subprocess.run(['g++', '-O2', '-std=c++23', '-march=native', os.path.join(HERE, 'results', 'probe_orth.cpp'), '-o', ox], check=True)
+import toolchain; COMPILER = toolchain.compile_cxx(os.path.join(HERE, 'results', 'probe_orth.cpp'), ox)
 orth = {'rowword': {}, 'acc': {}, 'acc2': {}, 'mispred': {}}
 for kind in orth:
     for l in subprocess.run([*tc.prefix(core), ox, kind], capture_output=True, text=True, check=True).stdout.strip().splitlines():
@@ -58,7 +58,7 @@ w, _ = rnnls(X, y); e = (X @ w) / y
 print('fit:', {n: round(v, 3) for n, v in zip(names, w)}, '| in-sample median |err| %.0f%%, range %.2f..%.2f (%d runs)' % (100 * np.median(abs(e - 1)), e.min(), e.max(), len(y)))
 # ---- std::sort curve of one list row: native probe (results/probe_sort.cpp, compiled with the system g++), a 2D grid over run length rb x run count ra
 sp = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'results', 'probe_sort.cpp'); sx = os.path.join(os.path.dirname(os.path.abspath(out)), 'probe_sort.bin')
-subprocess.run(['g++', '-O2', '-std=c++23', '-march=native', sp, '-o', sx], check=True)
+toolchain.compile_cxx(sp, sx)
 sortcurve = {}
 for l in subprocess.run([*tc.prefix(core), sx], capture_output=True, text=True, check=True).stdout.strip().splitlines():
     rb_, ra_, ns_ = l.split(); sortcurve[(int(rb_), int(ra_))] = float(ns_)

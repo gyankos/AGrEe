@@ -21,8 +21,10 @@ class ProbeExtras(Stage):
 
 def compile_standalone(ctx, name):
     """calibration probes that are plain C++ (no project library): compiled once per build dir"""
-    out_dir = os.path.join(ctx.build, 'reprofile_bin'); os.makedirs(out_dir, exist_ok=True); exe = os.path.join(out_dir, name); src = os.path.join(ctx.here, 'results', name + '.cpp')
-    if not os.path.exists(exe) or os.path.getmtime(exe) < os.path.getmtime(src): subprocess.run(['g++', '-O2', '-std=c++23', '-march=native', '-pthread', src, '-o', exe], check=True)
+    import toolchain as tcc
+    cxx = tcc.check(tcc.cxx(ctx.build)); fam = tcc.family(cxx)         # the compiler of the measured build (CMakeCache), one binary per compiler
+    out_dir = os.path.join(ctx.build, 'reprofile_bin', fam); os.makedirs(out_dir, exist_ok=True); exe = os.path.join(out_dir, name); src = os.path.join(ctx.here, 'results', name + '.cpp')
+    if not os.path.exists(exe) or os.path.getmtime(exe) < os.path.getmtime(src): subprocess.run([cxx, *tcc.cxx_flags('c++23'), '-pthread', src, '-o', exe], check=True)
     return exe
 
 
