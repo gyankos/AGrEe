@@ -425,6 +425,20 @@ def analyse_function(fn, file):
                 M = loops[M['parent']]
             return False
         kids = [M for M in loops if below(M, L['id'])]; L['gathers'] = sorted(L['_ind'] - set().union(*[M['_ind'] for M in kids])) if kids else sorted(L['_ind'])   # indirect here and not already indirect in a loop below
+        L['_rowptrs'] = {}
+        for g_ in sorted(L['_ind'] & set().union(*[M['_ind'] for M in kids])) if kids else []:       # an array another child loop walks CONTIGUOUSLY (b0 = B + offB[e]; ... LoadU(b0 + i)) is still started by THIS loop once per row pointer, even if a sibling loop (the guarded fallback path, indexed by its own variable) is indirect on it
+            run = [M for M in kids if M['_sc'].get(g_) == 'unit']
+            if g_ in L['gathers'] or not run: continue
+            ptrs = set()
+            for M in run:
+                for n_ in own_nodes(M['_node'].child_by_field_name('body')):
+                    if n_.type == 'call_expression' and callee(n_).startswith('hn::'):
+                        k_ = LOAD_PTR.get(short(callee(n_)), STORE_PTR.get(short(callee(n_)))); args_ = n_.child_by_field_name('arguments').named_children
+                        if k_ is not None and k_ < len(args_) and F.base_and_offset(args_[k_]) == g_:
+                            a_ = args_[k_]
+                            while a_.type == 'binary_expression': a_ = a_.child_by_field_name('left')      # leftmost term: the row pointer (b0 in b0 + i)
+                            ptrs.add(txt(a_))
+            L['gathers'] = sorted(set(L['gathers']) | {g_}); L['_rowptrs'][g_] = max(1, len(ptrs)); L.setdefault('row_ptrs', {})[g_] = L['_rowptrs'][g_]
         ch = set()                                            # independent carried accumulators of the loop's own body: x = f(.., x ..) or x += ..  (vector or floating-point variables)
         for n in own_nodes(L['_node'].child_by_field_name('body')):
             if n.type == 'assignment_expression':
@@ -460,6 +474,7 @@ def analyse_function(fn, file):
             while k2 is not None:
                 if loops[k2].get('_sc', {}).get(g_) not in ('unit', 'invariant'): fac.append(trip_expr(loops[k2])); fax.append(trip_expr(loops[k2], True))      # unit: the same run, further along; invariant: the same addresses again (cached)
                 k2 = loops[k2]['parent']
+            if L.get('_rowptrs', {}).get(g_, 1) > 1: fac.append(str(L['_rowptrs'][g_])); fax.append(str(L['_rowptrs'][g_]))      # several row pointers started per iteration (b0..b3)
             gt.append('*'.join(f'({t})' for t in reversed(fac))); gba[g_] = gt[-1]; gbe[g_] = '*'.join(f'({t})' for t in reversed(fax))
         L['gather_trips'] = ' + '.join(gt) if gt else '0'; L['gather_by_array'] = gba; L['gather_by_array_exact'] = gbe     # random STARTS per array; how random they really are is a property of the data (see cost_terms: random_frac)
         per = '+'.join(x for x in (str(c['scalar_flops']) if c['scalar_flops'] else '', f"{c['vec_flops_per_lane']:g}*L" if c['vec_flops_per_lane'] else '') if x) or '0'

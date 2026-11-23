@@ -68,6 +68,7 @@ def envof(k, a):
 def DCKW(k, a, m):      # option under test: the dot_cells gather latency looked up at the inner t-loop footprint (L cells x n steps x one line of A and of B) instead of the array span
     if k == 'dot_cells' and '--dcsum' in CLI:       # option under test: the gather latency looked up at the COMBINED random-touched span of A and B (both compete for the same cache levels), not at each array's own span
         tot = 2.0 * a[1] * a[2] * 4; return dict(lat_span_override={'A': tot, 'B': tot})
+    if '--shareall' in CLI and k == 'dot_blocked': return dict(share_all=True)
     if k != 'dot_cells' or '--dcws' not in CLI: return {}
     L = int(m['lanes']); n = a[1]; W = a[2]; inner = L * n * (min(64, 4 * W) + min(64, 4 * W)); eff = min(2 * W * 4 * n, max(32768, inner))
     return dict(lat_span_override={'A': eff, 'B': eff}, lane_barrier=1.45 if '--dcbar' in CLI else 1.0)
@@ -92,6 +93,10 @@ for r in csv.DictReader(open(timf)):
     if P is None: pred += terms(d, roles, m, env, float(r['ws_bytes']), array_bytes=ab, random_frac=fr, **DCKW(k, a, m))['pred_ns']      # the root's own work (zero for a pure dispatcher like OuterRows)
     else: pred += terms(d, roles, m, {**env, 'nnz': env['nnz'] * P, 'unshared': (1.0 if '--noarm' in CLI else 0.0)}, float(r['ws_bytes']), array_bytes=ab, random_frac=fr)['pred_ns']
     if P is not None and P < 1.0: pred += terms(d, roles, m, {**env, 'nnz': env['nnz'] * (1.0 - P), 'contract': 0, 'unshared': 1.0}, float(r['ws_bytes']), array_bytes=ab, random_frac=fr)['pred_ns']      # the unshared blocks still pay the root's per-block work (prefetch, guard), not its contraction loop          # the blocked path of the root runs for the share P of the cells
+    if os.environ.get('LOGDS_DEBUG_CASE') == k + ' ' + r['params']:
+        print('ROOT', {a2: (int(v['bytes']), round(v.get('starts', 0)), int(v.get('w_eff', 0)), round(v.get('t_row', 0)), round(v.get('t_seq', 0))) for a2, v in terms(d, roles, m, {**env, 'nnz': env['nnz'] * P, 'unshared': 0.0}, float(r['ws_bytes']), array_bytes=ab, random_frac=fr)['arrays'].items()}, 'fr', fr)       # per-call breakdown of one case
+        print('CASE', k, a, 'P', P, 'ws', r['ws_bytes'], 'real', real)
+        for T, (c_, x_) in zip(Ts, [(c_, x_) for c_, xs_ in ctx.items() for x_ in xs_]): print('  call', c_, 'scale', x_.scale, 'T l1 %.0f seq %.0f row %.0f st %.0f pred %.0f' % (T['l1_ns'], T['t_seq_ns'], T['t_row_ns'], T['t_start_ns'], T['pred_ns']), {a2: (int(v['bytes']), round(v.get('starts', 0)), int(v.get('w_eff', 0))) for a2, v in T['arrays'].items()})
     res.setdefault(k, []).append((y, pred, ab, real, fr))
     if _ct.REC is not None: _ct.REC.append(dict(final=pred, y=y, case=['final', k, r['params']]))
     if '--cases' in CLI: print(f'{k:12s} {r["params"]:22s} meas {y:11.0f} pred {pred:11.0f} {100*(pred/y-1):+6.0f}%')

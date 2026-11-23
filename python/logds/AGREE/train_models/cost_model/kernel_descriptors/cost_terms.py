@@ -107,7 +107,9 @@ NO_RED = bool(_os.environ.get('LOGDS_NO_REDUCE_PROFILE'))      # A/B switch: pri
 RED_OVERLAP = os.environ.get('LOGDS_NO_RED_OVERLAP') != '1'      # default ON (measured: gate max 96.9% -> 71.2%, dot_rows_rand 41.5/96.9 -> 26.5/66.2, old single-run gate 18.3 -> 17.7%); LOGDS_NO_RED_OVERLAP=1 restores the additive reduction
 LINE_BYTES = float(os.environ.get('LOGDS_LINE', '64'))      # cache-line bytes (the minimum a random row start moves); machine value from the profile / sysconf, 64 on x86
 MEM_EXCESS = os.environ.get('LOGDS_MEM_EXCESS') in ('1', '2'); MEM_EXCESS_L1ONLY = os.environ.get('LOGDS_MEM_EXCESS') == '2'      # option under test: the memory term pays only the EXCESS of each array's traffic over the same bytes at the L1 rate (the L1-rate transfer is already inside the compute floor's load/store ops)
+LAST_CLS = {}
 def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_bytes=None, exact=True, pages='4k', scale=1.0, extra_gathers=None, bw_mode='shared', lat_span=True, add_starts=True, rob=None, mem='v4', aligned=False, shared=True, rmw=True, rows='maxg', share_all=False, array_ws=None, lat_span_override=None, lane_barrier=1.0):
+    LAST_CLS.clear()
     """T = sqrt(T_L1^2 + T_mem^2),  T_mem = sum over arrays: sequential  bytes_a / B_stream(W)   |   gathered  jumps_a * max(L_par(W_eff,a), B_row,a / B_stream(W)).
     bytes_a: traffic of array a from the per-loop array_ops x trip counts (exact integer trips for concrete sizes when exact=True). jumps_a: random STARTS of contiguous runs (gather_by_array) x random_frac[a] (a data property:
     1.0 = every start random; sortedness of the index array lowers it); the non-random share streams. B_row,a = bytes_a / starts_a. W_eff,a = min(array_bytes[a], jumps_a * max(64, B_row,a)): the part of the array a run really touches
@@ -145,6 +147,7 @@ def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_byte
         p = byid.get(l.get('parent')); return max(1.0, rob / (uops(p) if p is not None else uops(l)))
     for lp in loops + pseudo:
         c = lp.get('classes') or {}; trips = (ev(lp[tk]) if lp.get(tk) else 1.0) * scale * (arm(lp) if lp['id'] >= 0 else 1.0)
+        for kk_, vv_ in c.items(): LAST_CLS[kk_] = LAST_CLS.get(kk_, 0.0) + vv_ * trips
         k = lp.get('chains', 0); eff = max(tp, lat / (k * (hide(lp) if lp['id'] >= 0 else 1.0))) if k else tp
         arith = c.get('arith', 0) * eff; load = (c.get('load', 0) + c.get('sload', 0)) * m['op_VLoadTp']; store = (c.get('store', 0) + c.get('sstore', 0)) * m['op_VStoreTp']
         other = c.get('div', 0) * m['op_VDivTp'] + c.get('sqrt', 0) * m['op_VSqrtTp'] + c.get('reduce', 0) * (m['op_VReduceTp'] if m.get('op_VReduceTp') and not NO_RED else w_red * m['op_VAddTp'] * math.log2(max(L, 2))) + (c.get('gather', 0) + c.get('scatter', 0)) * m['op_VGatherL1']
@@ -160,7 +163,7 @@ def terms(desc, roles, m, env, ws_bytes, w_red=2.0, random_frac=None, array_byte
         for arr, x in (lp.get(gk) or {}).items():
             lanes_per = L if ((lp.get('array_ops') or {}).get(arr) or {}).get('vgather', 0) > 0 else 1
             if lanes_per > 1: lane_gather.add(arr)        # a vector gather (hn::GatherIndex) is L independent element starts, a row gather one run start
-            gcount[arr] = gcount.get(arr, 0.0) + min(ev(x) * scale, trips) * lanes_per      # a loop that does not run (empty remainder) starts no row run: starts <= its own trips
+            gcount[arr] = gcount.get(arr, 0.0) + min(ev(x) * scale, trips * (lp.get('row_ptrs') or {}).get(arr, 1)) * lanes_per      # a loop that does not run (empty remainder) starts no row run: starts <= its own trips
     for arr, g in extra_gathers.items(): gcount[arr] = gcount.get(arr, 0.0) + g
     if mem in ('grid', 'grid_excess'):
         # one chunked-bandwidth lookup per array: B(span, run) already holds the start latency, the prefetcher warm-up and the sustained rate (mem='grid_excess' subtracts the same lookup at an L1-resident span, which T_L1 already pays).
@@ -318,7 +321,7 @@ CASE = ['', '', '']; REC = [] if os.environ.get('LOGDS_DUMP_TERMS') else None
 _terms_impl = terms
 def terms(*a, **k):
     T = _terms_impl(*a, **k)
-    if REC is not None: REC.append(dict(case=list(CASE), l1=T['l1_ns'], mem=T['t_mem_ns'], st=T.get('t_start_ns', 0.0), pred=T['pred_ns']))
+    if REC is not None: REC.append(dict(case=list(CASE), l1=T['l1_ns'], mem=T['t_mem_ns'], seq=T['t_seq_ns'], row=T['t_row_ns'], st=T.get('t_start_ns', 0.0), pred=T['pred_ns'], ws=T.get('touched_bytes', 0.0), cls=dict(LAST_CLS)))
     return T
 if REC is not None:
     import atexit

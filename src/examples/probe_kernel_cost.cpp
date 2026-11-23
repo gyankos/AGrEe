@@ -63,6 +63,7 @@ template <class T> struct HugeAlloc {
     template <class U> bool operator==(const HugeAlloc<U>&) const { return true; } template <class U> bool operator!=(const HugeAlloc<U>&) const { return false; }
 };
 template <class F> static double min_ns(F f) {
+    if (const char* c = std::getenv("LOGDS_PROBE_CALLS")) { for (int i = 0, n = std::atoi(c); i < n; ++i) f(); return 0.0; }       // trace mode (callgrind / DynamoRIO): exactly N calls, no timing
     f(); f();
     // a trial must last >= 2 ms (hypervisor / timer jitter dominates below ~50 us): short calls are repeated k times inside one trial and the trial is divided by k
     const auto c0 = Clock::now(); f(); const double one = std::max(1.0, std::chrono::duration<double, std::nano>(Clock::now() - c0).count());
