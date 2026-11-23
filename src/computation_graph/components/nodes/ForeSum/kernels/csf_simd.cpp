@@ -266,6 +266,37 @@ double vgather_span_ns(std::size_t span_bytes, std::size_t window_bytes, std::si
     std::free(mem); std::free(mem2); return best;
 }
 
+// Differential experiment (calibration/diagnosis only): the DotCellsVec loop and variants that change ONE property at a time, ns per vector gather.
+//  0 the kernel loop (indices from va += stride)   1 indices from a precomputed table (same addresses)   2 A and B are one table   3 offB = offA (same columns)
+//  4 each step draws FRESH random columns (no fixed lane columns)   5 columns sorted ascending inside the block   6 one gather per step (A only)   7 offsets clustered (8 lanes within 16 floats)
+double cells_variant_ns(int variant, std::size_t nnz, std::size_t n, std::size_t W) {
+    const hn::ScalableTag<float> d; const hn::RebindToSigned<decltype(d)> di; const std::size_t L = hn::Lanes(d);
+    auto A = hwy::AllocateAligned<float>(n * W), B = hwy::AllocateAligned<float>(n * W); std::uint64_t r = 88172645463325252ull; auto rng = [&] { r ^= r << 13; r ^= r >> 7; r ^= r << 17; return r; };
+    for (std::size_t i = 0; i < n * W; ++i) { A[i] = 1.0f + float(i & 7); B[i] = A[i] * 0.5f; }
+    std::vector<std::int32_t> oa(nnz), ob(nnz); for (std::size_t e = 0; e < nnz; ++e) { oa[e] = std::int32_t(rng() % W); ob[e] = variant == 3 ? oa[e] : std::int32_t(rng() % W); }
+    if (variant == 5) for (std::size_t e = 0; e + L <= nnz; e += L) { std::sort(oa.begin() + e, oa.begin() + e + L); std::sort(ob.begin() + e, ob.begin() + e + L); }
+    if (variant == 7) for (std::size_t e = 0; e + L <= nnz; e += L) { const std::int32_t ba = oa[e] & ~15, bb = ob[e] & ~15; for (std::size_t q = 0; q < L; ++q) { oa[e + q] = ba + std::int32_t(q); ob[e + q] = bb + std::int32_t(q); } }
+    const float* Bp = (variant == 2) ? A.get() : B.get(); const std::size_t blocks = nnz / L;
+    std::vector<std::int32_t> tab; if (variant == 1 || variant == 4) { tab.resize(blocks * n * 2 * L); for (std::size_t b = 0; b < blocks; ++b) for (std::size_t t = 0; t < n; ++t) for (std::size_t q = 0; q < L; ++q) {
+        const std::int32_t ca = variant == 4 ? std::int32_t(rng() % W) : oa[b * L + q], cb = variant == 4 ? std::int32_t(rng() % W) : ob[b * L + q];
+        tab[((b * n + t) * 2) * L + q] = ca + std::int32_t(t * W); tab[((b * n + t) * 2 + 1) * L + q] = cb + std::int32_t(t * W); } }
+    std::vector<float> out(nnz); double best = 1e30; const auto vs = hn::Set(di, std::int32_t(W));
+    for (int trial = 0; trial < 5; ++trial) {
+        const auto t0 = std::chrono::steady_clock::now();
+        for (std::size_t b = 0; b < blocks; ++b) {
+            auto acc = hn::Zero(d);
+            if (variant == 1 || variant == 4) { const std::int32_t* tp = tab.data() + b * n * 2 * L; for (std::size_t t = 0; t < n; ++t) acc = hn::MulAdd(hn::GatherIndex(d, A.get(), hn::LoadU(di, tp + 2 * t * L)), hn::GatherIndex(d, Bp, hn::LoadU(di, tp + (2 * t + 1) * L)), acc); }
+            else { auto va = hn::LoadU(di, oa.data() + b * L), vb = hn::LoadU(di, ob.data() + b * L);
+                if (variant == 6) for (std::size_t t = 0; t < n; ++t) { acc = hn::Add(acc, hn::GatherIndex(d, A.get(), va)); va = hn::Add(va, vs); }
+                else for (std::size_t t = 0; t < n; ++t) { acc = hn::MulAdd(hn::GatherIndex(d, A.get(), va), hn::GatherIndex(d, Bp, vb), acc); va = hn::Add(va, vs); vb = hn::Add(vb, vs); } }
+            hn::StoreU(acc, d, out.data() + b * L);
+        }
+        const auto t1 = std::chrono::steady_clock::now(); hwy::PreventElision(out[0]);
+        best = std::min(best, std::chrono::duration<double, std::nano>(t1 - t0).count() / (double(blocks) * double(n) * (variant == 6 ? 1.0 : 2.0)));
+    }
+    return best;
+}
+
 // y += a * x over a 256-float row, repeated, in L1 (two 16 KiB buffers): the real read-modify-write kernel loop (2 unaligned loads + FMA + unaligned store + induction), ns per vector. `unaligned`: x is 16 B and y 4096+32 B past a
 // 64 B boundary (what ordinary std::vector rows of odd length give; captures split-line accesses and 4 KiB-alias disambiguation); otherwise both are 64 B aligned with y - x = 8192 + 64.
 double RmwL1(bool unaligned, std::int64_t iters) {
@@ -441,6 +472,7 @@ HWY_AFTER_NAMESPACE();
 namespace logds::AGREE::csf::simd {
 HWY_EXPORT(AxpyDispatch);
 HWY_EXPORT(vgather_span_ns);
+HWY_EXPORT(cells_variant_ns);
 HWY_EXPORT(TargetId);
 HWY_EXPORT(LanesF32);
 HWY_EXPORT(LanesF64);
@@ -491,6 +523,7 @@ const char* target_name() { return hwy::TargetName(HWY_DYNAMIC_DISPATCH(TargetId
 std::size_t lanes_f32() { return HWY_DYNAMIC_DISPATCH(LanesF32)(); }
 std::size_t lanes_f64() { return HWY_DYNAMIC_DISPATCH(LanesF64)(); }
 double op_ns(int which, std::int64_t iters) { return HWY_DYNAMIC_DISPATCH(OpNs)(which, iters); }
+double cells_variant_ns(int variant, std::size_t nnz, std::size_t n, std::size_t W) { return HWY_DYNAMIC_DISPATCH(cells_variant_ns)(variant, nnz, n, W); }
 double vgather_span_ns(std::size_t span_bytes, std::size_t window_bytes, std::size_t steps) { return HWY_DYNAMIC_DISPATCH(vgather_span_ns)(span_bytes, window_bytes, steps); }
 double span_gbs(std::size_t touched_bytes, std::size_t span_bytes, std::size_t run_bytes) { return HWY_DYNAMIC_DISPATCH(SpanGBs)(touched_bytes, span_bytes, run_bytes); }
 double chunk_gbs(int mode, std::size_t span_bytes, std::size_t run_bytes) { return HWY_DYNAMIC_DISPATCH(ChunkGBs)(mode, span_bytes, run_bytes); }

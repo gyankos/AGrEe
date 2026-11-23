@@ -20,7 +20,7 @@ def feat(k):
     grp=[c['arith'],c['load']+c['sload'],c['store']+c['sstore'],c['gather']+c['scatter'],c['reduce'],c['div']+c['sqrt']]
     t1=t2=0.0
     if k[0]=='dot_cells':
-        import subprocess; a=k[1].split(); o=subprocess.run(['callgrind/tlb_dot_cells',a[0],a[1],a[2],a[3]],capture_output=True,text=True).stdout.split(); t1,t2=float(o[1]),float(o[2])
+        import subprocess; a=k[1].split(); o=subprocess.run(['callgrind/tlb_dot_cells',a[0],a[1],a[2],a[3],'4096','64','4','2048','16','16'],capture_output=True,text=True).stdout.split(); t1,t2=float(o[1]),float(o[2])
     if FEATS=='tlbsim': return grp+mem+[t1,t2,1.0]
     if FEATS=='ir': return [ir]+mem+[1.0]
     if FEATS=='cls': return grp+mem+[1.0]
