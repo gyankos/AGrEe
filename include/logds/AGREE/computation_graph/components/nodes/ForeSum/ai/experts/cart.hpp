@@ -162,7 +162,7 @@ private:
     int build(const std::vector<Smp>& s, const std::vector<std::size_t>& ids, int depth) {
         const int me = static_cast<int>(nodes_.size()); nodes_.emplace_back();
         std::array<double, count_v<C>> sum{}; for (std::size_t i : ids) for (std::size_t c = 0; c < sum.size(); ++c) sum[c] += s[i].cost[c];
-        const auto [best, bc] = leaf_cost(sum);
+        const auto lc = leaf_cost(sum); const double best = lc.first; const std::size_t bc = lc.second;   // plain names: clang/icx cannot capture a structured binding in the OpenMP region below
         auto make_leaf = [&] {
             Node& n = nodes_[me]; n.leaf = true; n.choice = magic_enum::enum_value<C>(bc); n.n = ids.size(); n.total = best;
             double second = std::numeric_limits<double>::infinity(); for (std::size_t c = 0; c < sum.size(); ++c) if (c != bc) second = std::min(second, sum[c]);

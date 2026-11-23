@@ -9,6 +9,9 @@ namespace logds::AGREE {
  * the weakest (AND) / strongest (OR) operand, as in Python.
  * DISCREPANCY[D34]: unknown t_norm / op_type silently produced a None output in Python; rejected at build time now.
  */
+// at namespace scope, not nested in the class template: magic_enum cannot reflect enums of a class template with clang-based compilers (icx/icpx)
+enum class AlternativeFuzzyTNorm : std::uint8_t { Product, Goedel };
+enum class AlternativeFuzzyOpType : std::uint8_t { And, Or };
 template <class A>
 class AlternativeFuzzyLogicOp final : public OpCRTP<AlternativeFuzzyLogicOp<A>, A> {
 public:
@@ -21,8 +24,8 @@ public:
     using typename Base::BackendPtr;
     using typename Base::TensorPtr;
 
-    enum class TNorm : std::uint8_t { Product, Goedel };
-    enum class OpType : std::uint8_t { And, Or };
+    using TNorm = AlternativeFuzzyTNorm;
+    using OpType = AlternativeFuzzyOpType;
     // the text is parsed ONCE here (the edge, case-insensitive); everything else branches on the enumerators
     template <class E> static E parse(const std::string& text, const char* what, const char* allowed) {
         const auto e = magic_enum::enum_cast<E>(text, magic_enum::case_insensitive);

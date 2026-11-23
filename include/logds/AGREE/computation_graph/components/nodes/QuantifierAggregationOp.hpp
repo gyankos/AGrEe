@@ -17,6 +17,8 @@ namespace logds::AGREE {
  * * the STE passed the reduced-shape gradient to a full-shape buffer, which only broadcasts correctly for
  * leading-axis reductions; the reduced axes are re-inserted first.
  */
+// at namespace scope, not nested in the class template: magic_enum cannot reflect enums of a class template with clang-based compilers (icx/icpx)
+enum class QuantifierAggregationMode : std::uint8_t { AllCount, AllExist };
 template <class A>
 class QuantifierAggregationOp final : public OpCRTP<QuantifierAggregationOp<A>, A> {
 public:
@@ -29,7 +31,7 @@ public:
     using typename Base::BackendPtr;
     using typename Base::TensorPtr;
 
-    enum class Mode : std::uint8_t { AllCount, AllExist };
+    using Mode = QuantifierAggregationMode;
     // the text is parsed ONCE here (the edge); everything else branches on the enumerator
     static Mode parse_mode(const std::string& text) {
         const auto m = magic_enum::enum_cast<Mode>(text, magic_enum::case_insensitive);

@@ -6,6 +6,14 @@
 #include "logds/AGREE/computation_graph/operands/data/npy_io.hpp"
 #include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/sparse_coo_kernels.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/equation/equation.hpp"
+
+// the loop order as letters: label ids -> the Equation's chr table (LabelOrder holds ids, not an enum, so there is no enumerator name to print)
+static std::string order_text(const logds::AGREE::coo::LabelOrder& o, const std::string& eq) {
+    const auto E = logds::AGREE::coo::parse_equation(eq); std::string t;
+    for (int i = 0; i < o.n; ++i) t += E.chr[o.a[static_cast<std::size_t>(i)]];
+    return t;
+}
 using namespace logds::AGREE;
 static std::vector<std::string> split_csv(const std::string& l) {
     std::vector<std::string> o; std::string cur; bool q = false;
@@ -22,6 +30,6 @@ int main(int argc, char** argv) {
         std::vector<coo::Arg> args(2); args[0].sparse = &A; args[1].sparse = &B;
         coo::JoinPlan pl = coo::plan_einsum(c[2], args);
         coo::EinsumStats st; (void)coo::einsum(c[2], args, &st);
-        out << c[0] << ',' << c[3] << ',' << c[4] << ',' << c[6] << ',' << pl.visits << ',' << st.visits << ',' << pl.out_cells << ',' << st.out_nnz << ',' << pl.leaves << ',' << pl.order << '\n';
+        out << c[0] << ',' << c[3] << ',' << c[4] << ',' << c[6] << ',' << pl.visits << ',' << st.visits << ',' << pl.out_cells << ',' << st.out_nnz << ',' << pl.leaves << ',' << order_text(pl.order, c[2]) << '\n';
     }
 }

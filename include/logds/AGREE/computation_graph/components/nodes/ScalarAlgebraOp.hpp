@@ -10,6 +10,8 @@ namespace logds::AGREE {
  * Element-wise algebra against a fixed scalar: ADD, MUL, SUB (lhs=true: x - s, lhs=false: s - x).
  * DISCREPANCY[D33]: an unknown `mode` silently left the output as None in Python (crash later); it is rejected at build time.
  */
+// at namespace scope, not nested in the class template: magic_enum cannot reflect enums of a class template with clang-based compilers (icx/icpx)
+enum class ScalarAlgebraMode : std::uint8_t { Add, Sub, Mul };
 template <class A>
 class ScalarAlgebraOp final : public OpCRTP<ScalarAlgebraOp<A>, A> {
 public:
@@ -23,7 +25,7 @@ public:
     using typename Base::BackendPtr;
     using typename Base::TensorPtr;
 
-    enum class Mode : std::uint8_t { Add, Sub, Mul };
+    using Mode = ScalarAlgebraMode;
     // the text is parsed ONCE here (the edge); everything else branches on the enumerator
     static Mode parse_mode(const std::string& text) {
         const auto m = magic_enum::enum_cast<Mode>(text, magic_enum::case_insensitive);

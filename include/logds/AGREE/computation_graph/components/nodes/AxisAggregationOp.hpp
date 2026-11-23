@@ -20,6 +20,8 @@ namespace logds::AGREE {
  * massively). The gradient is now shared equally among the tied elements (a valid subgradient: the contributions sum to
  * the upstream value). With several collapsed axes the split is applied stage by stage, as the reduction is.
  */
+// at namespace scope, not nested in the class template: magic_enum cannot reflect enums of a class template with clang-based compilers (icx/icpx)
+enum class AxisAggregationMode : std::uint8_t { Sum, Product, Max, Min };
 template <class A>
 class AxisAggregationOp final : public OpCRTP<AxisAggregationOp<A>, A> {
 public:
@@ -32,7 +34,7 @@ public:
     using typename Base::BackendPtr;
     using typename Base::TensorPtr;
 
-    enum class Mode : std::uint8_t { Sum, Product, Max, Min };
+    using Mode = AxisAggregationMode;
     // the text is parsed ONCE here (the edge); everything else branches on the enumerator
     static Mode parse_mode(const std::string& text) {
         const auto m = magic_enum::enum_cast<Mode>(text, magic_enum::case_insensitive);
