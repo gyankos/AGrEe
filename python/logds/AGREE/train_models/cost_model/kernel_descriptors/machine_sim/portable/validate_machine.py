@@ -76,7 +76,7 @@ def body(a, ov, K, pin):
         if s // line <= cap or s >= 2 * llc: add('latency ladder (huge pages)', 'calibration', f'span {s >> 10} KiB', ('chase', 0, s, 0, 1, H), lambda s=s: sim_chase(a.constants, ov, s, 1, H, rng, cap))
     for s in ([4 * l2, llc // 2, 4 * llc, far] if not a.quick else [4 * l2, far]):
         if s // line <= cap or s >= 2 * llc: add('4 KiB pages vs huge', 'heldout', f'span {s >> 10} KiB, 4 KiB pages', ('chase', 0, s, 0, 1, 0), lambda s=s: sim_chase(a.constants, ov, s, 1, 0, rng, cap))
-    for ch in ((2, 4, 8, 16) if not a.quick else (4, 16)):
+    for ch in ((2, 4, 8, 16, 32, 48) if not a.quick else (4, 16)):   # 32 and 48: the calibration sweep was still improving at 48 (MSHR / effective MLP limit)
         for s in ([4 * l2, far] if not a.quick else [far]):
             add('parallel chains', 'heldout', f'{ch} chains, span {s >> 10} KiB', ('chase', 0, s, 0, ch, 0), lambda s=s, ch=ch: sim_chase(a.constants, ov, s, ch, 0, rng, cap))
     for n in sorted({max(4, dtlb // 2), dtlb * 4, max(8, stlb // 2), stlb * 2, stlb * 8}):
@@ -88,6 +88,9 @@ def body(a, ov, K, pin):
             for f in (1, 4, 16): add('runs under compute', 'heldout', f'span {s >> 10} KiB run {run} fma {f}', ('runwalk', 0, s, run, 0, f, 2), lambda s=s, run=run, f=f: sim_runwalk(a.constants, ov, 0, s, run, 0, f, 2, rng, llc))
     for st in ((256, 4096, 65536) if not a.quick else (4096,)):
         for run in (64, 256): add('strided runs', 'heldout', f'stride {st} run {run}', ('runwalk', 1, far, run, st, 1, 2), lambda st=st, run=run: sim_runwalk(a.constants, ov, 1, far, run, st, 1, 2, rng, llc))
+    if thp_ok:      # discriminator: with huge pages the walks vanish; if real strided runs stay at the 4 KiB-page cost the limit is the fill/DRAM side, if they drop it is the walker side
+        for st in ((4096, 65536) if not a.quick else ()):
+            for run in (64, 256): add('strided runs, huge pages', 'heldout', f'stride {st} run {run}, THP', ('runwalk', 1, far, run, st, 1, 1), lambda st=st, run=run: sim_runwalk(a.constants, ov, 1, far, run, st, 1, 1, rng, llc))
     add('streaming read', 'calibration', f'span {far >> 20} MiB', ('bw', far, 2), lambda: sim_stream(a.constants, ov, rng))
     rows = []; t0 = time.time()
     for family, role, label, args, fn in cases:
