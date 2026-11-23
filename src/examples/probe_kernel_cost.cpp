@@ -149,7 +149,7 @@ int main(int argc, char** argv) {
         const double ns = min_ns([&] { logds::AGREE::coo::sddmm_simd::dot_rows_blocked(oa.data(), ob.data(), nnz, A.data(), B.data(), n, out.data()); });
         std::printf("dot_blocked,%zu,%zu,%zu,%zu,%.1f,%.0f,%zu\n", nnz, n, rows, share, ns, 2.0 * nnz * n, 2 * rows * n * 4);
     } else if (k == "vgather_span") {
-        std::printf("vgather_span,%zu,%.3f\n", arg(2), logds::AGREE::csf::simd::vgather_span_ns(arg(2)));
+        std::printf("vgather_span,%zu,%zu,%zu,%.3f\n", arg(2), arg(3) > 1 ? arg(3) : 0, arg(4) > 1 ? arg(4) : 0, logds::AGREE::csf::simd::vgather_span_ns(arg(2), arg(3) > 1 ? arg(3) : 0, arg(4) > 1 ? arg(4) : 0));
     } else if (k == "dot_cells") {
         const std::size_t nnz = arg(2), n = arg(3), W = arg(4); const bool arand = argc > 5 && arg(5) == 1;
         const auto A = rnd(n * W, g), B = rnd(n * W, g); std::vector<std::uint64_t> oa(nnz), ob(nnz); std::vector<float> out(nnz);
