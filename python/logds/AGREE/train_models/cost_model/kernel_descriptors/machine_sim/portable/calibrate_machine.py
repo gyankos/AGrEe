@@ -18,11 +18,27 @@ class Machine:
         else: raise SystemExit('could not compile probes.c with ' + cc)
 
     def run(self, *args, timeout=600):
-        cmd = [self.exe, *map(str, args)]
-        if shutil.which('taskset') and self.core is not None: cmd = ['taskset', '-c', str(self.core), *cmd]
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        # pin in the child itself (no dependence on taskset); the probe checks its own affinity and the CPU it ends on, and refuses otherwise
+        core = self.core
+        env = dict(os.environ, PROBE_CPU=str(core))
+        r = subprocess.run([self.exe, *map(str, args)], capture_output=True, text=True, timeout=timeout, env=env, preexec_fn=lambda: os.sched_setaffinity(0, {core}))
+        if r.returncode == 3: raise SystemExit('PINNING FAILED: ' + r.stderr.strip())
         if r.returncode: return None
         return float(r.stdout.strip().splitlines()[-1].split(',')[1])
+
+
+def environment(core):
+    """What could disturb timing on the pinned core: SMT sibling, governor, other load. Recorded in the report; warnings are printed, nothing is changed."""
+    def rd(path):
+        try: return open(path).read().strip()
+        except OSError: return None
+    base = f'/sys/devices/system/cpu/cpu{core}'
+    sib = rd(base + '/topology/thread_siblings_list'); gov = rd(base + '/cpufreq/scaling_governor'); load = os.getloadavg()[0] if hasattr(os, 'getloadavg') else None
+    w = []
+    if sib and (',' in sib or '-' in sib): w.append(f'CPU {core} has SMT sibling(s) [{sib}]: keep them idle, or timings include sibling interference')
+    if gov and gov != 'performance': w.append(f'frequency governor is {gov} (not performance): the clock may change during a run')
+    if load is not None and load > 0.5: w.append(f'load average {load:.2f}: the machine is not idle')
+    return dict(core=core, smt_siblings=sib, governor=gov, load1=load, warnings=w)
 
 
 def sysfs_caches():
@@ -56,8 +72,11 @@ def line_bytes():
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument('--out', default='machine_constants.json'); ap.add_argument('--core', type=int, default=None); ap.add_argument('--quick', action='store_true')
     ap.add_argument('--cc', default=os.environ.get('CC', 'gcc')); a = ap.parse_args()
-    core = a.core if a.core is not None else (sorted(os.sched_getaffinity(0))[-1] if hasattr(os, 'sched_getaffinity') else None)
-    work = tempfile.mkdtemp(prefix='msim_'); M = Machine(a.cc, core, work); C = {}; T = {}
+    if not hasattr(os, 'sched_setaffinity'): raise SystemExit('this platform cannot pin processes (os.sched_setaffinity missing); results would not be trustworthy')
+    allowed = sorted(os.sched_getaffinity(0)); core = a.core if a.core is not None else allowed[0]      # default: the first allowed CPU (the project times on core 0)
+    if core not in allowed: raise SystemExit(f'core {core} is not in the allowed set {allowed}')
+    work = tempfile.mkdtemp(prefix='msim_'); M = Machine(a.cc, core, work); C = {}; T = {}; ENV = environment(core)
+    for w in ENV['warnings']: print('WARNING:', w)
     def put(name, value, prov, method): C[name] = dict(value=value, prov=prov, method=method); print(f'  {name:22s} {value!s:>14s}  [{prov}] {method}', flush=True)
     print(f'calibrating on core {core}; compiler {a.cc}')
     put('line', line_bytes(), 'os', 'sysfs coherency_line_size (64 if absent)'); put('page_size', os.sysconf('SC_PAGESIZE'), 'os', 'sysconf')
@@ -141,7 +160,7 @@ def main():
         if t1 > 1.5 * t0:
             mid = t0 + 0.5 * (t1 - t0); n = next((n for n, v in rl if v >= mid), rl[-1][0]); put('scheduler_entries', n, 'measured', 'dependent (waiting) FP adds between two independent misses at which the pair time reaches the midpoint: the scheduler holds the waiting uops')
         else: put('scheduler_entries', rl[-1][0], 'measured', 'no serialization up to %d waiting uops: at least that large' % rl[-1][0])
-    meta = dict(cpu=platform.processor() or platform.machine(), python=sys.version.split()[0], core=core, quick=a.quick, thp=T['thp_mode'], note='not measured (generic defaults in the simulator): prefetcher geometry, page-walk cache, walkers, nested factor, associativity where sysfs is silent')
+    meta = dict(cpu=platform.processor() or platform.machine(), python=sys.version.split()[0], core=core, environment=ENV, quick=a.quick, thp=T['thp_mode'], note='not measured (generic defaults in the simulator): prefetcher geometry, page-walk cache, walkers, nested factor, associativity where sysfs is silent')
     json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1); print('wrote', a.out)
 
 

@@ -13,6 +13,7 @@
  *   rs     <n>                             the same, but the filler is <n> floating-point adds that DEPEND on the first miss (they wait in the scheduler, not just the reorder buffer)
  * Output: one line "<name>,<value>". */
 #define _GNU_SOURCE
+#include <sched.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -165,6 +166,9 @@ static double rs_probe(int n) { (void)n; return 0; }
 
 int main(int argc, char** argv) {
     if (argc < 2) return 2; const char* k = argv[1]; double v;
+    { cpu_set_t s; CPU_ZERO(&s);   /* the caller says (PROBE_CPU) which CPU this must run on: refuse to time anything else */
+      const char* want = getenv("PROBE_CPU");
+      if (want && (sched_getaffinity(0, sizeof s, &s) || CPU_COUNT(&s) != 1 || !CPU_ISSET(atoi(want), &s))) { fprintf(stderr, "probe not pinned to CPU %s\n", want); return 3; } }
 #define A(i) ((size_t)strtoull(argv[i], NULL, 10))
     if (!strcmp(k, "chase") && argc >= 7) v = chase(atoi(argv[2]), A(3), A(4), atoi(argv[5]), atoi(argv[6]));
     else if (!strcmp(k, "runwalk") && argc >= 8) v = runwalk(atoi(argv[2]), A(3), A(4), A(5), atoi(argv[6]), atoi(argv[7]));
@@ -174,5 +178,5 @@ int main(int argc, char** argv) {
     else if (!strcmp(k, "rob") && argc >= 3) v = rob_probe(atoi(argv[2]));
     else if (!strcmp(k, "rs") && argc >= 3) v = rs_probe(atoi(argv[2]));
     else return 2;
-    printf("%s,%.6f\n", k, v); return 0;
+    { int c = sched_getcpu(); if (getenv("PROBE_CPU") && c != atoi(getenv("PROBE_CPU"))) { fprintf(stderr, "ran on CPU %d, wanted %s\n", c, getenv("PROBE_CPU")); return 3; } printf("%s,%.6f,%d\n", k, v, c); } return 0;
 }

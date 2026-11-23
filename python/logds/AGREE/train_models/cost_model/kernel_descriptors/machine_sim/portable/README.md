@@ -1,6 +1,6 @@
 # Cross-validation of the generic machine simulation (logds/AGREE)
 
-Needs: Linux, Python 3.8+, a C compiler (gcc or clang). No other dependency. Run on an idle machine (the scripts pin to one core, the last allowed one by default; `--core N` to choose).
+Needs: Linux, Python 3.8+, a C compiler (gcc or clang). No other dependency. Run on an idle machine (every probe process is pinned to ONE core, default the first allowed CPU, `--core N` to choose; the probe itself checks its affinity and the CPU it ran on and the run aborts otherwise; SMT sibling, governor and load are recorded and warned about).
 
 ```
 cd machine_sim/portable

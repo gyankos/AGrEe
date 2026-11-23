@@ -1,0 +1,63 @@
+WARNING: load average 0.51: the machine is not idle
+latency ladder (huge pages)    calibration span 24 KiB                              real      1.54  sim      1.61     +4.4%  noise    0%   (0s)
+latency ladder (huge pages)    calibration span 192 KiB                             real      4.42  sim      4.47     +1.1%  noise    1%   (0s)
+latency ladder (huge pages)    calibration span 1024 KiB                            real      4.45  sim      4.47     +0.4%  noise    0%   (0s)
+latency ladder (huge pages)    calibration span 8192 KiB                            real     77.12  sim     34.31    -55.5%  noise    1%   (3s)
+latency ladder (huge pages)    calibration span 11585 KiB                           real     79.05  sim     34.31    -56.6%  noise    1%   (8s)
+latency ladder (huge pages)    calibration span 92681 KiB                           real    118.61  sim    118.12     -0.4%  noise   21%   (19s)
+latency ladder (huge pages)    calibration span 370727 KiB                          real    149.88  sim    137.31     -8.4%  noise   33%  NOISY   (31s)
+4 KiB pages vs huge            heldout     span 8192 KiB, 4 KiB pages               real     34.81  sim     37.95     +9.0%  noise  130%  NOISY   (36s)
+4 KiB pages vs huge            heldout     span 11585 KiB, 4 KiB pages              real     87.45  sim     38.20    -56.3%  noise    1%   (43s)
+4 KiB pages vs huge            heldout     span 92681 KiB, 4 KiB pages              real    149.29  sim    126.61    -15.2%  noise   33%  NOISY   (57s)
+4 KiB pages vs huge            heldout     span 370727 KiB, 4 KiB pages             real    215.22  sim    155.19    -27.9%  noise   39%  NOISY   (77s)
+parallel chains                heldout     2 chains, span 8192 KiB                  real     17.79  sim     18.99     +6.7%  noise    4%   (82s)
+parallel chains                heldout     2 chains, span 370727 KiB                real     80.99  sim     79.26     -2.1%  noise    6%   (96s)
+parallel chains                heldout     4 chains, span 8192 KiB                  real     15.37  sim      9.51    -38.2%  noise    2%   (100s)
+parallel chains                heldout     4 chains, span 370727 KiB                real     47.41  sim     40.37    -14.9%  noise    8%   (114s)
+parallel chains                heldout     8 chains, span 8192 KiB                  real      5.01  sim      4.76     -5.0%  noise   67%  NOISY   (118s)
+parallel chains                heldout     8 chains, span 370727 KiB                real     23.77  sim     20.57    -13.4%  noise   13%   (131s)
+parallel chains                heldout     16 chains, span 8192 KiB                 real      4.42  sim      2.39    -46.0%  noise    3%   (136s)
+parallel chains                heldout     16 chains, span 370727 KiB               real     12.77  sim     10.57    -17.2%  noise    3%   (148s)
+TLB reach                      heldout     32 pages                                 real      1.55  sim      1.61     +3.8%  noise    1%   (149s)
+TLB reach                      calibration 256 pages                                real      3.43  sim      4.59    +33.7%  noise    4%   (149s)
+TLB reach                      heldout     512 pages                                real      3.38  sim      4.59    +35.7%  noise    1%   (149s)
+TLB reach                      calibration 2048 pages                               real     12.54  sim      8.94    -28.7%  noise   19%   (150s)
+TLB reach                      heldout     8192 pages                               real     13.81  sim      8.94    -35.3%  noise    1%   (150s)
+set conflicts                  heldout     6 lines at stride 4096                   real      1.55  sim      1.61     +3.7%  noise    2%   (151s)
+set conflicts                  heldout     13 lines at stride 4096                  real      4.27  sim      4.47     +4.6%  noise    1%   (151s)
+set conflicts                  heldout     24 lines at stride 4096                  real      4.43  sim      4.47     +0.8%  noise    1%   (151s)
+set conflicts                  heldout     24 lines at stride 65536                 real      6.31  sim      7.45    +18.0%  noise    5%   (152s)
+set conflicts                  heldout     24 lines at stride 1048576               real      6.34  sim      8.94    +41.0%  noise    2%   (152s)
+runs under compute             heldout     span 1024 KiB run 64 fma 1               real      1.27  sim      2.92   +130.3%  noise    1%   (152s)
+runs under compute             heldout     span 1024 KiB run 64 fma 4               real      4.83  sim      4.56     -5.7%  noise   10%   (152s)
+runs under compute             heldout     span 1024 KiB run 64 fma 16              real     18.14  sim     18.18     +0.2%  noise    1%   (153s)
+runs under compute             heldout     span 1024 KiB run 256 fma 1              real      4.47  sim      4.54     +1.7%  noise    0%   (153s)
+runs under compute             heldout     span 1024 KiB run 256 fma 4              real     18.17  sim     18.16     -0.1%  noise    0%   (154s)
+runs under compute             heldout     span 1024 KiB run 256 fma 16             real     73.91  sim     72.65     -1.7%  noise    1%   (155s)
+runs under compute             heldout     span 370727 KiB run 64 fma 1             real     14.88  sim     15.96     +7.2%  noise    5%   (156s)
+runs under compute             heldout     span 370727 KiB run 64 fma 4             real     16.85  sim     16.01     -5.0%  noise   68%  NOISY   (157s)
+runs under compute             heldout     span 370727 KiB run 64 fma 16            real     46.35  sim     28.05    -39.5%  noise   11%   (158s)
+runs under compute             heldout     span 370727 KiB run 256 fma 1            real     38.76  sim     42.47     +9.6%  noise   11%   (160s)
+runs under compute             heldout     span 370727 KiB run 256 fma 4            real     57.64  sim     42.48    -26.3%  noise    2%   (162s)
+runs under compute             heldout     span 370727 KiB run 256 fma 16           real    167.69  sim    118.21    -29.5%  noise   22%   (164s)
+strided runs                   heldout     stride 256 run 64                        real     11.59  sim      1.14    -90.2%  noise   10%   (165s)
+strided runs                   heldout     stride 256 run 256                       real      8.74  sim      4.54    -48.1%  noise    6%   (166s)
+strided runs                   heldout     stride 4096 run 64                       real     17.70  sim      5.73    -67.6%  noise   26%  NOISY   (167s)
+strided runs                   heldout     stride 4096 run 256                      real     30.90  sim     41.00    +32.7%  noise   19%   (169s)
+strided runs                   heldout     stride 65536 run 64                      real     11.17  sim      3.28    -70.6%  noise   11%   (170s)
+strided runs                   heldout     stride 65536 run 256                     real     21.32  sim     16.46    -22.8%  noise   10%   (171s)
+streaming read                 calibration span 362 MiB                             real      3.62  sim      5.33    +47.4%  noise    5%   (173s)
+
+summary (median |error| / max |error|, signed median):
+  calibration TLB reach                      n= 2    31.2% /   33.7%   signed   +2.5%
+  calibration latency ladder (huge pages)    n= 7     4.4% /   56.6%   signed   -0.4%
+  calibration streaming read                 n= 1    47.4% /   47.4%   signed  +47.4%
+  heldout     4 KiB pages vs huge            n= 4    21.5% /   56.3%   signed  -21.5%
+  heldout     TLB reach                      n= 3    35.3% /   35.7%   signed   +3.8%
+  heldout     parallel chains                n= 8    14.1% /   46.0%   signed  -14.1%
+  heldout     runs under compute             n=12     6.5% /  130.3%   signed   -0.9%
+  heldout     set conflicts                  n= 5     4.6% /   41.0%   signed   +4.6%
+  heldout     strided runs                   n= 6    57.8% /   90.2%   signed  -57.8%
+  ALL calibration n=10 median 18.5%  90th 55.5%
+  ALL heldout     n=38 median 16.2%  90th 56.3%
+wrote /tmp/sim/report0.json
