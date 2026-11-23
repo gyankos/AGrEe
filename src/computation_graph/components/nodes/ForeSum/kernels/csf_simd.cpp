@@ -213,9 +213,11 @@ double TimeScalar(T init, Step step, std::int64_t iters) {   // a plain dependen
 
 // L1 port probes: vector loads / stores / gathers over an L1-resident buffer (4 KiB: 64 vectors of 16 floats; the address rotates so that the compiler can neither hoist nor merge the accesses).
 // A loaded vector is consumed by an empty asm statement (no ALU instruction competes with the load ports).
+// The operand is the native register of the vector (v.raw: __m128 / __m256 / __m512) with constraint "v" (any SSE/AVX/AVX-512 register, gcc and clang/icx alike); passing the Highway wrapper itself
+// with "x" fails on clang-based compilers (icx/icpx: "indirect register inputs") and "x" cannot name zmm16-31. Emulated targets (EMU128 / SCALAR) have no register: lane extract instead.
 template <class V> HWY_INLINE void Consume(V v) {
-#if defined(__x86_64__) || defined(_M_X64)
-    asm volatile("" : : "x"(v) : "memory");
+#if HWY_ARCH_X86 && HWY_TARGET != HWY_EMU128 && HWY_TARGET != HWY_SCALAR
+    asm volatile("" : : "v"(v.raw) : "memory");
 #else
     hwy::PreventElision(hn::GetLane(v));
 #endif
