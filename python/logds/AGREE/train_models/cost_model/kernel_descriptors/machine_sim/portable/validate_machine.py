@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cross-validation of the simulated machine against THIS machine. For each access-pattern case the real time is measured by probes.c (one process, pinned) and the same pattern is replayed
+"""Cross-validation of the simulated machine against THIS machine. For each access-pattern case the real time is measured by probes.cpp (one process, pinned) and the same pattern is replayed
 through the simulator built from machine_constants.json (build_machine.py). Cases are labelled
    calibration  the pattern the constants were derived from (a consistency check of the calibration, not evidence),
    heldout      patterns NOT used to derive any constant (the cross-validation): parallelism, 4 KiB pages vs huge pages, TLB reach, set conflicts, runs under compute, strides, bandwidth.
