@@ -2,13 +2,16 @@
  "meta": {
   "cpu": "x86_64",
   "python": "3.13.18",
-  "core": 0,
+  "core": 1,
   "environment": {
-   "core": 0,
-   "smt_siblings": "0",
+   "core": 1,
+   "smt_siblings": "1",
    "governor": null,
-   "load1": 0.31201171875,
-   "warnings": []
+   "load1": 0.15380859375,
+   "warnings": [],
+   "selected_by": "$LOGDS_TIMING_CPU",
+   "shielded": false,
+   "siblings_idle": []
   },
   "quick": false,
   "thp": "always [madvise] never",
@@ -31,17 +34,17 @@
    "method": "sysfs transparent_hugepage"
   },
   "clock_ghz": {
-   "value": 3.8327,
+   "value": 3.8396,
    "prov": "measured",
    "method": "dependent register-add chain (1 cycle each)"
   },
   "fma_lat_ns": {
-   "value": 1.135204,
+   "value": 1.121773,
    "prov": "measured",
    "method": "dependent vector FMA chain"
   },
   "fma_tp_ns": {
-   "value": 0.188838,
+   "value": 0.141353,
    "prov": "measured",
    "method": "8 independent vector FMA chains"
   },
@@ -56,27 +59,27 @@
    "method": "sysfs"
   },
   "llc_size_bytes": {
-   "value": 23726566,
+   "value": 8388608,
    "prov": "measured",
    "method": "end of the last cache plateau of the latency ladder (effective for this process / VM; sysfs may report the whole socket: 528482304)"
   },
   "l1_ns": {
-   "value": 1.6061855,
+   "value": 1.53802,
    "prov": "measured",
    "method": "ladder below half of L1"
   },
   "l2_ns": {
-   "value": 4.470426,
+   "value": 4.423954,
    "prov": "measured",
    "method": "ladder between 2 x L1 and L2 / 2"
   },
   "llc_ns": {
-   "value": 34.310705999999996,
+   "value": 28.596994,
    "prov": "measured",
    "method": "ladder between 2 x L2 and LLC / 2"
   },
   "dram_ns": {
-   "value": 141.4948495,
+   "value": 186.015239,
    "prov": "measured",
    "method": "ladder beyond 8 x LLC (huge pages: no TLB cost)"
   },
@@ -96,12 +99,12 @@
    "method": "sysfs"
   },
   "mshr_entries": {
-   "value": 24,
+   "value": 32,
    "prov": "measured",
    "method": "fewest independent chains within 12% of the best ns/access (DRAM span, huge pages)"
   },
   "dram_bandwidth_gbps": {
-   "value": 12.03029,
+   "value": 17.988691,
    "prov": "measured",
    "method": "sequential vector read beyond the LLC, one core"
   },
@@ -111,17 +114,17 @@
    "method": "pages at which the dependent chase first slows (data cache resident)"
   },
   "dtlb_l2_latency_ns": {
-   "value": 2.980181,
+   "value": 1.8113245,
    "prov": "measured",
    "method": "second-level TLB hit time: plateau after the first knee minus the resident plateau"
   },
   "dtlb_l2_entries": {
-   "value": 1024,
+   "value": 512,
    "prov": "measured",
    "method": "pages at which the chase leaves the second plateau"
   },
   "page_walk_ns": {
-   "value": 74.967956,
+   "value": 39.4456975,
    "prov": "measured",
    "method": "largest page count of the ladder minus the resident plateau"
   },
@@ -131,7 +134,7 @@
    "method": "NOPs between two independent misses at which the pair time reaches the midpoint between overlapped and serialized"
   },
   "scheduler_entries": {
-   "value": 160,
+   "value": 96,
    "prov": "measured",
    "method": "dependent (waiting) FP adds between two independent misses at which the pair time reaches the midpoint: the scheduler holds the waiting uops"
   }
@@ -158,382 +161,382 @@
   "latency_ladder": [
    [
     4096,
-    1.729481
+    1.537971
    ],
    [
     5792,
-    1.568871
+    1.537956
    ],
    [
     8192,
-    1.601228
+    1.569196
    ],
    [
     11585,
-    1.611143
+    1.538071
    ],
    [
     16384,
-    1.832398
+    1.537951
    ],
    [
     23170,
-    1.537914
+    1.538069
    ],
    [
     32768,
-    1.537989
+    1.538886
    ],
    [
     46340,
-    1.754923
+    1.675101
    ],
    [
     65536,
-    4.497151
+    4.405981
    ],
    [
     92681,
-    4.590434
+    4.376614
    ],
    [
     131072,
-    4.477379
+    4.418541
    ],
    [
     185363,
-    4.470426
+    4.477044
    ],
    [
     262144,
-    4.430149
+    4.455786
    ],
    [
     370727,
-    4.391744
+    4.389924
    ],
    [
     524288,
-    4.467776
+    4.424801
    ],
    [
     741455,
-    4.497056
+    4.423954
    ],
    [
     1048576,
-    4.478836
+    4.388669
    ],
    [
     1482910,
-    4.772026
+    4.460011
    ],
    [
     2097152,
-    12.872933
+    10.300217
    ],
    [
     2965820,
-    32.835128
+    25.654601
    ],
    [
     4194304,
-    35.111877
+    28.596994
    ],
    [
     5931641,
-    34.99708
+    30.328354
    ],
    [
     8388608,
-    32.621526
+    31.001554
    ],
    [
     11863283,
-    33.624332
+    47.423138
    ],
    [
     16777216,
-    35.134373
+    68.013541
    ],
    [
     23726566,
-    35.828269
+    96.801058
    ],
    [
     33554432,
-    53.018071
+    157.874425
    ],
    [
     47453132,
-    74.603699
+    183.40355
    ],
    [
     67108864,
-    66.242992
+    174.9698
    ],
    [
     94906265,
-    60.797034
+    183.049681
    ],
    [
     134217728,
-    76.685362
+    186.015239
    ],
    [
     189812531,
-    113.106093
+    198.497078
    ],
    [
     268435456,
-    169.883606
+    212.721327
    ]
   ],
   "plateaus": [
    [
     4096,
     46340,
-    1.6061855
+    1.5380699999999998
    ],
    [
     65536,
     1482910,
-    4.4781075
+    4.4212475
    ],
    [
     2965820,
-    23726566,
-    34.99708
+    8388608,
+    29.462674
    ],
    [
-    47453132,
-    134217728,
-    70.42334550000001
+    33554432,
+    268435456,
+    183.40355
    ]
   ],
   "sysfs_llc_bytes": 528482304,
   "chain_sweep": [
    [
     1,
-    174.514157
+    151.530155
    ],
    [
     2,
-    78.380985
+    75.927923
    ],
    [
     3,
-    50.422295
+    49.835174
    ],
    [
     4,
-    35.267026
+    38.839633
    ],
    [
     6,
-    18.032547
+    26.250753
    ],
    [
     8,
-    12.835801
+    20.104727
    ],
    [
     10,
-    10.687686
+    16.721349
    ],
    [
     12,
-    11.368788
+    14.355815
    ],
    [
     14,
-    10.708599
+    12.678776
    ],
    [
     16,
-    10.399162
+    10.932169
    ],
    [
     20,
-    8.692776
+    8.923811
    ],
    [
     24,
-    7.856442
+    8.611894
    ],
    [
     32,
-    7.469598
+    7.304378
    ],
    [
     48,
-    7.019837
+    6.834146
    ]
   ],
   "tlb_ladder": [
    [
     8,
-    1.590304
+    1.560901
    ],
    [
     16,
-    1.642756
+    1.548684
    ],
    [
     32,
-    1.607393
+    1.545806
    ],
    [
     64,
-    1.561421
+    1.548656
    ],
    [
     128,
-    3.297444
+    3.357037
    ],
    [
     256,
-    5.333527
+    3.375469
    ],
    [
     512,
-    4.596711
+    3.366117
    ],
    [
     1024,
-    6.611726
+    6.245712
    ],
    [
     2048,
-    27.471399
+    7.920195
    ],
    [
     4096,
-    15.487559
+    24.84021
    ],
    [
     8192,
-    45.692811
+    35.900525
    ],
    [
     16384,
-    76.584486
+    41.00049
    ]
   ],
   "rob_ladder": [
    [
     0,
-    29.1766
+    28.559652
    ],
    [
     16,
-    29.44019
+    28.363727
    ],
    [
     32,
-    33.044992
+    30.811937
    ],
    [
     64,
-    44.819428
+    42.67288
    ],
    [
     96,
-    58.30289
+    54.966147
    ],
    [
     128,
-    62.106597
+    62.424067
    ],
    [
     192,
-    65.736002
+    72.823167
    ],
    [
     256,
-    100.323945
+    99.287603
    ],
    [
     320,
-    101.445723
+    100.95173
    ],
    [
     384,
-    103.476898
+    103.398178
    ],
    [
     448,
-    119.819455
+    121.866025
    ],
    [
     512,
-    177.801912
+    175.99345
    ],
    [
     640,
-    170.974395
+    184.851605
    ],
    [
     768,
-    170.575965
+    191.81832
    ],
    [
     1024,
-    179.241478
+    206.368057
    ]
   ],
   "rs_ladder": [
    [
     0,
-    23.116022
+    30.238488
    ],
    [
     16,
-    28.06607
+    38.33595
    ],
    [
     32,
-    42.18845
+    55.228642
    ],
    [
     48,
-    62.60544
+    79.937377
    ],
    [
     64,
-    68.546122
+    83.888323
    ],
    [
     96,
-    118.38807
+    135.931958
    ],
    [
     128,
-    127.253885
+    160.701015
    ],
    [
     160,
-    138.015813
+    166.919685
    ],
    [
     192,
-    144.102335
+    171.763622
    ],
    [
     256,
-    206.945885
+    183.52598
    ],
    [
     320,
-    230.65647
+    202.079105
    ],
    [
     384,
-    227.989137
+    215.73651
    ],
    [
     512,
-    236.633723
+    222.029922
    ]
   ]
  }
