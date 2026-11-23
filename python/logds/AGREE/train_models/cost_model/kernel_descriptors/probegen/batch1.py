@@ -16,9 +16,9 @@ if sys.argv[1] == 'run':
     with open(sys.argv[2], 'w', newline='') as f:
         w = csv.writer(f); w.writerow(['kernel', 'params', 'ws_bytes', 'measured_ns', 'arrays', 'raw_ns', 'clock_ref', 'machine'])
         REPS = int(sys.argv[sys.argv.index('--reps') + 1]) if '--reps' in sys.argv else 3      # extra processes for cases whose arrays sit near a cache size (page placement of a fresh process moves the time by +-20%)
-        NEAR = (1.49e6, 26.7e6)                                                              # model L2 / L3 bytes: a case is "near" when its working set or largest array is within 0.5x..2x of one
         import reprofile; reprofile.ensure_profile(PROBE); MACH = reprofile.machine_id(PROBE)
         import clockref; from cost_terms import read_machine; MM = read_machine(os.environ.get('MACHINE_CONF', '/home/claude/agree/config/machine.conf'))
+        NEAR = (MM['l2_bytes'], MM['l3_bytes'])                                              # THIS machine's measured L2 / L3 bytes: a case is "near" when its working set or largest array is within 0.5x..2x of one
         def once(k, a):
             c0 = clockref.clock(PROBE)
             r = subprocess.run(['taskset', '-c', '0', PROBE, k] + [str(x) for x in a] + (['x'] if k == 'outer' else []), capture_output=True, text=True)
@@ -94,9 +94,8 @@ for r in csv.DictReader(open(timf)):
     else: pred += terms(d, roles, m, {**env, 'nnz': env['nnz'] * P, 'unshared': (1.0 if '--noarm' in CLI else 0.0)}, float(r['ws_bytes']), array_bytes=ab, random_frac=fr)['pred_ns']
     if P is not None and P < 1.0: pred += terms(d, roles, m, {**env, 'nnz': env['nnz'] * (1.0 - P), 'contract': 0, 'unshared': 1.0}, float(r['ws_bytes']), array_bytes=ab, random_frac=fr)['pred_ns']      # the unshared blocks still pay the root's per-block work (prefetch, guard), not its contraction loop          # the blocked path of the root runs for the share P of the cells
     if os.environ.get('LOGDS_DEBUG_CASE') == k + ' ' + r['params']:
-        print('ROOT', {a2: (int(v['bytes']), round(v.get('starts', 0)), int(v.get('w_eff', 0)), round(v.get('t_row', 0)), round(v.get('t_seq', 0))) for a2, v in terms(d, roles, m, {**env, 'nnz': env['nnz'] * P, 'unshared': 0.0}, float(r['ws_bytes']), array_bytes=ab, random_frac=fr)['arrays'].items()}, 'fr', fr)       # per-call breakdown of one case
         print('CASE', k, a, 'P', P, 'ws', r['ws_bytes'], 'real', real)
-        for T, (c_, x_) in zip(Ts, [(c_, x_) for c_, xs_ in ctx.items() for x_ in xs_]): print('  call', c_, 'scale', x_.scale, 'T l1 %.0f seq %.0f row %.0f st %.0f pred %.0f' % (T['l1_ns'], T['t_seq_ns'], T['t_row_ns'], T['t_start_ns'], T['pred_ns']), {a2: (int(v['bytes']), round(v.get('starts', 0)), int(v.get('w_eff', 0))) for a2, v in T['arrays'].items()})
+        for T, (c_, x_) in zip(Ts, [(c_, x_) for c_, xs_ in ctx.items() for x_ in xs_]): print('  call', c_, 'scale', x_.scale, {a2: {k2: (round(v2) if isinstance(v2, float) else v2) for k2, v2 in v.items()} for a2, v in T['arrays'].items()}, 'T l1 %.0f seq %.0f row %.0f st %.0f pred %.0f' % (T['l1_ns'], T['t_seq_ns'], T['t_row_ns'], T['t_start_ns'], T['pred_ns']), {a2: (int(v['bytes']), round(v.get('starts', 0)), int(v.get('w_eff', 0))) for a2, v in T['arrays'].items()})
     res.setdefault(k, []).append((y, pred, ab, real, fr))
     if _ct.REC is not None: _ct.REC.append(dict(final=pred, y=y, case=['final', k, r['params']]))
     if '--cases' in CLI: print(f'{k:12s} {r["params"]:22s} meas {y:11.0f} pred {pred:11.0f} {100*(pred/y-1):+6.0f}%')
