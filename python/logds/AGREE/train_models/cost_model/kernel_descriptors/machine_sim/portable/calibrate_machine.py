@@ -154,6 +154,8 @@ def run(a, pin):
         if v: sweep.append((k, v))
     T['chain_sweep'] = sweep
     if sweep: best = min(v for _, v in sweep); put('mshr_entries', next(k for k, v in sweep if v <= 1.12 * best), 'measured', 'fewest independent chains within 12% of the best ns/access (DRAM span, huge pages)')
+    T['chain_sweep_4k'] = [(k, v) for k, v in ((k, M.run('chase', 0, far, 0, k, 0)) for k in (16, 32, 48)) if v]      # 4 KiB pages: the walks, not the fill buffers, set the floor
+    T['far_span'] = far
     bwv = M.run('bw', far, 2)
     if bwv: put('dram_bandwidth_gbps', bwv, 'measured', 'sequential vector read beyond the LLC, one core')
     # ---- TLB ladder -------------------------------------------------------------------------------------------------------------------------------------------------
@@ -187,7 +189,22 @@ def run(a, pin):
             mid = t0 + 0.5 * (t1 - t0); n = next((n for n, v in rl if v >= mid), rl[-1][0]); put('scheduler_entries', n, 'measured', 'dependent (waiting) FP adds between two independent misses at which the pair time reaches the midpoint: the scheduler holds the waiting uops')
         else: put('scheduler_entries', rl[-1][0], 'measured', 'no serialization up to %d waiting uops: at least that large' % rl[-1][0])
     meta = dict(compiler=M.compiler, cpu=platform.processor() or platform.machine(), python=sys.version.split()[0], core=core, environment=ENV, quick=a.quick, thp=T['thp_mode'], note='not measured (generic defaults in the simulator): prefetcher geometry, page-walk cache, walkers, nested factor, associativity where sysfs is silent')
-    json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1); print('wrote', a.out)
+    json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
+    if T.get('chain_sweep_4k'):
+        w, e = fit_walkers(a.out, T['far_span'], T['chain_sweep_4k'], 60000 if a.quick else 200000)
+        put('pwc_walkers', w, 'fitted', f'concurrent page walks: simulator fitted to the 4 KiB-page chain floor at the DRAM span (mean |err| {100 * e:.1f}%)')
+        json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
+    print('wrote', a.out)
+
+
+def fit_walkers(path, far, points, cap):
+    """model selection: the walker count whose simulated 4 KiB-page chain times (the rest of the machine as measured) are closest to the measured ones"""
+    import random; sys.path.insert(0, HERE); import validate_machine as vm
+    best = None
+    for w in range(1, 9):
+        e = sum(abs((lambda hp, c: hp.cycles_to_ns(c))(*vm.sim_chase(path, {'pwc.walkers': w}, far, k, 0, random.Random(11), cap)) / v - 1) for k, v in points) / len(points)
+        if best is None or e < best[1] - 1e-9: best = (w, e)
+    return best
 
 
 if __name__ == '__main__': main()

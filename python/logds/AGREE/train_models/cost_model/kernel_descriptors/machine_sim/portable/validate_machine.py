@@ -44,7 +44,11 @@ def sim_runwalk(path, ov, mode, span, run, stride, fma, thp, rng, llc):
             its.append(LoopIteration([g(off, nv, vb, vb)], nv * fma * hp.core.fma_latency_cycles, nv * (1 + fma) + 2, 0, waiting_uops=nv * fma))      # the FMA chain waits in the scheduler
         return its
     its = mk()
-    return hp, hp.run_loop(its, warm=True, warmup=mk() if mode == 0 else None)
+    if mode != 0: return hp, hp.run_loop(its, warm=True)
+    ps = hp.mem.mmu.effective_page_size(); pte_lines = span // ps * hp.mem.mmu.pwc.pte_bytes // 64          # leaf page-table footprint in lines
+    warm = []
+    for _ in range(max(1, -(-4 * pte_lines // n))): warm += mk()                                            # steady state: the real probe repeats 5 x 65536 runs, so its page-table lines sit in the caches
+    return hp, hp.run_loop(its, warm=True, warmup=warm)
 
 
 def sim_stream(path, ov, rng):
