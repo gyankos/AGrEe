@@ -1,0 +1,17 @@
+hw = HardwarePlatform(
+    core=CorePipeline(rob_entries=256, fma_units=2, clock_ghz=3.8303, fma_latency_cycles=4.341, scheduler_entries=None),
+    mem=MemorySubsystem(
+        mmu=VirtualMemoryMMU(page_size=4096, thp_enabled=False, huge_page_size=2097152,
+                             dtlb_l1=TLB("dTLB_L1", entries=64, associativity=4),
+                             dtlb_l2=TLB("dTLB_L2", entries=512, associativity=8, hit_latency=7.044),
+                             pwc=PageWalkCache()),
+        l1_data=CacheLevel("L1D", 49152, 64, 12, 5.891, is_vipt=True, has_4k_aliasing=True),
+        l2_unified=CacheLevel("L2", 2097152, 64, 16, 17.269),
+        llc=CacheLevel("LLC", 8388608, 64, 16, 271.634),
+        dram=DRAMController(base_latency_ns=173.09, peak_bandwidth_gbps=10.92, line_size=64),
+        prefetcher=Prefetcher(),
+        mshrs=MSHRFile(max_entries=24),
+    ),
+    os_mm=OSPageManager(),
+    fabric=CoherenceFabric(),
+)

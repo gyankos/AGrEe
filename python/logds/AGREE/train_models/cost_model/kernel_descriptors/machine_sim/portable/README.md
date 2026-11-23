@@ -1,8 +1,8 @@
 # Cross-validation of the generic machine simulation (logds/AGREE)
 
-**One command:** `./run_all.sh [--quick] [--core N|auto] [--shield] [--cc icx|clang|gcc]` runs the three steps below with one core selection and writes `machine_constants.json`, `machine_composed.txt`, `validation_report.json`, `validation.log` in the current directory.
+**One command:** `./run_all.sh [--quick] [--core N|auto] [--shield] [--build DIR]` runs the three steps below with one core selection and writes `machine_constants.json`, `machine_composed.txt`, `validation_report.json`, `validation.log` in the current directory.
 
-Needs: Linux, Python 3.8+, a C compiler (gcc or clang). No other dependency. Run on an idle machine (core selection, SMT-sibling handling and the optional shield are the project's `bench_cores.py` (fastest physical core by a measured spin loop, cpu 0 avoided, isolated cores preferred; `--core auto` default, `--core N` to fix it, `--shield` to isolate it with sudo); every probe also verifies its own affinity and the cpu it ran on and the run aborts otherwise).
+Needs: Linux, Python 3.8+, the project's CMake build (the probes are the target `probe_machine` of the main CMakeLists.txt, SIMD through Highway with run-time dispatch, so no `-march` assumptions and the compiler is the build's: configure once with the compiler you want, e.g. `cmake -S <repo> -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=icpx ...` as in scripts/exp3/INTEL_BUILD.md; `--build DIR` or `$LOGDS_BUILD` points to it, default /tmp/cfg_new; the scripts build the target if it is missing). The constants and the report record the compiler, its version and the flags; do not compare results of different builds. Run on an idle machine (core selection, SMT-sibling handling and the optional shield are the project's `bench_cores.py` (fastest physical core by a measured spin loop, cpu 0 avoided, isolated cores preferred; `--core auto` default, `--core N` to fix it, `--shield` to isolate it with sudo); every probe also verifies its own affinity and the cpu it ran on and the run aborts otherwise).
 
 ```
 cd machine_sim/portable
@@ -15,7 +15,7 @@ Please send back `machine_constants.json` and `validation_report.json` (and the 
 
 * `calibrate_machine.py` writes every constant with its provenance (os = sysfs/sysconf, measured = a probe, derived) and the method. Not measured, and therefore generic defaults of
   the simulator: prefetcher geometry, page-walk cache size, number of page walkers, nested-walk factor (and associativities where sysfs is silent).
-* `validate_machine.py` times access patterns on the real machine (`probes.c`, one process per case, median of `--reps` = 3, with the spread printed; `NOISY` = spread above 25 %) and replays the
+* `validate_machine.py` times access patterns on the real machine (`probes.cpp`, one process per case, median of `--reps` = 3, with the spread printed; `NOISY` = spread above 25 %) and replays the
   same patterns in the simulator. `calibration` rows are patterns the constants were derived from (a consistency check, not evidence); `heldout` rows are patterns used for no constant
   (parallelism, 4 KiB vs huge pages, TLB reach, set conflicts, runs under compute, strides). Error = simulated / real - 1.
 * To test a structural hypothesis without touching the code: `--set pwc.walkers=8`, `--set pwc.pte_index=FOLDED`, `--set pwc.starts_at=L1`, `--set mmu.virtualization=NESTED`,

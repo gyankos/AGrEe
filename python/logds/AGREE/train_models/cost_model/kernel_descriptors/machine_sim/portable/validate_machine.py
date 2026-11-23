@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cross-validation of the simulated machine against THIS machine. For each access-pattern case the real time is measured by probes.c (one process, pinned) and the same pattern is replayed
+"""Cross-validation of the simulated machine against THIS machine. For each access-pattern case the real time is measured by probes.cpp (one process, pinned) and the same pattern is replayed
 through the simulator built from machine_constants.json (build_machine.py). Cases are labelled
    calibration  the pattern the constants were derived from (a consistency check of the calibration, not evidence),
    heldout      patterns NOT used to derive any constant (the cross-validation): parallelism, 4 KiB pages vs huge pages, TLB reach, set conflicts, runs under compute, strides, bandwidth.
@@ -13,7 +13,7 @@ from machine_sim.hw import GatherDescriptor, LoopIteration
 CAP = 250000          # simulated accesses per case (a Python simulator): bigger resident spans are replayed with fresh random addresses
 
 
-def g(addr, n=1, stride=64): return GatherDescriptor(addr, [n], [stride], 64)
+def g(addr, n=1, stride=64, elem=64): return GatherDescriptor(addr, [n], [stride], elem)
 
 
 def sim_chase(path, ov, span, chains, thp, rng, cap):
@@ -34,14 +34,14 @@ def sim_pages(path, ov, N, thp, rng):
 
 
 def sim_runwalk(path, ov, mode, span, run, stride, fma, thp, rng, llc):
-    hp, P, _ = bm.platform_from_constants(path, thp_enabled=bool(thp == 1), **ov); vb = 64; run = max(vb, run // vb * vb); nv = run // vb; slots = max(span // run, 1); n = 8192
+    hp, P, _ = bm.platform_from_constants(path, thp_enabled=bool(thp == 1), **ov); vb = int(json.load(open(path))['constants'].get('vector_bytes', {}).get('value', 64)); run = max(vb, run // vb * vb); nv = run // vb; slots = max(span // run, 1); n = 8192
     def mk():
         its = []
         for i in range(n):
             if mode == 0: off = rng.randrange(slots) * run
             elif mode == 1: off = (i * stride) % (slots * run)
             else: st = max(stride, vb); off = (i % max(span // st, 1)) * st
-            its.append(LoopIteration([g(off, nv, vb)], nv * fma * hp.core.fma_latency_cycles, nv * (1 + fma) + 2, 0, waiting_uops=nv * fma))      # the FMA chain waits in the scheduler
+            its.append(LoopIteration([g(off, nv, vb, vb)], nv * fma * hp.core.fma_latency_cycles, nv * (1 + fma) + 2, 0, waiting_uops=nv * fma))      # the FMA chain waits in the scheduler
         return its
     its = mk()
     return hp, hp.run_loop(its, warm=True, warmup=mk() if mode == 0 else None)
@@ -54,7 +54,7 @@ def sim_stream(path, ov, rng):
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument('--constants', default='machine_constants.json'); ap.add_argument('--out', default='validation_report.json'); ap.add_argument('--core', default=None, help="default: the core the constants were calibrated on; 'auto' re-selects with bench_cores"); ap.add_argument('--shield', action='store_true')
-    ap.add_argument('--quick', action='store_true'); ap.add_argument('--reps', type=int, default=3); ap.add_argument('--set', action='append', default=[]); ap.add_argument('--cc', default=None, help='C compiler; default: the one the constants were calibrated with'); a = ap.parse_args()
+    ap.add_argument('--quick', action='store_true'); ap.add_argument('--reps', type=int, default=3); ap.add_argument('--set', action='append', default=[]); ap.add_argument('--build', default=None, help='CMake build directory (default: the one the constants were calibrated with, else $LOGDS_BUILD / /tmp/cfg_new)'); a = ap.parse_args()
     ov = {k: bm.coerce(v) for k, v in (x.split('=') for x in a.set)}
     K = json.load(open(a.constants)); core_arg = a.core if a.core is not None else K['meta'].get('core', 0)
     sys.path.insert(0, HERE); from pinning import pinned
@@ -65,7 +65,7 @@ def body(a, ov, K, pin):
     C = {k: v['value'] for k, v in K['constants'].items()}; T = K['tables']; core = pin.core
     if core != K['meta'].get('core'): print(f"WARNING: constants were calibrated on core {K['meta'].get('core')}, validating on core {core}")
     for w in cal.environment(core)['warnings']: print('WARNING:', w)
-    calibrated = K['meta'].get('compiler', {}); M = cal.Machine(a.cc or calibrated.get('path'), core, tempfile.mkdtemp(prefix='msim_'), pin.prefix); 
+    calibrated = K['meta'].get('compiler', {}); exe, comp = cal.probe_binary(cal.build_dir(a.build or calibrated.get('build'))); M = cal.Machine(exe, comp, core, pin.prefix); 
     if calibrated.get('family') and calibrated['family'] != M.compiler['family']: print(f"WARNING: constants were calibrated with a {calibrated['family']} build, validating with {M.compiler['family']}: compare like with like")
     rng = random.Random(11); cap = 60000 if a.quick else CAP
     l1, l2, llc = C['l1_size_bytes'], C['l2_size_bytes'], C['llc_size_bytes']; line = C['line']; thp_ok = '[never]' not in T.get('thp_mode', ''); H = 1 if thp_ok else 0
