@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Compose the simulated machine from measured constants (calibrate_machine.py output), by parameter setting and object composition only: the classes of machine_sim/hw.py are
-never changed. usage: build_machine.py machine_constants.json [--code] [--set name=value ...]
+never changed. usage: build_machine.py [--constants] machine_constants.json [--code] [--set name=value ...]
   --code   print the explicit constructor expression (HardwarePlatform(core=..., mem=MemorySubsystem(...), ...)) with the measured values, to read or edit by hand
   --set    override any parameter (names printed by --code, or component.attribute: pwc.walkers=6, pwc.pte_index=FOLDED, pwc.starts_at=L1, mmu.virtualization=NESTED, mshrs.hits_consume_entry=true): used to test a structural hypothesis
 Importable: platform_from_constants(path, **overrides) -> (HardwarePlatform, parameters, provenance)."""
@@ -68,11 +68,12 @@ def emit_code(P):
 
 if __name__ == '__main__':
     if len(sys.argv) < 2: sys.exit(__doc__)
+    path = sys.argv[sys.argv.index('--constants') + 1] if '--constants' in sys.argv else sys.argv[1]      # `build_machine.py FILE` or `build_machine.py --constants FILE`
     ov = {}
     for i, x in enumerate(sys.argv):
         if x == '--set':
             k, v = sys.argv[i + 1].split('='); ov[k] = coerce(v)
-    hp, P, src = platform_from_constants(sys.argv[1], **ov)
+    hp, P, src = platform_from_constants(path, **ov)
     if '--code' in sys.argv: print(emit_code(P))
     else:
         for k in sorted(P): print(f'{k:22s} {P[k]!s:>16s}   {src.get(k, "override")}')
