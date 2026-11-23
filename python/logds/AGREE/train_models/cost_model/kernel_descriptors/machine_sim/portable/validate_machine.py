@@ -66,7 +66,7 @@ def body(a, ov, K, pin):
     if core != K['meta'].get('core'): print(f"WARNING: constants were calibrated on core {K['meta'].get('core')}, validating on core {core}")
     for w in cal.environment(core)['warnings']: print('WARNING:', w)
     calibrated = K['meta'].get('compiler', {}); exe, comp = cal.probe_binary(cal.build_dir(a.build or calibrated.get('build'))); M = cal.Machine(exe, comp, core, pin.prefix); 
-    if calibrated.get('family') and calibrated['family'] != M.compiler['family']: print(f"WARNING: constants were calibrated with a {calibrated['family']} build, validating with {M.compiler['family']}: compare like with like")
+    if calibrated.get('buildinfo') and calibrated['buildinfo'] != comp.get('buildinfo'): print(f"WARNING: constants calibrated with {calibrated['buildinfo']}, validating with {comp.get('buildinfo')}: compare like with like")
     rng = random.Random(11); cap = 60000 if a.quick else CAP
     l1, l2, llc = C['l1_size_bytes'], C['l2_size_bytes'], C['llc_size_bytes']; line = C['line']; thp_ok = '[never]' not in T.get('thp_mode', ''); H = 1 if thp_ok else 0
     far = int(min(16 * llc, 1 << 29)); dtlb, stlb = C.get('dtlb_l1_entries', 64), C.get('dtlb_l2_entries', 1024); ways = C.get('l1_assoc', 8); maxn = int(l2 // 128); cases = []

@@ -2,7 +2,7 @@
 # calibrate -> compose -> validate, in one go. Run from anywhere inside the repository on an otherwise idle machine, nothing building.
 #   run_all.sh [--quick] [--core N|auto] [--shield] [--governor] [--build DIR]      (options are passed to calibrate_machine.py and validate_machine.py)
 # Outputs (in the current directory): machine_constants.json  machine_composed.txt  validation_report.json  validation.log
-# The core is chosen ONCE (bench_cores) and reused by both steps; compiler = the one the CMake build DIR was configured with (-DCMAKE_CXX_COMPILER=icpx ...): the probes are the target probe_machine of the main CMakeLists.txt.
+# The core is chosen ONCE (bench_cores) and reused by both steps; build = --build DIR or $LOGDS_BUILD (required, no default); compiler = the one the CMake build DIR was configured with (-DCMAKE_CXX_COMPILER=icpx ...): the probes are the target probe_machine of the main CMakeLists.txt.
 set -euo pipefail
 # SHIELD=1 / GOVERNOR=1 in the environment work as in scripts/exp3/run_table.sh (isolate the core + SMT siblings; performance governor on them, restored at the end)
 # sudo once, up front, and keep the timestamp alive (no password prompt in the middle of a run)
