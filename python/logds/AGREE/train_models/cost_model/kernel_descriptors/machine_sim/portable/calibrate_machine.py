@@ -5,23 +5,23 @@ Every constant is written with its provenance (os = sysfs / sysconf, measured = 
 What is measured: latency ladder (cache sizes by knee, plateau latencies, DRAM latency), memory-level parallelism (fill buffers), DRAM bandwidth, TLB reach and latencies, L1 associativity
 (only if sysfs lacks it), FMA latency / throughput, core clock, reorder window and scheduler (waiting-uop) window. What is NOT measured (generic defaults in the simulator, reported as such): L2 / LLC associativity when sysfs
 lacks them, prefetcher geometry, page-walk cache size, number of page walkers, nested-walk factor."""
-import argparse, glob, json, math, os, platform, shutil, statistics, subprocess, sys, tempfile
+import argparse, contextlib, glob, json, math, os, platform, shutil, statistics, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 class Machine:
-    def __init__(self, cc, core, workdir):
-        self.core = core; self.exe = os.path.join(workdir, 'probes')
+    def __init__(self, cc, core, workdir, prefix=None):
+        self.core = core; self.prefix = prefix; self.exe = os.path.join(workdir, 'probes')
         for flags in (['-O2', '-march=native', '-ffp-contract=fast'], ['-O2', '-ffp-contract=fast']):
             if subprocess.run([cc, *flags, '-o', self.exe, os.path.join(HERE, 'probes.c')], capture_output=True).returncode == 0: break
         else: raise SystemExit('could not compile probes.c with ' + cc)
 
     def run(self, *args, timeout=600):
-        # pin in the child itself (no dependence on taskset); the probe checks its own affinity and the CPU it ends on, and refuses otherwise
-        core = self.core
-        env = dict(os.environ, PROBE_CPU=str(core))
-        r = subprocess.run([self.exe, *map(str, args)], capture_output=True, text=True, timeout=timeout, env=env, preexec_fn=lambda: os.sched_setaffinity(0, {core}))
+        # job prefix = the project's (bench_cores.exec_prefix: taskset, inside the shield when there is one); the probe verifies affinity and the cpu it ran on (LOGDS_PROBE_CPU)
+        core = self.core; env = dict(os.environ, LOGDS_PROBE_CPU=str(core))
+        cmd = (self.prefix or ['taskset', '-c', str(core)]) + [self.exe, *map(str, args)]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
         if r.returncode == 3: raise SystemExit('PINNING FAILED: ' + r.stderr.strip())
         if r.returncode: return None
         return float(r.stdout.strip().splitlines()[-1].split(',')[1])
@@ -70,12 +70,17 @@ def line_bytes():
 
 
 def main():
-    ap = argparse.ArgumentParser(); ap.add_argument('--out', default='machine_constants.json'); ap.add_argument('--core', type=int, default=None); ap.add_argument('--quick', action='store_true')
+    sys.path.insert(0, HERE); from pinning import pinned
+    ap = argparse.ArgumentParser(); ap.add_argument('--out', default='machine_constants.json'); ap.add_argument('--core', default='auto', help="'auto' (bench_cores: fastest physical core, cpu 0 avoided) or a logical cpu number"); ap.add_argument('--quick', action='store_true')
+    ap.add_argument('--shield', action='store_true', help='isolate the core and its SMT siblings for the run (bench_cores.shield, needs sudo)'); ap.add_argument('--no-measure', action='store_true', help='rank cores by cpufreq instead of a spin loop')
     ap.add_argument('--cc', default=os.environ.get('CC', 'gcc')); a = ap.parse_args()
     if not hasattr(os, 'sched_setaffinity'): raise SystemExit('this platform cannot pin processes (os.sched_setaffinity missing); results would not be trustworthy')
-    allowed = sorted(os.sched_getaffinity(0)); core = a.core if a.core is not None else allowed[0]      # default: the first allowed CPU (the project times on core 0)
-    if core not in allowed: raise SystemExit(f'core {core} is not in the allowed set {allowed}')
-    work = tempfile.mkdtemp(prefix='msim_'); M = Machine(a.cc, core, work); C = {}; T = {}; ENV = environment(core)
+    with pinned(a.core, a.shield, not a.no_measure) as pin: run(a, pin)
+
+
+def run(a, pin):
+    core = pin.core
+    work = tempfile.mkdtemp(prefix='msim_'); M = Machine(a.cc, core, work, pin.prefix); C = {}; T = {}; ENV = environment(core); ENV.update(selected_by=pin.how, shielded=pin.shielded, siblings_idle=[s for s in pin.siblings if s != core])
     for w in ENV['warnings']: print('WARNING:', w)
     def put(name, value, prov, method): C[name] = dict(value=value, prov=prov, method=method); print(f'  {name:22s} {value!s:>14s}  [{prov}] {method}', flush=True)
     print(f'calibrating on core {core}; compiler {a.cc}')

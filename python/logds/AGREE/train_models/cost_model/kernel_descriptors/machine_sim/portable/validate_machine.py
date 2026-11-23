@@ -53,15 +53,19 @@ def sim_stream(path, ov, rng):
 
 
 def main():
-    ap = argparse.ArgumentParser(); ap.add_argument('--constants', default='machine_constants.json'); ap.add_argument('--out', default='validation_report.json'); ap.add_argument('--core', type=int, default=None)
+    ap = argparse.ArgumentParser(); ap.add_argument('--constants', default='machine_constants.json'); ap.add_argument('--out', default='validation_report.json'); ap.add_argument('--core', default=None, help="default: the core the constants were calibrated on; 'auto' re-selects with bench_cores"); ap.add_argument('--shield', action='store_true')
     ap.add_argument('--quick', action='store_true'); ap.add_argument('--reps', type=int, default=3); ap.add_argument('--set', action='append', default=[]); ap.add_argument('--cc', default=os.environ.get('CC', 'gcc')); a = ap.parse_args()
     ov = {k: bm.coerce(v) for k, v in (x.split('=') for x in a.set)}
-    K = json.load(open(a.constants)); C = {k: v['value'] for k, v in K['constants'].items()}; T = K['tables']
-    core = a.core if a.core is not None else K['meta'].get('core', 0)
-    if core not in os.sched_getaffinity(0): raise SystemExit(f'core {core} not allowed here')
+    K = json.load(open(a.constants)); core_arg = a.core if a.core is not None else K['meta'].get('core', 0)
+    sys.path.insert(0, HERE); from pinning import pinned
+    with pinned(core_arg, a.shield) as pin: body(a, ov, K, pin)
+
+
+def body(a, ov, K, pin):
+    C = {k: v['value'] for k, v in K['constants'].items()}; T = K['tables']; core = pin.core
     if core != K['meta'].get('core'): print(f"WARNING: constants were calibrated on core {K['meta'].get('core')}, validating on core {core}")
     for w in cal.environment(core)['warnings']: print('WARNING:', w)
-    M = cal.Machine(a.cc, core, tempfile.mkdtemp(prefix='msim_')); rng = random.Random(11); cap = 60000 if a.quick else CAP
+    M = cal.Machine(a.cc, core, tempfile.mkdtemp(prefix='msim_'), pin.prefix); rng = random.Random(11); cap = 60000 if a.quick else CAP
     l1, l2, llc = C['l1_size_bytes'], C['l2_size_bytes'], C['llc_size_bytes']; line = C['line']; thp_ok = '[never]' not in T.get('thp_mode', ''); H = 1 if thp_ok else 0
     far = int(min(16 * llc, 1 << 29)); dtlb, stlb = C.get('dtlb_l1_entries', 64), C.get('dtlb_l2_entries', 1024); ways = C.get('l1_assoc', 8); maxn = int(l2 // 128); cases = []
     def add(family, role, label, real_args, sim_fn): cases.append((family, role, label, real_args, sim_fn))
@@ -98,7 +102,7 @@ def main():
     for role in ('calibration', 'heldout'):
         e = [abs(r['err']) for r in rows if r['role'] == role]
         if e: print(f'  ALL {role:11s} n={len(e)} median {100 * statistics.median(e):.1f}%  90th {100 * sorted(e)[int(0.9 * (len(e) - 1))]:.1f}%')
-    json.dump(dict(meta=K['meta'], validated_on=cal.environment(core), overrides=ov, rows=rows), open(a.out, 'w'), indent=1); print('wrote', a.out)
+    json.dump(dict(meta=K['meta'], validated_on=dict(cal.environment(core), selected_by=pin.how, shielded=pin.shielded), overrides=ov, rows=rows), open(a.out, 'w'), indent=1); print('wrote', a.out)
 
 
 if __name__ == '__main__': main()
