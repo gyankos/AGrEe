@@ -26,7 +26,7 @@ def probe_binary(build):
         if subprocess.run(['cmake', '--build', build, '--target', 'probe_machine']).returncode: raise SystemExit('building target probe_machine failed (is the project configured with LOGDS_BUILD_EXAMPLES=ON?)')
     if not os.path.exists(exe): raise SystemExit(f'{exe} not found after the build')
     info = {'build': build, 'binary': exe}
-    for l in subprocess.run([exe, 'buildinfo'], capture_output=True, text=True).stdout.splitlines():
+    for l in subprocess.run([exe, 'buildinfo'], capture_output=True, text=True, env={k: v for k, v in os.environ.items() if k != 'LOGDS_PROBE_CPU'}).stdout.splitlines():
         k, _, v = l.partition(','); info[k] = v
     if info.get('optimized') != '1': print('WARNING: probe_machine was built without NDEBUG (not a Release build): timings are unoptimised')
     return exe, info
