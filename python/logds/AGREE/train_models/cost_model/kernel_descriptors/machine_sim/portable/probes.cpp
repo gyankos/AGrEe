@@ -48,6 +48,7 @@ namespace HWY_NAMESPACE {
 namespace hn = hwy::HWY_NAMESPACE;
 using D = hn::ScalableTag<float>;
 
+const char* TargetStr() { return hwy::TargetName(HWY_TARGET); }
 size_t VecBytes() { return hn::Lanes(D()) * sizeof(float); }
 
 /* n FMAs: one dependent chain (tp = 0) or 8 independent chains (tp = 1) of full-width vectors, accumulators in registers */
@@ -83,7 +84,7 @@ HWY_AFTER_NAMESPACE();
 
 #if HWY_ONCE
 namespace probes {
-HWY_EXPORT(VecBytes); HWY_EXPORT(FmaChain); HWY_EXPORT(ReadSeq); HWY_EXPORT(Runs);
+HWY_EXPORT(VecBytes); HWY_EXPORT(TargetStr); HWY_EXPORT(FmaChain); HWY_EXPORT(ReadSeq); HWY_EXPORT(Runs);
 static volatile float vsink;
 
 static double fma_probe(int tp) {
@@ -228,6 +229,24 @@ int main(int argc, char** argv) {
     else if (!strcmp(k, "runwalk") && argc >= 8) v = runwalk(atoi(argv[2]), A(3), A(4), A(5), atoi(argv[6]), atoi(argv[7]));
     else if (!strcmp(k, "bw") && argc >= 4) v = bw(A(2), atoi(argv[3]));
     else if (!strcmp(k, "fma") && argc >= 3) v = fma_probe(!strcmp(argv[2], "tp"));
+    else if (!strcmp(k, "buildinfo")) {   /* how THIS binary was built (the compiler CMake chose): provenance for the report, nothing for Python to know */
+#if defined(__INTEL_LLVM_COMPILER)
+        printf("buildinfo,Intel oneAPI (icx/icpx) %d / clang %s\n", __INTEL_LLVM_COMPILER, __clang_version__);
+#elif defined(__clang__)
+        printf("buildinfo,clang %s\n", __clang_version__);
+#elif defined(__GNUC__)
+        printf("buildinfo,gcc %s\n", __VERSION__);
+#else
+        printf("buildinfo,unknown compiler\n");
+#endif
+#ifdef NDEBUG
+        printf("optimized,1\n");
+#else
+        printf("optimized,0\n");
+#endif
+        printf("target,%s\n", HWY_DYNAMIC_DISPATCH(TargetStr)());
+        return 0;
+    }
     else if (!strcmp(k, "vbytes")) v = (double)HWY_DYNAMIC_DISPATCH(VecBytes)();
     else if (!strcmp(k, "clock")) v = clock_probe();
     else if (!strcmp(k, "rob") && argc >= 3) v = rob_probe(atoi(argv[2]));

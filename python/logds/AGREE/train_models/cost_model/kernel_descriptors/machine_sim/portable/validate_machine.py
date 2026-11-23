@@ -53,12 +53,12 @@ def sim_stream(path, ov, rng):
 
 
 def main():
-    ap = argparse.ArgumentParser(); ap.add_argument('--constants', default='machine_constants.json'); ap.add_argument('--out', default='validation_report.json'); ap.add_argument('--core', default=None, help="default: the core the constants were calibrated on; 'auto' re-selects with bench_cores"); ap.add_argument('--shield', action='store_true')
+    ap = argparse.ArgumentParser(); ap.add_argument('--constants', default='machine_constants.json'); ap.add_argument('--out', default='validation_report.json'); ap.add_argument('--core', default=None, help="default: the core the constants were calibrated on; 'auto' re-selects with bench_cores"); ap.add_argument('--shield', action='store_true', default=None); ap.add_argument('--governor', action='store_true', default=None)
     ap.add_argument('--quick', action='store_true'); ap.add_argument('--reps', type=int, default=3); ap.add_argument('--set', action='append', default=[]); ap.add_argument('--build', default=None, help='CMake build directory (default: the one the constants were calibrated with, else $LOGDS_BUILD / /tmp/cfg_new)'); a = ap.parse_args()
     ov = {k: bm.coerce(v) for k, v in (x.split('=') for x in a.set)}
     K = json.load(open(a.constants)); core_arg = a.core if a.core is not None else K['meta'].get('core', 0)
     sys.path.insert(0, HERE); from pinning import pinned
-    with pinned(core_arg, a.shield) as pin: body(a, ov, K, pin)
+    with pinned(core_arg, a.shield, a.governor) as pin: body(a, ov, K, pin)
 
 
 def body(a, ov, K, pin):
@@ -66,7 +66,7 @@ def body(a, ov, K, pin):
     if core != K['meta'].get('core'): print(f"WARNING: constants were calibrated on core {K['meta'].get('core')}, validating on core {core}")
     for w in cal.environment(core)['warnings']: print('WARNING:', w)
     calibrated = K['meta'].get('compiler', {}); exe, comp = cal.probe_binary(cal.build_dir(a.build or calibrated.get('build'))); M = cal.Machine(exe, comp, core, pin.prefix); 
-    if calibrated.get('family') and calibrated['family'] != M.compiler['family']: print(f"WARNING: constants were calibrated with a {calibrated['family']} build, validating with {M.compiler['family']}: compare like with like")
+    if calibrated.get('buildinfo') and calibrated['buildinfo'] != comp.get('buildinfo'): print(f"WARNING: constants calibrated with {calibrated['buildinfo']}, validating with {comp.get('buildinfo')}: compare like with like")
     rng = random.Random(11); cap = 60000 if a.quick else CAP
     l1, l2, llc = C['l1_size_bytes'], C['l2_size_bytes'], C['llc_size_bytes']; line = C['line']; thp_ok = '[never]' not in T.get('thp_mode', ''); H = 1 if thp_ok else 0
     far = int(min(16 * llc, 1 << 29)); dtlb, stlb = C.get('dtlb_l1_entries', 64), C.get('dtlb_l2_entries', 1024); ways = C.get('l1_assoc', 8); maxn = int(l2 // 128); cases = []
@@ -104,7 +104,7 @@ def body(a, ov, K, pin):
     for role in ('calibration', 'heldout'):
         e = [abs(r['err']) for r in rows if r['role'] == role]
         if e: print(f'  ALL {role:11s} n={len(e)} median {100 * statistics.median(e):.1f}%  90th {100 * sorted(e)[int(0.9 * (len(e) - 1))]:.1f}%')
-    json.dump(dict(meta=K['meta'], validated_on=dict(compiler=M.compiler, **cal.environment(core), selected_by=pin.how, shielded=pin.shielded), overrides=ov, rows=rows), open(a.out, 'w'), indent=1); print('wrote', a.out)
+    json.dump(dict(meta=K['meta'], validated_on=dict(compiler=M.compiler, **cal.environment(core), selected_by=pin.how, shielded=pin.shielded, governor_set=pin.governor), overrides=ov, rows=rows), open(a.out, 'w'), indent=1); print('wrote', a.out)
 
 
 if __name__ == '__main__': main()

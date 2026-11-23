@@ -8,27 +8,28 @@ lacks them, prefetcher geometry, page-walk cache size, number of page walkers, n
 import argparse, contextlib, glob, json, math, os, platform, shutil, statistics, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', '..'))
-import toolchain
 
 
 def build_dir(arg=None):
-    return arg or os.environ.get('LOGDS_BUILD') or '/tmp/cfg_new'
+    """the CMake build directory whose compiler measures: --build DIR or $LOGDS_BUILD. No default: a silent fallback to some other build would time the probes with another compiler."""
+    d = arg or os.environ.get('LOGDS_BUILD')
+    if not d: raise SystemExit('no build directory: pass --build <CMake build dir> or set LOGDS_BUILD (the compiler of that build compiles the probes, e.g. a build configured with -DCMAKE_CXX_COMPILER=icpx)')
+    return os.path.abspath(d)
 
 
-def probe_binary(build, rebuild=True):
-    """probe_machine, built by the MAIN CMakeLists.txt (target probe_machine) with the project's compiler and flags (CMAKE_CXX_COMPILER of that build: icpx, g++, clang++, ...). Configure once with the compiler you want, e.g.
-         cmake -S <repo> -B <build> -DCMAKE_CXX_COMPILER=icpx -DCMAKE_BUILD_TYPE=Release ...      (as for the library, scripts/exp3/INTEL_BUILD.md)
-    and this builds the target when the binary is missing or older than its source. Building happens BEFORE any timing."""
+def probe_binary(build):
+    """probe_machine of the project's CMake build: the target is (re)built through CMake when missing or older than its source; the compiler, flags and SIMD target are whatever that build was configured with
+    (configure once, e.g.  cmake -S <repo> -B <build> -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=icpx ...) and the binary reports them itself (`probe_machine buildinfo`). Python knows nothing about compilers."""
     exe = os.path.join(build, 'probe_machine'); src = os.path.join(HERE, 'probes.cpp')
-    if not os.path.exists(os.path.join(build, 'CMakeCache.txt')): raise SystemExit(f'{build} is not a configured CMake build directory: configure the project first (cmake -S <repo> -B {build} -DCMAKE_CXX_COMPILER=<icpx|g++|clang++> ...), or pass --build DIR / set $LOGDS_BUILD')
-    if rebuild and (not os.path.exists(exe) or os.path.getmtime(exe) < os.path.getmtime(src)):
-        r = subprocess.run(['cmake', '--build', build, '--target', 'probe_machine'])
-        if r.returncode: raise SystemExit('building target probe_machine failed (is the project configured with LOGDS_BUILD_EXAMPLES=ON?)')
+    if not os.path.exists(os.path.join(build, 'CMakeCache.txt')): raise SystemExit(f'{build} is not a configured CMake build directory of the project')
+    if not os.path.exists(exe) or os.path.getmtime(exe) < os.path.getmtime(src):
+        if subprocess.run(['cmake', '--build', build, '--target', 'probe_machine']).returncode: raise SystemExit('building target probe_machine failed (is the project configured with LOGDS_BUILD_EXAMPLES=ON?)')
     if not os.path.exists(exe): raise SystemExit(f'{exe} not found after the build')
-    cxx = toolchain.cxx(build); d = toolchain.describe(cxx); d['flags'] = ' '.join(x for x in (toolchain._cmake_cache(build, 'CMAKE_CXX_FLAGS'), toolchain._cmake_cache(build, 'CMAKE_CXX_FLAGS_RELEASE')) if x) + (' -march=native' if toolchain._cmake_cache(build, 'LOGDS_MARCH_NATIVE') == 'ON' else '')
-    d['build'] = build; d['simd'] = 'Highway, run-time dispatch'
-    return exe, d
+    info = {'build': build, 'binary': exe}
+    for l in subprocess.run([exe, 'buildinfo'], capture_output=True, text=True, env={k: v for k, v in os.environ.items() if k != 'LOGDS_PROBE_CPU'}).stdout.splitlines():
+        k, _, v = l.partition(','); info[k] = v
+    if info.get('optimized') != '1': print('WARNING: probe_machine was built without NDEBUG (not a Release build): timings are unoptimised')
+    return exe, info
 
 
 class Machine:
@@ -90,18 +91,19 @@ def line_bytes():
 def main():
     sys.path.insert(0, HERE); from pinning import pinned
     ap = argparse.ArgumentParser(); ap.add_argument('--out', default='machine_constants.json'); ap.add_argument('--core', default='auto', help="'auto' (bench_cores: fastest physical core, cpu 0 avoided) or a logical cpu number"); ap.add_argument('--quick', action='store_true')
-    ap.add_argument('--shield', action='store_true', help='isolate the core and its SMT siblings for the run (bench_cores.shield, needs sudo)'); 
+    ap.add_argument('--governor', action='store_true', default=None, help='performance governor on the core and its SMT siblings for the run (sudo; or GOVERNOR=1)')
+    ap.add_argument('--shield', action='store_true', default=None, help='isolate the core and its SMT siblings for the run (bench_cores.shield, needs sudo)'); 
     ap.add_argument('--build', default=None, help='CMake build directory of the project (default $LOGDS_BUILD or /tmp/cfg_new); its compiler builds and defines the probes'); a = ap.parse_args()
     if not hasattr(os, 'sched_setaffinity'): raise SystemExit('this platform cannot pin processes (os.sched_setaffinity missing); results would not be trustworthy')
-    with pinned(a.core, a.shield) as pin: run(a, pin)
+    with pinned(a.core, a.shield, a.governor) as pin: run(a, pin)
 
 
 def run(a, pin):
     core = pin.core
-    exe, compiler = probe_binary(build_dir(a.build)); M = Machine(exe, compiler, core, pin.prefix); C = {}; T = {}; ENV = environment(core); ENV.update(selected_by=pin.how, shielded=pin.shielded, siblings_idle=[s for s in pin.siblings if s != core])
+    exe, compiler = probe_binary(build_dir(a.build)); M = Machine(exe, compiler, core, pin.prefix); C = {}; T = {}; ENV = environment(core); ENV.update(selected_by=pin.how, shielded=pin.shielded, governor_set=pin.governor, siblings_idle=[s for s in pin.siblings if s != core])
     for w in ENV['warnings']: print('WARNING:', w)
     def put(name, value, prov, method): C[name] = dict(value=value, prov=prov, method=method); print(f'  {name:22s} {value!s:>14s}  [{prov}] {method}', flush=True)
-    print(f"calibrating on core {core}; probes built by {M.compiler['family']}: {M.compiler['version']} [{M.compiler['path']}] flags '{M.compiler['flags']}' ({M.compiler['simd']})")
+    print(f"calibrating on core {core}; probe_machine: {M.compiler.get('buildinfo')} ({M.compiler.get('target')}), build {M.compiler['build']}")
     vb = M.run('vbytes'); put('vector_bytes', int(vb), 'measured', 'bytes of one Highway vector (the widest the CPU supports, run-time dispatch)') if vb else None
     put('line', line_bytes(), 'os', 'sysfs coherency_line_size (64 if absent)'); put('page_size', os.sysconf('SC_PAGESIZE'), 'os', 'sysconf')
     try: huge = int(open('/sys/kernel/mm/transparent_hugepage/hpage_pmd_size').read()); put('huge_page_size', huge, 'os', 'sysfs transparent_hugepage')
