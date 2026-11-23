@@ -237,6 +237,26 @@ double L1Mem(int what, std::int64_t iters) {
     return best;
 }
 
+// ns per VECTOR GATHER (hn::GatherIndex, L lanes of random float indices) over a table of `span_bytes` (4 KiB pages as allocated by the OS): the loop of the cell-vectorised kernels (two independent gathers per step feeding one dependent FMA).
+// Prices a gather the way the instruction really runs (uop serialisation, lines in flight, page walks), not as independent loads; indices stream from a 4 MiB list (sequential, prefetched).
+double vgather_span_ns(std::size_t span_bytes) {
+    const hn::ScalableTag<float> d; const hn::ScalableTag<std::int32_t> di; const std::size_t L = hn::Lanes(d);
+    const std::size_t elems = std::max<std::size_t>(span_bytes / sizeof(float), L), nidx = std::size_t(1) << 20;
+    void* mem = nullptr; const std::size_t pg = static_cast<std::size_t>(sysconf(_SC_PAGESIZE)); const std::size_t bytes = ((elems * sizeof(float) + pg - 1) / pg) * pg;
+    if (posix_memalign(&mem, pg, bytes) != 0) return 0.0; float* buf = static_cast<float*>(mem);
+    for (std::size_t i = 0; i < elems; ++i) buf[i] = 1.0f + static_cast<float>(i & 7);          // first touch: the pages exist before the timing
+    auto idx = hwy::AllocateAligned<std::int32_t>(nidx + L); std::uint64_t r = 88172645463325252ull;
+    for (std::size_t i = 0; i < nidx + L; ++i) { r ^= r << 13; r ^= r >> 7; r ^= r << 17; idx[i] = static_cast<std::int32_t>(r % elems); }
+    double best = 1e30; auto acc = hn::Zero(d);
+    for (int trial = 0; trial < 5; ++trial) {
+        const auto t0 = std::chrono::steady_clock::now();
+        for (std::size_t o = 0; o + 2 * L <= nidx; o += 2 * L) acc = hn::MulAdd(hn::GatherIndex(d, buf, hn::LoadU(di, idx.get() + o)), hn::GatherIndex(d, buf, hn::LoadU(di, idx.get() + o + L)), acc);
+        const auto t1 = std::chrono::steady_clock::now(); hwy::PreventElision(hn::GetLane(acc));
+        best = std::min(best, std::chrono::duration<double, std::nano>(t1 - t0).count() / (static_cast<double>(nidx) / static_cast<double>(L)));
+    }
+    std::free(mem); return best;
+}
+
 // y += a * x over a 256-float row, repeated, in L1 (two 16 KiB buffers): the real read-modify-write kernel loop (2 unaligned loads + FMA + unaligned store + induction), ns per vector. `unaligned`: x is 16 B and y 4096+32 B past a
 // 64 B boundary (what ordinary std::vector rows of odd length give; captures split-line accesses and 4 KiB-alias disambiguation); otherwise both are 64 B aligned with y - x = 8192 + 64.
 double RmwL1(bool unaligned, std::int64_t iters) {
@@ -411,6 +431,7 @@ HWY_AFTER_NAMESPACE();
 #if HWY_ONCE
 namespace logds::AGREE::csf::simd {
 HWY_EXPORT(AxpyDispatch);
+HWY_EXPORT(vgather_span_ns);
 HWY_EXPORT(TargetId);
 HWY_EXPORT(LanesF32);
 HWY_EXPORT(LanesF64);
@@ -461,6 +482,7 @@ const char* target_name() { return hwy::TargetName(HWY_DYNAMIC_DISPATCH(TargetId
 std::size_t lanes_f32() { return HWY_DYNAMIC_DISPATCH(LanesF32)(); }
 std::size_t lanes_f64() { return HWY_DYNAMIC_DISPATCH(LanesF64)(); }
 double op_ns(int which, std::int64_t iters) { return HWY_DYNAMIC_DISPATCH(OpNs)(which, iters); }
+double vgather_span_ns(std::size_t span_bytes) { return HWY_DYNAMIC_DISPATCH(vgather_span_ns)(span_bytes); }
 double span_gbs(std::size_t touched_bytes, std::size_t span_bytes, std::size_t run_bytes) { return HWY_DYNAMIC_DISPATCH(SpanGBs)(touched_bytes, span_bytes, run_bytes); }
 double chunk_gbs(int mode, std::size_t span_bytes, std::size_t run_bytes) { return HWY_DYNAMIC_DISPATCH(ChunkGBs)(mode, span_bytes, run_bytes); }
 double stream_gbs(int mode, std::size_t bytes) { return HWY_DYNAMIC_DISPATCH(StreamGBs)(mode, bytes); }

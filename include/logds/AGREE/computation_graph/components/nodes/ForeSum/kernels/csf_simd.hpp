@@ -42,6 +42,8 @@ std::size_t lanes_f64();
 // Cost of ONE arithmetic operation of the active target, in ns (min of 5 timed loops of `iters`): `which` is hw/machine.hpp OpKind (vector latency / throughput, scalar latency). Used by the machine calibration only.
 double op_ns(int which, std::int64_t iters);
 // Streaming bandwidth in GB/s over a working set of `bytes` that stays in the cache level it fits: mode 0 = read-only sum, mode 1 = y += a*x (two reads and a write per element). Calibration only.
+// ns per vector gather (hn::GatherIndex, random indices) over a table of span_bytes: the cell-vectorised kernels' gather loop (T_gather for vector gathers). Calibration only.
+double vgather_span_ns(std::size_t span_bytes);
 double stream_gbs(int mode, std::size_t bytes);
 double span_gbs(std::size_t touched_bytes, std::size_t span_bytes, std::size_t run_bytes);   // read GB/s of random run_bytes chunks: touched_bytes of distinct chunks (cache footprint) scattered over span_bytes (page reach), 4 KiB pages
 double chunk_gbs(int mode, std::size_t span_bytes, std::size_t run_bytes);   // random contiguous chunks of run_bytes over a span_bytes buffer, 4 KiB pages: effective GB/s (mode 0 read, 1 read-modify-write)
