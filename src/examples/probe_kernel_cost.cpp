@@ -148,6 +148,8 @@ int main(int argc, char** argv) {
         emit_sketch("offA", oa.data(), nnz); emit_sketch("offB", ob.data(), nnz); emit_blockeq("offA", oa.data(), nnz, 4); emit_array("A", A.size() * 4); emit_array("B", B.size() * 4); emit_array("offA", nnz * 8); emit_array("offB", nnz * 8); emit_array("out", nnz * 4); if (g_sketch_only) return 0;
         const double ns = min_ns([&] { logds::AGREE::coo::sddmm_simd::dot_rows_blocked(oa.data(), ob.data(), nnz, A.data(), B.data(), n, out.data()); });
         std::printf("dot_blocked,%zu,%zu,%zu,%zu,%.1f,%.0f,%zu\n", nnz, n, rows, share, ns, 2.0 * nnz * n, 2 * rows * n * 4);
+    } else if (k == "runwalk") {
+        std::printf("runwalk,%zu,%zu,%zu,%zu,%zu,%.3f\n", arg(2), arg(3), arg(4), arg(5), arg(6), logds::AGREE::csf::simd::runwalk_ns(int(arg(2)), arg(3), arg(4), arg(5), int(arg(6))));
     } else if (k == "cells_variant") {
         std::printf("cells_variant,%zu,%zu,%zu,%zu,%.3f\n", arg(2), arg(3), arg(4), arg(5), logds::AGREE::csf::simd::cells_variant_ns(int(arg(2)), arg(3), arg(4), arg(5)));
     } else if (k == "vgather_span") {

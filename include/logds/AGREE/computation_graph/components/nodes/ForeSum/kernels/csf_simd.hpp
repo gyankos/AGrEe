@@ -45,6 +45,8 @@ double op_ns(int which, std::int64_t iters);
 // ns per vector gather (hn::GatherIndex, random indices) over a table of span_bytes: the cell-vectorised kernels' gather loop (T_gather for vector gathers). Calibration only.
 double vgather_span_ns(std::size_t span_bytes, std::size_t window_bytes = 0, std::size_t steps = 0);   // steps > 0: strided lanes, a block of `steps` steps moves every lane by one window per step   // window_bytes: random picks fall in a window that advances through the span (0 = the whole span)
 double cells_variant_ns(int variant, std::size_t nnz, std::size_t n, std::size_t W);   // diagnosis: DotCellsVec loop and one-property variants, ns per vector gather
+// run-walk probe: mode 0 random runs (MLP under compute), 1 constant-stride runs (prefetch), 2 K lines at a stride (set conflicts); ns per run / per access. Calibration only.
+double runwalk_ns(int mode, std::size_t span_bytes, std::size_t run_bytes, std::size_t stride_bytes, int fma);
 double stream_gbs(int mode, std::size_t bytes);
 double span_gbs(std::size_t touched_bytes, std::size_t span_bytes, std::size_t run_bytes);   // read GB/s of random run_bytes chunks: touched_bytes of distinct chunks (cache footprint) scattered over span_bytes (page reach), 4 KiB pages
 double chunk_gbs(int mode, std::size_t span_bytes, std::size_t run_bytes);   // random contiguous chunks of run_bytes over a span_bytes buffer, 4 KiB pages: effective GB/s (mode 0 read, 1 read-modify-write)

@@ -297,6 +297,38 @@ double cells_variant_ns(int variant, std::size_t nnz, std::size_t n, std::size_t
     return best;
 }
 
+// Run-walk probe (calibration only): visit many RUNS of `run_bytes` contiguous bytes inside a table of `span_bytes`, with `fma` dependent FMAs per loaded vector between the loads.
+// One function answers three questions about the machine, each as a measured grid (nothing assumes a cache geometry):
+//   mode 0  run starts uniformly random, `fma` swept      -> memory-level parallelism UNDER COMPUTE (how many run starts overlap when each run also carries work: the instruction window, not the MSHR count)
+//   mode 1  run starts at i * stride_bytes (mod span)     -> hardware prefetch of constant-stride runs (short runs, strides beyond the stream prefetcher's reach) vs mode 0 at the same span/run
+//   mode 2  K = span/stride lines at i * stride, cycled    -> set conflicts: strides that map K lines onto few sets (virtual or physical indexing, any level) show as a cliff in ns per access
+// Returns ns per run (mode 0/1) or ns per line access (mode 2).
+double runwalk_ns(int mode, std::size_t span_bytes, std::size_t run_bytes, std::size_t stride_bytes, int fma) {
+    const hn::ScalableTag<float> d; const std::size_t L = hn::Lanes(d), vb = L * sizeof(float);
+    const std::size_t run = std::max<std::size_t>((run_bytes / vb) * vb, vb), nv = run / vb, span = std::max(span_bytes, run * 2);
+    const std::size_t pg = static_cast<std::size_t>(sysconf(_SC_PAGESIZE)); void* mem = nullptr; if (posix_memalign(&mem, pg, ((span + run + pg - 1) / pg) * pg) != 0) return 0.0;
+    float* buf = static_cast<float*>(mem); for (std::size_t i = 0; i < (span + run) / sizeof(float); ++i) buf[i] = 1.0f + float(i & 7);      // first touch before timing
+    const std::size_t nruns = std::size_t(1) << 16; std::vector<std::uint64_t> off(nruns); std::uint64_t r = 88172645463325252ull;
+    const std::size_t slots = std::max<std::size_t>(span / run, 1);
+    for (std::size_t i = 0; i < nruns; ++i) {
+        r ^= r << 13; r ^= r >> 7; r ^= r << 17;
+        if (mode == 0) off[i] = (r % slots) * run;
+        else if (mode == 1) off[i] = (i * stride_bytes) % (slots * run);
+        else off[i] = (i % std::max<std::size_t>(span / std::max<std::size_t>(stride_bytes, vb), 1)) * std::max<std::size_t>(stride_bytes, vb);
+    }
+    const float* base = buf; const auto cst = hn::Set(d, 0.999f); double best = 1e30; auto acc = hn::Zero(d);
+    for (int trial = 0; trial < 5; ++trial) {
+        const auto t0 = std::chrono::steady_clock::now();
+        for (std::size_t i = 0; i < nruns; ++i) {
+            const float* p = base + off[i] / sizeof(float);
+            for (std::size_t v = 0; v < nv; ++v) { const auto x = hn::LoadU(d, p + v * L); acc = hn::MulAdd(x, cst, acc); for (int j = 1; j < fma; ++j) acc = hn::MulAdd(acc, cst, x); }
+        }
+        const auto t1 = std::chrono::steady_clock::now(); hwy::PreventElision(hn::GetLane(acc));
+        best = std::min(best, std::chrono::duration<double, std::nano>(t1 - t0).count() / double(nruns));
+    }
+    std::free(mem); return best;
+}
+
 // y += a * x over a 256-float row, repeated, in L1 (two 16 KiB buffers): the real read-modify-write kernel loop (2 unaligned loads + FMA + unaligned store + induction), ns per vector. `unaligned`: x is 16 B and y 4096+32 B past a
 // 64 B boundary (what ordinary std::vector rows of odd length give; captures split-line accesses and 4 KiB-alias disambiguation); otherwise both are 64 B aligned with y - x = 8192 + 64.
 double RmwL1(bool unaligned, std::int64_t iters) {
@@ -472,6 +504,7 @@ HWY_AFTER_NAMESPACE();
 namespace logds::AGREE::csf::simd {
 HWY_EXPORT(AxpyDispatch);
 HWY_EXPORT(vgather_span_ns);
+HWY_EXPORT(runwalk_ns);
 HWY_EXPORT(cells_variant_ns);
 HWY_EXPORT(TargetId);
 HWY_EXPORT(LanesF32);
@@ -524,6 +557,7 @@ std::size_t lanes_f32() { return HWY_DYNAMIC_DISPATCH(LanesF32)(); }
 std::size_t lanes_f64() { return HWY_DYNAMIC_DISPATCH(LanesF64)(); }
 double op_ns(int which, std::int64_t iters) { return HWY_DYNAMIC_DISPATCH(OpNs)(which, iters); }
 double cells_variant_ns(int variant, std::size_t nnz, std::size_t n, std::size_t W) { return HWY_DYNAMIC_DISPATCH(cells_variant_ns)(variant, nnz, n, W); }
+double runwalk_ns(int mode, std::size_t span_bytes, std::size_t run_bytes, std::size_t stride_bytes, int fma) { return HWY_DYNAMIC_DISPATCH(runwalk_ns)(mode, span_bytes, run_bytes, stride_bytes, fma); }
 double vgather_span_ns(std::size_t span_bytes, std::size_t window_bytes, std::size_t steps) { return HWY_DYNAMIC_DISPATCH(vgather_span_ns)(span_bytes, window_bytes, steps); }
 double span_gbs(std::size_t touched_bytes, std::size_t span_bytes, std::size_t run_bytes) { return HWY_DYNAMIC_DISPATCH(SpanGBs)(touched_bytes, span_bytes, run_bytes); }
 double chunk_gbs(int mode, std::size_t span_bytes, std::size_t run_bytes) { return HWY_DYNAMIC_DISPATCH(ChunkGBs)(mode, span_bytes, run_bytes); }
