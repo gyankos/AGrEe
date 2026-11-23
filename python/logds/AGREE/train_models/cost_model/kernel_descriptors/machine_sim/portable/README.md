@@ -1,11 +1,13 @@
 # Cross-validation of the generic machine simulation (logds/AGREE)
 
+**One command:** `./run_all.sh [--quick] [--core N|auto] [--shield] [--cc icx|clang|gcc]` runs the three steps below with one core selection and writes `machine_constants.json`, `machine_composed.txt`, `validation_report.json`, `validation.log` in the current directory.
+
 Needs: Linux, Python 3.8+, a C compiler (gcc or clang). No other dependency. Run on an idle machine (core selection, SMT-sibling handling and the optional shield are the project's `bench_cores.py` (fastest physical core by a measured spin loop, cpu 0 avoided, isolated cores preferred; `--core auto` default, `--core N` to fix it, `--shield` to isolate it with sudo); every probe also verifies its own affinity and the cpu it ran on and the run aborts otherwise).
 
 ```
 cd machine_sim/portable
 python3 calibrate_machine.py --out machine_constants.json        # 1) measure the constants of THIS machine (about 1 minute)
-python3 build_machine.py machine_constants.json --code           #    the composed architecture as an explicit constructor expression
+python3 build_machine.py --constants machine_constants.json --code           #    the composed architecture as an explicit constructor expression
 python3 validate_machine.py --constants machine_constants.json --out validation_report.json     # 2) real time vs simulated time (about 3 minutes; --quick for a short run)
 ```
 
