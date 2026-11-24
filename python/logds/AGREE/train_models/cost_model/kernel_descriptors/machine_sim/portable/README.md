@@ -40,3 +40,8 @@ Both runs use the AVX2 variant (`LOGDS_PROBE_NO_AVX512=1`: valgrind has no AVX-5
 constants, not the walker or `probecalls.instantiate`. `llc_effective_bytes` (core_calibration) is the knee of the sequential-read bandwidth: a VM's host cache can be larger than the one it reports.
 
 The trace protocol needs a probe binary valgrind can start: a build compiled for the host (icpx `-xHost`, `-march=native`) aborts at start-up under valgrind (it checks CPUID for ADX / AVX-512 and valgrind's virtual CPU lacks them). Use a separate GCC build (`-DCMAKE_CXX_COMPILER=g++ -DLOGDS_MARCH_NATIVE=OFF`) and pass its `probe_machine` as `--probe`; timings and traces then come from that same binary.
+
+Tracer choice: `trace_check.py --tracer dynamorio --drrun <DynamoRIO>/bin64/drrun` (default when a drrun is found: `--drrun`, `$DYNAMORIO_HOME`, PATH) records the ordered trace with DynamoRIO's drmemtrace (`drcachesim -offline`, read back with `-simulator_type view`):
+it executes the REAL binary (icpx `-xHost`, AVX-512, no valgrind CPUID limits), so the traced and the timed runs are the same binary at the same vector width. `--tracer valgrind` is the fallback (AVX2 variant of a non-host build).
+DynamoRIO: release tarball from https://github.com/DynamoRIO/dynamorio/releases (unpack, no build). The replay of a given trace is deterministic and independent of the tool (sum at L2: 46.4 ns/1024 el from lackey and from drmemtrace).
+`perf -e intel_pt` records control flow only (no data addresses), so it cannot give the access order; VTune / perf counters give event totals (a counter check, not a trace).

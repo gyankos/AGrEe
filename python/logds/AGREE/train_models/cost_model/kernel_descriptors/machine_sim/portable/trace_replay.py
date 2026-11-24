@@ -14,19 +14,38 @@ def find_base(path, lo, hi):
     if not win: return None
     hot = max(win, key=lambda p: cnt[p]); f = next(c for c in ((hot & 0xFFF) + (lo & ~0xFFF) + d for d in (0, 0x1000, -0x1000)) if lo <= c <= hi); return hot - f
 
-def find_loop(path, min_iterations=32):
+def find_loop(path_or_lines, min_iterations=32, in_exe=None):
     """(lo, hi, report) absolute addresses of the kernel loop, found WITHOUT symbols (the compiler, the build and the dispatch target may differ): the instructions of the executable that issue memory accesses and run the most often
-    (the loop body executes as often as the loop iterates; initialisation runs once per element group, libc lives far above EXE_REGION). report = text for the diagnostic when nothing is found."""
+    (the loop body executes as often as the loop iterates; initialisation runs once per element group). `path_or_lines`: a lackey trace file or an iterable of normalised lines ('I  pc,size' / ' L addr,size' / ' S addr,size');
+    in_exe(pc): True for the probe's own code (default: below EXE_REGION, where valgrind maps a PIE executable; libc lives far above). report = text for the diagnostic when nothing is found."""
+    in_exe = in_exe or (lambda p: p < EXE_REGION)
     cnt = collections.Counter(); mem = set(); pc = None; lines = 0
-    for ln in open(path):
+    for ln in (open(path_or_lines) if isinstance(path_or_lines, str) else path_or_lines):
         lines += 1
         if ln[0] == 'I': pc = int(ln[3:].split(',')[0], 16); cnt[pc] += 1
-        elif ln[:2] in (' L', ' S', ' M') and pc is not None and pc < EXE_REGION: mem.add(pc)
+        elif ln[:2] in (' L', ' S', ' M') and pc is not None and in_exe(pc): mem.add(pc)
     cand = [p for p in mem if cnt[p] >= min_iterations]
     top = sorted(((cnt[p], p) for p in mem), reverse=True)[:6]; rep = f'{lines} trace lines; executable instructions with memory accesses, most executed: ' + ', '.join(f'{p:#x} x{c}' for c, p in top)
     if not cand: return None, None, rep
     m = max(cnt[p] for p in cand); body = sorted(p for p in cand if cnt[p] >= 0.9 * m)
     return body[0], body[-1], rep + f'; loop {body[0]:#x}..{body[-1]:#x} ({len(body)} accessing instructions, {m} iterations)'
+
+def dynamorio_lines(view_lines):
+    """normalised lines from the text of `drcachesim -simulator_type view` (DynamoRIO drmemtrace): the ordered instruction fetches (with their pc) and the reads / writes of that instruction"""
+    for ln in view_lines:
+        t = ln.split()
+        if len(t) < 6 or ':' not in t[1]: continue
+        if t[3] == 'ifetch': yield f"I  {t[7][2:]},{t[4]}"
+        elif t[3] in ('read', 'write') and '@' in t:
+            a = t[t.index('@') + 1]; yield f" {'L' if t[3] == 'read' else 'S'} {a[2:]},{t[4]}"
+
+def dynamorio_modules(modules_log, exe):
+    """[(start, end)] of the probe's own mappings from drmemtrace's modules.log"""
+    out = []
+    for ln in open(modules_log):
+        p = [x.strip() for x in ln.split(',')]
+        if len(p) > 8 and p[-1] == exe and p[2].startswith('0x'): out.append((int(p[2], 16), int(p[3], 16)))
+    return out
 
 def parse_stream(lines, lo_a, hi_a, cap=600000):
     """[[(kind, addr, size, pc)] per loop iteration] from the lines of a lackey trace, read as they are produced (the file is never stored): only the accesses of instructions in [base + lo, base + hi]; at most `cap` iterations"""
