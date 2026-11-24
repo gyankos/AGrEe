@@ -55,6 +55,7 @@ class OpClass(Enum):
     BIT = 6           # popcount / ctz / pdep-like scalar bit operations
     MASKED = 7        # masked loads/stores, compress, compare-to-mask
     FP_SQRT = 8       # vector or scalar square root
+    FP_ADD = 9        # vector floating-point add / sub (its own latency: shorter than an FMA on most cores)
 
 
 class AccessKind(Enum):
@@ -246,6 +247,7 @@ class CacheLevel:
     line_size: int
     associativity: int
     latency_cycles: float
+    serve_bytes_per_cycle: float = 0.0       # bytes per cycle this level can deliver to the levels above it, demand and prefetch lines together (0: unlimited; measured by the sequential-read probe at a span this level holds)
     fills_per_set: int = 0                   # fills in flight one set accepts (0: unlimited); measured by the set-crowding probe (misses confined to k sets)
     is_vipt: bool = False
     has_4k_aliasing: bool = False
@@ -400,6 +402,7 @@ class AccessRecord:
     dram_cap: int = 0         # fill-buffer entries this DRAM miss may use (DramSpacingModel.CURVE; 0 = all)
     kind: Optional["AccessKind"] = None      # None: LOAD
     wb: int = 0               # dirty lines written back to DRAM because this access's fills evicted them (StorePath.writeback)
+    pf_src: Tuple[Tuple[int, int], ...] = ()      # (level that supplied them, lines): prefetches this access's streams triggered (they use the supplying level's channel)
 
 
 @dataclass
@@ -415,7 +418,7 @@ class MemorySubsystem:
     clock_ghz: float = 3.0                                              # set by HardwarePlatform from the core
     stores: StorePath = field(default_factory=StorePath)
     sw_prefetch_level: Optional[int] = None                             # first cache level a software prefetch fills (0 = L1); None: software prefetches are ignored
-    def __post_init__(self): self.dram_lines = 0; self.dram_line_cycles = 0.0; self._recent = deque(maxlen=max(2, self.mshrs.max_entries)); self._dirty: set = set(); self._wb = 0; self.dram_writes = 0
+    def __post_init__(self): self.dram_lines = 0; self.dram_line_cycles = 0.0; self._recent = deque(maxlen=max(2, self.mshrs.max_entries)); self._dirty: set = set(); self._wb = 0; self.dram_writes = 0; self._pf: Dict[int, int] = {}
 
     @property
     def levels(self) -> List[CacheLevel]: return [l for l in [self.l1_data, self.l2_unified, self.llc, *self.extra_levels] if l is not None]
@@ -517,10 +520,13 @@ class MemorySubsystem:
             recs.append(AccessRecord(level, cyc, tlb, walk, pa, wfb, va, cap, kind, self._wb)); self._wb = 0
         if self.l2_unified is not None:
             for a in self.prefetcher.observe_and_prefetch(desc, self.mmu, self.l2_unified):
-                pa = self.mmu.physical(a)
-                present = any(l.contains(a, pa) for l in self.levels[1:])
-                if not present: self.dram_lines += 1
+                pa = self.mmu.physical(a); lv = self.levels; src = len(lv)
+                for i in range(1, len(lv)):
+                    if lv[i].contains(a, pa): src = i; break
+                if src == len(lv): self.dram_lines += 1
+                if src > 1: self._pf[src] = self._pf.get(src, 0) + 1                    # a line already in the prefetch target (L2) moves nowhere
                 for i in range(1, len(self.levels)): self._fill(i, a, pa)
+            if recs and self._pf: recs[-1].pf_src = tuple(self._pf.items()); self._pf = {}
         return recs
 
     def execute_gather(self, desc: GatherDescriptor) -> float:
@@ -584,7 +590,7 @@ class CorePipeline:
         n = len(iters); done = [0.0] * n; issue = 0.0; pwc = mem.mmu.pwc; line_free: Dict[int, float] = {}
         wk = [0.0] * max(1, pwc.walkers); ms = [0.0] * max(1, mem.mshrs.max_entries); heapq.heapify(wk); heapq.heapify(ms)
         nlev = len(mem.levels); bus = mem.dram.channel_queue; xfer = mem.dram.transfer_cycles(self.clock_ghz); bus_free = 0.0
-        levs = mem.levels; crowd = any(L.fills_per_set for L in levs); set_q: Dict[Tuple[int, int], List[float]] = {}
+        levs = mem.levels; lvx = [(L.line_size / L.serve_bytes_per_cycle) if L.serve_bytes_per_cycle > 0 else 0.0 for L in levs]; lvl_free = [0.0] * (len(levs) + 1); crowd = any(L.fills_per_set for L in levs); set_q: Dict[Tuple[int, int], List[float]] = {}
         banks = bool(mem.dram.bank_masks) and mem.dram.bank_busy_ns > 0; busy = mem.dram.bank_busy_ns * self.clock_ghz; bank_free: Dict[int, float] = {}; open_row: Dict[int, int] = {}
         sbn = mem.stores.buffer_entries; sb = [0.0] * sbn; heapq.heapify(sb); sb_last = 0.0; sb_ord = mem.stores.drain_in_order; ports = bool(self.op_units or self.load_ports or self.store_ports or self.op_latency or self.issue_width)
         for i, (it, rs) in enumerate(zip(iters, recs)):
@@ -640,11 +646,16 @@ class CorePipeline:
                         bank_free[b] = st + (xfer if open_row.get(b) == row else busy); open_row[b] = row
                     if r.level == nlev and bus:
                         t = t if t > bus_free + xfer else bus_free + xfer; bus_free = t                  # the line's transfer on the channel (eq. 4.5)
+                    elif 0 < r.level < nlev and lvx[r.level]:
+                        t = t if t > lvl_free[r.level] + lvx[r.level] else lvl_free[r.level] + lvx[r.level]; lvl_free[r.level] = t          # the supplying level delivers one line per its transfer time
                     heapq.heappush(ms, t)
                     for q in slots: heapq.heappush(q, t)
                 else:
                     t += r.data_cycles
                     if early: heapq.heappush(ms, t)                                                     # a walk that ended in an L1 hit releases its entry
+                for sl, cnt in r.pf_src:                                                                       # prefetched lines occupy the channel of the level that supplied them
+                    if sl == nlev and bus: bus_free = max(bus_free, t) + cnt * xfer
+                    elif 0 < sl < nlev and lvx[sl]: lvl_free[sl] = max(lvl_free[sl], t) + cnt * lvx[sl]
                 if r.wb and bus: bus_free = max(bus_free, t) + r.wb * xfer                               # dirty lines written back by this access's fills share the channel
                 if is_st:
                     td = t if (t > sb_last or not sb_ord) else sb_last; sb_last = td; heapq.heappush(sb, td); t = s_in                  # the store retires into the buffer: the iteration waits only for the entry

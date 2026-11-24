@@ -7,7 +7,7 @@ usage: validate_machine.py [--constants machine_constants.json] [--out validatio
 Output: one row per case (real ns, simulated ns, signed error), a summary per family, and the JSON report to send back. A relative error is sim/real - 1 (positive: the simulator is slower)."""
 import argparse, json, os, random, statistics, sys, tempfile, time
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
-import calibrate_machine as cal, build_machine as bm, core_sim as cs
+import calibrate_machine as cal, build_machine as bm, core_sim as cs, array_sim as asim
 from machine_sim.hw import GatherDescriptor, LoopIteration
 
 CAP = 250000          # simulated accesses per case (a Python simulator): bigger resident spans are replayed with fresh random addresses
@@ -142,6 +142,17 @@ def body(a, ov, K, pin, replay=None):
     for d, nops in ((8, 384), (16, 384), (16, 512), (32, 512)) if not a.quick else ((16, 384),):
         add('software prefetch', 'heldout', f'distance {d}, {nops} NOPs', ('swpf', d, 3, nops, 1 << 28), lambda d=d, nops=nops: cs.sim_swpf(a.constants, ov, d, nops, 1 << 28, rng))
     add('software prefetch', 'heldout', 'no prefetch, 384 NOPs', ('swpf', 0, 3, 384, 1 << 28), lambda: cs.sim_swpf(a.constants, ov, 0, 384, 1 << 28, rng))
+    # for-loop kernels over float arrays (probes.cpp `arrays`), the same probe-call programs through the simulator and through the pricer (measured tables only): working sets of 1/4 of each cache
+    # level and 4 x LLC (the loops stream from DRAM), the column sum (strided inner loop), and a scale into FRESH memory (the first touch of a large batch: minor faults, 4 KiB pages)
+    wsets = ('l1', 'l2', 'llc', 'dram') if not a.quick else ('l2', 'dram'); scale = 1024            # reported as ns per 1024 elements
+    for kern in (0, 1, 2, 3, 4):
+        for w, n in zip(wsets, asim.sizes(kern, C, wsets)):
+            lab = f'{asim.KERNELS[kern]} n={n}' + (f' ({w})')
+            for fam, fn_ in (('array loops (simulator)', lambda kern=kern, n=n: (lambda hp, c: (hp, c * scale))(*asim.sim_arrays(a.constants, ov, kern, n, False, cap))), ('array loops (pricer)', lambda kern=kern, n=n: (lambda hp, c: (hp, c * scale))(*asim.price_arrays(a.constants, kern, n, False)))):
+                add(fam, 'heldout', lab, ('arrays', kern, n, 0, 5), fn_)
+    for n in ((65536, 4194304, 33554432) if not a.quick else (4194304,)):
+        for fam, fn_ in (('fresh output (simulator)', lambda n=n: (lambda hp, c: (hp, c * scale))(*asim.sim_arrays(a.constants, ov, 4, n, True, cap))), ('fresh output (pricer)', lambda n=n: (lambda hp, c: (hp, c * scale))(*asim.price_arrays(a.constants, 4, n, True)))):
+            add(fam, 'heldout', f'scale into fresh memory n={n}', ('arrays', 4, n, 1, 5), fn_)
     rows = []; t0 = time.time()
     for family, role, label, args, fn in cases:
         if replay is not None:
@@ -153,6 +164,7 @@ def body(a, ov, K, pin, replay=None):
             while vals and vals[-1] / vals[0] - 1 > 0.25 and len(vals) < max(9, a.reps):        # noisy: more repetitions (one process each), the median of all of them
                 v = M.run(*args); vals = sorted(vals + [v]) if v else vals
                 if not v: break
+            if args[0] == 'arrays': vals = [v * scale for v in vals]
             real = vals[len(vals) // 2] if vals else None; spread = vals[-1] / vals[0] - 1 if vals else 0; nrep = len(vals)
             if real is None or real <= 0: print(f'  skip {family} {label}: probe unavailable'); continue
             if args[0] in ('bw', 'stream'): real = line / (real)              # GB/s -> ns per line

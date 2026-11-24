@@ -14,7 +14,7 @@
 import random, statistics, sys, os
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 
-VEC = (('div', 'FP_DIV'), ('sqrt', 'FP_SQRT'), ('shuffle', 'SHUFFLE'), ('valu', 'VEC_ALU'), ('masked', 'MASKED'))
+VEC = (('add', 'FP_ADD'), ('div', 'FP_DIV'), ('sqrt', 'FP_SQRT'), ('shuffle', 'SHUFFLE'), ('valu', 'VEC_ALU'), ('masked', 'MASKED'))
 SCALAR = (('idiv', 'INT_DIV'), ('bit', 'BIT'), ('exp', 'TRANSCENDENTAL'))
 SBUF_N = (0, 1, 2, 4, 8, 12, 16, 24, 32, 40, 48, 56, 64, 80, 96, 128)
 SWPF_DIST = (0, 4, 8, 16, 32)
@@ -41,6 +41,16 @@ def measure(M, C, T, put, quick):
     if v and clk: put('issue_per_cycle', round(v / clk, 2), 'measured', '`issue`: NOPs per cycle in a hot loop (allocation / front-end width)')
     r, s = med(M, 'branch', 'random'), med(M, 'branch', 'sorted')
     if r and s: put('mispredict_penalty_ns', round(max(0.0, (r - s) / 0.5), 3), 'measured', f'branch loop on random bits (50% mispredicted, {r:.2f} ns/element) minus sorted bits ({s:.2f}), per misprediction')
+    for lvl, key in ((2, 'l2_size_bytes'), (3, 'llc_size_bytes')):                                                   # per-level delivery bandwidth: sequential read at a span the level holds
+        sz = C[key]['value'] if key in C and C[key]['value'] else None
+        if sz and clk:
+            bwv = med(M, 'bw', int(sz // 2), 1)
+            if bwv: put(('l2' if lvl == 2 else 'llc') + '_serve_bytes_per_cycle', round(bwv / clk, 2), 'measured', f'`bw` at half of the {key[:-11].upper()} size: sequential read, bytes per cycle that level delivers')
+    l2 = C['l2_size_bytes']['value'] if 'l2_size_bytes' in C and C['l2_size_bytes'] else None                          # effective LLC: a VM's host cache can be larger than the one it reports; the knee of the sequential-read bandwidth shows it
+    if l2 and clk:
+        spans = [int(l2) * 2 << k for k in range(0, 12) if int(l2) * 2 << k <= 1 << 29]; bws = {sp: med(M, 'bw', sp, 1, n=1 if quick else 3) for sp in spans}
+        far = bws.get(spans[-1]) if spans else None
+        if far: put('llc_effective_bytes', max((sp for sp in spans if bws[sp] and bws[sp] >= 1.3 * far), default=int(l2)), 'measured', f'largest span whose sequential-read bandwidth is >= 1.3 x the {spans[-1] >> 20} MiB one ({far:.1f} GB/s): the capacity that really serves reads (a VM host may have a larger cache than it reports)')
     f = med(M, 'fault', 64)
     if f: put('minor_fault_ns', round(f, 1), 'measured', 'first touch of fresh 4 KiB anonymous pages (THP off): minor fault + page zeroing')
     llc = C['llc_size_bytes']['value'] if 'llc_size_bytes' in C and C['llc_size_bytes']['value'] else 32 << 20; span = max(1 << 28, 8 * int(llc))

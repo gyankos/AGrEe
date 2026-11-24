@@ -34,6 +34,7 @@ class Access:
     extent: Optional[str] = None    # elements of the array that an INDIRECT access draws from (default: the array's declared size)
     clustered: str = '0'            # INDIRECT: probability that a draw repeats one of the last 16 indices (locality of the index data)
     lanes: int = 1                  # a gather: this many element accesses per count (vgather)
+    wrap: Optional[str] = None      # STRIDED over a 2-D traversal: iteration i is element (i mod wrap) of the strided direction and block (i div wrap) of the unit direction (a column sum)
 
 
 @dataclass
@@ -57,6 +58,7 @@ class Loop:
     body: List[BasicOp]
     dep_distance: int = 0
     first_touch_pages: str = '0'
+    fresh: Tuple[str, ...] = ()     # arrays freshly mapped by this loop: the first access to each 4 KiB page is a minor fault
     label: str = ''
 
 
@@ -120,7 +122,7 @@ def base_layout_for(loop: Loop) -> Dict[str, int]:
     return {a: (k + 1) * SPAN for k, a in enumerate(names)}
 
 
-def instantiate(loop: Loop, env, base: Dict[str, int], arrays: Dict[str, str], elem=4, vector_bytes=32, max_iterations=20000, seed=1) -> Tuple[List[LoopIteration], float]:
+def instantiate(loop: Loop, env, base: Dict[str, int], arrays: Dict[str, str], elem=4, vector_bytes=32, max_iterations=20000, seed=1, page=4096) -> Tuple[List[LoopIteration], float]:
     """(iterations, real trip count): the loop's body for iteration i of at most `max_iterations`, all expressions evaluated at `env`"""
     trips = ev(loop.trips, env)
     if trips < 1: return [], 0.0
@@ -132,24 +134,31 @@ def instantiate(loop: Loop, env, base: Dict[str, int], arrays: Dict[str, str], e
         for k, v in o.chain.items(): chain[k] = chain.get(k, 0) + v
     nb = sum(ev(b.count, env) for b in brs); rate = (sum(ev(b.count, env) * ev(b.rate, env) for b in brs) / nb) if nb else 0.0
     ext = {a: ev(arrays[a], env, 0.0) / elem if a in arrays else 0.0 for a in base}; pages = ev(loop.first_touch_pages, env)
-    def addr(a: Access, i):
+    def addr(a: Access, i, j=0):
+        i = i * a.count + j                                    # an unrolled body of `count` accesses covers consecutive elements: iteration i, copy j is element i * count + j
         step = vector_bytes if a.vector else elem
-        if a.cls is ArrayClass.STRIDED: return base[a.array] + i * int(ev(a.stride, env, 1.0)) * elem
+        if a.cls is ArrayClass.STRIDED:
+            if a.wrap:
+                w = max(1, int(ev(a.wrap, env, 1.0))); return base[a.array] + (i % w) * int(ev(a.stride, env, 1.0)) * elem + (i // w) * step
+            return base[a.array] + i * int(ev(a.stride, env, 1.0)) * elem
         if a.cls is ArrayClass.INDIRECT:
             e = int(ev(a.extent, env, 0.0)) if a.extent else int(ext.get(a.array, 0)) or (1 << 20); r = recent.setdefault(a.array, [])
             idx = rng.choice(r) if r and rng.random() < ev(a.clustered, env) else rng.randrange(max(1, e)); r.append(idx); del r[:-16]; return base[a.array] + idx * elem
         return base[a.array] + i * step
-    its = []; sid = {a.array: k + 1 for k, a in enumerate(acc)}
+    its = []; sid = {a.array: k + 1 for k, a in enumerate(acc)}; seen_pages: set = set()
     for i in range(n):
-        gs = []; loads = stores = 0
+        gs = []; loads = stores = 0; new_pages = 0
         for a in acc:
             st = a.kind in (AccessKind.STORE, AccessKind.NT_STORE); sz = vector_bytes if a.vector else elem
-            for _ in range(a.count):
+            for _c in range(a.count):
                 for _l in range(max(1, a.lanes)):
-                    gs.append(GatherDescriptor(addr(a, i), [1], [0], sz, sid[a.array] + (100 if st else 0) + (200 if a.kind is AccessKind.PREFETCH else 0), st, a.kind))
+                    ad = addr(a, i, _c); gs.append(GatherDescriptor(ad, [1], [0], sz, sid[a.array] + (100 if st else 0) + (200 if a.kind is AccessKind.PREFETCH else 0), st, a.kind))
+                    if a.array in loop.fresh:
+                        for pg in {ad // page, (ad + sz - 1) // page}:
+                            if (a.array, pg) not in seen_pages: seen_pages.add((a.array, pg)); new_pages += 1
                 loads += a.kind is AccessKind.LOAD; stores += st
         its.append(LoopIteration(gs, 0.0, max(2, int(sum(counts.values()) + loads + stores + nb + 2)), loop.dep_distance, ops=dict(counts), chain=dict(chain), loads=loads, stores=stores,
-                                 branches=nb, mispredict_rate=rate, first_touch_pages=int(pages) if i == 0 else 0))
+                                 branches=nb, mispredict_rate=rate, first_touch_pages=new_pages + (int(pages) if i == 0 else 0)))
     return its, trips
 
 
@@ -162,15 +171,15 @@ def apply_state(hp: HardwarePlatform, prog: Program, env, base: Dict[str, int], 
     if prog.state.pollute > 0: hp.mem.pollute(prog.state.pollute, dirty_fraction=prog.state.pollute_dirty)
 
 
-def simulate(prog: Program, hp: HardwarePlatform, env, elem=4, vector_bytes=32, max_iterations=20000, seed=1) -> SimResult:
+def simulate(prog: Program, hp: HardwarePlatform, env, elem=4, vector_bytes=32, max_iterations=20000, seed=1, steady=False) -> SimResult:
     """the program on the machine from its declared state. A Loop of `trips` iterations costs (cycles per simulated iteration) x trips; a Seq adds; a Repeat runs the child from the declared
-    state once and from the state it left for the other repeats."""
+    state once and from the state it left for the other repeats. steady=True: every Loop is replayed once before it is timed (a benchmark that calls the same loop repeatedly)."""
     base = layout(prog); apply_state(hp, prog, env, base, elem); loops: List[Tuple[str, float, float]] = []
     def run(n) -> float:
         if isinstance(n, Loop):
             its, trips = instantiate(n, env, base, prog.arrays, elem, vector_bytes, max_iterations, seed)
             if not its: return 0.0
-            c = hp.run_loop(its, warm=False); loops.append((n.label, c, trips)); return c * trips
+            c = hp.run_loop(its, warm=steady); loops.append((n.label, c, trips)); return c * trips
         if isinstance(n, Seq): return sum(run(c) for c in n.children)
         if isinstance(n, Repeat):
             k = int(ev(n.count, env, 1.0))

@@ -5,7 +5,7 @@ HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); sys
 import build_machine as bm
 from machine_sim.hw import GatherDescriptor, LoopIteration, OpClass, AccessKind
 
-CLS = {'div': OpClass.FP_DIV, 'sqrt': OpClass.FP_SQRT, 'shuffle': OpClass.SHUFFLE, 'valu': OpClass.VEC_ALU, 'masked': OpClass.MASKED, 'idiv': OpClass.INT_DIV, 'bit': OpClass.BIT, 'exp': OpClass.TRANSCENDENTAL}
+CLS = {'add': OpClass.FP_ADD, 'div': OpClass.FP_DIV, 'sqrt': OpClass.FP_SQRT, 'shuffle': OpClass.SHUFFLE, 'valu': OpClass.VEC_ALU, 'masked': OpClass.MASKED, 'idiv': OpClass.INT_DIV, 'bit': OpClass.BIT, 'exp': OpClass.TRANSCENDENTAL}
 
 
 def _g(addr, kind=None, n=1, stride=64, size=64, stream=0): return GatherDescriptor(addr, [n], [stride], size, stream, kind in (AccessKind.STORE, AccessKind.NT_STORE), kind)

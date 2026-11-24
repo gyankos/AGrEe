@@ -27,6 +27,9 @@
  *   stream <kind> <span> <thp>             GB/s of a streaming loop over a DRAM-sized buffer: kind 0 read, 1 store (read-for-ownership), 2 non-temporal store, 3 read-modify-write (the bytes counted are those the program moves)
  *   sbuf   <n> <span>                      one store to a random cold line of <span> bytes + <n> stores to L1-resident lines per iteration: ns per iteration (store-buffer capacity)
  *   swpf   <dist> <hint> <nops> <span>     one random load of a <span> buffer + <nops> NOPs per iteration; with <dist> > 0 the address of iteration i + dist is prefetched (hint 3 = T0 ... 0 = NTA): ns per iteration
+ *   arrays <kernel> <n> <fresh> <reps>     ns per element of a for-loop kernel over float arrays of n elements (4 KiB pages): kernel 0 sum (4 accumulators), 1 dot, 2 axpy (y += a x), 3 column sum of an
+ *                                          m x m matrix (n = m: vector loads <m> floats apart), 4 scale into a separate output (out = a x); fresh = 1: the output of kernel 4 is freshly mapped inside the timed call
+ *                                          (page faults, the first touch of a large batch); otherwise min over <reps> steady calls
  *   fault  <MiB>                           ns per 4 KiB page of first touch of fresh anonymous memory (minor fault + zeroing), THP off
  * Output: one line "<name>,<value>". */
 
@@ -67,6 +70,7 @@ static void* alloc_buf(size_t bytes, int thp, int touch = 1) {
 #define HWY_TARGET_INCLUDE "probes.cpp"   /* found through the include directory of this folder (CMake: target_include_directories); __FILE__ would expand to foreach_target.h */
 #include "hwy/foreach_target.h"  // must precede highway.h
 #include "hwy/highway.h"
+#include "hwy/targets.h"
 
 HWY_BEFORE_NAMESPACE();
 namespace probes {
@@ -91,6 +95,7 @@ template <int K> HWY_INLINE auto OpStep(D d, decltype(hn::Zero(D())) a, decltype
     if constexpr (K == 0) return hn::Div(a, c);
     else if constexpr (K == 1) return hn::Sqrt(hn::Add(a, c));
     else if constexpr (K == 2) return hn::Add(hn::Reverse(d, a), c);          /* the add is not the bottleneck (two ports); the shuffle (one port) is */
+    else if constexpr (K == 5) return hn::Add(a, c);
     else if constexpr (K == 3) return hn::BitCast(D(), hn::Add(hn::BitCast(hn::RebindToSigned<D>(), a), hn::BitCast(hn::RebindToSigned<D>(), c)));          /* one integer vector add */
     else return hn::IfThenElse(hn::Lt(a, c), hn::Add(a, c), a);
 }
@@ -102,7 +107,7 @@ template <int K> float OpChain(size_t n, int tp) {
     return hn::GetLane(hn::Add(hn::Add(hn::Add(a0, a1), hn::Add(a2, a3)), hn::Add(hn::Add(a4, a5), hn::Add(a6, a7))));
 }
 float OpProbe(int kind, size_t n, int tp) {
-    switch (kind) { case 0: return OpChain<0>(n, tp); case 1: return OpChain<1>(n, tp); case 2: return OpChain<2>(n, tp); case 3: return OpChain<3>(n, tp); default: return OpChain<4>(n, tp); }
+    switch (kind) { case 0: return OpChain<0>(n, tp); case 1: return OpChain<1>(n, tp); case 2: return OpChain<2>(n, tp); case 3: return OpChain<3>(n, tp); case 5: return OpChain<5>(n, tp); default: return OpChain<4>(n, tp); }
 }
 
 /* streaming loops over nvec vectors: kind 0 read (8 accumulators), 1 store, 2 non-temporal store, 3 read-modify-write */
@@ -116,6 +121,31 @@ float StreamLoop(char* buf, size_t nvec, int kind) {
         else hn::StoreU(hn::Add(hn::LoadU(d, p), one), d, p);
     }
     return hn::GetLane(acc);
+}
+
+/* for-loop kernels over float arrays: unrolled by 4 vectors with independent accumulators */
+float ArrSum(const float* x, size_t n) {
+    const D d; const size_t L = hn::Lanes(d); auto a0 = hn::Zero(d), a1 = a0, a2 = a0, a3 = a0; size_t i = 0;
+    for (; i + 4 * L <= n; i += 4 * L) { a0 = hn::Add(a0, hn::LoadU(d, x + i)); a1 = hn::Add(a1, hn::LoadU(d, x + i + L)); a2 = hn::Add(a2, hn::LoadU(d, x + i + 2 * L)); a3 = hn::Add(a3, hn::LoadU(d, x + i + 3 * L)); }
+    return hn::GetLane(hn::Add(hn::Add(a0, a1), hn::Add(a2, a3)));
+}
+float ArrDot(const float* x, const float* y, size_t n) {
+    const D d; const size_t L = hn::Lanes(d); auto a0 = hn::Zero(d), a1 = a0, a2 = a0, a3 = a0; size_t i = 0;
+    for (; i + 4 * L <= n; i += 4 * L) { a0 = hn::MulAdd(hn::LoadU(d, x + i), hn::LoadU(d, y + i), a0); a1 = hn::MulAdd(hn::LoadU(d, x + i + L), hn::LoadU(d, y + i + L), a1); a2 = hn::MulAdd(hn::LoadU(d, x + i + 2 * L), hn::LoadU(d, y + i + 2 * L), a2); a3 = hn::MulAdd(hn::LoadU(d, x + i + 3 * L), hn::LoadU(d, y + i + 3 * L), a3); }
+    return hn::GetLane(hn::Add(hn::Add(a0, a1), hn::Add(a2, a3)));
+}
+void ArrAxpy(float a, const float* x, float* y, size_t n) {
+    const D d; const size_t L = hn::Lanes(d); const auto va = hn::Set(d, a);
+    for (size_t i = 0; i + 4 * L <= n; i += 4 * L) for (size_t j = 0; j < 4; j++) hn::StoreU(hn::MulAdd(va, hn::LoadU(d, x + i + j * L), hn::LoadU(d, y + i + j * L)), d, y + i + j * L);
+}
+void ArrScale(float a, const float* x, float* out, size_t n) {
+    const D d; const size_t L = hn::Lanes(d); const auto va = hn::Set(d, a);
+    for (size_t i = 0; i + 4 * L <= n; i += 4 * L) for (size_t j = 0; j < 4; j++) hn::StoreU(hn::Mul(va, hn::LoadU(d, x + i + j * L)), d, out + i + j * L);
+}
+float ArrColSum(const float* A, size_t m) {                       /* for c (vector columns) { for r { acc += A[r][c..] } }: the inner loop steps m floats */
+    const D d; const size_t L = hn::Lanes(d); auto tot = hn::Zero(d);
+    for (size_t c = 0; c + L <= m; c += L) { auto acc = hn::Zero(d); for (size_t r = 0; r < m; r++) acc = hn::Add(acc, hn::LoadU(d, A + r * m + c)); tot = hn::Add(tot, acc); }
+    return hn::GetLane(tot);
 }
 
 /* sequential read of nvec vectors with 8 independent accumulators */
@@ -142,7 +172,7 @@ HWY_AFTER_NAMESPACE();
 
 #if HWY_ONCE
 namespace probes {
-HWY_EXPORT(VecBytes); HWY_EXPORT(TargetStr); HWY_EXPORT(FmaChain); HWY_EXPORT(ReadSeq); HWY_EXPORT(Runs); HWY_EXPORT(OpProbe); HWY_EXPORT(StreamLoop);
+HWY_EXPORT(VecBytes); HWY_EXPORT(TargetStr); HWY_EXPORT(FmaChain); HWY_EXPORT(ReadSeq); HWY_EXPORT(Runs); HWY_EXPORT(OpProbe); HWY_EXPORT(StreamLoop); HWY_EXPORT(ArrSum); HWY_EXPORT(ArrDot); HWY_EXPORT(ArrAxpy); HWY_EXPORT(ArrScale); HWY_EXPORT(ArrColSum);
 static volatile float vsink;
 
 static double fma_probe(int tp) {
@@ -358,8 +388,8 @@ static int dram_probe(size_t, int, int) { puts("dram,unsupported"); return 4; }
 /* ---- core-side probes (execution ports, branches), store path, software prefetch, first-touch faults --------------------------------------------------------- */
 static volatile uint64_t core_sink;
 static double op_probe(const char* cls, int tp) {
-    int kind = !strcmp(cls, "div") ? 0 : !strcmp(cls, "sqrt") ? 1 : !strcmp(cls, "shuffle") ? 2 : !strcmp(cls, "valu") ? 3 : !strcmp(cls, "masked") ? 4 : -1; if (kind < 0) return 0;
-    size_t n = (kind <= 1) ? 4000000 : 40000000; double best = 1e30;
+    int kind = !strcmp(cls, "add") ? 5 : !strcmp(cls, "div") ? 0 : !strcmp(cls, "sqrt") ? 1 : !strcmp(cls, "shuffle") ? 2 : !strcmp(cls, "valu") ? 3 : !strcmp(cls, "masked") ? 4 : -1; if (kind < 0) return 0;
+    size_t n = (kind == 0 || kind == 1) ? 4000000 : 40000000; double best = 1e30;
     for (int trial = 0; trial < 5; trial++) { double t0 = now_ns(); vsink = HWY_DYNAMIC_DISPATCH(OpProbe)(kind, n, tp); double t = (now_ns() - t0) / (double)n; if (t < best) best = t; }
     return kind == 4 ? best / 2 : best;                                  /* a masked step is a compare and a blend: two operations */
 }
@@ -447,6 +477,24 @@ static double swpf_probe(int dist, int hint, int nops, size_t span) {
     (void)dist; (void)hint; (void)nops; (void)span; return 0;
 #endif
 }
+static double arrays_probe(int kernel, size_t n, int fresh, int reps) {
+    const size_t L = HWY_DYNAMIC_DISPATCH(VecBytes)() / sizeof(float), q = 4 * L; size_t elems = kernel == 3 ? n * n : n; if (kernel != 3) n = elems = elems / q * q; if (elems < q) return 0;
+    const size_t bytes = elems * sizeof(float), pg = (size_t)sysconf(_SC_PAGESIZE); float* x = (float*)alloc_buf(bytes, 0); float* y = (float*)alloc_buf(bytes, 0); if (!x || !y) return 0;
+    for (size_t i = 0; i < elems; i++) { x[i] = 1.0f + (float)(i & 7); y[i] = 0.5f; }
+    size_t inner = (fresh && kernel == 4) ? 1 : std::max<size_t>(1, 4000000 / elems); double best = 1e30; float sink = 0;
+    for (int r = 0; r < std::max(2, reps); r++) {
+        float* out = y; char* fm = nullptr; size_t fb = (bytes + pg - 1) / pg * pg;
+        if (fresh && kernel == 4) { fm = (char*)mmap(nullptr, fb, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); if (fm == MAP_FAILED) return 0; madvise(fm, fb, MADV_NOHUGEPAGE); out = (float*)fm; }
+        double t0 = now_ns();
+        for (size_t k = 0; k < inner; k++) {
+            switch (kernel) { case 0: sink += HWY_DYNAMIC_DISPATCH(ArrSum)(x, elems); break; case 1: sink += HWY_DYNAMIC_DISPATCH(ArrDot)(x, y, elems); break; case 2: HWY_DYNAMIC_DISPATCH(ArrAxpy)(1.0001f, x, y, elems); break;
+                              case 3: sink += HWY_DYNAMIC_DISPATCH(ArrColSum)(x, n); break; default: HWY_DYNAMIC_DISPATCH(ArrScale)(1.0001f, x, out, elems); break; }
+        }
+        double t = (now_ns() - t0) / ((double)inner * (double)elems); if (r > 0 || fresh) { if (t < best) best = t; }              /* the first call of a steady run warms the caches */
+        if (fm) munmap(fm, fb);
+    }
+    vsink = sink; free(x); free(y); return best;
+}
 static double fault_probe(size_t mib) {
     const size_t pg = (size_t)sysconf(_SC_PAGESIZE), bytes = mib << 20, n = bytes / pg; double best = 1e30;
     for (int trial = 0; trial < 5; trial++) {
@@ -461,6 +509,8 @@ static double fault_probe(size_t mib) {
 int main(int argc, char** argv) {
     using namespace probes;
     if (argc < 2) return 2; const char* k = argv[1]; double v;
+    if (getenv("LOGDS_PROBE_NO_AVX512")) {   /* trace protocol: valgrind emulates AVX2 at most; the timed run must dispatch to the same vector width as the traced one */
+        int64_t t = hwy::SupportedTargets(); t &= ~(int64_t)(HWY_AVX3 | HWY_AVX3_DL | HWY_AVX3_ZEN4 | HWY_AVX3_SPR); hwy::SetSupportedTargetsForTest(t); }
     { cpu_set_t s; CPU_ZERO(&s);   /* the caller says (LOGDS_PROBE_CPU) which CPU this must run on: refuse to time anything else */
       const char* want = getenv("LOGDS_PROBE_CPU");
       if (want && (sched_getaffinity(0, sizeof s, &s) || CPU_COUNT(&s) != 1 || !CPU_ISSET(atoi(want), &s))) { fprintf(stderr, "probe not pinned to CPU %s\n", want); return 3; } }
@@ -496,6 +546,7 @@ int main(int argc, char** argv) {
     else if (!strcmp(k, "stream") && argc >= 5) v = stream_probe(atoi(argv[2]), A(3), atoi(argv[4]));
     else if (!strcmp(k, "sbuf") && argc >= 4) v = sbuf_probe(A(2), A(3));
     else if (!strcmp(k, "swpf") && argc >= 6) v = swpf_probe(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]), A(5));
+    else if (!strcmp(k, "arrays") && argc >= 6) v = arrays_probe(atoi(argv[2]), A(3), atoi(argv[4]), atoi(argv[5]));
     else if (!strcmp(k, "fault") && argc >= 3) v = fault_probe(A(2));
     else if (!strcmp(k, "vbytes")) v = (double)HWY_DYNAMIC_DISPATCH(VecBytes)();
     else if (!strcmp(k, "clock")) v = clock_probe();

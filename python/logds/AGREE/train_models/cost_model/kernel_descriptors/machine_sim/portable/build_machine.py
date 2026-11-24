@@ -32,15 +32,18 @@ def parameters(constants):
         if b in c: put(a, c[b] * clock, pv[b] + ' (ns x clock)')
     for a, b in (('mispredict_penalty_cycles', 'mispredict_penalty_ns'), ('minor_fault_cycles', 'minor_fault_ns')):
         if b in c: put(a, c[b] * clock, pv[b] + ' (ns x clock)')
-    for cls in ('FMA', 'VEC_ALU', 'SHUFFLE', 'FP_DIV', 'FP_SQRT', 'INT_DIV', 'TRANSCENDENTAL', 'BIT', 'MASKED'):          # per-class throughput (operations per cycle) and latency (cycles)
+    for cls in ('FMA', 'FP_ADD', 'VEC_ALU', 'SHUFFLE', 'FP_DIV', 'FP_SQRT', 'INT_DIV', 'TRANSCENDENTAL', 'BIT', 'MASKED'):          # per-class throughput (operations per cycle) and latency (cycles)
         if f'op_tp_ns_{cls}' in c: P.setdefault('op_units', {})[cls] = 1.0 / (c[f'op_tp_ns_{cls}'] * clock); src['op_units'] = 'measured (1 / (ns per operation x clock))'
         if f'op_lat_ns_{cls}' in c: P.setdefault('op_latency', {})[cls] = c[f'op_lat_ns_{cls}'] * clock; src['op_latency'] = 'measured (ns x clock)'
+    for a in ('l2_serve_bytes_per_cycle', 'llc_serve_bytes_per_cycle'):
+        if a in c: put(a, c[a], pv[a])
     for a in ('load_ports', 'store_ports', 'issue_width'):
         if f'{a}_per_cycle' in c: put(a, c[f'{a}_per_cycle'], pv[f'{a}_per_cycle'])
         elif a == 'issue_width' and 'issue_per_cycle' in c: put(a, c['issue_per_cycle'], pv['issue_per_cycle'])
     for a in ('store_buffer_entries', 'store_drain_in_order', 'dram_writeback', 'nt_stores_bypass_cache', 'sw_prefetch_level', 'prefetch_stores'):          # store path and software prefetch: rule flags chosen by calibration (absent = off)
         if a in c: put(a, c[a], pv[a])
     if 'fma_tp_ns' in c: put('fma_units', max(1, round(1.0 / (c['fma_tp_ns'] * clock))), 'derived (1 / (throughput ns x clock))')
+    if c.get('llc_effective_bytes', 0) > P.get('llc_size_bytes', 0): put('llc_size_bytes', int(c['llc_effective_bytes']), 'measured: knee of the sequential-read bandwidth (larger than the cache the VM reports)')
     return P, src
 
 
@@ -66,8 +69,8 @@ def emit_code(P):
                              dtlb_l2=TLB("dTLB_L2", entries={g('dtlb_l2_entries', 1024)}, associativity={g('dtlb_l2_assoc', 8)}, index=IndexHash.{g('dtlb_l2_index', 'LINEAR')}, hit_latency={g('dtlb_l2_latency', 7.0):.3f}),
                              pwc=PageWalkCache(walkers={g('pwc_walkers', 4)}, starts_at=WalkStart.{g('pwc_starts_at', 'L2')}, walk_holds_fill_buffer={bool(g('pwc_walk_fb', False))})),
         l1_data=CacheLevel("L1D", {g('l1_size_bytes', 32768)}, {g('line', 64)}, {g('l1_assoc', 8)}, {g('l1_cycles', 4.0):.3f}, fills_per_set={g('l1_fills_per_set', 0)}, is_vipt=True, has_4k_aliasing=True),
-        l2_unified=CacheLevel("L2", {g('l2_size_bytes', 524288)}, {g('line', 64)}, {g('l2_assoc', 8)}, {g('l2_cycles', 14.0):.3f}, fills_per_set={g('l2_fills_per_set', 0)}),
-        llc=CacheLevel("LLC", {g('llc_size_bytes', 16777216)}, {g('line', 64)}, {g('llc_assoc', 16)}, {g('llc_cycles', 45.0):.3f}),
+        l2_unified=CacheLevel("L2", {g('l2_size_bytes', 524288)}, {g('line', 64)}, {g('l2_assoc', 8)}, {g('l2_cycles', 14.0):.3f}, fills_per_set={g('l2_fills_per_set', 0)}, serve_bytes_per_cycle={g('l2_serve_bytes_per_cycle', 0.0)}),
+        llc=CacheLevel("LLC", {g('llc_size_bytes', 16777216)}, {g('line', 64)}, {g('llc_assoc', 16)}, {g('llc_cycles', 45.0):.3f}, serve_bytes_per_cycle={g('llc_serve_bytes_per_cycle', 0.0)}),
         dram=DRAMController(base_latency_ns={g('dram_latency_ns', 65.0):.2f}, peak_bandwidth_gbps={g('dram_bandwidth_gbps', 40.0):.2f}, line_size={g('line', 64)}, bank_masks={tuple(g('dram_bank_masks', ()))}, row_shift={g('dram_row_shift', 18)}, bank_busy_ns={g('dram_bank_busy_ns', 0.0)}, channel_queue={bool(g('dram_channel_queue', True))}, spacing_model=DramSpacingModel.{g('dram_spacing_model', 'NONE')}, spacing_curve={tuple(tuple(x) for x in g('dram_spacing_curve', ()))}),
         prefetcher=Prefetcher(trains_on_stores={bool(g('prefetch_stores', False))}),
         mshrs=MSHRFile(max_entries={g('mshr_entries', 16)}, allocate_before_walk={bool(g('mshr_alloc_before_walk', False))}),
