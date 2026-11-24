@@ -19,8 +19,21 @@
  *                                          else "dram,nopfn" and exit 4); lines "p,<pa>,<pb>,<ns>": time of a flushed a/b load pair (a same-bank different-row pair is slow);
  *                                          "q,same,<ns>" / "q,rand,<ns>": ns per access for independent flushed loads to one bank / to random lines (bank occupancy);
  *                                          "f,contig,<fraction>": consecutive 4 KiB pages that got consecutive physical frames (first-touch allocation) (x86-64 only)
+ *   op     <class> lat|tp                  ns per native-width-vector operation of one execution-port class: div, sqrt, shuffle, valu (integer/logic/min), masked (compare + blend); dependent chain / 8 independent chains
+ *   iop    <class> lat|tp                  ns per scalar operation: idiv (64-bit divide), bit (ctz), exp (libm expf call)
+ *   issue                                  micro-ops per ns the front end / allocator sustains (NOPs in a hot loop: they take an allocation slot, no execution port)
+ *   ports  load|store                      scalar loads / stores per ns on an L1-resident buffer (16 unrolled, independent: the port count, not a latency)
+ *   branch random|sorted                   ns per element of a loop with one data-dependent branch on a 64 KiB byte array: random bits (50% mispredicted) vs sorted (predicted)
+ *   stream <kind> <span> <thp>             GB/s of a streaming loop over a DRAM-sized buffer: kind 0 read, 1 store (read-for-ownership), 2 non-temporal store, 3 read-modify-write (the bytes counted are those the program moves)
+ *   sbuf   <n> <span>                      one store to a random cold line of <span> bytes + <n> stores to L1-resident lines per iteration: ns per iteration (store-buffer capacity)
+ *   swpf   <dist> <hint> <nops> <span>     one random load of a <span> buffer + <nops> NOPs per iteration; with <dist> > 0 the address of iteration i + dist is prefetched (hint 3 = T0 ... 0 = NTA): ns per iteration
+ *   arrays <kernel> <n> <fresh> <reps>     ns per element of a for-loop kernel over float arrays of n elements (4 KiB pages): kernel 0 sum (4 accumulators), 1 dot, 2 axpy (y += a x), 3 column sum of an
+ *                                          m x m matrix (n = m: vector loads <m> floats apart), 4 scale into a separate output (out = a x); fresh = 1: the output of kernel 4 is freshly mapped inside the timed call
+ *                                          (page faults, the first touch of a large batch); otherwise min over <reps> steady calls
+ *   fault  <MiB>                           ns per 4 KiB page of first touch of fresh anonymous memory (minor fault + zeroing), THP off
  * Output: one line "<name>,<value>". */
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -57,6 +70,7 @@ static void* alloc_buf(size_t bytes, int thp, int touch = 1) {
 #define HWY_TARGET_INCLUDE "probes.cpp"   /* found through the include directory of this folder (CMake: target_include_directories); __FILE__ would expand to foreach_target.h */
 #include "hwy/foreach_target.h"  // must precede highway.h
 #include "hwy/highway.h"
+#include "hwy/targets.h"
 
 HWY_BEFORE_NAMESPACE();
 namespace probes {
@@ -74,6 +88,64 @@ float FmaChain(size_t n, int tp) {
     if (tp) for (size_t i = 0; i < n / 8; i++) { a0 = hn::MulAdd(a0, c, e); a1 = hn::MulAdd(a1, c, e); a2 = hn::MulAdd(a2, c, e); a3 = hn::MulAdd(a3, c, e); a4 = hn::MulAdd(a4, c, e); a5 = hn::MulAdd(a5, c, e); a6 = hn::MulAdd(a6, c, e); a7 = hn::MulAdd(a7, c, e); }
     else for (size_t i = 0; i < n; i++) a0 = hn::MulAdd(a0, c, e);
     return hn::GetLane(hn::Add(hn::Add(hn::Add(a0, a1), hn::Add(a2, a3)), hn::Add(hn::Add(a4, a5), hn::Add(a6, a7))));
+}
+
+/* n operations of one execution-port class on full-width vectors: a dependent chain (tp = 0) or 8 independent chains (tp = 1); kind 0 div, 1 sqrt, 2 shuffle, 3 valu, 4 masked */
+template <int K> HWY_INLINE auto OpStep(D d, decltype(hn::Zero(D())) a, decltype(hn::Zero(D())) c) {
+    if constexpr (K == 0) return hn::Div(a, c);
+    else if constexpr (K == 1) return hn::Sqrt(hn::Add(a, c));
+    else if constexpr (K == 2) return hn::Add(hn::Reverse(d, a), c);          /* the add is not the bottleneck (two ports); the shuffle (one port) is */
+    else if constexpr (K == 5) return hn::Add(a, c);
+    else if constexpr (K == 3) return hn::BitCast(D(), hn::Add(hn::BitCast(hn::RebindToSigned<D>(), a), hn::BitCast(hn::RebindToSigned<D>(), c)));          /* one integer vector add */
+    else return hn::IfThenElse(hn::Lt(a, c), hn::Add(a, c), a);
+}
+template <int K> float OpChain(size_t n, int tp) {
+    const D d; auto a0 = hn::Set(d, 1.0f), a1 = hn::Set(d, 1.1f), a2 = hn::Set(d, 1.2f), a3 = hn::Set(d, 1.3f), a4 = hn::Set(d, 1.4f), a5 = hn::Set(d, 1.5f), a6 = hn::Set(d, 1.6f), a7 = hn::Set(d, 1.7f);
+    const auto c = hn::Set(d, K == 0 ? 1.0000001f : 0.5f);
+    if (tp) for (size_t i = 0; i < n / 8; i++) { a0 = OpStep<K>(d, a0, c); a1 = OpStep<K>(d, a1, c); a2 = OpStep<K>(d, a2, c); a3 = OpStep<K>(d, a3, c); a4 = OpStep<K>(d, a4, c); a5 = OpStep<K>(d, a5, c); a6 = OpStep<K>(d, a6, c); a7 = OpStep<K>(d, a7, c); }
+    else for (size_t i = 0; i < n; i++) a0 = OpStep<K>(d, a0, c);
+    return hn::GetLane(hn::Add(hn::Add(hn::Add(a0, a1), hn::Add(a2, a3)), hn::Add(hn::Add(a4, a5), hn::Add(a6, a7))));
+}
+float OpProbe(int kind, size_t n, int tp) {
+    switch (kind) { case 0: return OpChain<0>(n, tp); case 1: return OpChain<1>(n, tp); case 2: return OpChain<2>(n, tp); case 3: return OpChain<3>(n, tp); case 5: return OpChain<5>(n, tp); default: return OpChain<4>(n, tp); }
+}
+
+/* streaming loops over nvec vectors: kind 0 read (8 accumulators), 1 store, 2 non-temporal store, 3 read-modify-write */
+float StreamLoop(char* buf, size_t nvec, int kind) {
+    const D d; const size_t vb = hn::Lanes(d) * sizeof(float); auto acc = hn::Zero(d); const auto one = hn::Set(d, 1.0f);
+    for (size_t i = 0; i < nvec; i++) {
+        float* p = (float*)(buf + i * vb);
+        if (kind == 0) acc = hn::Add(acc, hn::LoadU(d, p));
+        else if (kind == 1) hn::StoreU(one, d, p);
+        else if (kind == 2) hn::Stream(one, d, p);
+        else hn::StoreU(hn::Add(hn::LoadU(d, p), one), d, p);
+    }
+    return hn::GetLane(acc);
+}
+
+/* for-loop kernels over float arrays: unrolled by 4 vectors with independent accumulators */
+float ArrSum(const float* x, size_t n) {
+    const D d; const size_t L = hn::Lanes(d); auto a0 = hn::Zero(d), a1 = a0, a2 = a0, a3 = a0; size_t i = 0;
+    for (; i + 4 * L <= n; i += 4 * L) { a0 = hn::Add(a0, hn::LoadU(d, x + i)); a1 = hn::Add(a1, hn::LoadU(d, x + i + L)); a2 = hn::Add(a2, hn::LoadU(d, x + i + 2 * L)); a3 = hn::Add(a3, hn::LoadU(d, x + i + 3 * L)); }
+    return hn::GetLane(hn::Add(hn::Add(a0, a1), hn::Add(a2, a3)));
+}
+float ArrDot(const float* x, const float* y, size_t n) {
+    const D d; const size_t L = hn::Lanes(d); auto a0 = hn::Zero(d), a1 = a0, a2 = a0, a3 = a0; size_t i = 0;
+    for (; i + 4 * L <= n; i += 4 * L) { a0 = hn::MulAdd(hn::LoadU(d, x + i), hn::LoadU(d, y + i), a0); a1 = hn::MulAdd(hn::LoadU(d, x + i + L), hn::LoadU(d, y + i + L), a1); a2 = hn::MulAdd(hn::LoadU(d, x + i + 2 * L), hn::LoadU(d, y + i + 2 * L), a2); a3 = hn::MulAdd(hn::LoadU(d, x + i + 3 * L), hn::LoadU(d, y + i + 3 * L), a3); }
+    return hn::GetLane(hn::Add(hn::Add(a0, a1), hn::Add(a2, a3)));
+}
+void ArrAxpy(float a, const float* x, float* y, size_t n) {
+    const D d; const size_t L = hn::Lanes(d); const auto va = hn::Set(d, a);
+    for (size_t i = 0; i + 4 * L <= n; i += 4 * L) for (size_t j = 0; j < 4; j++) hn::StoreU(hn::MulAdd(va, hn::LoadU(d, x + i + j * L), hn::LoadU(d, y + i + j * L)), d, y + i + j * L);
+}
+void ArrScale(float a, const float* x, float* out, size_t n) {
+    const D d; const size_t L = hn::Lanes(d); const auto va = hn::Set(d, a);
+    for (size_t i = 0; i + 4 * L <= n; i += 4 * L) for (size_t j = 0; j < 4; j++) hn::StoreU(hn::Mul(va, hn::LoadU(d, x + i + j * L)), d, out + i + j * L);
+}
+float ArrColSum(const float* A, size_t m) {                       /* for c (vector columns) { for r { acc += A[r][c..] } }: the inner loop steps m floats */
+    const D d; const size_t L = hn::Lanes(d); auto tot = hn::Zero(d);
+    for (size_t c = 0; c + L <= m; c += L) { auto acc = hn::Zero(d); for (size_t r = 0; r < m; r++) acc = hn::Add(acc, hn::LoadU(d, A + r * m + c)); tot = hn::Add(tot, acc); }
+    return hn::GetLane(tot);
 }
 
 /* sequential read of nvec vectors with 8 independent accumulators */
@@ -100,7 +172,7 @@ HWY_AFTER_NAMESPACE();
 
 #if HWY_ONCE
 namespace probes {
-HWY_EXPORT(VecBytes); HWY_EXPORT(TargetStr); HWY_EXPORT(FmaChain); HWY_EXPORT(ReadSeq); HWY_EXPORT(Runs);
+HWY_EXPORT(VecBytes); HWY_EXPORT(TargetStr); HWY_EXPORT(FmaChain); HWY_EXPORT(ReadSeq); HWY_EXPORT(Runs); HWY_EXPORT(OpProbe); HWY_EXPORT(StreamLoop); HWY_EXPORT(ArrSum); HWY_EXPORT(ArrDot); HWY_EXPORT(ArrAxpy); HWY_EXPORT(ArrScale); HWY_EXPORT(ArrColSum);
 static volatile float vsink;
 
 static double fma_probe(int tp) {
@@ -313,11 +385,132 @@ static int dram_probe(size_t mib, int bases, int cands) {
 static int dram_probe(size_t, int, int) { puts("dram,unsupported"); return 4; }
 #endif
 
+/* ---- core-side probes (execution ports, branches), store path, software prefetch, first-touch faults --------------------------------------------------------- */
+static volatile uint64_t core_sink;
+static double op_probe(const char* cls, int tp) {
+    int kind = !strcmp(cls, "add") ? 5 : !strcmp(cls, "div") ? 0 : !strcmp(cls, "sqrt") ? 1 : !strcmp(cls, "shuffle") ? 2 : !strcmp(cls, "valu") ? 3 : !strcmp(cls, "masked") ? 4 : -1; if (kind < 0) return 0;
+    size_t n = (kind == 0 || kind == 1) ? 4000000 : 40000000; double best = 1e30;
+    for (int trial = 0; trial < 5; trial++) { double t0 = now_ns(); vsink = HWY_DYNAMIC_DISPATCH(OpProbe)(kind, n, tp); double t = (now_ns() - t0) / (double)n; if (t < best) best = t; }
+    return kind == 4 ? best / 2 : best;                                  /* a masked step is a compare and a blend: two operations */
+}
+static double iop_probe(const char* cls, int tp) {
+    const size_t n = 8000000; double best = 1e30; uint64_t d = 3 + (uint64_t)(rnd() & 1);                              /* runtime divisor: the compiler cannot turn the division into a multiplication */
+    for (int trial = 0; trial < 5; trial++) {
+        uint64_t a[8]; for (int j = 0; j < 8; j++) a[j] = 0x9E3779B97F4A7C15ull * (j + 1); float f[8]; for (int j = 0; j < 8; j++) f[j] = 0.5f + 0.1f * j; double t0 = now_ns(); int chains = tp ? 8 : 1;
+        if (!strcmp(cls, "idiv")) { for (size_t i = 0; i < n / chains; i++) for (int j = 0; j < chains; j++) { a[j] = a[j] / d + 0x9E3779B97F4A7C15ull; __asm__ volatile("" : "+r"(a[j])); } }
+        else if (!strcmp(cls, "bit")) { for (size_t i = 0; i < n / chains; i++) for (int j = 0; j < chains; j++) { a[j] = (uint64_t)__builtin_ctzll(a[j] | 1) + (a[j] << 1) + 1; __asm__ volatile("" : "+r"(a[j])); } }
+        else if (!strcmp(cls, "exp")) { for (size_t i = 0; i < n / 16 / chains; i++) for (int j = 0; j < chains; j++) { float x = f[j]; __asm__ volatile("" : "+x"(x)); f[j] = expf(-x) + 0.5f; } }
+        else return 0;
+        double t = (now_ns() - t0) / (double)(!strcmp(cls, "exp") ? n / 16 : n); if (t < best) best = t; uint64_t s = 0; for (int j = 0; j < 8; j++) s += a[j] + (uint64_t)f[j]; core_sink += s;
+    }
+    return best;
+}
+#if defined(__x86_64__) || defined(__aarch64__)
+static double issue_probe() {
+    const size_t iters = 400000; double best = 1e30;
+    for (int trial = 0; trial < 5; trial++) { double t0 = now_ns(); for (size_t i = 0; i < iters; i++) NOPS(256); double t = (now_ns() - t0) / ((double)iters * 256); if (t < best) best = t; }
+    return 1.0 / best;                                                                                                   /* micro-ops per ns */
+}
+#else
+static double issue_probe() { return 0; }
+#endif
+static double ports_probe(int store) {
+    const size_t bytes = 16384; char* buf = (char*)alloc_buf(bytes, 2); if (!buf) return 0; const size_t iters = 4000000; double best = 1e30; uint64_t s = 0;
+    for (int trial = 0; trial < 5; trial++) {
+        double t0 = now_ns();
+        for (size_t i = 0; i < iters; i++) {
+            volatile uint64_t* p = (volatile uint64_t*)(buf + ((i * 128) & (bytes - 1)));
+            if (store) { p[0] = i; p[1] = i; p[2] = i; p[3] = i; p[4] = i; p[5] = i; p[6] = i; p[7] = i; p[8] = i; p[9] = i; p[10] = i; p[11] = i; p[12] = i; p[13] = i; p[14] = i; p[15] = i; }
+            else { uint64_t x; __asm__ volatile("" :: "r"(x = p[0])); __asm__ volatile("" :: "r"(x = p[1])); __asm__ volatile("" :: "r"(x = p[2])); __asm__ volatile("" :: "r"(x = p[3])); __asm__ volatile("" :: "r"(x = p[4])); __asm__ volatile("" :: "r"(x = p[5])); __asm__ volatile("" :: "r"(x = p[6])); __asm__ volatile("" :: "r"(x = p[7]));
+                   __asm__ volatile("" :: "r"(x = p[8])); __asm__ volatile("" :: "r"(x = p[9])); __asm__ volatile("" :: "r"(x = p[10])); __asm__ volatile("" :: "r"(x = p[11])); __asm__ volatile("" :: "r"(x = p[12])); __asm__ volatile("" :: "r"(x = p[13])); __asm__ volatile("" :: "r"(x = p[14])); __asm__ volatile("" :: "r"(x = p[15])); s += x; }
+        }
+        double t = (now_ns() - t0) / ((double)iters * 16); if (t < best) best = t;
+    }
+    core_sink += s; free(buf); return 1.0 / best;                                                                    /* operations per ns */
+}
+static double branch_probe(int sorted) {
+    const size_t n = 1 << 16, reps = 400; uint8_t* b = (uint8_t*)malloc(n); for (size_t i = 0; i < n; i++) b[i] = rnd() & 1;
+    if (sorted) std::sort(b, b + n); double best = 1e30; uint64_t s = 0;
+    for (int trial = 0; trial < 5; trial++) {
+        double t0 = now_ns();
+        for (size_t r = 0; r < reps; r++) for (size_t i = 0; i < n; i++) { if (b[i]) { __asm__ volatile("" ::: "memory"); s += i; } else { __asm__ volatile("" ::: "memory"); s ^= i; } }
+        double t = (now_ns() - t0) / (double)(n * reps); if (t < best) best = t;
+    }
+    core_sink += s; free(b); return best;
+}
+static double stream_probe(int kind, size_t span, int thp) {
+    const size_t vb = HWY_DYNAMIC_DISPATCH(VecBytes)(); char* buf = (char*)alloc_buf(span, thp); if (!buf) return 0; const size_t nv = span / vb; double best = 1e30;
+    for (int trial = 0; trial < 5; trial++) { double t0 = now_ns(); vsink = HWY_DYNAMIC_DISPATCH(StreamLoop)(buf, nv, kind); double t = now_ns() - t0; if (t < best) best = t; }
+    free(buf); return (double)span / best;                                                                              /* GB/s of program bytes */
+}
+template <int N> static __attribute__((noinline)) void sbuf_run(char* buf, const uint64_t* off, size_t iters) {
+    for (size_t i = 0; i < iters; i++) { *(volatile uint64_t*)(buf + off[i]) = i; volatile uint64_t* h = (volatile uint64_t*)(buf + ((i & 7) * 64)); for (int j = 0; j < N; j++) h[(j & 7) * 8] = j + i; }          /* eight different hot lines: stores to one address would serialize at the commit port */
+}
+static double sbuf_probe(size_t n, size_t span) {
+    char* buf = (char*)alloc_buf(span, 1); if (!buf) return 0; const size_t lines = span / 64, iters = 300000; uint64_t* off = (uint64_t*)malloc(iters * sizeof *off); for (size_t i = 0; i < iters; i++) off[i] = ((rnd() % lines) * 64 + 512) % span;
+    double best = 1e30;
+    for (int trial = 0; trial < 5; trial++) {
+        double t0 = now_ns();
+        switch (n) { case 0: sbuf_run<0>(buf, off, iters); break; case 1: sbuf_run<1>(buf, off, iters); break; case 2: sbuf_run<2>(buf, off, iters); break; case 4: sbuf_run<4>(buf, off, iters); break; case 8: sbuf_run<8>(buf, off, iters); break;
+                     case 12: sbuf_run<12>(buf, off, iters); break; case 16: sbuf_run<16>(buf, off, iters); break; case 24: sbuf_run<24>(buf, off, iters); break; case 32: sbuf_run<32>(buf, off, iters); break; case 40: sbuf_run<40>(buf, off, iters); break;
+                     case 48: sbuf_run<48>(buf, off, iters); break; case 56: sbuf_run<56>(buf, off, iters); break; case 64: sbuf_run<64>(buf, off, iters); break; case 80: sbuf_run<80>(buf, off, iters); break; case 96: sbuf_run<96>(buf, off, iters); break;
+                     case 128: sbuf_run<128>(buf, off, iters); break; default: free(off); free(buf); return 0; }
+        double t = (now_ns() - t0) / (double)iters; if (t < best) best = t;
+    }
+    free(off); free(buf); return best;
+}
+static double swpf_probe(int dist, int hint, int nops, size_t span) {
+#if defined(__x86_64__) || defined(__aarch64__)
+    char* buf = (char*)alloc_buf(span, 1); if (!buf) return 0; const size_t lines = span / 64, iters = 400000; uint64_t* off = (uint64_t*)malloc((iters + 256) * sizeof *off); double best = 1e30; uint64_t s = 0;
+    for (size_t i = 0; i < iters + 256; i++) off[i] = (rnd() % lines) * 64;
+    for (int trial = 0; trial < 3; trial++) {
+        double t0 = now_ns();
+        for (size_t i = 0; i < iters; i++) {
+            if (dist) { const char* q = buf + off[i + dist]; switch (hint) { case 0: __builtin_prefetch(q, 0, 0); break; case 1: __builtin_prefetch(q, 0, 1); break; case 2: __builtin_prefetch(q, 0, 2); break; default: __builtin_prefetch(q, 0, 3); } }
+            s += *(volatile uint64_t*)(buf + off[i]);
+            switch (nops) { case 0: break; case 64: NOPS(64); break; case 128: NOPS(128); break; case 256: NOPS(256); break; case 384: NOPS(384); break; case 512: NOPS(512); break; default: break; }
+        }
+        double t = (now_ns() - t0) / (double)iters; if (t < best) best = t;
+    }
+    core_sink += s; free(off); free(buf); return best;
+#else
+    (void)dist; (void)hint; (void)nops; (void)span; return 0;
+#endif
+}
+static double arrays_probe(int kernel, size_t n, int fresh, int reps) {
+    const size_t L = HWY_DYNAMIC_DISPATCH(VecBytes)() / sizeof(float), q = 4 * L; size_t elems = kernel == 3 ? n * n : n; if (kernel != 3) n = elems = elems / q * q; if (elems < q) return 0;
+    const size_t bytes = elems * sizeof(float), pg = (size_t)sysconf(_SC_PAGESIZE); float* x = (float*)alloc_buf(bytes, 0); float* y = (float*)alloc_buf(bytes, 0); if (!x || !y) return 0;
+    for (size_t i = 0; i < elems; i++) { x[i] = 1.0f + (float)(i & 7); y[i] = 0.5f; }
+    size_t inner = (fresh && kernel == 4) ? 1 : std::max<size_t>(1, 4000000 / elems); double best = 1e30; float sink = 0;
+    for (int r = 0; r < std::max(2, reps); r++) {
+        float* out = y; char* fm = nullptr; size_t fb = (bytes + pg - 1) / pg * pg;
+        if (fresh && kernel == 4) { fm = (char*)mmap(nullptr, fb, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); if (fm == MAP_FAILED) return 0; madvise(fm, fb, MADV_NOHUGEPAGE); out = (float*)fm; }
+        double t0 = now_ns();
+        for (size_t k = 0; k < inner; k++) {
+            switch (kernel) { case 0: sink += HWY_DYNAMIC_DISPATCH(ArrSum)(x, elems); break; case 1: sink += HWY_DYNAMIC_DISPATCH(ArrDot)(x, y, elems); break; case 2: HWY_DYNAMIC_DISPATCH(ArrAxpy)(1.0001f, x, y, elems); break;
+                              case 3: sink += HWY_DYNAMIC_DISPATCH(ArrColSum)(x, n); break; default: HWY_DYNAMIC_DISPATCH(ArrScale)(1.0001f, x, out, elems); break; }
+        }
+        double t = (now_ns() - t0) / ((double)inner * (double)elems); if (r > 0 || fresh) { if (t < best) best = t; }              /* the first call of a steady run warms the caches */
+        if (fm) munmap(fm, fb);
+    }
+    vsink = sink; free(x); free(y); return best;
+}
+static double fault_probe(size_t mib) {
+    const size_t pg = (size_t)sysconf(_SC_PAGESIZE), bytes = mib << 20, n = bytes / pg; double best = 1e30;
+    for (int trial = 0; trial < 5; trial++) {
+        char* m = (char*)mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); if (m == MAP_FAILED) return 0; madvise(m, bytes, MADV_NOHUGEPAGE);
+        double t0 = now_ns(); for (size_t i = 0; i < n; i++) ((volatile char*)m)[i * pg] = 1; double t = (now_ns() - t0) / (double)n; if (t < best) best = t; munmap(m, bytes);
+    }
+    return best;
+}
+
 }  // namespace probes
 
 int main(int argc, char** argv) {
     using namespace probes;
     if (argc < 2) return 2; const char* k = argv[1]; double v;
+    if (getenv("LOGDS_PROBE_NO_AVX512")) {   /* trace protocol: valgrind emulates AVX2 at most; the timed run must dispatch to the same vector width as the traced one */
+        int64_t t = hwy::SupportedTargets(); t &= ~(int64_t)(HWY_AVX3 | HWY_AVX3_DL | HWY_AVX3_ZEN4 | HWY_AVX3_SPR); hwy::SetSupportedTargetsForTest(t); }
     { cpu_set_t s; CPU_ZERO(&s);   /* the caller says (LOGDS_PROBE_CPU) which CPU this must run on: refuse to time anything else */
       const char* want = getenv("LOGDS_PROBE_CPU");
       if (want && (sched_getaffinity(0, sizeof s, &s) || CPU_COUNT(&s) != 1 || !CPU_ISSET(atoi(want), &s))) { fprintf(stderr, "probe not pinned to CPU %s\n", want); return 3; } }
@@ -345,6 +538,16 @@ int main(int argc, char** argv) {
         printf("target,%s\n", HWY_DYNAMIC_DISPATCH(TargetStr)());
         return 0;
     }
+    else if (!strcmp(k, "op") && argc >= 4) v = op_probe(argv[2], !strcmp(argv[3], "tp"));
+    else if (!strcmp(k, "iop") && argc >= 4) v = iop_probe(argv[2], !strcmp(argv[3], "tp"));
+    else if (!strcmp(k, "issue")) v = issue_probe();
+    else if (!strcmp(k, "ports") && argc >= 3) v = ports_probe(!strcmp(argv[2], "store"));
+    else if (!strcmp(k, "branch") && argc >= 3) v = branch_probe(!strcmp(argv[2], "sorted"));
+    else if (!strcmp(k, "stream") && argc >= 5) v = stream_probe(atoi(argv[2]), A(3), atoi(argv[4]));
+    else if (!strcmp(k, "sbuf") && argc >= 4) v = sbuf_probe(A(2), A(3));
+    else if (!strcmp(k, "swpf") && argc >= 6) v = swpf_probe(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]), A(5));
+    else if (!strcmp(k, "arrays") && argc >= 6) v = arrays_probe(atoi(argv[2]), A(3), atoi(argv[4]), atoi(argv[5]));
+    else if (!strcmp(k, "fault") && argc >= 3) v = fault_probe(A(2));
     else if (!strcmp(k, "vbytes")) v = (double)HWY_DYNAMIC_DISPATCH(VecBytes)();
     else if (!strcmp(k, "clock")) v = clock_probe();
     else if (!strcmp(k, "rob") && argc >= 3) v = rob_probe(atoi(argv[2]));

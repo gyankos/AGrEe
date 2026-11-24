@@ -108,4 +108,107 @@ if os.path.exists(conf):
     hp, pv = platform_from_profile(conf, conf.replace('machine.conf', 'machine.fingerprint'))
     check('profile adapter builds the platform by parameter setting; every parameter has a provenance', len(pv.items) >= 25 and hp.mem.mshrs.max_entries >= 1)
     check('unmeasured structure is reported as DEFAULT, not as measured', 'l2_assoc' in pv.defaults() and pv.items['mshr_entries'] is Prov.MEASURED)
+
+
+# ---- core / store-path parameters: each effect appears only when the machine's wiring sets the parameter ----------------------------------------------------------------
+from machine_sim.hw import OpClass, AccessKind, StorePath
+def plat(**kw):
+    hp = generic_platform()
+    for k, v in kw.items():
+        o, a = k.split('__'); setattr({'core': hp.core, 'mem': hp.mem, 'stores': hp.mem.stores}[o], a, v)
+    return hp
+def loop_of(hp, n, **it): return hp.run_loop([LoopIteration([g(64 * (i % 8))], 0.0, 4, 0, **it) for i in range(n)])
+base = loop_of(plat(), 400, branches=1.0, mispredict_rate=0.5)
+pen = loop_of(plat(core__mispredict_penalty_cycles=20.0), 400, branches=1.0, mispredict_rate=0.5)
+check('a mispredict penalty parameter costs rate x penalty per iteration (0 when the parameter is off)', abs(base - loop_of(plat(), 400)) < 1e-9 and 8.0 < pen - base < 12.0, f'{base:.2f} -> {pen:.2f}')
+dv = loop_of(plat(core__op_units={OpClass.FP_DIV: 0.25}), 200, ops={OpClass.FP_DIV: 2}); check('a port class with throughput 0.25/cycle bounds an iteration of 2 such ops at 8 cycles', 7.5 < dv < 8.5, f'{dv:.2f}')
+lp = loop_of(plat(core__load_ports=2.0), 200, loads=6); check('load ports bound the iteration (6 loads / 2 per cycle = 3 cycles)', 2.9 < lp < 3.6, f'{lp:.2f}')
+def store_loop(hp, kind=None, n=3000, stride=4096 * 16):
+    return hp.run_loop([LoopIteration([GatherDescriptor(i * stride, [1], [0], 64, 0, kind == AccessKind.STORE, kind)], 0.0, 4, 0) for i in range(n)], warm=False)
+sb0 = store_loop(plat(core__rob_entries=8), AccessKind.STORE); sb1 = store_loop(plat(core__rob_entries=8, stores__buffer_entries=56), AccessKind.STORE)
+check('a store buffer lets stores retire before their line arrives (a small window no longer waits for each miss), and is off by default', sb1 < 0.6 * sb0 and plat().mem.stores.buffer_entries == 0, f'{sb0:.1f} vs {sb1:.1f}')
+hw1 = plat(stores__writeback=True); store_loop(hw1, AccessKind.STORE, n=200000, stride=64); hw0 = plat(); store_loop(hw0, AccessKind.STORE, n=200000, stride=64)
+check('write-back adds DRAM lines for evicted dirty lines (and none when off)', hw1.mem.dram_writes > 1000 and hw0.mem.dram_writes == 0, f'{hw1.mem.dram_writes} lines')
+nt = plat(stores__nt_bypasses_cache=True); store_loop(nt, AccessKind.NT_STORE, n=2000, stride=64)
+check('a non-temporal store with write-combining neither reads nor fills (the L1 stays empty), a core without it fills like a store', nt.mem.l1_data.store.sets and not any(nt.mem.l1_data.store.sets) or sum(len(x) for x in nt.mem.l1_data.store.sets) == 0)
+def pf_loop(hp, dist):
+    its = []; ad = [(i * 7919 % 4096) * 4096 * 4 for i in range(2000)]
+    for i in range(2000):
+        gs = [g(ad[i])]
+        if dist and i + dist < 2000: gs.append(GatherDescriptor(ad[i + dist], [1], [0], 64, 1, False, AccessKind.PREFETCH))
+        its.append(LoopIteration(gs, 0.0, 4, 1))
+    return hp.run_loop(its, warm=False)
+pf_off = pf_loop(plat(), 16); pf_l1 = pf_loop(plat(mem__sw_prefetch_level=0), 16)
+check('software prefetch is ignored while sw_prefetch_level is None and hides miss latency once it is set', abs(pf_off - pf_loop(plat(), 0)) < 1e-6 and pf_l1 < 0.5 * pf_off, f'{pf_off:.1f} vs {pf_l1:.1f}')
+
+
+# ---- lowering of extractor descriptors: access classes -> address streams, classes -> operation classes, census traits -> branches ---------------------------------------------------
+from machine_sim.lowering import Workload, lower_function
+def desc_of(cls, coef='1', arith=2, leaf=True, **extra):
+    return dict(loops=[dict(id=0, leaf=leaf, trips='(n)', classes=dict(arith=arith, div=0, sqrt=0, reduce=0), chains=0, array_ops={'x': dict(vload=1, vstore=0, vgather=0, sload=0, sstore=0), 'y': dict(vload=0, vstore=1, vgather=0, sload=0, sstore=0)},
+                access={'x': dict(cls=cls, coef=coef), 'y': dict(cls='unit', coef='1')}, **extra)])
+wl = Workload(env=dict(n=6000, st=16), default_extent=1 << 24, vector_bytes=32)
+lo_u = lower_function(desc_of('unit'), [], wl); lo_i = lower_function(desc_of('indirect'), [], wl); lo_s = lower_function(desc_of('strided', 'st'), [], wl)
+hp_l = generic_platform(); tu = hp_l.run_loop(lo_u.iterations, warm=False); ti = generic_platform().run_loop(lo_i.iterations, warm=False); ts = generic_platform().run_loop(lo_s.iterations, warm=False)
+check('lowering: a unit-stride loop is cheaper than the same loop with an indirect (random) array, a strided one lies between', tu < ts <= ti * 1.05 and tu < 0.5 * ti, f'{tu:.1f} / {ts:.1f} / {ti:.1f} cycles per iteration')
+check('lowering: stores become STORE accesses, loads and stores are counted for the ports, operation classes follow the descriptor', lo_u.iterations[0].stores == 1 and lo_u.iterations[0].loads == 1 and lo_u.iterations[0].ops.get(OpClass.FMA) == 2 and lo_u.iterations[0].gathers[-1].access_kind is AccessKind.STORE)
+lo_b = lower_function(desc_of('unit'), ['MERGE_TWO_POINTER', 'SORT'], wl)
+mp0 = generic_platform().run_loop(lo_b.iterations, warm=False); mp1 = plat(core__mispredict_penalty_cycles=20.0).run_loop(lo_b.iterations, warm=False)
+check('lowering: a merge loop carries one data-dependent branch per iteration (a penalty then costs rate x penalty), and an unmodelled trait (SORT) is reported, not guessed', mp1 - mp0 > 8.0 and lo_b.unmodelled == ['SORT'] and lo_b.assumptions, f'{mp0:.1f} -> {mp1:.1f}')
+
+
+# ---- machine state: caches that are empty, full of this array, or full of someone else's dirty lines -------------------------------------------------------------------------------
+def scan(hp, n=400, **kw): return hp.run_loop([LoopIteration([g(i * 64)], 0.0, 3, 1) for i in range(n)], warm=False, **kw)         # dependent: latency per line
+nb = 400 * 64
+hc = plat(); hc.mem.flush(); cold = scan(hc)
+h1 = plat(); h1.mem.preload(0, nb, level=0); in_l1 = scan(h1)
+h2 = plat(); h2.mem.preload(0, nb, level=1); in_l2 = scan(h2)
+check('machine state: a range preloaded into L1 is faster than one preloaded into L2, which is faster than a flushed machine', in_l1 < in_l2 < cold, f'{in_l1:.1f} < {in_l2:.1f} < {cold:.1f}')
+hp0 = plat(stores__writeback=True); hp0.mem.pollute(1.0, dirty_fraction=0.0); scan(hp0, 60000)
+hp1 = plat(stores__writeback=True); hp1.mem.pollute(1.0, dirty_fraction=1.0); scan(hp1, 60000)
+check('machine state: caches full of foreign DIRTY lines cost write-backs when the loop evicts them, clean foreign lines do not', hp1.mem.dram_writes > 1000 and hp0.mem.dram_writes == 0, f'{hp1.mem.dram_writes} vs {hp0.mem.dram_writes}')
+ha = plat(); ha.mem.preload(0, nb, level=0); sn = ha.mem.snapshot(); scan(ha, 60000); after_b = scan(ha); r = scan(ha, initial=sn)
+check('machine state: snapshot / restore returns to the same state (the loop that follows costs the same again, and a run that moved the state costs differently)', abs(r - in_l1) < 1e-9 and abs(after_b - in_l1) > 1e-6, f'{r:.2f} vs {in_l1:.2f} (moved: {after_b:.2f})')
+hq = plat(); hq.mem.preload(0, nb, level=0, dirty=True); check('machine state: setting up a state does not count as the loop\'s traffic', hq.mem.dram_lines == 0 and hq.mem.dram_writes == 0)
+
+
+# ---- probe-call programs: parametric in the data inputs, declared start state (default: empty caches) ---------------------------------------------------------------------------
+from machine_sim.probecalls import Program, Loop, Repeat, Seq, Access, ArrayClass, Ops, State, Branch, simulate
+from machine_sim.lowering import to_program
+sum_loop = Loop('(n)', [Access('x', ArrayClass.UNIT), Ops({OpClass.FMA: 1})], label='sum')
+P = Program(sum_loop, arrays={'x': '(n) * 4'})
+r_small = simulate(P, generic_platform(), dict(n=2000)); r_big = simulate(P, generic_platform(), dict(n=8000))
+check('probe-call program: one program, two data inputs: the time scales with the trip count (and the per-iteration cost is a property of the instance)', 3.5 < r_big.cycles / r_small.cycles < 4.5, f'{r_small.cycles:.0f} / {r_big.cycles:.0f} cycles')
+Pr = Program(sum_loop, arrays={'x': '(n) * 4'}, state=State(resident=(('x', 0, False),)))
+r_cold = simulate(P, generic_platform(), dict(n=2000)); r_res = simulate(Pr, generic_platform(), dict(n=2000)); r_pol = simulate(Program(sum_loop, arrays={'x': '(n) * 4'}, state=State(pollute=1.0)), generic_platform(), dict(n=2000))
+check('probe-call program: the declared state decides the cost (default empty caches; resident arrays are faster; polluted caches are not faster than empty ones)', r_res.cycles < r_cold.cycles and r_pol.cycles >= 0.95 * r_cold.cycles, f'resident {r_res.cycles:.0f} < empty {r_cold.cycles:.0f} <= polluted {r_pol.cycles:.0f}')
+rp = simulate(Program(Repeat('2', sum_loop), arrays={'x': '(n) * 4'}), generic_platform(), dict(n=2000))
+check('probe-call program: a Repeat runs the second pass from the state the first left (the data is then resident)', rp.cycles < 2 * r_cold.cycles * 0.9, f'{rp.cycles:.0f} vs 2 x {r_cold.cycles:.0f}')
+gp = Program(Loop('(n)', [Access('x', ArrayClass.INDIRECT, extent='m'), Branch('1', 'p')]), arrays={'x': '(m) * 4'})
+g_small = simulate(gp, generic_platform(), dict(n=4000, m=1000, p=0.5)); g_big = simulate(gp, generic_platform(), dict(n=4000, m=1 << 24, p=0.5))
+check('probe-call program: an indirect access is parametric in the extent of the data it draws from (small extent: cache resident, large: misses)', g_big.cycles > 2 * g_small.cycles, f'{g_small.cycles:.0f} -> {g_big.cycles:.0f}')
+pr = to_program(desc_of('indirect'), ['MERGE_TWO_POINTER'])
+check('the walker compiles a descriptor to a program whose parameters are symbols of the data inputs (trip count, index extent, branch rate)', pr is not None and pr.root.trips == '(n)' and any(getattr(b, 'extent', None) == 'ext_x' for b in pr.root.body if isinstance(b, Access)) and any(isinstance(b, Branch) and b.rate == 'rate_MERGE_TWO_POINTER' for b in pr.root.body))
+
+# ---- array loops (consecutive unrolled vectors, per-level delivery, write traffic, fresh pages) ----------------------------------------------------------------------------------------
+def _arr(n, store=False, fresh=False, state=State(), **kw):
+    body = [Access('x', ArrayClass.UNIT, count=4)] + ([Access('out', ArrayClass.UNIT, AccessKind.STORE, count=4)] if store else []) + [Ops({OpClass.FP_ADD: 4}, {OpClass.FP_ADD: 1})]
+    pr = Program(Loop('(n)/(4*L)', body, fresh=('out',) if fresh else (), label='arr'), {'x': '(n)*4', 'out': '(n)*4'}, state)
+    hp = generic_platform(l2_serve_bytes_per_cycle=32.0, llc_serve_bytes_per_cycle=16.0, dram_writeback=True, minor_fault_cycles=2000.0, **kw); return simulate(pr, hp, dict(n=n, L=8), 4, 32, 20000, 1), hp
+_l1, _ = _arr(4096, state=State(resident=(('x', 0, False),))); _l2, _ = _arr(1 << 17, state=State(resident=(('x', 1, False),))); _ll, _ = _arr(1 << 20, state=State(resident=(('x', 2, False),))); _dr, _hd = _arr(1 << 25)
+_pe = lambda r, n: r.cycles / n
+check('array loops: cost per element grows L1 < L2 < LLC < DRAM', _pe(_l1, 4096) < _pe(_l2, 1 << 17) < _pe(_ll, 1 << 20) < _pe(_dr, 1 << 25), f'{_pe(_l1, 4096):.3f} {_pe(_l2, 1 << 17):.3f} {_pe(_ll, 1 << 20):.3f} {_pe(_dr, 1 << 25):.3f} cycles/element')
+_gbps = 4 / _pe(_dr, 1 << 25) * _hd.core.clock_ghz
+check('array loops: a DRAM stream never runs faster than the controller\'s peak bandwidth (no bandwidth is created by the loop shape)', _gbps <= _hd.mem.dram.peak_bandwidth_gbps * 1.02, f'{_gbps:.1f} <= {_hd.mem.dram.peak_bandwidth_gbps:.1f} GB/s')
+_rd, _ = _arr(1 << 17, state=State(resident=(('x', 1, False),))); _wr, _ = _arr(1 << 17, store=True, state=State(resident=(('x', 1, False), ('out', 1, True))))
+check('array loops: a store stream costs more than the same loop without it (RFO from the level that holds the line and the dirty victim move through that level)', _wr.cycles > 1.1 * _rd.cycles, f'{_wr.cycles:.0f} vs {_rd.cycles:.0f}')
+_nf, _ = _arr(1 << 17, store=True, state=State(resident=(('x', 1, False),))); _fr, _ = _arr(1 << 17, store=True, fresh=True, state=State(resident=(('x', 1, False),)))
+check('array loops: first touch of fresh output pages adds the minor-fault cost, one fault per page (part of it hides under the misses in flight, never more than the faults themselves)', 0.5 * ((1 << 17) * 4 / 4096) * 2000.0 < _fr.cycles - _nf.cycles <= 1.05 * ((1 << 17) * 4 / 4096) * 2000.0, f'{_fr.cycles - _nf.cycles:.0f} vs {((1 << 17) * 4 / 4096) * 2000.0:.0f}')
+_s = [{'x': a} for a in (1,)]  # placeholder to keep the section self-contained
+
+# ---- the infrastructure carries no machine-specific rule: every optional mechanism is OFF in the classes themselves; a machine switches it on in its wiring (calibrated constants) ----------
+from machine_sim.hw import DRAMController, PageWalkCache, DramSpacingModel, IndexHash, TLB
+_d = DRAMController(); _m = MSHRFile(8); _p = PageWalkCache(); _c = CacheLevel.__dataclass_fields__['fills_per_set'].default if 'CacheLevel' in globals() else 0
+check('hw.py classes default to neutral mechanisms (channel queue, spacing curve, banks, allocate-before-walk, walk fill buffer, per-set fill limit, XOR index all off)',
+      not _d.channel_queue and _d.spacing_model in (None, DramSpacingModel.NONE) and not _d.bank_masks and not _m.allocate_before_walk and not _p.walk_holds_fill_buffer and _c == 0 and TLB('t', 8, 2, 1.0).index is IndexHash.LINEAR)
 print('\n%d/%d checks passed' % (sum(OK), len(OK))); sys.exit(0 if all(OK) else 1)

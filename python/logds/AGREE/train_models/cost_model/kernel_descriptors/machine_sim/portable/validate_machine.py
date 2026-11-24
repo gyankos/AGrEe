@@ -7,7 +7,7 @@ usage: validate_machine.py [--constants machine_constants.json] [--out validatio
 Output: one row per case (real ns, simulated ns, signed error), a summary per family, and the JSON report to send back. A relative error is sim/real - 1 (positive: the simulator is slower)."""
 import argparse, json, os, random, statistics, sys, tempfile, time
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
-import calibrate_machine as cal, build_machine as bm
+import calibrate_machine as cal, build_machine as bm, core_sim as cs, array_sim as asim
 from machine_sim.hw import GatherDescriptor, LoopIteration
 
 CAP = 250000          # simulated accesses per case (a Python simulator): bigger resident spans are replayed with fresh random addresses
@@ -77,6 +77,11 @@ def main():
     with pinned(core_arg, a.shield, a.governor) as pin: body(a, ov, K, pin)
 
 
+def cal_core_ops(C):
+    """(probe name, class) of every execution-port class the calibration measured"""
+    return [(n, c) for n, c in (*__import__('core_calibration').VEC, *__import__('core_calibration').SCALAR) if f'op_tp_ns_{c}' in C]
+
+
 def body(a, ov, K, pin, replay=None):
     C = {k: v['value'] for k, v in K['constants'].items()}; T = K['tables']; core = pin.core if pin else K['meta'].get('core')
     if replay is None:
@@ -124,6 +129,30 @@ def body(a, ov, K, pin, replay=None):
         for st in ((4096, 65536) if not a.quick else ()):
             for run in (64, 256): add('strided runs, huge pages', 'heldout', f'stride {st} run {run}, THP', ('runwalk', 1, far, run, st, 1, 1), lambda st=st, run=run: sim_runwalk(a.constants, ov, 1, far, run, st, 1, 1, rng, llc))
     add('streaming read', 'calibration', f'span {far >> 20} MiB', ('bw', far, 2), lambda: sim_stream(a.constants, ov, rng))
+    # core side, store path, software prefetch (probes.cpp op / iop / ports / branch / stream / sbuf / swpf / fault): the same loops through the simulator; the rule flags were chosen from the
+    # calibration tables by core_calibration.py, the rows with other loop shapes (more filler between the loads, other distances) are held out
+    for name, cls in cal_core_ops(C):
+        add('execution ports (throughput)', 'calibration', f'{name} tp', ('iop' if name in ('idiv', 'bit', 'exp') else 'op', name, 'tp'), lambda name=name: cs.sim_ops(a.constants, ov, name, True))
+        add('execution ports (dependent chain)', 'heldout', f'{name} lat', ('iop' if name in ('idiv', 'bit', 'exp') else 'op', name, 'lat'), lambda name=name: cs.sim_ops(a.constants, ov, name, False))
+    if 'mispredict_penalty_ns' in C:
+        for srt in (0, 1): add('branch misprediction', 'calibration', 'sorted bits' if srt else 'random bits', ('branch', 'sorted' if srt else 'random'), lambda srt=srt: cs.sim_branch(a.constants, ov, bool(srt)))
+    if 'minor_fault_ns' in C: add('first touch', 'calibration', '4 KiB pages', ('fault', 64), lambda: cs.sim_fault(a.constants, ov))
+    if T.get('stream') and not a.quick:
+        for k, lab in ((1, 'store (read for ownership)'), (2, 'non-temporal store'), (3, 'read-modify-write')): add('store streams', 'calibration', lab, ('stream', k, T['stream_span'], 1), lambda k=k: cs.sim_stream(a.constants, ov, k))
+    for d, nops in ((8, 384), (16, 384), (16, 512), (32, 512)) if not a.quick else ((16, 384),):
+        add('software prefetch', 'heldout', f'distance {d}, {nops} NOPs', ('swpf', d, 3, nops, 1 << 28), lambda d=d, nops=nops: cs.sim_swpf(a.constants, ov, d, nops, 1 << 28, rng))
+    add('software prefetch', 'heldout', 'no prefetch, 384 NOPs', ('swpf', 0, 3, 384, 1 << 28), lambda: cs.sim_swpf(a.constants, ov, 0, 384, 1 << 28, rng))
+    # for-loop kernels over float arrays (probes.cpp `arrays`), the same probe-call programs through the simulator and through the pricer (measured tables only): working sets of 1/4 of each cache
+    # level and 4 x LLC (the loops stream from DRAM), the column sum (strided inner loop), and a scale into FRESH memory (the first touch of a large batch: minor faults, 4 KiB pages)
+    wsets = ('l1', 'l2', 'llc', 'dram') if not a.quick else ('l2', 'dram'); scale = 1024            # reported as ns per 1024 elements
+    for kern in (0, 1, 2, 3, 4):
+        for w, n in zip(wsets, asim.sizes(kern, C, wsets)):
+            lab = f'{asim.KERNELS[kern]} n={n}' + (f' ({w})')
+            for fam, fn_ in (('array loops (simulator)', lambda kern=kern, n=n: (lambda hp, c: (hp, c * scale))(*asim.sim_arrays(a.constants, ov, kern, n, False, cap))), ('array loops (pricer)', lambda kern=kern, n=n: (lambda hp, c: (hp, c * scale))(*asim.price_arrays(a.constants, kern, n, False)))):
+                add(fam, 'heldout', lab, ('arrays', kern, n, 0, 5), fn_)
+    for n in ((65536, 4194304, 33554432) if not a.quick else (4194304,)):
+        for fam, fn_ in (('fresh output (simulator)', lambda n=n: (lambda hp, c: (hp, c * scale))(*asim.sim_arrays(a.constants, ov, 4, n, True, cap))), ('fresh output (pricer)', lambda n=n: (lambda hp, c: (hp, c * scale))(*asim.price_arrays(a.constants, 4, n, True)))):
+            add(fam, 'heldout', f'scale into fresh memory n={n}', ('arrays', 4, n, 1, 5), fn_)
     rows = []; t0 = time.time()
     for family, role, label, args, fn in cases:
         if replay is not None:
@@ -135,9 +164,10 @@ def body(a, ov, K, pin, replay=None):
             while vals and vals[-1] / vals[0] - 1 > 0.25 and len(vals) < max(9, a.reps):        # noisy: more repetitions (one process each), the median of all of them
                 v = M.run(*args); vals = sorted(vals + [v]) if v else vals
                 if not v: break
+            if args[0] == 'arrays': vals = [v * scale for v in vals]
             real = vals[len(vals) // 2] if vals else None; spread = vals[-1] / vals[0] - 1 if vals else 0; nrep = len(vals)
             if real is None or real <= 0: print(f'  skip {family} {label}: probe unavailable'); continue
-            if args[0] == 'bw': real = line / (real)                          # GB/s -> ns per line
+            if args[0] in ('bw', 'stream'): real = line / (real)              # GB/s -> ns per line
         hp, cyc = fn(); sim = hp.cycles_to_ns(cyc)
         if args[0] == 'chase' and args[1] == 0: pass
         rows.append(dict(family=family, role=role, label=label, real_ns=real, sim_ns=sim, err=sim / real - 1, real_spread=spread, reps=nrep if replay is None else r0.get('reps'))); print(f'{family:30s} {role:11s} {label:40s} real {real:9.2f}  sim {sim:9.2f}  {100 * (sim / real - 1):+7.1f}%  noise {100 * spread:4.0f}%{"  NOISY" if spread > 0.25 else ""}   ({time.time() - t0:.0f}s)', flush=True)

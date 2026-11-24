@@ -1,0 +1,190 @@
+"""Probe-call programs: what a kernel does, as a tree of basic operations whose parameters are expressions in the DATA INPUTS (sizes, strides, extents, rates), not numbers.
+   Program = arrays (name -> bytes expr) + a declared start State + a tree
+   Loop(trips, body)        one iteration = the body's basic operations; trips and every parameter are expressions evaluated with the data-input environment `env`
+   Seq(children)            one after the other (the machine keeps the state each leaves)
+   Repeat(count, child)     the child `count` times: the first from the declared state, the others from the state it left
+ basic operations (the body of a Loop):  Access (an address stream: UNIT / STRIDED / INDIRECT / APPEND over an array, LOAD / STORE / NT_STORE / PREFETCH),  Ops (operation-class counts and the
+ loop-carried chain), Branch (count and misprediction rate per iteration)
+ State (declared, default EMPTY = every cache, TLB, page-walk cache and prefetch table flushed): optional arrays resident at a level (clean or dirty) and optional pollution by unrelated lines.
+ Two backends read the same tree: `simulate` (this file: instantiate -> LoopIteration -> hw.py) and, later, a pricer from the measured probes alone. Nothing here knows a machine."""
+import os, random, sys
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Dict, List, Optional, Tuple, Union
+HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, os.path.dirname(HERE))
+from features import evaluate
+from machine_sim.hw import AccessKind, GatherDescriptor, HardwarePlatform, LoopIteration, OpClass
+
+
+class ArrayClass(Enum):
+    UNIT = 0          # consecutive elements (vector width when the access is a vector access)
+    STRIDED = 1       # `stride` elements apart
+    INDIRECT = 2      # a data-dependent element of the array's extent
+    APPEND = 3        # a counter advanced by the loop (compaction / append): consecutive
+
+
+@dataclass
+class Access:
+    array: str
+    cls: ArrayClass = ArrayClass.UNIT
+    kind: AccessKind = AccessKind.LOAD
+    vector: bool = True
+    count: int = 1                  # accesses per iteration
+    stride: str = '1'               # elements (STRIDED)
+    extent: Optional[str] = None    # elements of the array that an INDIRECT access draws from (default: the array's declared size)
+    clustered: str = '0'            # INDIRECT: probability that a draw repeats one of the last 16 indices (locality of the index data)
+    lanes: int = 1                  # a gather: this many element accesses per count (vgather)
+    wrap: Optional[str] = None      # STRIDED over a 2-D traversal: iteration i is element (i mod wrap) of the strided direction and block (i div wrap) of the unit direction (a column sum)
+
+
+@dataclass
+class Ops:
+    counts: Dict[OpClass, int] = field(default_factory=dict)
+    chain: Dict[OpClass, int] = field(default_factory=dict)
+
+
+@dataclass
+class Branch:
+    count: str = '1'
+    rate: str = '0.05'              # misprediction probability: a property of the data, so an expression in the data inputs
+
+
+BasicOp = Union[Access, Ops, Branch]
+
+
+@dataclass
+class Loop:
+    trips: str
+    body: List[BasicOp]
+    dep_distance: int = 0
+    first_touch_pages: str = '0'
+    fresh: Tuple[str, ...] = ()     # arrays freshly mapped by this loop: the first access to each 4 KiB page is a minor fault
+    label: str = ''
+
+
+@dataclass
+class Seq: children: list
+@dataclass
+class Repeat:
+    count: str
+    child: object
+
+
+@dataclass
+class State:
+    """declared start state; the default is empty caches"""
+    resident: Tuple[Tuple[str, int, bool], ...] = ()     # (array, first level that holds it (0 = L1), dirty)
+    pollute: float = 0.0                                 # fraction of every level filled with unrelated lines
+    pollute_dirty: float = 0.0                           # of which dirty
+
+
+@dataclass
+class Program:
+    root: object
+    arrays: Dict[str, str] = field(default_factory=dict)     # array -> bytes (expression)
+    state: State = field(default_factory=State)
+    assumptions: List[str] = field(default_factory=list)
+    unmodelled: List[str] = field(default_factory=list)
+
+
+@dataclass
+class SimResult:
+    cycles: float                    # total, for the real trip counts
+    ns: float
+    loops: List[Tuple[str, float, float]]      # (label, cycles per iteration, trips)
+
+
+SPAN = 1 << 30
+
+
+def ev(expr, env, default=0.0):
+    try: return float(evaluate(str(expr), env))
+    except Exception: return default
+
+
+def layout(prog: Program) -> Dict[str, int]:
+    names = list(prog.arrays)
+    def walk(n):
+        if isinstance(n, Loop):
+            for b in n.body:
+                if isinstance(b, Access) and b.array not in names: names.append(b.array)
+        elif isinstance(n, Seq):
+            for c in n.children: walk(c)
+        elif isinstance(n, Repeat): walk(n.child)
+    walk(prog.root)
+    return {a: (k + 1) * SPAN for k, a in enumerate(names)}
+
+
+def base_layout_for(loop: Loop) -> Dict[str, int]:
+    names = []
+    for b in loop.body:
+        if isinstance(b, Access) and b.array not in names: names.append(b.array)
+    return {a: (k + 1) * SPAN for k, a in enumerate(names)}
+
+
+def instantiate(loop: Loop, env, base: Dict[str, int], arrays: Dict[str, str], elem=4, vector_bytes=32, max_iterations=20000, seed=1, page=4096) -> Tuple[List[LoopIteration], float]:
+    """(iterations, real trip count): the loop's body for iteration i of at most `max_iterations`, all expressions evaluated at `env`"""
+    trips = ev(loop.trips, env)
+    if trips < 1: return [], 0.0
+    n = int(min(trips, max_iterations)); rng = random.Random(seed); recent: Dict[str, List[int]] = {}
+    acc = [b for b in loop.body if isinstance(b, Access)]; ops = [b for b in loop.body if isinstance(b, Ops)]; brs = [b for b in loop.body if isinstance(b, Branch)]
+    counts: Dict[OpClass, int] = {}; chain: Dict[OpClass, int] = {}
+    for o in ops:
+        for k, v in o.counts.items(): counts[k] = counts.get(k, 0) + v
+        for k, v in o.chain.items(): chain[k] = chain.get(k, 0) + v
+    nb = sum(ev(b.count, env) for b in brs); rate = (sum(ev(b.count, env) * ev(b.rate, env) for b in brs) / nb) if nb else 0.0
+    ext = {a: ev(arrays[a], env, 0.0) / elem if a in arrays else 0.0 for a in base}; pages = ev(loop.first_touch_pages, env)
+    def addr(a: Access, i, j=0):
+        i = i * a.count + j                                    # an unrolled body of `count` accesses covers consecutive elements: iteration i, copy j is element i * count + j
+        step = vector_bytes if a.vector else elem
+        if a.cls is ArrayClass.STRIDED:
+            if a.wrap:
+                w = max(1, int(ev(a.wrap, env, 1.0))); return base[a.array] + (i % w) * int(ev(a.stride, env, 1.0)) * elem + (i // w) * step
+            return base[a.array] + i * int(ev(a.stride, env, 1.0)) * elem
+        if a.cls is ArrayClass.INDIRECT:
+            e = int(ev(a.extent, env, 0.0)) if a.extent else int(ext.get(a.array, 0)) or (1 << 20); r = recent.setdefault(a.array, [])
+            idx = rng.choice(r) if r and rng.random() < ev(a.clustered, env) else rng.randrange(max(1, e)); r.append(idx); del r[:-16]; return base[a.array] + idx * elem
+        return base[a.array] + i * step
+    its = []; sid = {a.array: k + 1 for k, a in enumerate(acc)}; seen_pages: set = set()
+    for i in range(n):
+        gs = []; loads = stores = 0; new_pages = 0
+        for a in acc:
+            st = a.kind in (AccessKind.STORE, AccessKind.NT_STORE); sz = vector_bytes if a.vector else elem
+            for _c in range(a.count):
+                for _l in range(max(1, a.lanes)):
+                    ad = addr(a, i, _c); gs.append(GatherDescriptor(ad, [1], [0], sz, sid[a.array] + (100 if st else 0) + (200 if a.kind is AccessKind.PREFETCH else 0), st, a.kind))
+                    if a.array in loop.fresh:
+                        for pg in {ad // page, (ad + sz - 1) // page}:
+                            if (a.array, pg) not in seen_pages: seen_pages.add((a.array, pg)); new_pages += 1
+                loads += a.kind is AccessKind.LOAD; stores += st
+        its.append(LoopIteration(gs, 0.0, max(2, int(sum(counts.values()) + loads + stores + nb + 2)), loop.dep_distance, ops=dict(counts), chain=dict(chain), loads=loads, stores=stores,
+                                 branches=nb, mispredict_rate=rate, first_touch_pages=new_pages + (int(pages) if i == 0 else 0)))
+    return its, trips
+
+
+def apply_state(hp: HardwarePlatform, prog: Program, env, base: Dict[str, int], elem=4) -> None:
+    """declared state -> the machine: flush, then the resident arrays, then the pollution (default: empty caches)"""
+    hp.mem.flush()
+    for arr, level, dirty in prog.state.resident:
+        nbytes = int(ev(prog.arrays.get(arr, '0'), env))
+        if nbytes > 0: hp.mem.preload(base[arr], nbytes, level, dirty)
+    if prog.state.pollute > 0: hp.mem.pollute(prog.state.pollute, dirty_fraction=prog.state.pollute_dirty)
+
+
+def simulate(prog: Program, hp: HardwarePlatform, env, elem=4, vector_bytes=32, max_iterations=20000, seed=1, steady=False) -> SimResult:
+    """the program on the machine from its declared state. A Loop of `trips` iterations costs (cycles per simulated iteration) x trips; a Seq adds; a Repeat runs the child from the declared
+    state once and from the state it left for the other repeats. steady=True: every Loop is replayed once before it is timed (a benchmark that calls the same loop repeatedly)."""
+    base = layout(prog); apply_state(hp, prog, env, base, elem); loops: List[Tuple[str, float, float]] = []
+    def run(n) -> float:
+        if isinstance(n, Loop):
+            its, trips = instantiate(n, env, base, prog.arrays, elem, vector_bytes, max_iterations, seed)
+            if not its: return 0.0
+            c = hp.run_loop(its, warm=steady); loops.append((n.label, c, trips)); return c * trips
+        if isinstance(n, Seq): return sum(run(c) for c in n.children)
+        if isinstance(n, Repeat):
+            k = int(ev(n.count, env, 1.0))
+            if k < 1: return 0.0
+            first = run(n.child); return first if k == 1 else first + (k - 1) * run(n.child)
+        raise TypeError(n)
+    cyc = run(prog.root)
+    return SimResult(cyc, hp.cycles_to_ns(cyc), loops)
