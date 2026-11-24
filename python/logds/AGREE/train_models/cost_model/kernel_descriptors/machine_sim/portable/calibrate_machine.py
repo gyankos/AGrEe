@@ -248,8 +248,10 @@ def run(a, pin):
         put('mshr_entries', n, 'fitted', f'miss-handling entries: simulator (entries hold a miss until its line returns; full pool delays the next miss, Van den Steen eq. 4.4) fitted to the huge-page chain sweep at the DRAM span (mean |err| {100 * e:.1f}%)')
         json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
     if T.get('chain_sweep_4k'):
-        w, e = fit_walkers(a.out, [(T['far_span'], T['chain_sweep_4k'])] + ([tuple(T['chain_sweep_4k_llc'])] if T.get('chain_sweep_4k_llc') else []), 60000 if a.quick else 200000)
-        put('pwc_walkers', w, 'fitted', f'concurrent page walks: simulator fitted to the 4 KiB-page chain floor at the DRAM span (mean |err| {100 * e:.1f}%)')
+        (w, st, fb), e = fit_walkers(a.out, [(T['far_span'], T['chain_sweep_4k'])] + ([tuple(T['chain_sweep_4k_llc'])] if T.get('chain_sweep_4k_llc') else []), 60000 if a.quick else 200000)
+        put('pwc_walkers', w, 'fitted', f'concurrent page walks, selected with the walk rule below on the 4 KiB-page chains (DRAM span and LLC/2; mean |err| {100 * e:.1f}%)')
+        put('pwc_starts_at', st, 'fitted', 'rule flag: the walker reads the page table through L1 or from L2 (model selection, same data)')
+        put('pwc_walk_fb', fb, 'fitted', 'rule flag: a walk that misses L1 holds a fill-buffer entry (the PTE line is filled into L1; model selection, same data)')
         json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
     print('wrote', a.out)
 
@@ -269,8 +271,10 @@ def fit_walkers(path, groups, cap):
     (span, [(chains, ns)]) group: the DRAM span alone could not tell 1 from 2 walkers (run 7 picked 1, the LLC-resident chains then ran 2-3x too slow)"""
     import random; sys.path.insert(0, HERE); import validate_machine as vm
     best = None; pts = [(span, k, v) for span, g in groups for k, v in g]
-    for w in range(1, 9):
-        e = sum(abs((lambda hp, c: hp.cycles_to_ns(c))(*vm.sim_chase(path, {'pwc.walkers': w}, span, k, 0, random.Random(11), max(cap, span // 64 + 1) if span // 64 <= vm.CAP else cap)) / v - 1) for span, k, v in pts) / len(pts)
+    for w, st, fb in [(w, st, fb) for w in (1, 2, 3, 4, 6, 8) for st, fb in (('L2', False), ('L1', False), ('L1', True))]:
+        ov = {'pwc.walkers': w, 'pwc.starts_at': st, 'pwc.walk_holds_fill_buffer': fb}
+        e = sum(abs((lambda hp, c: hp.cycles_to_ns(c))(*vm.sim_chase(path, ov, span, k, 0, random.Random(11), max(cap, span // 64 + 1) if span // 64 <= vm.CAP else cap)) / v - 1) for span, k, v in pts) / len(pts)
+        w = (w, st, fb)
         # (a resident span is replayed as a full permutation, as the validation does: a sample of fresh addresses would never reach steady state)
         if best is None or e < best[1] - 1e-9: best = (w, e)
     return best
