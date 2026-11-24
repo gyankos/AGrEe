@@ -14,9 +14,23 @@ def find_base(path, lo, hi):
     if not win: return None
     hot = max(win, key=lambda p: cnt[p]); f = next(c for c in ((hot & 0xFFF) + (lo & ~0xFFF) + d for d in (0, 0x1000, -0x1000)) if lo <= c <= hi); return hot - f
 
-def parse_stream(lines, base, lo, hi, cap=600000):
+def find_loop(path, min_iterations=32):
+    """(lo, hi, report) absolute addresses of the kernel loop, found WITHOUT symbols (the compiler, the build and the dispatch target may differ): the instructions of the executable that issue memory accesses and run the most often
+    (the loop body executes as often as the loop iterates; initialisation runs once per element group, libc lives far above EXE_REGION). report = text for the diagnostic when nothing is found."""
+    cnt = collections.Counter(); mem = set(); pc = None; lines = 0
+    for ln in open(path):
+        lines += 1
+        if ln[0] == 'I': pc = int(ln[3:].split(',')[0], 16); cnt[pc] += 1
+        elif ln[:2] in (' L', ' S', ' M') and pc is not None and pc < EXE_REGION: mem.add(pc)
+    cand = [p for p in mem if cnt[p] >= min_iterations]
+    top = sorted(((cnt[p], p) for p in mem), reverse=True)[:6]; rep = f'{lines} trace lines; executable instructions with memory accesses, most executed: ' + ', '.join(f'{p:#x} x{c}' for c, p in top)
+    if not cand: return None, None, rep
+    m = max(cnt[p] for p in cand); body = sorted(p for p in cand if cnt[p] >= 0.9 * m)
+    return body[0], body[-1], rep + f'; loop {body[0]:#x}..{body[-1]:#x} ({len(body)} accessing instructions, {m} iterations)'
+
+def parse_stream(lines, lo_a, hi_a, cap=600000):
     """[[(kind, addr, size, pc)] per loop iteration] from the lines of a lackey trace, read as they are produced (the file is never stored): only the accesses of instructions in [base + lo, base + hi]; at most `cap` iterations"""
-    lo_a, hi_a = base + lo, base + hi; its, cur, seen, pc, first_pc = [], [], set(), None, None
+    its, cur, seen, pc, first_pc = [], [], set(), None, None
     for ln in lines:
         if ln[0] == 'I': pc = int(ln[3:].split(',')[0], 16); continue
         if ln[:2] not in (' L', ' S', ' M') or pc is None or not (lo_a <= pc <= hi_a): continue
@@ -31,8 +45,8 @@ def parse_stream(lines, base, lo, hi, cap=600000):
 
 def parse(path, lo, hi):
     """the same from a trace file (small traces)"""
-    b = find_base(path, lo, hi)
-    return [] if b is None else parse_stream(open(path), b, lo, hi)
+    a, b, _ = find_loop(path)
+    return [] if a is None else parse_stream(open(path), a, b)
 
 def replay(its, ops, constants, cap=300000, **override):
     """(platform, cycles per iteration) of the whole ordered trace from empty caches"""

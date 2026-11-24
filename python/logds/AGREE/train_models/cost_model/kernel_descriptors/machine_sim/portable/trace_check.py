@@ -10,7 +10,7 @@ import array_sim as A, trace_replay as T
 OPS = {0: ({'FP_ADD': 4}, {'FP_ADD': 1}, 1), 1: ({'FMA': 4}, {'FMA': 1}, 2), 2: ({'FMA': 4}, {}, 2), 4: ({'FMA': 4}, {}, 1)}      # per iteration: counts, chain, arrays read
 SYM = {0: 'ArrSum', 1: 'ArrDot', 2: 'ArrAxpy', 4: 'ArrScale'}
 
-def function_range(probe, name):
+def function_range_unused(probe, name):
     """(start, end) of probes::N_AVX2::<name> in the binary"""
     out = subprocess.run(['nm', '-C', '-S', probe], capture_output=True, text=True).stdout
     for ln in out.splitlines():
@@ -36,12 +36,15 @@ def main():
         pr = subprocess.Popen(['valgrind', '--tool=lackey', '--trace-mem=yes', '--log-fd=1', a.probe, 'arrays', str(k), str(n), '0', '1'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=tenv)
         try: return sink(pr.stdout)
         finally: pr.kill(); pr.wait()
-    with tempfile.TemporaryDirectory() as d:                                                                              # the load base (once): a small run whose trace is a few MB
-        small = os.path.join(d, 'small.out'); subprocess.run(['valgrind', '--tool=lackey', '--trace-mem=yes', f'--log-file={small}', a.probe, 'arrays', '0', '65536', '0', '1'], capture_output=True, env=tenv)
-        lo0, hi0 = function_range(a.probe, SYM[0]); base = T.find_base(small, lo0, hi0)
-    if base is None: raise SystemExit('could not locate the kernel loop in the lackey trace (is valgrind able to run the AVX2 variant?)')
+    diag = []; loops = {}
+    with tempfile.TemporaryDirectory() as d:                                                                              # the kernel loop of each kernel (no symbols needed): from a SMALL trace of the same probe
+        for k in sorted({c[0] for c in cases}):
+            small = os.path.join(d, f'small{k}.out'); vg = subprocess.run(['valgrind', '--tool=lackey', '--trace-mem=yes', f'--log-file={small}', a.probe, 'arrays', str(k), '65536', '0', '1'], capture_output=True, text=True, env=tenv)
+            lo, hi, rep = T.find_loop(small); diag.append(f'kernel {k}: valgrind rc={vg.returncode}; {rep}; stderr tail: {(vg.stderr or "")[-300:]!r}'); loops[k] = (lo, hi)
+    open(os.path.splitext(a.out)[0] + '_diag.txt', 'w').write('\n'.join(diag) + '\n')
+    if any(v[0] is None for v in loops.values()): raise SystemExit('could not locate the kernel loop in the lackey trace; send ' + os.path.splitext(a.out)[0] + '_diag.txt\n' + '\n'.join(diag))
     for k, w, n in cases:                                                                                                   # phase 2: traces (streamed, capped) and replays
-        lo, hi = function_range(a.probe, SYM[k]); its = lackey(k, n, lambda f: T.parse_stream(f, base, lo, hi))
+        lo, hi = loops[k]; its = lackey(k, n, lambda f: T.parse_stream(f, lo, hi))
         if len(its) < 64: rows.append(dict(kernel=A.KERNELS[k], size=w, n=n, real_ns_per_1024=real[(k, w)], error=f'trace has {len(its)} loop iterations: the loop was not found')); continue
         cnt, ch, narr = OPS[k]; elems = sum(g[2] for g in its[0] if g[0] == 'L') / 4 / narr
         hp, c = T.replay(its, {'counts': cnt, 'chain': ch}, a.constants); sim = hp.cycles_to_ns(c) * 1024 / elems
