@@ -152,7 +152,10 @@ def run(a, pin):
     sys_llc = max([v['bytes'] for k, v in caches.items() if k >= 3], default=None); T['sysfs_llc_bytes'] = sys_llc
     llc = llc_knee or sys_llc
     if llc and sys_llc and sys_llc < llc: llc = sys_llc
-    put('llc_size_bytes', int(llc) if llc else None, 'measured', 'end of the last cache plateau of the latency ladder (effective for this process / VM; sysfs may report the whole socket: %s)' % sys_llc)
+    # the ladder is a grid (about 1.4x steps): the plateau end lands on 16.8 or 23.7 MiB from run to run for a 24 MiB LLC (sessions 2-7). When the measured end is
+    # consistent with sysfs (within one grid step below it) the exact sysfs size is used; a clearly smaller effective LLC (a VM, a partitioned cache) stays measured.
+    if llc and sys_llc and llc >= sys_llc / 1.6: put('llc_size_bytes', int(sys_llc), 'os', f'sysfs; the latency ladder agrees within its grid (plateau end {int(llc)})')
+    else: put('llc_size_bytes', int(llc) if llc else None, 'measured', 'end of the last cache plateau of the latency ladder (effective for this process / VM; sysfs may report the whole socket: %s)' % sys_llc)
     def med(lo_b, hi_b):
         v = [ns for s, ns in ladder if lo_b <= s <= hi_b]; return statistics.median(v) if v else None
     if l1b: put('l1_ns', med(0, l1b / 2), 'measured', 'ladder below half of L1')

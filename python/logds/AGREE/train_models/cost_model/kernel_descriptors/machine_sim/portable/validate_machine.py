@@ -122,12 +122,16 @@ def body(a, ov, K, pin, replay=None):
             if r0 is None: print(f'  skip {family} {label}: not in the replayed report'); continue
             real, spread = r0['real_ns'], r0.get('real_spread', 0)
         else:
-            vals = sorted(v for v in (M.run(*args) for _ in range(a.reps)) if v); real = vals[len(vals) // 2] if vals else None; spread = vals[-1] / vals[0] - 1 if vals else 0
+            vals = sorted(v for v in (M.run(*args) for _ in range(a.reps)) if v)
+            while vals and vals[-1] / vals[0] - 1 > 0.25 and len(vals) < max(9, a.reps):        # noisy: more repetitions (one process each), the median of all of them
+                v = M.run(*args); vals = sorted(vals + [v]) if v else vals
+                if not v: break
+            real = vals[len(vals) // 2] if vals else None; spread = vals[-1] / vals[0] - 1 if vals else 0; nrep = len(vals)
             if real is None or real <= 0: print(f'  skip {family} {label}: probe unavailable'); continue
             if args[0] == 'bw': real = line / (real)                          # GB/s -> ns per line
         hp, cyc = fn(); sim = hp.cycles_to_ns(cyc)
         if args[0] == 'chase' and args[1] == 0: pass
-        rows.append(dict(family=family, role=role, label=label, real_ns=real, sim_ns=sim, err=sim / real - 1, real_spread=spread)); print(f'{family:30s} {role:11s} {label:40s} real {real:9.2f}  sim {sim:9.2f}  {100 * (sim / real - 1):+7.1f}%  noise {100 * spread:4.0f}%{"  NOISY" if spread > 0.25 else ""}   ({time.time() - t0:.0f}s)', flush=True)
+        rows.append(dict(family=family, role=role, label=label, real_ns=real, sim_ns=sim, err=sim / real - 1, real_spread=spread, reps=nrep if replay is None else r0.get('reps'))); print(f'{family:30s} {role:11s} {label:40s} real {real:9.2f}  sim {sim:9.2f}  {100 * (sim / real - 1):+7.1f}%  noise {100 * spread:4.0f}%{"  NOISY" if spread > 0.25 else ""}   ({time.time() - t0:.0f}s)', flush=True)
     print('\nsummary (median |error| / max |error|, signed median):')
     for role in ('calibration', 'heldout'):
         for fam in sorted({r['family'] for r in rows if r['role'] == role}):
