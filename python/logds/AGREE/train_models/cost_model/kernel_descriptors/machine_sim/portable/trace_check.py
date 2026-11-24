@@ -66,7 +66,7 @@ def main():
     if any('Please verify that both the operating system and the processor support' in d for d in diag): raise SystemExit('the probe binary requires host CPU features (icpx -xHost / -march=native: the Intel runtime checks CPUID for ADX etc. at start-up, valgrind\'s virtual CPU does not report them). Use the DynamoRIO tracer (--tracer dynamorio --drrun <DynamoRIO>/bin64/drrun) or a GCC trace build of probe_machine.\n' + '\n'.join(diag))
     if any(v[0] is None for v in loops.values()): raise SystemExit('could not locate the kernel loop in the trace; send ' + os.path.splitext(a.out)[0] + '_diag.txt\n' + '\n'.join(diag))
     for k, w, n in cases:                                                                                                   # phase 2: traces (streamed, capped) and replays
-        with traced(k, n, 12_000_000) as (lines, in_exe, base, pr):
+        with traced(k, n, 400_000_000) as (lines, in_exe, base, pr):
             its = T.parse_stream(lines, loops[k][0] + base, loops[k][1] + base)
         if len(its) < 64: rows.append(dict(kernel=A.KERNELS[k], size=w, n=n, real_ns_per_1024=real[(k, w)], error=f'trace has {len(its)} loop iterations: the loop was not found')); continue
         cnt, ch, narr = OPS[k]; elems = sum(g[2] for g in its[0] if g[0] == 'L') / 4 / narr

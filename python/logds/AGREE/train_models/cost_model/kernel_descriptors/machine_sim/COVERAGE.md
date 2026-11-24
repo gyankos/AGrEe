@@ -60,3 +60,26 @@ Status: H = hypothesis of hw.py (seen only in a composite), I = an isolating pro
 | 7 | Front end (walker) x hw.py | Unrolled copies must touch consecutive elements; same-address copies made streaming ~4x too cheap | instantiate fix | not hardware | trace replay (`trace_check.py`) isolates hw.py from the front end |
 
 Grey areas (no probe yet; mechanism not understood well enough): hardware-prefetcher distance/throttling under bandwidth contention; write-combining and NT-store drain under mixed traffic; replacement policy under dirty-line pressure; interaction of the host (VM) cache with the guest-visible hierarchy; vector-port sharing between loads and stores. Each needs a literature note (generic sources: Hennessy/Patterson; Drepper; Intel/AMD optimisation manuals read as generic mechanisms), an off-by-default parameter in hw.py, and an isolating probe before a machine may switch it on.
+
+
+### First results on the Intel machine (icpx -xHost, 2 sessions, cores 8 and 6; real times repeat within ~7%)
+
+Array loops, simulator vs real (run 13 / ns per 1024 el; read kernels agree, store kernels and L1 do not):
+
+| kernel | L1 | L2 | LLC | DRAM |
+|---|---|---|---|---|
+| sum | -35% | +1% | -10% | +10% |
+| dot | -12% | +7% | +7% | +20% |
+| axpy | -44% | -25% | -23% | +35% |
+| scale | -40% | -30% | -8% | +32% |
+
+Trace replay (DynamoRIO, the real binary) on the L2 rows, sessions 13 / 14: sum +30% / +13%, dot +17% / +3%, axpy -19% / -26%, scale -27% / -31% (LLC and DRAM rows not traced: record cap, fixed afterwards).
+`dram_writeback`, `prefetch_stores`, `store_buffer_entries` were all selected OFF on this machine (store streams: mean |err| 22% best), so no inter-level dirty traffic is charged: that matches the L2/LLC under-prediction for axpy/scale.
+
+New hypotheses (H = seen only in composites):
+| # | Components | Observation | Status / probe |
+|---|---|---|---|
+| 8 | Core ports x L1 | all L1-resident rows too fast (sum -35%, axpy -44%, scale -40%): vector load/store port throughput is not what the scalar `ports` probe measures | H; `ports vload/vstore`, LoopIteration vector loads/stores (same as #4) |
+| 9 | DRAM read vs write bandwidth | on this machine the NT store stream reaches 41.5 GB/s, above the read stream (28 GB/s) and the calibrated peak (26.5): the "peak" is the single-core read rate (MLP x latency, 24 fill buffers), not a controller limit; one floor for reads and write-backs makes stores at DRAM +32..35% too slow | H; calibrate a separate write rate from the NT-store stream (already measured), parameter equal to the read rate by default |
+| 10 | Store path x RFO | full-line stores may not need the RFO read (Intel invalidate-to-modify for full-line writes); pure store stream 16.3 GB/s is between the RFO+write-back bound (13 GB/s) and write-only (26 GB/s) | H; probe: store stream of 64 B vs 32 B vector stores |
+| 11 | Inter-level write-back (L1->L2->LLC) | dirty victims occupy the next level's channel (implemented, gated by `dram_writeback`: wrong gate, it is a different mechanism) | to be split into its own off-by-default parameter selected on an L2-span store stream |
