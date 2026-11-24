@@ -71,13 +71,18 @@ def analyse(lines):
     hi_bit = min(top, 33)                                                                # DRAMA: bits 30 and up are row bits only; keep a margin
     # robust null space: a few fast pairs misread as slow (noise) would each remove a dimension. Random subsets of the slow pairs, keep the largest space that
     # at least 95 % of ALL slow pairs satisfy (RANSAC)
+    # only bits that vary between the measured addresses can be tested: a function of constant bits (the pool lies in one physical region) satisfies every
+    # constraint trivially. Forbid them: unit rows for every bit that no pair difference contains.
+    active = 0
+    for a, b, _ in P: active |= a ^ b
+    fixed = [1 << k for k in range(6, hi_bit + 1) if not active >> k & 1]; out['constant_bits'] = [k for k in range(6, hi_bit + 1) if not active >> k & 1]
     import random; R = random.Random(7); diffs = [a ^ b for a, b in slow]; best_b = []
     for trial in range(200):
-        sub = R.sample(diffs, min(len(diffs), 2 * (hi_bit - 6) + 8)); B = nullspace(sub, 6, hi_bit)        # small subsets: most contain no misread pair
+        sub = R.sample(diffs, min(len(diffs), 2 * (hi_bit - 6) + 8)); B = nullspace(sub + fixed, 6, hi_bit)        # small subsets: most contain no misread pair
         if not (3 <= len(B) <= 8) or len(B) <= len(best_b): continue
         ok = sum(all(parity(d & h) == 0 for h in B) for d in diffs)
         if ok >= 0.95 * len(diffs): best_b = B
-    basis = sparsest_basis(best_b) if best_b else sparsest_basis(nullspace(diffs, 6, hi_bit))
+    basis = sparsest_basis(best_b) if best_b else sparsest_basis(nullspace(diffs + fixed, 6, hi_bit))
     if not (3 <= len(basis) <= 8): return dict(out, accepted=False, reason=f'{len(basis)} bank functions: not a bank structure')
     pred = [bank(a, basis) == bank(b, basis) for a, b, _ in P]; obs = [t > thr for _, _, t in P]
     same = [(a, b, o) for (a, b, _), p, o in zip(P, pred, obs) if p]

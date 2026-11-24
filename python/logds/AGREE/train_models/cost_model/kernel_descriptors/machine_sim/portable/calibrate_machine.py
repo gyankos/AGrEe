@@ -180,6 +180,8 @@ def run(a, pin):
     # ---- DRAM addressing (DRAMA, Pessl et al. 2016) and first-touch frames: needs root for physical addresses; skipped with a note otherwise ------------------------
     sys.path.insert(0, HERE); import dram_map
     lines, rc, err = M.run_lines('dram', 1024, 8, 1500, root=True)
+    if lines:                                                                              # raw pairs next to the constants: re-analysable offline (python -I dram_map.py FILE)
+        raw = os.path.splitext(a.out)[0] + '_dram_probe.txt'; open(raw, 'w').write('\n'.join(lines) + '\n'); T['dram_probe_raw'] = os.path.basename(raw)
     res = dram_map.analyse(lines) if lines and rc == 0 else dict(accepted=False, reason=f"probe failed (exit {rc}): {err or (lines[-1] if lines else 'no output')}")
     T['dram_probe'] = res; print('  dram probe:', {k: res[k] for k in res if k not in ('bank_masks',)})
     if res.get('frame_contiguity') is not None: put('frame_contiguity', res['frame_contiguity'], 'measured', 'fraction of consecutive 4 KiB pages that get consecutive physical frames at first touch (/proc/self/pagemap)')
