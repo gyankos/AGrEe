@@ -38,6 +38,7 @@ class IndexHash(Enum):
 class FramePolicy(Enum):
     RANDOM = 0        # physical frames of 4 KiB pages are scattered (a fresh process)
     SEQUENTIAL = 1    # frames handed out consecutively
+    CONTIGUOUS_RUNS = 2   # first-touch allocation: page vpn gets frame(vpn - 1) + 1 with probability `contiguity` (measured from /proc/self/pagemap), else a random frame
 
 
 # ----------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -115,13 +116,16 @@ class OSPageManager:
     tlb_shootdown_cycles: float = 2500.0
     frame_policy: FramePolicy = FramePolicy.RANDOM
     frame_bits: int = 28
+    contiguity: float = 0.0
     seed: int = 42
     def __post_init__(self): self._rng = random.Random(self.seed); self._frames: Dict[Tuple[int, int], int] = {}; self._next = 0x1000
 
     def frame(self, vpn: int, page_size: int) -> int:
         k = (page_size, vpn)
         if k not in self._frames:
-            self._frames[k] = self._rng.getrandbits(self.frame_bits) if self.frame_policy is FramePolicy.RANDOM else self._next
+            prev = self._frames.get((page_size, vpn - 1))
+            if self.frame_policy is FramePolicy.CONTIGUOUS_RUNS: self._frames[k] = prev + 1 if prev is not None and self._rng.random() < self.contiguity else self._rng.getrandbits(self.frame_bits)
+            else: self._frames[k] = self._rng.getrandbits(self.frame_bits) if self.frame_policy is FramePolicy.RANDOM else self._next
             self._next += 1
         return self._frames[k]
 
@@ -236,6 +240,13 @@ class DRAMController:
     channel_queue: bool = True          # demand lines from DRAM share one transfer channel: a line occupies it for line / bandwidth, so k misses issued together wait
                                         # (k + 1) / 2 transfers on average (Van den Steen & Eeckhout, memory-bus contention, thesis eq. 4.5); False: bandwidth floor only
     def transfer_cycles(self, clock_ghz: float) -> float: return self.line_size / self.peak_bandwidth_gbps * clock_ghz
+    bank_masks: Tuple[int, ...] = ()    # bank = parities of (paddr & mask) (XOR functions of physical-address bits; DRAMA, Pessl et al. 2016); () = no bank model
+    row_shift: int = 18                 # row = paddr >> row_shift
+    bank_busy_ns: float = 0.0           # a bank that opens a new row cannot start another one for this long (measured: independent flushed loads to one bank)
+    def bank_row(self, paddr: int) -> Tuple[int, int]:
+        b = 0
+        for i, m in enumerate(self.bank_masks): b |= (bin(paddr & m).count('1') & 1) << i
+        return b, paddr >> self.row_shift
 
 
 @dataclass
@@ -321,6 +332,7 @@ class AccessRecord:
     data_cycles: float
     tlb_cycles: float         # TLB-hit latency (no walker)
     walk_cycles: float        # page walk (needs a walker)
+    paddr: int = 0            # physical address (DRAM bank and row)
 
 
 @dataclass
@@ -356,7 +368,7 @@ class MemorySubsystem:
         recs = []; ls = self.l1_data.line_size
         for line in desc.lines(ls):
             va = line * ls; pa, tlb, walk = self.mmu.translate(va); level, cyc = self.load(va, pa)
-            cyc += self.l1_data.alias_stall(va, desc.is_write); recs.append(AccessRecord(level, cyc, tlb, walk))
+            cyc += self.l1_data.alias_stall(va, desc.is_write); recs.append(AccessRecord(level, cyc, tlb, walk, pa))
         if self.l2_unified is not None:
             for a in self.prefetcher.observe_and_prefetch(desc, self.mmu, self.l2_unified):
                 pa = self.mmu.physical(a)
@@ -402,6 +414,7 @@ class CorePipeline:
         n = len(iters); done = [0.0] * n; issue = 0.0; pwc = mem.mmu.pwc; line_free: Dict[int, float] = {}
         wk = [0.0] * max(1, pwc.walkers); ms = [0.0] * max(1, mem.mshrs.max_entries); heapq.heapify(wk); heapq.heapify(ms)
         nlev = len(mem.levels); bus = mem.dram.channel_queue; xfer = mem.dram.transfer_cycles(self.clock_ghz); bus_free = 0.0
+        banks = bool(mem.dram.bank_masks) and mem.dram.bank_busy_ns > 0; busy = mem.dram.bank_busy_ns * self.clock_ghz; bank_free: Dict[int, float] = {}; open_row: Dict[int, int] = {}
         for i, (it, rs) in enumerate(zip(iters, recs)):
             k = max(1, self.rob_entries // max(1, it.uops))
             if self.scheduler_entries and it.waiting_uops: k = max(1, min(k, self.scheduler_entries // it.waiting_uops))
@@ -416,6 +429,9 @@ class CorePipeline:
                     if not pwc.serialize_with_miss: t = s
                 if r.level > 0 or mem.mshrs.hits_consume_entry:
                     m = heapq.heappop(ms); t0 = t if t > m else m; t = t0 + r.data_cycles               # a full fill-buffer pool delays the miss until an entry frees (thesis eq. 4.4)
+                    if r.level == nlev and banks:                                                        # bank occupancy: a new row waits for the bank (same row: one transfer)
+                        b, row = mem.dram.bank_row(r.paddr); bf = bank_free.get(b, 0.0); st = t0 if t0 > bf else bf; t = st + r.data_cycles
+                        bank_free[b] = st + (xfer if open_row.get(b) == row else busy); open_row[b] = row
                     if r.level == nlev and bus:
                         t = t if t > bus_free + xfer else bus_free + xfer; bus_free = t                  # the line's transfer on the channel (eq. 4.5)
                     heapq.heappush(ms, t)

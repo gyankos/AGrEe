@@ -45,6 +45,14 @@ class Machine:
         if r.returncode: return None
         return float(r.stdout.strip().splitlines()[-1].split(',')[1])
 
+    def run_lines(self, *args, root=False, timeout=900):
+        """all output lines of a multi-line probe; root: inside the pinned prefix through `sudo -n` (physical addresses from pagemap), affinity is inherited"""
+        core = self.core; env = dict(os.environ, LOGDS_PROBE_CPU=str(core))
+        cmd = (self.prefix or ['taskset', '-c', str(core)]) + (['sudo', '-n', 'env', f'LOGDS_PROBE_CPU={core}'] if root else []) + [self.exe, *map(str, args)]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+        if r.returncode == 3: raise SystemExit('PINNING FAILED: ' + r.stderr.strip())
+        return r.stdout.splitlines(), r.returncode
+
 
 def environment(core):
     """What could disturb timing on the pinned core: SMT sibling, governor, other load. Recorded in the report; warnings are printed, nothing is changed."""
@@ -156,6 +164,17 @@ def run(a, pin):
     if sweep: best = min(v for _, v in sweep); put('mshr_entries', next(k for k, v in sweep if v <= 1.12 * best), 'measured', 'fewest independent chains within 12% of the best ns/access (DRAM span, huge pages)')
     T['chain_sweep_4k'] = [(k, v) for k, v in ((k, M.run('chase', 0, far, 0, k, 0)) for k in (16, 32, 48)) if v]      # 4 KiB pages: the walks, not the fill buffers, set the floor
     T['far_span'] = far
+    # ---- DRAM addressing (DRAMA, Pessl et al. 2016) and first-touch frames: needs root for physical addresses; skipped with a note otherwise ------------------------
+    sys.path.insert(0, HERE); import dram_map
+    lines, rc = M.run_lines('dram', 1024, 8, 1500, root=True)
+    res = dram_map.analyse(lines) if lines else dict(accepted=False, reason=f'probe failed (exit {rc}): no root or no x86-64')
+    T['dram_probe'] = res; print('  dram probe:', {k: res[k] for k in res if k not in ('bank_masks',)})
+    if res.get('frame_contiguity') is not None: put('frame_contiguity', res['frame_contiguity'], 'measured', 'fraction of consecutive 4 KiB pages that get consecutive physical frames at first touch (/proc/self/pagemap)')
+    if res.get('accepted'):
+        put('dram_bank_masks', res['bank_masks'], 'measured', f"bank = XOR functions of physical bits, null space of the row-conflict pairs ({res['banks']} banks, accuracy {res['accuracy']}, recall {res['recall']})")
+        put('dram_row_shift', res['row_shift'], 'measured', 'lowest row bit: same-bank flips of 1-2 bits inside a huge page' + (f" (range {res['row_shift_range']})" if res.get('row_shift_range') else ''))
+        if res.get('bank_busy_ns'): put('dram_bank_busy_ns', res['bank_busy_ns'], 'measured', f"ns per access, independent flushed loads to one bank (random lines: {res.get('random_access_ns')})")
+    else: print('  DRAM addressing not measured:', res.get('reason'))
     bwv = M.run('bw', far, 2)
     if bwv: put('dram_bandwidth_gbps', bwv, 'measured', 'sequential vector read beyond the LLC, one core')
     # ---- TLB ladder -------------------------------------------------------------------------------------------------------------------------------------------------

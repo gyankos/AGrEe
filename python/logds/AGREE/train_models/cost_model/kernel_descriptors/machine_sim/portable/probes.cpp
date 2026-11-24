@@ -13,12 +13,17 @@
  *   rob    <nops>                          two independent random misses separated by <nops> NOPs: ns per pair (x86-64 / aarch64; else 0)
  *   rs     <n>                             the same, but the filler is <n> floating-point adds that DEPEND on the first miss (they wait in the scheduler, not just the reorder buffer)
  * vbytes                                 bytes of one Highway vector (float lanes x 4) on this CPU
+ *   dram   <pool MiB> <bases> <cands>      DRAM addressing, DRAMA method (Pessl et al., USENIX Security 2016): physical addresses from /proc/self/pagemap (needs root,
+ *                                          else "dram,nopfn" and exit 4); lines "p,<pa>,<pb>,<ns>": time of a flushed a/b load pair (a same-bank different-row pair is slow);
+ *                                          "q,same,<ns>" / "q,rand,<ns>": ns per access for independent flushed loads to one bank / to random lines (bank occupancy);
+ *                                          "f,contig,<fraction>": consecutive 4 KiB pages that got consecutive physical frames (first-touch allocation) (x86-64 only)
  * Output: one line "<name>,<value>". */
 
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 #include <ctime>
 #include <sched.h>
 #include <unistd.h>
@@ -220,6 +225,73 @@ static double rs_probe(int n) { (void)n; return 0; }
 #endif
 
 
+#if defined(__x86_64__)
+#include <fcntl.h>
+#include <x86intrin.h>
+static uint64_t phys(int fd, const void* v) {                                   /* physical address of v (0: unknown) */
+    const size_t pg = (size_t)sysconf(_SC_PAGESIZE); uint64_t e = 0; const uint64_t va = (uint64_t)(uintptr_t)v;
+    if (pread(fd, &e, 8, (off_t)(va / pg * 8)) != 8 || !(e >> 63)) return 0;
+    const uint64_t pfn = e & ((1ull << 55) - 1); return pfn ? pfn * pg + va % pg : 0;
+}
+static double pair_ns(const volatile char* a, const volatile char* b, int reps) {   /* both lines from DRAM every time: the second waits for the first's bank if they share it */
+    double best = 1e30;
+    for (int t = 0; t < 3; t++) {
+        double t0 = now_ns();
+        for (int i = 0; i < reps; i++) { (void)*a; (void)*b; _mm_clflush((const void*)a); _mm_clflush((const void*)b); _mm_mfence(); }
+        double v = (now_ns() - t0) / reps; if (v < best) best = v;
+    }
+    return best;
+}
+static double set_ns(char** s, int n, int reps) {                                 /* independent loads to n lines, flushed each round: ns per access */
+    double best = 1e30; volatile uint64_t sink = 0;
+    for (int t = 0; t < 3; t++) {
+        double t0 = now_ns();
+        for (int i = 0; i < reps; i++) { uint64_t x = 0; for (int j = 0; j < n; j++) x += *(volatile uint64_t*)s[j]; sink += x; for (int j = 0; j < n; j++) _mm_clflush(s[j]); _mm_mfence(); }
+        double v = (now_ns() - t0) / ((double)reps * n); if (v < best) best = v;
+    }
+    return best;
+}
+static int dram_probe(size_t mib, int bases, int cands) {
+    int fd = open("/proc/self/pagemap", O_RDONLY); if (fd < 0) { puts("dram,nopfn"); return 4; }
+    const size_t bytes = mib << 20; char* pool = (char*)alloc_buf(bytes, 1); if (!pool) return 5;
+    if (!phys(fd, pool)) { puts("dram,nopfn"); return 4; }
+    const size_t lines = bytes / 64; const int reps = 400;
+    std::vector<double> t0v; std::vector<char*> c0;
+    for (int b = 0; b < bases; b++) {
+        char* a = pool + (rnd() % lines) * 64; const uint64_t pa = phys(fd, a);
+        for (int c = 0; c < cands; c++) {
+            char* x = pool + (rnd() % lines) * 64; if ((uint64_t)(x - a) < 64 || (uint64_t)(a - x) < 64) continue;
+            const double t = pair_ns(a, x, reps); printf("p,%llx,%llx,%.2f\n", (unsigned long long)pa, (unsigned long long)phys(fd, x), t);
+            if (b == 0) { t0v.push_back(t); c0.push_back(x); }
+        }
+    }
+    /* single-bit flips inside a huge page (physical bit k = virtual bit k below 21): a flip of a bit used by no bank function is slow for a row bit, fast for a column bit */
+    /* and double flips: when the bits above the row boundary also feed bank functions (permutation interleaving), only a flip that keeps the bank shows the row bits */
+    for (int b = 0; b < 6; b++) {
+        char* a = pool + (rnd() % lines) * 64; const uint64_t pa = phys(fd, a);
+        for (int k1 = 6; k1 < 21; k1++) for (int k2 = k1; k2 < 21; k2++) {
+            const uint64_t d = (1ull << k1) | (1ull << k2); char* x = (char*)((uintptr_t)a ^ (uintptr_t)d);
+            if (x < pool || x >= pool + bytes || phys(fd, x) != (pa ^ d)) continue;
+            printf("p,%llx,%llx,%.2f\n", (unsigned long long)pa, (unsigned long long)(pa ^ d), pair_ns(a, x, reps));
+        }
+    }
+    /* bank occupancy: the slow cluster of base 0 (2-means on its pair times) shares its bank */
+    double lo = 1e30, hi = 0; for (double t : t0v) { lo = t < lo ? t : lo; hi = t > hi ? t : hi; }
+    for (int it = 0; it < 20; it++) { double sl = 0, sh = 0; int nl = 0, nh = 0; for (double t : t0v) { if (t - lo < hi - t) { sl += t; nl++; } else { sh += t; nh++; } } if (nl) lo = sl / nl; if (nh) hi = sh / nh; }
+    std::vector<char*> same, rnds;
+    for (size_t i = 0; i < t0v.size() && same.size() < 16; i++) if (t0v[i] - lo > hi - t0v[i]) same.push_back(c0[i]);
+    for (int i = 0; i < 16; i++) rnds.push_back(pool + (rnd() % lines) * 64);
+    if (same.size() >= 4) { printf("q,n,%zu\n", same.size()); printf("q,same,%.2f\n", set_ns(same.data(), (int)same.size(), 2000)); printf("q,rand,%.2f\n", set_ns(rnds.data(), (int)same.size(), 2000)); }
+    /* first-touch frames of 4 KiB pages */
+    const size_t pg = (size_t)sysconf(_SC_PAGESIZE), np = (64u << 20) / pg; char* q = (char*)alloc_buf(np * pg, 0); size_t con = 0, tot = 0; uint64_t prev = 0;
+    if (q) { for (size_t i = 0; i < np; i++) { const uint64_t p = phys(fd, q + i * pg) / pg; if (i && p && prev) { tot++; con += (p == prev + 1); } prev = p; } free(q); }
+    if (tot) printf("f,contig,%.4f\n", (double)con / tot);
+    close(fd); free(pool); return 0;
+}
+#else
+static int dram_probe(size_t, int, int) { puts("dram,unsupported"); return 4; }
+#endif
+
 }  // namespace probes
 
 int main(int argc, char** argv) {
@@ -229,6 +301,7 @@ int main(int argc, char** argv) {
       const char* want = getenv("LOGDS_PROBE_CPU");
       if (want && (sched_getaffinity(0, sizeof s, &s) || CPU_COUNT(&s) != 1 || !CPU_ISSET(atoi(want), &s))) { fprintf(stderr, "probe not pinned to CPU %s\n", want); return 3; } }
 #define A(i) ((size_t)strtoull(argv[i], NULL, 10))
+    if (!strcmp(k, "dram") && argc >= 5) return dram_probe(A(2), atoi(argv[3]), atoi(argv[4]));
     if (!strcmp(k, "chase") && argc >= 7) v = chase(atoi(argv[2]), A(3), A(4), atoi(argv[5]), atoi(argv[6]));
     else if (!strcmp(k, "runwalk") && argc >= 8) v = runwalk(atoi(argv[2]), A(3), A(4), A(5), atoi(argv[6]), atoi(argv[7]));
     else if (!strcmp(k, "bw") && argc >= 4) v = bw(A(2), atoi(argv[3]));

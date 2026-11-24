@@ -26,7 +26,7 @@ def parameters(constants):
     def put(name, value, how): P[name] = value; src[name] = how
     for a, b in (('line', 'line'), ('page_size', 'page_size'), ('huge_page_size', 'huge_page_size'), ('l1_size_bytes', 'l1_size_bytes'), ('l2_size_bytes', 'l2_size_bytes'), ('llc_size_bytes', 'llc_size_bytes'),
                  ('l1_assoc', 'l1_assoc'), ('l2_assoc', 'l2_assoc'), ('llc_assoc', 'llc_assoc'), ('mshr_entries', 'mshr_entries'), ('rob_entries', 'rob_entries'), ('scheduler_entries', 'scheduler_entries'), ('dtlb_l1_entries', 'dtlb_l1_entries'),
-                 ('dtlb_l2_entries', 'dtlb_l2_entries'), ('dram_latency_ns', 'dram_ns'), ('dram_bandwidth_gbps', 'dram_bandwidth_gbps'), ('pwc_walkers', 'pwc_walkers'), ('dtlb_l2_index', 'dtlb_l2_index'), ('dtlb_l2_assoc', 'dtlb_l2_assoc')):
+                 ('dtlb_l2_entries', 'dtlb_l2_entries'), ('dram_latency_ns', 'dram_ns'), ('dram_bandwidth_gbps', 'dram_bandwidth_gbps'), ('pwc_walkers', 'pwc_walkers'), ('dtlb_l2_index', 'dtlb_l2_index'), ('dtlb_l2_assoc', 'dtlb_l2_assoc'), ('dram_bank_masks', 'dram_bank_masks'), ('dram_row_shift', 'dram_row_shift'), ('dram_bank_busy_ns', 'dram_bank_busy_ns'), ('frame_contiguity', 'frame_contiguity')):
         if b in c: put(a, int(c[b]) if isinstance(c[b], (int,)) or a.endswith(('_bytes', '_assoc', '_entries', 'size', '_walkers')) else c[b], pv[b])
     for a, b in (('l1_cycles', 'l1_ns'), ('l2_cycles', 'l2_ns'), ('llc_cycles', 'llc_ns'), ('dtlb_l2_latency', 'dtlb_l2_latency_ns'), ('fma_latency_cycles', 'fma_lat_ns')):
         if b in c: put(a, c[b] * clock, pv[b] + ' (ns x clock)')
@@ -57,11 +57,11 @@ def emit_code(P):
         l1_data=CacheLevel("L1D", {g('l1_size_bytes', 32768)}, {g('line', 64)}, {g('l1_assoc', 8)}, {g('l1_cycles', 4.0):.3f}, is_vipt=True, has_4k_aliasing=True),
         l2_unified=CacheLevel("L2", {g('l2_size_bytes', 524288)}, {g('line', 64)}, {g('l2_assoc', 8)}, {g('l2_cycles', 14.0):.3f}),
         llc=CacheLevel("LLC", {g('llc_size_bytes', 16777216)}, {g('line', 64)}, {g('llc_assoc', 16)}, {g('llc_cycles', 45.0):.3f}),
-        dram=DRAMController(base_latency_ns={g('dram_latency_ns', 65.0):.2f}, peak_bandwidth_gbps={g('dram_bandwidth_gbps', 40.0):.2f}, line_size={g('line', 64)}),
+        dram=DRAMController(base_latency_ns={g('dram_latency_ns', 65.0):.2f}, peak_bandwidth_gbps={g('dram_bandwidth_gbps', 40.0):.2f}, line_size={g('line', 64)}, bank_masks={tuple(g('dram_bank_masks', ()))}, row_shift={g('dram_row_shift', 18)}, bank_busy_ns={g('dram_bank_busy_ns', 0.0)}),
         prefetcher=Prefetcher(),
         mshrs=MSHRFile(max_entries={g('mshr_entries', 16)}),
     ),
-    os_mm=OSPageManager(),
+    os_mm=OSPageManager({'' if g('frame_contiguity', None) is None else f"frame_policy=FramePolicy.CONTIGUOUS_RUNS, contiguity={g('frame_contiguity', 0.0):.3f}"}),
     fabric=CoherenceFabric(),
 )"""
 
