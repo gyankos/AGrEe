@@ -27,10 +27,13 @@ HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import calibrate_machine as cal
 
 EVENTS = ['cycles', 'instructions', 'l1d_pend_miss.fb_full', 'l1d_pend_miss.pending', 'l1d_pend_miss.pending_cycles', 'l1d_pend_miss.l2_stall',
-          'dtlb_load_misses.walk_active', 'dtlb_load_misses.walk_completed', 'dtlb_load_misses.walk_pending', 'dtlb_load_misses.stlb_hit']
-# two groups, one process each: 9 events at once exceed the programmable counters, perf multiplexes and the short timed loop left walk_pending <not counted>
+          'dtlb_load_misses.walk_active', 'dtlb_load_misses.walk_completed', 'dtlb_load_misses.walk_pending', 'dtlb_load_misses.stlb_hit',
+          'longest_lat_cache.miss', 'mem_load_retired.l3_miss']
+# groups, one process each: 9 events at once exceed the programmable counters, perf multiplexes and the short timed loop left walk_pending <not counted>
 GROUPS = [['cycles', 'instructions', 'l1d_pend_miss.fb_full', 'l1d_pend_miss.pending', 'l1d_pend_miss.pending_cycles', 'l1d_pend_miss.l2_stall'],
-          ['cycles', 'dtlb_load_misses.walk_active', 'dtlb_load_misses.walk_completed', 'dtlb_load_misses.walk_pending', 'dtlb_load_misses.stlb_hit']]
+          ['cycles', 'dtlb_load_misses.walk_active', 'dtlb_load_misses.walk_completed', 'dtlb_load_misses.walk_pending', 'dtlb_load_misses.stlb_hit'],
+          # where the slow walks fetch from: all LLC misses vs demand-load LLC misses; the excess per access is page-walker (or prefetch) traffic to DRAM
+          ['cycles', 'longest_lat_cache.miss', 'mem_load_retired.l3_miss']]
 TRIALS, NRUNS = 5, 1 << 16                                                     # the probe's timed loop: 5 trials x 65536 runs, one 64-byte line each
 
 
@@ -79,7 +82,8 @@ def derive(v):
                 lfb_occupancy=q('l1d_pend_miss.pending', 'l1d_pend_miss.pending_cycles'), l2_stall_frac=q('l1d_pend_miss.l2_stall', 'cycles'),
                 walks_per_access=q('dtlb_load_misses.walk_completed', N), walk_cycles_per_walk=q('dtlb_load_misses.walk_pending', 'dtlb_load_misses.walk_completed'),
                 walks_in_flight=q('dtlb_load_misses.walk_pending', 'dtlb_load_misses.walk_active'), walk_active_frac=q('dtlb_load_misses.walk_active', 'cycles'),
-                cycles_per_access=q('cycles', N))
+                cycles_per_access=q('cycles', N), llc_miss_per_access=q('longest_lat_cache.miss', N), demand_llc_miss_per_access=q('mem_load_retired.l3_miss', N),
+                other_llc_miss_per_access=(None if v.get('longest_lat_cache.miss') is None or v.get('mem_load_retired.l3_miss') is None else (v['longest_lat_cache.miss'] - v['mem_load_retired.l3_miss']) / N))
 
 
 def main():
@@ -128,7 +132,7 @@ def main():
             f = lambda x, p=2: '-' if x is None else f'{x:.{p}f}'
             print(f"  {name:36s} {f(res[name]['ns'])} ns | FB full {f(d.get('fb_full_frac'), 3)} of cycles, {f(d.get('fb_full_cycles_per_access'), 1)} cyc/access | "
                   f"LFB occupancy {f(d.get('lfb_occupancy'))} | walks/access {f(d.get('walks_per_access'), 3)}, {f(d.get('walk_cycles_per_walk'), 1)} cyc/walk, "
-                  f"{f(d.get('walks_in_flight'))} in flight | L2 stall {f(d.get('l2_stall_frac'), 3)}", flush=True)
+                  f"{f(d.get('walks_in_flight'))} in flight | L2 stall {f(d.get('l2_stall_frac'), 3)} | LLC misses/access {f(d.get('llc_miss_per_access'))} (demand {f(d.get('demand_llc_miss_per_access'))}, other {f(d.get('other_llc_miss_per_access'))})", flush=True)
     # verdicts (thresholds are stated, not tuned: a factor 2 for 'jumps sharply', 1.3 for 'grows')
     V = {}
     def ratio(x, y, k): return (x[k] / y[k]) if x and y and x.get(k) is not None and y.get(k) else None
@@ -140,6 +144,8 @@ def main():
         rw = ratio(Cc, A, 'walk_cycles_per_walk')
         if rw is not None: V['walker_stalls_in_4k_stride4096' + tag] = dict(walk_duration_ratio_vs_random_4k=rw, walks_per_access_ratio=ratio(Cc, A, 'walks_per_access'), holds=rw > 1.3)
         else: print(f'  walk verdict{tag}: walk_pending not counted for row A or C (see the raw counts)')
+        ro = (Cc.get('other_llc_miss_per_access'), A.get('other_llc_miss_per_access'))
+        if None not in ro: V['walks_fetch_from_dram_in_4k_stride4096' + tag] = dict(other_llc_misses_per_access_C=float(ro[0]), other_llc_misses_per_access_A=float(ro[1]), holds=ro[0] - ro[1] > 0.3)
     print('\nverdicts:')
     for k, v in V.items(): print(f'  {k}: {"YES" if v["holds"] else "no"}  ' + ', '.join(f'{a}={b:.2f}' for a, b in v.items() if isinstance(b, float)))
     if not V: print('  not enough rows measured to decide')
@@ -182,10 +188,12 @@ def apply(path, res, V, spans, evs):
             ov = {'l1_fills_per_set': n}
             e = [abs((lambda hp, c: hp.cycles_to_ns(c))(*vm.sim_crowd(path, ov, far, max(0, (l).bit_length() - 1), 1, 24, 0, random.Random(11), 30000)) / v - 1) for l, v in pts]
             e += [abs((lambda hp, c: hp.cycles_to_ns(c))(*vm.sim_crowd(path, ov, far, 6, k, 24, 1, random.Random(11), 30000)) / v - 1) for k, v in crowd]
+            # and the huge-page spacing curve: a per-set limit that only stands in for the 4 KiB walk effect overshoots on huge pages (run 12: stride 4096 huge, +64 %)
+            e += [abs((lambda hp, c: hp.cycles_to_ns(c))(*vm.sim_crowd(path, ov, far, max(0, (sp_ // 64).bit_length() - 1), 1, 24, 1, random.Random(11), 30000)) / v - 1) for sp_, v in T.get('spacing_curve', [])]
             return 100 * sum(e) / len(e)
         sc = {0: score(0), meas: score(meas)}
-        if sc[meas] < sc[0]: put('l1_fills_per_set', meas, 'measured (perf)', f'L1 fill-buffer occupancy {occ:.2f} with every line in one L1 set (stride 4096, huge pages); beats no limit on the 4 KiB spacing curve and the L1 crowding rows: mean |err| {sc}')
-        else: put('l1_fills_per_set', 0, 'fitted', f'perf: occupancy {occ:.2f} in one L1 set -> {meas}, not better than no limit on the 4 KiB spacing curve and the L1 crowding rows (mean |err| {sc}): kept off')
+        if sc[meas] < sc[0]: put('l1_fills_per_set', meas, 'measured (perf)', f'L1 fill-buffer occupancy {occ:.2f} with every line in one L1 set (stride 4096, huge pages); beats no limit on the spacing curves (4 KiB and huge pages) and the L1 crowding rows: mean |err| {sc}')
+        else: put('l1_fills_per_set', 0, 'fitted', f'perf: occupancy {occ:.2f} in one L1 set -> {meas}, not better than no limit on the spacing curves (4 KiB and huge pages) and the L1 crowding rows (mean |err| {sc}): kept off')
         save()
     print('applied to', path)
 
