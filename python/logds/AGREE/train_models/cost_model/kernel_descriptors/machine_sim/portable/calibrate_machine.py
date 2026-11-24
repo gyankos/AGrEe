@@ -182,6 +182,12 @@ def run(a, pin):
     mid = int((llc or (16 << 20)) // 2); T['chain_sweep_4k_llc'] = [mid, [(k, v) for k, v in ((k, M.run('chase', 0, mid, 0, k, 0)) for k in (8, 16, 32)) if v]]   # and LLC-resident (cheap walks):
                                                                                                                                                            # a span the validation does not use
     T['far_span'] = far
+    # fills in flight per cache set: 24 chains at the DRAM span (huge pages: the set bits are physical = virtual up to 2 MiB), lines confined to k sets of L1 (2^6 sets
+    # of 64-byte lines per 4 KiB) and of L2. If a set can only take as many fills as it has ways, few sets cap the misses in flight (strided rows: 15-18 ns vs 9 random).
+    # Recorded only (no model fitted yet). Caveat: confining lines to k sets also shrinks the distinct lines to span * k / sets; for L2 at small k they fit in the LLC,
+    # so those rows measure crowded LLC hits, not DRAM misses.
+    l2sets = max(1, int((l2b or (1 << 20)) // 64 // (caches.get(2, {}).get('ways') or 16)).bit_length() - 1
+    T['set_crowding'] = {lvl: [(k, M.run('chase', 4, far, (s << 16) | k, 24, thp)) for k in (1, 2, 4, 8, 16, 64) if k <= (1 << s)] for lvl, s in (('L1', 6), ('L2', l2sets))}
     # ---- DRAM addressing (DRAMA, Pessl et al. 2016) and first-touch frames: needs root for physical addresses; skipped with a note otherwise ------------------------
     sys.path.insert(0, HERE); import dram_map
     lines, rc, err = M.run_lines('dram', 1024, 8, 1500, root=True)
