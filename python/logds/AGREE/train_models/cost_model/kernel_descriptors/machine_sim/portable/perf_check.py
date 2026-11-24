@@ -21,6 +21,9 @@ import calibrate_machine as cal
 
 EVENTS = ['cycles', 'instructions', 'l1d_pend_miss.fb_full', 'l1d_pend_miss.pending', 'l1d_pend_miss.pending_cycles', 'l1d_pend_miss.l2_stall',
           'dtlb_load_misses.walk_active', 'dtlb_load_misses.walk_completed', 'dtlb_load_misses.walk_pending', 'dtlb_load_misses.stlb_hit']
+# two groups, one process each: 9 events at once exceed the programmable counters, perf multiplexes and the short timed loop left walk_pending <not counted>
+GROUPS = [['cycles', 'instructions', 'l1d_pend_miss.fb_full', 'l1d_pend_miss.pending', 'l1d_pend_miss.pending_cycles', 'l1d_pend_miss.l2_stall'],
+          ['cycles', 'dtlb_load_misses.walk_active', 'dtlb_load_misses.walk_completed', 'dtlb_load_misses.walk_pending', 'dtlb_load_misses.stlb_hit']]
 TRIALS, NRUNS = 5, 1 << 16                                                     # the probe's timed loop: 5 trials x 65536 runs, one 64-byte line each
 
 
@@ -60,30 +63,32 @@ def measure(prefix, exe, core, args, evs):
 
 
 def derive(v):
-    g = lambda k: v.get(k) or 0.0; N = TRIALS * NRUNS; out = {}
-    if g('cycles'): out['fb_full_frac'] = g('l1d_pend_miss.fb_full') / g('cycles') if 'l1d_pend_miss.fb_full' in v else None
-    out['fb_full_cycles_per_access'] = g('l1d_pend_miss.fb_full') / N if 'l1d_pend_miss.fb_full' in v else None
-    out['lfb_occupancy'] = g('l1d_pend_miss.pending') / g('l1d_pend_miss.pending_cycles') if g('l1d_pend_miss.pending_cycles') else None
-    out['l2_stall_frac'] = g('l1d_pend_miss.l2_stall') / g('cycles') if g('cycles') and 'l1d_pend_miss.l2_stall' in v else None
-    out['walks_per_access'] = g('dtlb_load_misses.walk_completed') / N if 'dtlb_load_misses.walk_completed' in v else None
-    out['walk_cycles_per_walk'] = g('dtlb_load_misses.walk_pending') / g('dtlb_load_misses.walk_completed') if g('dtlb_load_misses.walk_completed') else None
-    out['walks_in_flight'] = g('dtlb_load_misses.walk_pending') / g('dtlb_load_misses.walk_active') if g('dtlb_load_misses.walk_active') else None
-    out['walk_active_frac'] = g('dtlb_load_misses.walk_active') / g('cycles') if g('cycles') and 'dtlb_load_misses.walk_active' in v else None
-    out['cycles_per_access'] = g('cycles') / N if g('cycles') else None
-    return out
+    """ratios from one group's counts; a counter that was not counted (None) gives None, never 0"""
+    N = TRIALS * NRUNS
+    def q(a, b):
+        x, y = (v.get(a) if isinstance(a, str) else a), (v.get(b) if isinstance(b, str) else b)
+        return x / y if x is not None and y else None
+    return dict(fb_full_frac=q('l1d_pend_miss.fb_full', 'cycles'), fb_full_cycles_per_access=q('l1d_pend_miss.fb_full', N),
+                lfb_occupancy=q('l1d_pend_miss.pending', 'l1d_pend_miss.pending_cycles'), l2_stall_frac=q('l1d_pend_miss.l2_stall', 'cycles'),
+                walks_per_access=q('dtlb_load_misses.walk_completed', N), walk_cycles_per_walk=q('dtlb_load_misses.walk_pending', 'dtlb_load_misses.walk_completed'),
+                walks_in_flight=q('dtlb_load_misses.walk_pending', 'dtlb_load_misses.walk_active'), walk_active_frac=q('dtlb_load_misses.walk_active', 'cycles'),
+                cycles_per_access=q('cycles', N))
 
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument('--constants', default='machine_constants.json'); ap.add_argument('--build', default=None); ap.add_argument('--core', default=None)
-    ap.add_argument('--shield', action='store_true', default=None); ap.add_argument('--reps', type=int, default=3); ap.add_argument('--out', default='perf_counters.json'); a = ap.parse_args()
+    ap.add_argument('--shield', action='store_true', default=None); ap.add_argument('--reps', type=int, default=3); ap.add_argument('--out', default='perf_counters.json')
+    ap.add_argument('--span', default='both', help="'validation' (16 x LLC, at most 512 MiB: where the strided rows are slow), 'calibration' (far_span), or 'both'"); a = ap.parse_args()
     if not shutil.which('perf'): sys.exit('perf not found (linux-tools / linux-perf package): nothing measured')
     K = json.load(open(a.constants)); T = K['tables']; C = {k: v['value'] for k, v in K['constants'].items()}
-    far = T.get('far_span') or int(min(16 * C['llc_size_bytes'], 1 << 29))
+    vspan = int(min(16 * C['llc_size_bytes'], 1 << 29)); cspan = T.get('far_span') or vspan    # the validation's span is the one where (4 KiB, 4096) costs 17-19 ns
+    spans = {'validation': [vspan], 'calibration': [cspan], 'both': sorted({vspan, cspan}, reverse=True)}[a.span]
     exe, comp = cal.probe_binary(cal.build_dir(a.build or K['meta'].get('compiler', {}).get('build')))
     from pinning import pinned
-    rows = [('A random starts, 4 KiB', (0, far, 64, 0, 1, 0)), ('B stride 4096 in order, 4 KiB', (1, far, 64, 4096, 1, 0)),
-            ('C stride 4096 random order, 4 KiB', (3, far, 64, 4096, 1, 0)), ('D stride 4096 random order, huge', (3, far, 64, 4096, 1, 1)),
-            ('E random starts, huge', (0, far, 64, 0, 1, 1))]
+    base = [('A random starts, 4 KiB', (0, 64, 0, 1, 0)), ('B stride 4096 in order, 4 KiB', (1, 64, 4096, 1, 0)),
+            ('C stride 4096 random order, 4 KiB', (3, 64, 4096, 1, 0)), ('D stride 4096 random order, huge', (3, 64, 4096, 1, 1)),
+            ('E random starts, huge', (0, 64, 0, 1, 1))]
+    rows = [(f'{n} @{sp >> 20} MiB', (m, sp, *r)) for sp in spans for n, (m, *r) in base]
     with pinned(a.core if a.core is not None else K['meta'].get('core', 0), a.shield, None) as pin:
         prefix = list(pin.prefix or ['taskset', '-c', str(pin.core)]); evs = resolve(prefix, EVENTS)
         if not any(evs[e] for e in EVENTS[2:]):                                   # nothing beyond the generic ones as a user: try as root (inside the pinned prefix)
@@ -96,29 +101,41 @@ def main():
         for name, args in rows:
             runs = []
             for _ in range(a.reps):
-                ns, vals, rc, err = measure(prefix, exe, pin.core, ['runwalk', *args], evs)
-                if ns is None or not vals: print(f'  {name}: perf run failed (exit {rc}): {err}'); continue
-                runs.append((ns, derive(vals), vals))
+                merged, nss = {}, []
+                for grp in GROUPS:
+                    sub = {e: evs[e] for e in grp if e in evs}
+                    if len(sub) <= 1: continue
+                    ns, vals, rc, err = measure(prefix, exe, pin.core, ['runwalk', *args], sub)
+                    if ns is None or not vals: print(f'  {name}: perf run failed (exit {rc}): {err}'); continue
+                    nss.append(ns); g = derive(vals)
+                    for k, x in g.items():
+                        if x is not None and merged.get(k) is None: merged[k] = x                    # each ratio from the group that holds both of its counters
+                    merged.setdefault('_raw', []).append(vals)
+                if nss: runs.append((statistics.median(nss), {k: x for k, x in merged.items() if k != '_raw'}, merged.get('_raw')))
             if not runs: continue
             med = lambda xs: statistics.median(xs) if xs else None
-            d = {k: med([r[1][k] for r in runs if r[1].get(k) is not None]) for k in runs[0][1]}
+            keys = {k for r in runs for k in r[1]}
+            d = {k: med([r[1][k] for r in runs if r[1].get(k) is not None]) for k in keys}
             res[name] = dict(ns=med([r[0] for r in runs]), **d, raw=[r[2] for r in runs])
             f = lambda x, p=2: '-' if x is None else f'{x:.{p}f}'
             print(f"  {name:36s} {f(res[name]['ns'])} ns | FB full {f(d.get('fb_full_frac'), 3)} of cycles, {f(d.get('fb_full_cycles_per_access'), 1)} cyc/access | "
                   f"LFB occupancy {f(d.get('lfb_occupancy'))} | walks/access {f(d.get('walks_per_access'), 3)}, {f(d.get('walk_cycles_per_walk'), 1)} cyc/walk, "
                   f"{f(d.get('walks_in_flight'))} in flight | L2 stall {f(d.get('l2_stall_frac'), 3)}", flush=True)
     # verdicts (thresholds are stated, not tuned: a factor 2 for 'jumps sharply', 1.3 for 'grows')
-    V = {}; A, B, Cc, D, E = (res.get(n) for n, _ in rows)
+    V = {}
     def ratio(x, y, k): return (x[k] / y[k]) if x and y and x.get(k) is not None and y.get(k) else None
-    if A and Cc and D:
+    for sp in spans:
+      A, B, Cc, D, E = (res.get(f'{n} @{sp >> 20} MiB') for n, _ in base); tag = f' @{sp >> 20} MiB'
+      if A and Cc and D:
         rb = [r for r in (ratio(Cc, A, 'fb_full_frac'), ratio(Cc, D, 'fb_full_frac')) if r is not None]
-        if rb: V['lfb_exhaustion_specific_to_4k_stride4096'] = dict(ratio_vs_random_4k=ratio(Cc, A, 'fb_full_frac'), ratio_vs_stride4096_huge=ratio(Cc, D, 'fb_full_frac'), holds=all(r > 2 for r in rb))
+        if rb: V['lfb_exhaustion_specific_to_4k_stride4096' + tag] = dict(ratio_vs_random_4k=ratio(Cc, A, 'fb_full_frac'), ratio_vs_stride4096_huge=ratio(Cc, D, 'fb_full_frac'), holds=all(r > 2 for r in rb))
         rw = ratio(Cc, A, 'walk_cycles_per_walk')
-        if rw is not None: V['walker_stalls_in_4k_stride4096'] = dict(walk_duration_ratio_vs_random_4k=rw, walks_per_access_ratio=ratio(Cc, A, 'walks_per_access'), holds=rw > 1.3)
+        if rw is not None: V['walker_stalls_in_4k_stride4096' + tag] = dict(walk_duration_ratio_vs_random_4k=rw, walks_per_access_ratio=ratio(Cc, A, 'walks_per_access'), holds=rw > 1.3)
+        else: print(f'  walk verdict{tag}: walk_pending not counted for row A or C (see the raw counts)')
     print('\nverdicts:')
     for k, v in V.items(): print(f'  {k}: {"YES" if v["holds"] else "no"}  ' + ', '.join(f'{a}={b:.2f}' for a, b in v.items() if isinstance(b, float)))
     if not V: print('  not enough rows measured to decide')
-    json.dump(dict(meta=dict(core=pin.core, events=evs, missing=missing, reps=a.reps, far_span=far, probe=comp.get('buildinfo')), rows=res, verdicts=V), open(a.out, 'w'), indent=1)
+    json.dump(dict(meta=dict(core=pin.core, events=evs, missing=missing, reps=a.reps, spans=spans, groups=GROUPS, probe=comp.get('buildinfo')), rows=res, verdicts=V), open(a.out, 'w'), indent=1)
     print('wrote', a.out)
 
 
