@@ -204,11 +204,25 @@ def run(a, pin):
         else: put('scheduler_entries', rl[-1][0], 'measured', 'no serialization up to %d waiting uops: at least that large' % rl[-1][0])
     meta = dict(compiler=M.compiler, cpu=platform.processor() or platform.machine(), python=sys.version.split()[0], core=core, environment=ENV, quick=a.quick, thp=T['thp_mode'], note='not measured (generic defaults in the simulator): prefetcher geometry, page-walk cache, walkers, nested factor, associativity where sysfs is silent')
     json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
+    if T.get('chain_sweep') and T.get('far_span'):
+        n, e = fit_mshr(a.out, T['far_span'], T['chain_sweep'], 30000)
+        put('mshr_entries', n, 'fitted', f'miss-handling entries: simulator (entries hold a miss until its line returns; full pool delays the next miss, Van den Steen eq. 4.4) fitted to the huge-page chain sweep at the DRAM span (mean |err| {100 * e:.1f}%)')
+        json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
     if T.get('chain_sweep_4k'):
         w, e = fit_walkers(a.out, T['far_span'], T['chain_sweep_4k'], 60000 if a.quick else 200000)
         put('pwc_walkers', w, 'fitted', f'concurrent page walks: simulator fitted to the 4 KiB-page chain floor at the DRAM span (mean |err| {100 * e:.1f}%)')
         json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
     print('wrote', a.out)
+
+
+def fit_mshr(path, far, sweep, cap):
+    """model selection on the calibration sweep (huge pages: no walks): the entry count whose simulated chain times are closest to the measured ones"""
+    import random; sys.path.insert(0, HERE); import validate_machine as vm
+    pts = [(k, v) for k, v in sweep if k >= 4]; best = None
+    for n in range(8, 68, 4):
+        e = sum(abs((lambda hp, c: hp.cycles_to_ns(c))(*vm.sim_chase(path, {'mshr_entries': n}, far, k, 1, random.Random(11), cap)) / v - 1) for k, v in pts) / len(pts)
+        if best is None or e < best[1] - 1e-9: best = (n, e)
+    return best
 
 
 def fit_walkers(path, far, points, cap):

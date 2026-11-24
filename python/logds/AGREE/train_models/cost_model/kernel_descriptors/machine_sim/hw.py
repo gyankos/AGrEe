@@ -233,6 +233,9 @@ class DRAMController:
     def line_cycles(self, clock_ghz: float) -> float: return self.base_latency_ns * clock_ghz
     def transfer(self, bytes_count: int, clock_ghz: float = 3.0) -> float: return self.base_latency_ns * clock_ghz + bytes_count / self.peak_bandwidth_gbps * clock_ghz
     def bandwidth_floor_cycles(self, lines: float, clock_ghz: float) -> float: return lines * self.line_size / self.peak_bandwidth_gbps * clock_ghz
+    channel_queue: bool = True          # demand lines from DRAM share one transfer channel: a line occupies it for line / bandwidth, so k misses issued together wait
+                                        # (k + 1) / 2 transfers on average (Van den Steen & Eeckhout, memory-bus contention, thesis eq. 4.5); False: bandwidth floor only
+    def transfer_cycles(self, clock_ghz: float) -> float: return self.line_size / self.peak_bandwidth_gbps * clock_ghz
 
 
 @dataclass
@@ -398,6 +401,7 @@ class CorePipeline:
         fill-buffer pool (an L1 miss holds an entry for its latency) and the walker pool (a walk holds a walker; the miss of the same access starts after it)."""
         n = len(iters); done = [0.0] * n; issue = 0.0; pwc = mem.mmu.pwc; line_free: Dict[int, float] = {}
         wk = [0.0] * max(1, pwc.walkers); ms = [0.0] * max(1, mem.mshrs.max_entries); heapq.heapify(wk); heapq.heapify(ms)
+        nlev = len(mem.levels); bus = mem.dram.channel_queue; xfer = mem.dram.transfer_cycles(self.clock_ghz); bus_free = 0.0
         for i, (it, rs) in enumerate(zip(iters, recs)):
             k = max(1, self.rob_entries // max(1, it.uops))
             if self.scheduler_entries and it.waiting_uops: k = max(1, min(k, self.scheduler_entries // it.waiting_uops))
@@ -411,7 +415,10 @@ class CorePipeline:
                     w = heapq.heappop(wk); t0 = t if t > w else w; t = t0 + r.walk_cycles; heapq.heappush(wk, t)
                     if not pwc.serialize_with_miss: t = s
                 if r.level > 0 or mem.mshrs.hits_consume_entry:
-                    m = heapq.heappop(ms); t0 = t if t > m else m; t = t0 + r.data_cycles; heapq.heappush(ms, t)
+                    m = heapq.heappop(ms); t0 = t if t > m else m; t = t0 + r.data_cycles               # a full fill-buffer pool delays the miss until an entry frees (thesis eq. 4.4)
+                    if r.level == nlev and bus:
+                        t = t if t > bus_free + xfer else bus_free + xfer; bus_free = t                  # the line's transfer on the channel (eq. 4.5)
+                    heapq.heappush(ms, t)
                 else: t += r.data_cycles
                 if t > fin: fin = t
             for line, fs in it.coherence:           # an ownership transfer holds a fill-buffer entry; transfers of the SAME line serialize (ping-pong), different lines overlap
