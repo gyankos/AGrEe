@@ -20,15 +20,15 @@ def generic_platform(**kw) -> HardwarePlatform:
     """UML defaults; any keyword overrides a parameter by the attribute name of the component it belongs to, e.g. l2_size_bytes=..., mshr_entries=..."""
     g = dict(page_size=4096, thp_enabled=False, line=64, l1_size_bytes=32768, l1_assoc=8, l1_cycles=4.0, l2_size_bytes=512 * 1024, l2_assoc=8, l2_cycles=14.0, llc_size_bytes=16 * 1024 * 1024,
              llc_assoc=16, llc_cycles=45.0, dtlb_l1_entries=64, dtlb_l1_assoc=4, dtlb_l2_entries=1024, dtlb_l2_assoc=8, dtlb_l2_latency=7.0, mshr_entries=16, rob_entries=256, fma_units=2,
-             clock_ghz=3.0, fma_latency_cycles=4.0, scheduler_entries=None, dram_latency_ns=65.0, dram_bandwidth_gbps=40.0, l1_vipt=True, l1_4k_aliasing=True, pwc_walkers=4, pwc_starts_at='L2', pwc_walk_fb=False, dtlb_l2_index='LINEAR', dram_bank_masks=(), dram_row_shift=18, dram_bank_busy_ns=0.0, frame_contiguity=None)
+             clock_ghz=3.0, fma_latency_cycles=4.0, scheduler_entries=None, dram_latency_ns=65.0, dram_bandwidth_gbps=40.0, l1_vipt=True, l1_4k_aliasing=True, pwc_walkers=4, pwc_starts_at='L2', pwc_walk_fb=False, l1_fills_per_set=0, l2_fills_per_set=0, dtlb_l2_index='LINEAR', dram_bank_masks=(), dram_row_shift=18, dram_bank_busy_ns=0.0, frame_contiguity=None)
     g.update(kw); ln = g['line']
     return HardwarePlatform(
         core=CorePipeline(rob_entries=g['rob_entries'], fma_units=g['fma_units'], clock_ghz=g['clock_ghz'], fma_latency_cycles=g['fma_latency_cycles'], scheduler_entries=g['scheduler_entries']),
         mem=MemorySubsystem(
             mmu=VirtualMemoryMMU(page_size=g['page_size'], thp_enabled=g['thp_enabled'], dtlb_l1=TLB('dTLB_L1', g['dtlb_l1_entries'], g['dtlb_l1_assoc']),
                                  dtlb_l2=TLB('dTLB_L2', g['dtlb_l2_entries'], g['dtlb_l2_assoc'], g['dtlb_l2_latency'], IndexHash[g['dtlb_l2_index']]), pwc=PageWalkCache(walkers=g['pwc_walkers'], starts_at=WalkStart[g['pwc_starts_at']], walk_holds_fill_buffer=bool(g['pwc_walk_fb'])), **({'huge_page_size': g['huge_page_size']} if 'huge_page_size' in g else {})),
-            l1_data=CacheLevel('L1D', g['l1_size_bytes'], ln, g['l1_assoc'], g['l1_cycles'], is_vipt=g['l1_vipt'], has_4k_aliasing=g['l1_4k_aliasing']),
-            l2_unified=CacheLevel('L2', g['l2_size_bytes'], ln, g['l2_assoc'], g['l2_cycles']),
+            l1_data=CacheLevel('L1D', g['l1_size_bytes'], ln, g['l1_assoc'], g['l1_cycles'], fills_per_set=g['l1_fills_per_set'], is_vipt=g['l1_vipt'], has_4k_aliasing=g['l1_4k_aliasing']),
+            l2_unified=CacheLevel('L2', g['l2_size_bytes'], ln, g['l2_assoc'], g['l2_cycles'], fills_per_set=g['l2_fills_per_set']),
             llc=CacheLevel('LLC', g['llc_size_bytes'], ln, g['llc_assoc'], g['llc_cycles']),
             dram=DRAMController(g['dram_latency_ns'], g['dram_bandwidth_gbps'], ln, bank_masks=tuple(int(m, 16) if isinstance(m, str) else int(m) for m in (g['dram_bank_masks'].split(',') if isinstance(g['dram_bank_masks'], str) else g['dram_bank_masks'])), row_shift=g['dram_row_shift'], bank_busy_ns=g['dram_bank_busy_ns']), prefetcher=Prefetcher(), mshrs=MSHRFile(max_entries=g['mshr_entries'])),
         os_mm=OSPageManager() if g['frame_contiguity'] is None else OSPageManager(frame_policy=FramePolicy.CONTIGUOUS_RUNS, contiguity=g['frame_contiguity']), fabric=CoherenceFabric())

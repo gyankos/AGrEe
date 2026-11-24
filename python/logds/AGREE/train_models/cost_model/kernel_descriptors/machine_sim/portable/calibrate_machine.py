@@ -178,8 +178,9 @@ def run(a, pin):
         if v: sweep.append((k, v))
     T['chain_sweep'] = sweep
     if sweep: best = min(v for _, v in sweep); put('mshr_entries', next(k for k, v in sweep if v <= 1.12 * best), 'measured', 'fewest independent chains within 12% of the best ns/access (DRAM span, huge pages)')
-    T['chain_sweep_4k'] = [(k, v) for k, v in ((k, M.run('chase', 0, far, 0, k, 0)) for k in (16, 32, 48)) if v]      # 4 KiB pages: the walks, not the fill buffers, set the floor
-    mid = int((llc or (16 << 20)) // 2); T['chain_sweep_4k_llc'] = [mid, [(k, v) for k, v in ((k, M.run('chase', 0, mid, 0, k, 0)) for k in (8, 16, 32)) if v]]   # and LLC-resident (cheap walks):
+    med3 = lambda *args: (lambda xs: xs[len(xs) // 2] if xs else None)(sorted(x for x in (M.run(*args) for _ in range(3)) if x))    # fit inputs: median of 3 processes
+    T['chain_sweep_4k'] = [(k, v) for k, v in ((k, med3('chase', 0, far, 0, k, 0)) for k in (16, 32, 48)) if v]      # 4 KiB pages: the walks, not the fill buffers, set the floor
+    mid = int((llc or (16 << 20)) // 2); T['chain_sweep_4k_llc'] = [mid, [(k, v) for k, v in ((k, med3('chase', 0, mid, 0, k, 0)) for k in (8, 16, 32)) if v]]   # and LLC-resident (cheap walks):
                                                                                                                                                            # a span the validation does not use
     T['far_span'] = far
     # fills in flight per cache set: 24 chains at the DRAM span (huge pages: the set bits are physical = virtual up to 2 MiB), lines confined to k sets of L1 (2^6 sets
@@ -277,7 +278,7 @@ def fit_walkers(path, groups, cap):
     (span, [(chains, ns)]) group: the DRAM span alone could not tell 1 from 2 walkers (run 7 picked 1, the LLC-resident chains then ran 2-3x too slow)"""
     import random; sys.path.insert(0, HERE); import validate_machine as vm
     best = None; pts = [(span, k, v) for span, g in groups for k, v in g]
-    for w, st, fb in [(w, st, fb) for w in (1, 2, 3, 4, 6, 8) for st, fb in (('L2', False), ('L1', False), ('L1', True))]:
+    for w, st, fb in [(w, 'L2', False) for w in (1, 2, 3, 4, 6, 8)]:          # the walk rule flags stay at their defaults: selecting them (run 9) followed noise, not evidence
         ov = {'pwc.walkers': w, 'pwc.starts_at': st, 'pwc.walk_holds_fill_buffer': fb}
         e = sum(abs((lambda hp, c: hp.cycles_to_ns(c))(*vm.sim_chase(path, ov, span, k, 0, random.Random(11), max(cap, span // 64 + 1) if span // 64 <= vm.CAP else cap)) / v - 1) for span, k, v in pts) / len(pts)
         w = (w, st, fb)
