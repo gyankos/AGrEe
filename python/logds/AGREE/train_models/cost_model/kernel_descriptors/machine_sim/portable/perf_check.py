@@ -13,7 +13,14 @@ Rows (runwalk, 64-byte runs, 1 FMA, the validation's DRAM span):
 Needs Linux perf with the core PMU (bare metal, or a VM with PMU passthrough) and perf_event_paranoid <= 2 (user-mode counting), else it retries through sudo.
 Event names differ by generation: each is checked first, missing ones are reported and left out. Nothing on the machine is changed.
 
-    python -I perf_check.py --constants machine_constants.json [--build DIR] [--core N] [--shield] [--reps 3] [--out perf_counters.json]
+    python -I perf_check.py --constants machine_constants.json [--build DIR] [--core N] [--shield] [--reps 3] [--out perf_counters.json] [--span ...] [--apply]
+
+--apply (run_all.sh, after the calibration, with --span calibration: a span no validation row uses, so the validation stays held out) turns two counters into
+candidate machine parameters, each kept only if it beats the current value on CALIBRATION data (the current value is the fallback):
+  pwc_walkers       <- walks in flight (dtlb_load_misses.walk_pending / walk_active, 4 KiB rows), rounded up; scored on the 4 KiB-page chain sweeps
+  l1_fills_per_set  <- average L1 fill-buffer occupancy with every line in ONE L1 set (row D: stride 4096, huge pages, no walks); scored on the 4 KiB-page
+                       spacing curve and the L1 set-crowding rows
+and records the counters and verdicts in tables.perf. If perf or the events are unavailable nothing is changed.
 """
 import argparse, json, os, shutil, statistics, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -78,8 +85,9 @@ def derive(v):
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument('--constants', default='machine_constants.json'); ap.add_argument('--build', default=None); ap.add_argument('--core', default=None)
     ap.add_argument('--shield', action='store_true', default=None); ap.add_argument('--reps', type=int, default=3); ap.add_argument('--out', default='perf_counters.json')
+    ap.add_argument('--apply', action='store_true', help='use the counters as candidate parameters in machine_constants.json (see the module doc)'); ap.add_argument('--governor', action='store_true', default=None)
     ap.add_argument('--span', default='both', help="'validation' (16 x LLC, at most 512 MiB: where the strided rows are slow), 'calibration' (far_span), or 'both'"); a = ap.parse_args()
-    if not shutil.which('perf'): sys.exit('perf not found (linux-tools / linux-perf package): nothing measured')
+    if not shutil.which('perf'): print('perf not found (linux-tools / linux-perf package): nothing measured, the machine keeps its calibrated values'); return
     K = json.load(open(a.constants)); T = K['tables']; C = {k: v['value'] for k, v in K['constants'].items()}
     vspan = int(min(16 * C['llc_size_bytes'], 1 << 29)); cspan = T.get('far_span') or vspan    # the validation's span is the one where (4 KiB, 4096) costs 17-19 ns
     spans = {'validation': [vspan], 'calibration': [cspan], 'both': sorted({vspan, cspan}, reverse=True)}[a.span]
@@ -89,14 +97,14 @@ def main():
             ('C stride 4096 random order, 4 KiB', (3, 64, 4096, 1, 0)), ('D stride 4096 random order, huge', (3, 64, 4096, 1, 1)),
             ('E random starts, huge', (0, 64, 0, 1, 1))]
     rows = [(f'{n} @{sp >> 20} MiB', (m, sp, *r)) for sp in spans for n, (m, *r) in base]
-    with pinned(a.core if a.core is not None else K['meta'].get('core', 0), a.shield, None) as pin:
+    with pinned(a.core if a.core is not None else K['meta'].get('core', 0), a.shield, a.governor) as pin:
         prefix = list(pin.prefix or ['taskset', '-c', str(pin.core)]); evs = resolve(prefix, EVENTS)
         if not any(evs[e] for e in EVENTS[2:]):                                   # nothing beyond the generic ones as a user: try as root (inside the pinned prefix)
             rp = cal.root_prefix(pin.prefix, pin.core); ev2 = resolve(rp, EVENTS)
             if sum(1 for x in ev2.values() if x) > sum(1 for x in evs.values() if x): prefix, evs = rp, ev2
         missing = [e for e, s in evs.items() if not s]; evs = {e: s for e, s in evs.items() if s}
         print(f'core {pin.core}; events: {", ".join(evs)}' + (f'; NOT available here: {", ".join(missing)}' if missing else ''))
-        if not any(e in evs for e in ('l1d_pend_miss.fb_full', 'dtlb_load_misses.walk_pending')): sys.exit('neither fill-buffer nor walk events are available on this CPU / perf: nothing to decide')
+        if not any(e in evs for e in ('l1d_pend_miss.fb_full', 'dtlb_load_misses.walk_pending')): print('neither fill-buffer nor walk events are available on this CPU / perf: nothing to decide, the machine keeps its calibrated values'); return
         res = {}
         for name, args in rows:
             runs = []
@@ -137,6 +145,49 @@ def main():
     if not V: print('  not enough rows measured to decide')
     json.dump(dict(meta=dict(core=pin.core, events=evs, missing=missing, reps=a.reps, spans=spans, groups=GROUPS, probe=comp.get('buildinfo')), rows=res, verdicts=V), open(a.out, 'w'), indent=1)
     print('wrote', a.out)
+    if a.apply: apply(a.constants, res, V, spans, evs)
+
+
+def apply(path, res, V, spans, evs):
+    """counters -> candidate parameters, each kept only if it scores better than the current value on calibration data (the current value is the fallback)"""
+    import math, random; import validate_machine as vm
+    K = json.load(open(path)); C, T = K['constants'], K['tables']; sp = spans[0]; tag = f' @{sp >> 20} MiB'
+    row = lambda n: res.get(n + tag) or {}
+    T['perf'] = dict(span=sp, rows={k: {x: y for x, y in v.items() if x != 'raw'} for k, v in res.items()}, verdicts=V, events=evs)
+    def put(name, value, prov, method): C[name] = dict(value=value, prov=prov, method=method); print(f'  {name:22s} {value!s:>14s}  [{prov}] {method}', flush=True)
+    def save(): json.dump(K, open(path, 'w'), indent=1)
+    save(); cap = 60000
+    # walkers: the hardware has at least as many walkers as are on average busy while any is
+    wf = [row(n).get('walks_in_flight') for n in ('A random starts, 4 KiB', 'B stride 4096 in order, 4 KiB', 'C stride 4096 random order, 4 KiB')]
+    wf = [x for x in wf if x]
+    if wf and T.get('chain_sweep_4k'):
+        meas = max(1, math.ceil(max(wf) - 1e-9)); cur = C.get('pwc_walkers', {}).get('value') or 4
+        groups = [(T['far_span'], T['chain_sweep_4k'])] + ([tuple(T['chain_sweep_4k_llc'])] if T.get('chain_sweep_4k_llc') else [])
+        def score(w):
+            pts = [(s, k, v) for s, g in groups for k, v in g]
+            return 100 * sum(abs((lambda hp, c: hp.cycles_to_ns(c))(*vm.sim_chase(path, {'pwc.walkers': w}, s, k, 0, random.Random(11), max(cap, s // 64 + 1) if s // 64 <= vm.CAP else cap)) / v - 1) for s, k, v in pts) / len(pts)
+        sc = {cur: score(cur)} if meas == cur else {cur: score(cur), meas: score(meas)}
+        if meas != cur and sc[meas] < sc[cur]: put('pwc_walkers', meas, 'measured (perf)', f'walks in flight {max(wf):.2f} (dtlb_load_misses.walk_pending / walk_active), rounded up; beats the fitted {cur} on the 4 KiB-page chains: mean |err| {sc}')
+        else:
+            C.setdefault('pwc_walkers', dict(value=cur, prov='default', method='')); C['pwc_walkers']['method'] += f'; perf: {max(wf):.2f} walks in flight -> {meas}, not better on the 4 KiB-page chains (mean |err| {sc}), kept'
+            print(f'  pwc_walkers            {cur!s:>14s}  kept: perf says {max(wf):.2f} walks in flight -> {meas}, not better on the 4 KiB-page chains (mean |err| {sc})', flush=True)
+        save()
+    # fills one L1 set accepts: occupancy when every line lands in the same L1 set and nothing walks
+    occ = row('D stride 4096 random order, huge').get('lfb_occupancy')
+    if occ and T.get('spacing_curve_4k'):
+        meas = max(1, round(occ)); far = T['far_span']
+        pts = [(sp_ // 64, v) for sp_, v in T['spacing_curve_4k']]
+        crowd = [(k, v) for k, v in T.get('set_crowding', {}).get('L1', []) if v]
+        def score(n):
+            ov = {'l1_fills_per_set': n}
+            e = [abs((lambda hp, c: hp.cycles_to_ns(c))(*vm.sim_crowd(path, ov, far, max(0, (l).bit_length() - 1), 1, 24, 0, random.Random(11), 30000)) / v - 1) for l, v in pts]
+            e += [abs((lambda hp, c: hp.cycles_to_ns(c))(*vm.sim_crowd(path, ov, far, 6, k, 24, 1, random.Random(11), 30000)) / v - 1) for k, v in crowd]
+            return 100 * sum(e) / len(e)
+        sc = {0: score(0), meas: score(meas)}
+        if sc[meas] < sc[0]: put('l1_fills_per_set', meas, 'measured (perf)', f'L1 fill-buffer occupancy {occ:.2f} with every line in one L1 set (stride 4096, huge pages); beats no limit on the 4 KiB spacing curve and the L1 crowding rows: mean |err| {sc}')
+        else: put('l1_fills_per_set', 0, 'fitted', f'perf: occupancy {occ:.2f} in one L1 set -> {meas}, not better than no limit on the 4 KiB spacing curve and the L1 crowding rows (mean |err| {sc}): kept off')
+        save()
+    print('applied to', path)
 
 
 if __name__ == '__main__': main()
