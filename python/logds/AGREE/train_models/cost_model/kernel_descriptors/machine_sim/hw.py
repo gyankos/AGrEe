@@ -6,6 +6,7 @@ Nothing here describes one machine: every number is a constructor parameter (gen
 is obtained ONLY by setting parameters and composing these objects (see adapters.py); the classes are never subclassed or restructured per machine.
 Unit: CYCLES of the core clock (CorePipeline.clock_ghz converts the nanosecond quantities: DRAM latency, bandwidth)."""
 import heapq
+import math
 import random
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
@@ -33,6 +34,13 @@ class IndexHash(Enum):
     log2(sets) bits (the L2 sTLB from Skylake on: XOR-7 on Skylake/Coffee Lake, XOR-8 on Broadwell Xeon; Gras et al., TLBleed, USENIX Security 2018, Table 1 and Fig. 5)"""
     LINEAR = 0
     XOR_FOLD = 1
+
+
+class DramSpacingModel(Enum):
+    """how the spacing of the DRAM misses in flight limits them (rule flag, chosen by the calibration's model selection)"""
+    NONE = 0          # every miss can use any fill-buffer entry (the model up to run 9)
+    CURVE = 1         # empirical: misses whose addresses share their low bits (spacing 2^j) get fewer entries, by the measured spacing curve (ns per access vs spacing,
+                      # 24 chains, DRAM span, huge pages): entries(s) = mshr_entries x ns(64 B) / ns(s). A channel / bank-group interleaving signature, not a mechanism
 
 
 class FramePolicy(Enum):
@@ -243,6 +251,15 @@ class DRAMController:
     channel_queue: bool = True          # demand lines from DRAM share one transfer channel: a line occupies it for line / bandwidth, so k misses issued together wait
                                         # (k + 1) / 2 transfers on average (Van den Steen & Eeckhout, memory-bus contention, thesis eq. 4.5); False: bandwidth floor only
     def transfer_cycles(self, clock_ghz: float) -> float: return self.line_size / self.peak_bandwidth_gbps * clock_ghz
+    spacing_model: "DramSpacingModel" = None              # None / NONE: off
+    spacing_curve: Tuple[Tuple[int, float], ...] = ()    # ((spacing bytes, ns per access), ...) ascending, first entry = 64 B (every line)
+    def spacing_ns(self, spacing: int) -> float:
+        c = self.spacing_curve; lg = math.log2(max(spacing, c[0][0]))
+        if lg >= math.log2(c[-1][0]): return c[-1][1]
+        for (s0, v0), (s1, v1) in zip(c, c[1:]):
+            l0, l1 = math.log2(s0), math.log2(s1)
+            if l0 <= lg <= l1: return v0 + (v1 - v0) * (lg - l0) / (l1 - l0)
+        return c[0][1]
     bank_masks: Tuple[int, ...] = ()    # bank = parities of (paddr & mask) (XOR functions of physical-address bits; DRAMA, Pessl et al. 2016); () = no bank model
     row_shift: int = 18                 # row = paddr >> row_shift
     bank_busy_ns: float = 0.0           # a bank that opens a new row cannot start another one for this long (measured: independent flushed loads to one bank)
@@ -338,6 +355,7 @@ class AccessRecord:
     paddr: int = 0            # physical address (DRAM bank and row)
     walk_fb: bool = False     # the walk holds a fill-buffer entry (PageWalkCache.walk_holds_fill_buffer and its fetch missed L1)
     vaddr: int = 0            # virtual address (VIPT set index)
+    dram_cap: int = 0         # fill-buffer entries this DRAM miss may use (DramSpacingModel.CURVE; 0 = all)
 
 
 @dataclass
@@ -351,7 +369,7 @@ class MemorySubsystem:
     mshrs: MSHRFile
     extra_levels: List[CacheLevel] = field(default_factory=list)       # optional levels beyond the LLC (L4 / eDRAM)
     clock_ghz: float = 3.0                                              # set by HardwarePlatform from the core
-    def __post_init__(self): self.dram_lines = 0; self.dram_line_cycles = 0.0
+    def __post_init__(self): self.dram_lines = 0; self.dram_line_cycles = 0.0; self._recent = deque(maxlen=max(2, self.mshrs.max_entries))
 
     @property
     def levels(self) -> List[CacheLevel]: return [l for l in [self.l1_data, self.l2_unified, self.llc, *self.extra_levels] if l is not None]
@@ -373,7 +391,14 @@ class MemorySubsystem:
         recs = []; ls = self.l1_data.line_size
         for line in desc.lines(ls):
             va = line * ls; pa, tlb, walk = self.mmu.translate(va); pwc = self.mmu.pwc; wfb = walk > 0 and pwc.walk_holds_fill_buffer and pwc.last_missed_l1; level, cyc = self.load(va, pa)
-            cyc += self.l1_data.alias_stall(va, desc.is_write); recs.append(AccessRecord(level, cyc, tlb, walk, pa, wfb, va))
+            cyc += self.l1_data.alias_stall(va, desc.is_write); cap = 0
+            if level == len(self.levels) and self.dram.spacing_model is DramSpacingModel.CURVE and self.dram.spacing_curve:
+                ln = pa // ls; x = 0                                                             # spacing of the recent DRAM misses: the lowest address bit in which they differ
+                for o in self._recent: x |= o ^ ln
+                self._recent.append(ln)
+                sp = ls << ((x & -x).bit_length() - 1) if x else self.dram.spacing_curve[-1][0]
+                cap = max(1, round(self.mshrs.max_entries * self.dram.spacing_curve[0][1] / self.dram.spacing_ns(sp)))
+            recs.append(AccessRecord(level, cyc, tlb, walk, pa, wfb, va, cap))
         if self.l2_unified is not None:
             for a in self.prefetcher.observe_and_prefetch(desc, self.mmu, self.l2_unified):
                 pa = self.mmu.physical(a)
@@ -437,6 +462,8 @@ class CorePipeline:
                     t = t0 + r.walk_cycles; heapq.heappush(wk, t)
                     if not pwc.serialize_with_miss: t = s
                 if r.level > 0 or mem.mshrs.hits_consume_entry:
+                    if r.dram_cap and r.dram_cap < len(ms):                                            # only `dram_cap` entries usable: wait for the (n - cap + 1)-th earliest release
+                        kth = heapq.nsmallest(len(ms) - r.dram_cap + 1, ms)[-1]; t = t if t > kth else kth
                     m = heapq.heappop(ms); t0 = t if t > m else m                                       # a full fill-buffer pool delays the miss until an entry frees (thesis eq. 4.4)
                     slots = []
                     if crowd:                                                                           # the sets it fills (each level it missed) must have a free slot

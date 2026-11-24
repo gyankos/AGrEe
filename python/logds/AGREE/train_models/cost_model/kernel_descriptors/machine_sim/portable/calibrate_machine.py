@@ -188,7 +188,11 @@ def run(a, pin):
     # Recorded only (no model fitted yet). Caveat: confining lines to k sets also shrinks the distinct lines to span * k / sets; for L2 at small k they fit in the LLC,
     # so those rows measure crowded LLC hits, not DRAM misses.
     l2sets = max(1, int((l2b or (1 << 20)) // 64 // (caches.get(2, {}).get('ways') or 16))).bit_length() - 1
+    # spacing curve (for DramSpacingModel.CURVE): random lines at the DRAM span whose address bits [6, j) are fixed, i.e. spaced 2^j bytes, 24 chains, j = 6..16
+    # (beyond 64 KiB too few distinct lines remain to miss). Built from the k = 1 rows only; the selection below is scored on other rows.
+    T['spacing_curve'] = [(64 << s, v) for s, v in ((s, med3('chase', 4, far, (s << 16) | 1, 24, thp)) for s in range(0, 11)) if v]
     T['set_crowding'] = {lvl: [(k, M.run('chase', 4, far, (s << 16) | k, 24, thp)) for k in (1, 2, 4, 8, 16, 64) if k <= (1 << s)] for lvl, s in (('L1', 6), ('L2', l2sets))}
+    T['set_crowding_L2_bits'] = l2sets
     # ---- DRAM addressing (DRAMA, Pessl et al. 2016) and first-touch frames: needs root for physical addresses; skipped with a note otherwise ------------------------
     sys.path.insert(0, HERE); import dram_map
     lines, rc, err = M.run_lines('dram', 1024, 8, 1500, root=True)
@@ -254,6 +258,11 @@ def run(a, pin):
         n, e = fit_mshr(a.out, T['far_span'], T['chain_sweep'], 30000)
         put('mshr_entries', n, 'fitted', f'miss-handling entries: simulator (entries hold a miss until its line returns; full pool delays the next miss, Van den Steen eq. 4.4) fitted to the huge-page chain sweep at the DRAM span (mean |err| {100 * e:.1f}%)')
         json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
+    if T.get('spacing_curve') and T.get('set_crowding'):
+        sel, scores = select_spacing_model(a.out, T, 30000)
+        put('dram_spacing_model', sel, 'fitted', f'rule flag, model selection on the set-crowding rows with k >= 2 and the huge-page chain sweep (not used to build the curve): mean |err| {scores}')
+        if sel == 'CURVE': put('dram_spacing_curve', T['spacing_curve'], 'measured', 'ns per access vs spacing of the lines (24 chains, DRAM span, huge pages)')
+        json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
     if T.get('chain_sweep_4k'):
         (w, st, fb), e = fit_walkers(a.out, [(T['far_span'], T['chain_sweep_4k'])] + ([tuple(T['chain_sweep_4k_llc'])] if T.get('chain_sweep_4k_llc') else []), 60000 if a.quick else 200000)
         put('pwc_walkers', w, 'fitted', f'concurrent page walks, selected with the walk rule below on the 4 KiB-page chains (DRAM span and LLC/2; mean |err| {100 * e:.1f}%)')
@@ -261,6 +270,23 @@ def run(a, pin):
         put('pwc_walk_fb', fb, 'fitted', 'rule flag: a walk that misses L1 holds a fill-buffer entry (the PTE line is filled into L1; model selection, same data)')
         json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
     print('wrote', a.out)
+
+
+def select_spacing_model(path, T, cap):
+    """NONE (the model so far, the fallback) vs CURVE, scored on calibration rows that did not build the curve: set-crowding rows with k >= 2 (several low-bit values,
+    so a spacing between the curve's points) and the huge-page chain sweep (spread lines: CURVE must not change them). CURVE is kept only if it scores better."""
+    import random; sys.path.insert(0, HERE); import validate_machine as vm
+    far = T['far_span']
+    pts = [('crowd', 6, k, v) for k, v in T['set_crowding']['L1'] if k >= 2 and v] + [('crowd', T.get('set_crowding_L2_bits', 11), k, v) for k, v in T['set_crowding']['L2'] if k >= 2 and v]
+    pts += [('chain', 0, k, v) for k, v in T.get('chain_sweep', []) if k in (8, 16, 24, 48)]
+    scores = {}
+    for model in ('NONE', 'CURVE'):
+        ov = {'dram_spacing_model': model, 'dram_spacing_curve': T['spacing_curve']}; e = []
+        for kind, s, k, v in pts:
+            hp, c = (vm.sim_crowd(path, ov, far, s, k, 24, 1, random.Random(11), cap) if kind == 'crowd' else vm.sim_chase(path, ov, far, k, 1, random.Random(11), cap))
+            e.append(abs(hp.cycles_to_ns(c) / v - 1))
+        scores[model] = round(100 * sum(e) / len(e), 1)
+    return ('CURVE' if scores['CURVE'] < scores['NONE'] else 'NONE'), scores
 
 
 def fit_mshr(path, far, sweep, cap):
