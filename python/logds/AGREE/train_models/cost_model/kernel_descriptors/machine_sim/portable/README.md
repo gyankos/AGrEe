@@ -23,3 +23,11 @@ Please send back `machine_constants.json` and `validation_report.json` (and the 
 * To test a structural hypothesis without touching the code: `--set pwc.walkers=8`, `--set pwc.pte_index=FOLDED`, `--set pwc.starts_at=L1`, `--set mmu.virtualization=NESTED`,
   `--set mshrs.hits_consume_entry=true`, `--set l2_assoc=8`, `--set prefetcher.max_stride_bytes=64` (names: `build_machine.py ... --code`, component.attribute).
 * Self-checks of the simulator mechanisms (no machine needed): `python3 ../../check_machine_sim.py`.
+
+
+## Core side, store path, software prefetch (new probes)
+
+`probes.cpp` gained `op`, `iop`, `issue`, `ports`, `branch`, `stream`, `sbuf`, `swpf`, `fault`; `core_calibration.py` (called by `calibrate_machine.py`) measures the direct parameters
+(per-class operation throughput and latency, allocation width, load / store ports, mispredict penalty, minor-fault cost) and chooses the rule flags by model selection on calibration tables
+(store buffer, write-back, store prefetch, non-temporal stores, software-prefetch level); the plain model is the fallback of each. `core_sim.py` replays the same loops for the selection and for
+the validation families `execution ports`, `branch misprediction`, `first touch`, `store streams`, `software prefetch`. See `../COVERAGE.md` for the census-trait map and the known gaps.

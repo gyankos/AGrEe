@@ -282,6 +282,11 @@ def run(a, pin):
         sel, scores = select_walk_alloc(a.out, T, 30000)
         put('mshr_alloc_before_walk', sel, 'fitted', f'rule flag: the fill-buffer entry is taken at the TLB miss and held through the walk (RIDL: page-table entries are read through the LFB); model selection on the 4 KiB-page spacing curve: mean |err| {scores}')
         json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
+    import core_calibration as cc                                                          # core side (ports, branches), store path, software prefetch, first-touch faults
+    cc.measure(M, C, T, put, a.quick)
+    json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
+    cc.select(a.out, C, T, put, a.quick)
+    json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
     print('wrote', a.out)
 
 

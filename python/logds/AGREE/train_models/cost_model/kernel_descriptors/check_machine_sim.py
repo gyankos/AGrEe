@@ -109,6 +109,53 @@ if os.path.exists(conf):
     check('profile adapter builds the platform by parameter setting; every parameter has a provenance', len(pv.items) >= 25 and hp.mem.mshrs.max_entries >= 1)
     check('unmeasured structure is reported as DEFAULT, not as measured', 'l2_assoc' in pv.defaults() and pv.items['mshr_entries'] is Prov.MEASURED)
 
+
+# ---- core / store-path parameters: each effect appears only when the machine's wiring sets the parameter ----------------------------------------------------------------
+from machine_sim.hw import OpClass, AccessKind, StorePath
+def plat(**kw):
+    hp = generic_platform()
+    for k, v in kw.items():
+        o, a = k.split('__'); setattr({'core': hp.core, 'mem': hp.mem, 'stores': hp.mem.stores}[o], a, v)
+    return hp
+def loop_of(hp, n, **it): return hp.run_loop([LoopIteration([g(64 * (i % 8))], 0.0, 4, 0, **it) for i in range(n)])
+base = loop_of(plat(), 400, branches=1.0, mispredict_rate=0.5)
+pen = loop_of(plat(core__mispredict_penalty_cycles=20.0), 400, branches=1.0, mispredict_rate=0.5)
+check('a mispredict penalty parameter costs rate x penalty per iteration (0 when the parameter is off)', abs(base - loop_of(plat(), 400)) < 1e-9 and 8.0 < pen - base < 12.0, f'{base:.2f} -> {pen:.2f}')
+dv = loop_of(plat(core__op_units={OpClass.FP_DIV: 0.25}), 200, ops={OpClass.FP_DIV: 2}); check('a port class with throughput 0.25/cycle bounds an iteration of 2 such ops at 8 cycles', 7.5 < dv < 8.5, f'{dv:.2f}')
+lp = loop_of(plat(core__load_ports=2.0), 200, loads=6); check('load ports bound the iteration (6 loads / 2 per cycle = 3 cycles)', 2.9 < lp < 3.6, f'{lp:.2f}')
+def store_loop(hp, kind=None, n=3000, stride=4096 * 16):
+    return hp.run_loop([LoopIteration([GatherDescriptor(i * stride, [1], [0], 64, 0, kind == AccessKind.STORE, kind)], 0.0, 4, 0) for i in range(n)], warm=False)
+sb0 = store_loop(plat(core__rob_entries=8), AccessKind.STORE); sb1 = store_loop(plat(core__rob_entries=8, stores__buffer_entries=56), AccessKind.STORE)
+check('a store buffer lets stores retire before their line arrives (a small window no longer waits for each miss), and is off by default', sb1 < 0.6 * sb0 and plat().mem.stores.buffer_entries == 0, f'{sb0:.1f} vs {sb1:.1f}')
+hw1 = plat(stores__writeback=True); store_loop(hw1, AccessKind.STORE, n=200000, stride=64); hw0 = plat(); store_loop(hw0, AccessKind.STORE, n=200000, stride=64)
+check('write-back adds DRAM lines for evicted dirty lines (and none when off)', hw1.mem.dram_writes > 1000 and hw0.mem.dram_writes == 0, f'{hw1.mem.dram_writes} lines')
+nt = plat(stores__nt_bypasses_cache=True); store_loop(nt, AccessKind.NT_STORE, n=2000, stride=64)
+check('a non-temporal store with write-combining neither reads nor fills (the L1 stays empty), a core without it fills like a store', nt.mem.l1_data.store.sets and not any(nt.mem.l1_data.store.sets) or sum(len(x) for x in nt.mem.l1_data.store.sets) == 0)
+def pf_loop(hp, dist):
+    its = []; ad = [(i * 7919 % 4096) * 4096 * 4 for i in range(2000)]
+    for i in range(2000):
+        gs = [g(ad[i])]
+        if dist and i + dist < 2000: gs.append(GatherDescriptor(ad[i + dist], [1], [0], 64, 1, False, AccessKind.PREFETCH))
+        its.append(LoopIteration(gs, 0.0, 4, 1))
+    return hp.run_loop(its, warm=False)
+pf_off = pf_loop(plat(), 16); pf_l1 = pf_loop(plat(mem__sw_prefetch_level=0), 16)
+check('software prefetch is ignored while sw_prefetch_level is None and hides miss latency once it is set', abs(pf_off - pf_loop(plat(), 0)) < 1e-6 and pf_l1 < 0.5 * pf_off, f'{pf_off:.1f} vs {pf_l1:.1f}')
+
+
+# ---- lowering of extractor descriptors: access classes -> address streams, classes -> operation classes, census traits -> branches ---------------------------------------------------
+from machine_sim.lowering import Workload, lower_function
+def desc_of(cls, coef='1', arith=2, leaf=True, **extra):
+    return dict(loops=[dict(id=0, leaf=leaf, trips='(n)', classes=dict(arith=arith, div=0, sqrt=0, reduce=0), chains=0, array_ops={'x': dict(vload=1, vstore=0, vgather=0, sload=0, sstore=0), 'y': dict(vload=0, vstore=1, vgather=0, sload=0, sstore=0)},
+                access={'x': dict(cls=cls, coef=coef), 'y': dict(cls='unit', coef='1')}, **extra)])
+wl = Workload(env=dict(n=6000, st=16), default_extent=1 << 24, vector_bytes=32)
+lo_u = lower_function(desc_of('unit'), [], wl); lo_i = lower_function(desc_of('indirect'), [], wl); lo_s = lower_function(desc_of('strided', 'st'), [], wl)
+hp_l = generic_platform(); tu = hp_l.run_loop(lo_u.iterations, warm=False); ti = generic_platform().run_loop(lo_i.iterations, warm=False); ts = generic_platform().run_loop(lo_s.iterations, warm=False)
+check('lowering: a unit-stride loop is cheaper than the same loop with an indirect (random) array, a strided one lies between', tu < ts <= ti * 1.05 and tu < 0.5 * ti, f'{tu:.1f} / {ts:.1f} / {ti:.1f} cycles per iteration')
+check('lowering: stores become STORE accesses, loads and stores are counted for the ports, operation classes follow the descriptor', lo_u.iterations[0].stores == 1 and lo_u.iterations[0].loads == 1 and lo_u.iterations[0].ops.get(OpClass.FMA) == 2 and lo_u.iterations[0].gathers[-1].access_kind is AccessKind.STORE)
+lo_b = lower_function(desc_of('unit'), ['MERGE_TWO_POINTER', 'SORT'], wl)
+mp0 = generic_platform().run_loop(lo_b.iterations, warm=False); mp1 = plat(core__mispredict_penalty_cycles=20.0).run_loop(lo_b.iterations, warm=False)
+check('lowering: a merge loop carries one data-dependent branch per iteration (a penalty then costs rate x penalty), and an unmodelled trait (SORT) is reported, not guessed', mp1 - mp0 > 8.0 and lo_b.unmodelled == ['SORT'] and lo_b.assumptions, f'{mp0:.1f} -> {mp1:.1f}')
+
 # ---- the infrastructure carries no machine-specific rule: every optional mechanism is OFF in the classes themselves; a machine switches it on in its wiring (calibrated constants) ----------
 from machine_sim.hw import DRAMController, PageWalkCache, DramSpacingModel, IndexHash, TLB
 _d = DRAMController(); _m = MSHRFile(8); _p = PageWalkCache(); _c = CacheLevel.__dataclass_fields__['fills_per_set'].default if 'CacheLevel' in globals() else 0

@@ -43,6 +43,27 @@ class DramSpacingModel(Enum):
                       # 24 chains, DRAM span, huge pages): entries(s) = mshr_entries x ns(64 B) / ns(s). A channel / bank-group interleaving signature, not a mechanism
 
 
+class OpClass(Enum):
+    """execution-port classes of a loop body (the units a core simulator gives a throughput and a latency); the machine wiring sets `CorePipeline.op_units` / `op_latency` per class"""
+    FMA = 0           # vector fused multiply-add / add / mul
+    VEC_ALU = 1       # vector integer / logic / compare / min / max / blend
+    SHUFFLE = 2       # permutes, horizontal reductions (one port on most Intel cores)
+    FP_DIV = 3        # vector or scalar floating-point divide (partly pipelined divider)
+    INT_DIV = 4       # scalar integer divide / modulo
+    TRANSCENDENTAL = 5    # libm call (exp, log, tanh ...): a fixed number of cycles per call
+    BIT = 6           # popcount / ctz / pdep-like scalar bit operations
+    MASKED = 7        # masked loads/stores, compress, compare-to-mask
+    FP_SQRT = 8       # vector or scalar square root
+
+
+class AccessKind(Enum):
+    """what an access does to the hierarchy"""
+    LOAD = 0
+    STORE = 1         # read-for-ownership (write-allocate), the line becomes dirty
+    NT_STORE = 2      # non-temporal / streaming store: write-combined, no read, no cache fill (honoured only when StorePath.nt_bypasses_cache)
+    PREFETCH = 3      # software prefetch instruction: fetches into `MemorySubsystem.sw_prefetch_level` and above, never waited for (ignored when that is None)
+
+
 class FramePolicy(Enum):
     RANDOM = 0        # physical frames of 4 KiB pages are scattered (a fresh process)
     SEQUENTIAL = 1    # frames handed out consecutively
@@ -69,11 +90,12 @@ class SetAssocLRU:
         if tag in s: s.move_to_end(tag); return True
         return False
 
-    def insert(self, set_idx: int, tag: int) -> None:
-        s = self._set(set_idx)
-        if tag in s: s.move_to_end(tag); return
-        if len(s) >= self.ways: s.popitem(last=False)          # evict the true least recently used
-        s[tag] = True
+    def insert(self, set_idx: int, tag: int) -> Optional[int]:
+        """installs the tag; returns the tag it evicted (None: nothing)"""
+        s = self._set(set_idx); victim = None
+        if tag in s: s.move_to_end(tag); return None
+        if len(s) >= self.ways: victim = s.popitem(last=False)[0]          # evict the true least recently used
+        s[tag] = True; return victim
 
     def access(self, set_idx: int, tag: int) -> bool:
         hit = self.contains(set_idx, tag)
@@ -89,6 +111,12 @@ class GatherDescriptor:
     elem_size: int
     stream: int = 0                 # instruction identity: a stride prefetcher trains per load instruction
     is_write: bool = False
+    kind: Optional["AccessKind"] = None      # None: LOAD, or STORE when is_write; NT_STORE / PREFETCH explicit
+
+    @property
+    def access_kind(self) -> "AccessKind": return self.kind if self.kind is not None else (AccessKind.STORE if self.is_write else AccessKind.LOAD)
+    @property
+    def writes(self) -> bool: return self.access_kind in (AccessKind.STORE, AccessKind.NT_STORE)
 
     def addresses(self) -> List[int]:
         addrs = [self.base_addr]
@@ -228,7 +256,7 @@ class CacheLevel:
         return ((vaddr if self.is_vipt else paddr) // self.line_size) % self.store.num_sets, paddr // self.line_size
 
     def contains(self, vaddr: int, paddr: int) -> bool: s, t = self._key(vaddr, paddr); return self.store.contains(s, t)
-    def fill(self, vaddr: int, paddr: int) -> None: s, t = self._key(vaddr, paddr); self.store.insert(s, t)
+    def fill(self, vaddr: int, paddr: int) -> Optional[int]: s, t = self._key(vaddr, paddr); return self.store.insert(s, t)           # the evicted physical line (None: nothing)
     def access(self, vaddr: int, paddr: int = 0) -> bool: s, t = self._key(vaddr, paddr or vaddr); return self.store.access(s, t)
 
     def alias_stall(self, vaddr: int, is_write: bool) -> float:
@@ -280,6 +308,7 @@ class Prefetcher:
     min_train: int = 2
     distance: int = 4
     boundary_bytes: int = 4096
+    trains_on_stores: bool = False       # the engines also train on, and prefetch for, store (read-for-ownership) streams (the L2 streamer does on Intel); False: stores are demand misses only
     max_stride_bytes: Optional[int] = None      # largest stride the stride engine follows (None: unlimited; 0: stride engine off)
     def __post_init__(self): self._stride: "OrderedDict[int, list]" = OrderedDict(); self._stream: "OrderedDict[int, list]" = OrderedDict(); self.issued = 0
 
@@ -293,7 +322,7 @@ class Prefetcher:
 
     def observe_and_prefetch(self, desc: GatherDescriptor, mmu: VirtualMemoryMMU, l2: CacheLevel) -> List[int]:
         out: List[int] = []; ls = l2.line_size
-        if not (self.stream_enabled or self.stride_enabled) or desc.is_write: return out
+        if not (self.stream_enabled or self.stride_enabled) or (desc.writes and not self.trains_on_stores) or desc.access_kind is AccessKind.PREFETCH: return out
         for a in desc.addresses():
             line = a // ls
             if self.stride_enabled:
@@ -350,6 +379,15 @@ class CoherenceFabric:
 # memory subsystem
 # ----------------------------------------------------------------------------------------------------------------------------------------------------------------
 @dataclass
+class StorePath:
+    """what happens to stores. Every field is off in the infrastructure (a store is then a load that takes a fill-buffer entry, as before); a machine switches each on in its wiring."""
+    drain_in_order: bool = False          # the buffer drains in program order (x86 total store order): a store leaves no earlier than the one before it, so a store that misses holds back every younger store
+    buffer_entries: int = 0               # store-buffer entries (0: none, a store is waited for like a load); a store retires into the buffer and drains in the background, the loop stalls only when it is full
+    writeback: bool = False               # a dirty line leaving the last cache level is written to DRAM: one more line on the channel and in the bandwidth floor
+    nt_bypasses_cache: bool = False       # a non-temporal store is write-combined: no read of the line, no fill, one line written to DRAM
+
+
+@dataclass
 class AccessRecord:
     level: int                # index of the level that supplied the line (len(levels) = DRAM)
     data_cycles: float
@@ -359,6 +397,8 @@ class AccessRecord:
     walk_fb: bool = False     # the walk holds a fill-buffer entry (PageWalkCache.walk_holds_fill_buffer and its fetch missed L1)
     vaddr: int = 0            # virtual address (VIPT set index)
     dram_cap: int = 0         # fill-buffer entries this DRAM miss may use (DramSpacingModel.CURVE; 0 = all)
+    kind: Optional["AccessKind"] = None      # None: LOAD
+    wb: int = 0               # dirty lines written back to DRAM because this access's fills evicted them (StorePath.writeback)
 
 
 @dataclass
@@ -372,7 +412,9 @@ class MemorySubsystem:
     mshrs: MSHRFile
     extra_levels: List[CacheLevel] = field(default_factory=list)       # optional levels beyond the LLC (L4 / eDRAM)
     clock_ghz: float = 3.0                                              # set by HardwarePlatform from the core
-    def __post_init__(self): self.dram_lines = 0; self.dram_line_cycles = 0.0; self._recent = deque(maxlen=max(2, self.mshrs.max_entries))
+    stores: StorePath = field(default_factory=StorePath)
+    sw_prefetch_level: Optional[int] = None                             # first cache level a software prefetch fills (0 = L1); None: software prefetches are ignored
+    def __post_init__(self): self.dram_lines = 0; self.dram_line_cycles = 0.0; self._recent = deque(maxlen=max(2, self.mshrs.max_entries)); self._dirty: set = set(); self._wb = 0; self.dram_writes = 0
 
     @property
     def levels(self) -> List[CacheLevel]: return [l for l in [self.l1_data, self.l2_unified, self.llc, *self.extra_levels] if l is not None]
@@ -380,34 +422,47 @@ class MemorySubsystem:
     def level_cycles(self, idx: int) -> float:
         lv = self.levels; return lv[idx].latency_cycles if idx < len(lv) else self.dram.line_cycles(self.clock_ghz)
 
+    def _fill(self, i: int, vaddr: int, paddr: int) -> None:
+        """fills level i; a dirty line that leaves the last level is written back (StorePath.writeback: counted in `_wb`, charged to the next access record)"""
+        lv = self.levels; v = lv[i].fill(vaddr, paddr)
+        if i == len(lv) - 1 and v is not None and v in self._dirty: self._dirty.discard(v); self._wb += 1; self.dram_writes += 1; self.dram_lines += 1
+
     def load(self, vaddr: int, paddr: int, start: int = 0) -> Tuple[int, float]:
         """first level >= start that holds the line (len(levels) = DRAM) and its latency; fills the levels from `start` up to it"""
         lv = self.levels; hit = len(lv)
         for i in range(start, len(lv)):
             if lv[i].contains(vaddr, paddr): hit = i; break
-        for i in range(start, hit): lv[i].fill(vaddr, paddr)
+        for i in range(start, hit): self._fill(i, vaddr, paddr)
         if hit == len(lv): self.dram_lines += 1
         return hit, self.level_cycles(hit)
 
     def access_gather(self, desc: GatherDescriptor) -> List[AccessRecord]:
         """functional access of one gather (state updates, no timing composition): one record per distinct line"""
         recs = []; ls = self.l1_data.line_size
+        kind = desc.access_kind; wb_on = self.stores.writeback
+        if kind is AccessKind.NT_STORE and not self.stores.nt_bypasses_cache: kind = AccessKind.STORE          # a core without write-combining treats it as an ordinary store
+        if kind is AccessKind.PREFETCH and self.sw_prefetch_level is None: return recs
         for line in desc.lines(ls):
-            va = line * ls; pa, tlb, walk = self.mmu.translate(va); pwc = self.mmu.pwc; wfb = walk > 0 and pwc.walk_holds_fill_buffer and pwc.last_missed_l1; level, cyc = self.load(va, pa)
-            cyc += self.l1_data.alias_stall(va, desc.is_write); cap = 0
+            va = line * ls; pa, tlb, walk = self.mmu.translate(va); pwc = self.mmu.pwc; wfb = walk > 0 and pwc.walk_holds_fill_buffer and pwc.last_missed_l1
+            if kind is AccessKind.NT_STORE and self.stores.nt_bypasses_cache:                 # write-combined: no read, no fill, one line to DRAM
+                self.dram_lines += 1; self.dram_writes += 1; recs.append(AccessRecord(len(self.levels), 0.0, tlb, walk, pa, wfb, va, 0, kind)); continue
+            start = self.sw_prefetch_level if kind is AccessKind.PREFETCH else 0
+            level, cyc = self.load(va, pa, start)
+            if kind is AccessKind.STORE and wb_on: self._dirty.add(pa // ls)
+            cyc += self.l1_data.alias_stall(va, desc.writes); cap = 0
             if level == len(self.levels) and self.dram.spacing_model is DramSpacingModel.CURVE and self.dram.spacing_curve:
                 ln = pa // ls; x = 0                                                             # spacing of the recent DRAM misses: the lowest address bit in which they differ
                 for o in self._recent: x |= o ^ ln
                 self._recent.append(ln)
                 sp = ls << ((x & -x).bit_length() - 1) if x else self.dram.spacing_curve[-1][0]
                 cap = max(1, round(self.mshrs.max_entries * self.dram.spacing_curve[0][1] / self.dram.spacing_ns(sp)))
-            recs.append(AccessRecord(level, cyc, tlb, walk, pa, wfb, va, cap))
+            recs.append(AccessRecord(level, cyc, tlb, walk, pa, wfb, va, cap, kind, self._wb)); self._wb = 0
         if self.l2_unified is not None:
             for a in self.prefetcher.observe_and_prefetch(desc, self.mmu, self.l2_unified):
                 pa = self.mmu.physical(a)
                 present = any(l.contains(a, pa) for l in self.levels[1:])
                 if not present: self.dram_lines += 1
-                for l in self.levels[1:]: l.fill(a, pa)
+                for i in range(1, len(self.levels)): self._fill(i, a, pa)
         return recs
 
     def execute_gather(self, desc: GatherDescriptor) -> float:
@@ -427,6 +482,13 @@ class LoopIteration:
     dep_distance: int = 0                    # addresses depend on the result of iteration i - dep_distance (0 = independent)
     coherence: List[Tuple[int, bool]] = field(default_factory=list)      # (line, is_false_sharing) ownership transfers of this iteration
     waiting_uops: int = 0                    # uops of the iteration that wait for an operand (dependent chain): they occupy the scheduler, not only the reorder buffer
+    ops: Dict[OpClass, int] = field(default_factory=dict)      # operations per execution-port class (used when the core has `op_units`)
+    chain: Dict[OpClass, int] = field(default_factory=dict)    # operations of the loop-carried dependence chain per class (latency-bound; used when the core has `op_latency`)
+    loads: int = 0                           # load / store micro-ops (used when the core has `load_ports` / `store_ports`)
+    stores: int = 0
+    branches: float = 0.0                    # conditional branches of the iteration whose outcome the front end must guess ...
+    mispredict_rate: float = 0.0             # ... and the probability that a guess is wrong (the workload's data decides it; the core only knows the penalty)
+    first_touch_pages: int = 0               # pages of fresh memory this iteration touches for the first time (each costs one minor fault, serial)
 
 
 @dataclass
@@ -437,11 +499,28 @@ class CorePipeline:
     loop_overhead_cycles: float = 2.0
     fma_latency_cycles: float = 4.0
     scheduler_entries: Optional[int] = None      # reservation-station capacity for waiting uops (None: not a limit beyond the reorder buffer)
+    op_units: Dict[OpClass, float] = field(default_factory=dict)       # throughput (operations per cycle) per port class; empty: the iteration's `compute_cycles` is all
+    op_latency: Dict[OpClass, float] = field(default_factory=dict)     # latency (cycles) per class, for a loop-carried chain
+    load_ports: float = 0.0                      # loads per cycle (0: not a limit)
+    store_ports: float = 0.0                     # stores per cycle (0: not a limit)
+    issue_width: float = 0.0                     # micro-ops per cycle the front end / allocator delivers (0: not a limit)
+    mispredict_penalty_cycles: float = 0.0       # cycles from the resolution of a mispredicted branch until the front end delivers correct-path work (0: branches are free)
+
+    def port_cycles(self, it: "LoopIteration") -> float:
+        """cycles the iteration needs at its busiest port / unit class, and its dependence chain at the class latencies"""
+        c = it.uops / self.issue_width if self.issue_width > 0 else 0.0
+        for k, n in it.ops.items():
+            u = self.op_units.get(k, 0.0)
+            if u > 0 and n: c = max(c, n / u)
+        if self.load_ports > 0 and it.loads: c = max(c, it.loads / self.load_ports)
+        if self.store_ports > 0 and it.stores: c = max(c, it.stores / self.store_ports)
+        if self.op_latency and it.chain: c = max(c, sum(n * self.op_latency.get(k, 0.0) for k, n in it.chain.items()))
+        return c
 
     def execute_ops(self, fmas: int, nops: int = 0) -> float: return fmas / self.fma_units + nops / 4.0 + self.loop_overhead_cycles
     def chain_cycles(self, fmas: int) -> float: return fmas * self.fma_latency_cycles          # dependent accumulator chain
 
-    def schedule(self, iters: List[LoopIteration], recs: List[List[AccessRecord]], mem: MemorySubsystem, fabric: CoherenceFabric, dram_lines: float = 0.0) -> float:
+    def schedule(self, iters: List[LoopIteration], recs: List[List[AccessRecord]], mem: MemorySubsystem, fabric: CoherenceFabric, dram_lines: float = 0.0, fault_cycles: float = 0.0) -> float:
         """Overlap of compute and memory follows from the resources, not from a parameter: the reorder window and the scheduler (iteration i cannot start before i-k is done, k = min(rob_entries // uops, scheduler_entries // waiting_uops)), the
         fill-buffer pool (an L1 miss holds an entry for its latency) and the walker pool (a walk holds a walker; the miss of the same access starts after it)."""
         n = len(iters); done = [0.0] * n; issue = 0.0; pwc = mem.mmu.pwc; line_free: Dict[int, float] = {}
@@ -449,15 +528,29 @@ class CorePipeline:
         nlev = len(mem.levels); bus = mem.dram.channel_queue; xfer = mem.dram.transfer_cycles(self.clock_ghz); bus_free = 0.0
         levs = mem.levels; crowd = any(L.fills_per_set for L in levs); set_q: Dict[Tuple[int, int], List[float]] = {}
         banks = bool(mem.dram.bank_masks) and mem.dram.bank_busy_ns > 0; busy = mem.dram.bank_busy_ns * self.clock_ghz; bank_free: Dict[int, float] = {}; open_row: Dict[int, int] = {}
+        sbn = mem.stores.buffer_entries; sb = [0.0] * sbn; heapq.heapify(sb); sb_last = 0.0; sb_ord = mem.stores.drain_in_order; ports = bool(self.op_units or self.load_ports or self.store_ports or self.op_latency or self.issue_width)
         for i, (it, rs) in enumerate(zip(iters, recs)):
             k = max(1, self.rob_entries // max(1, it.uops))
             if self.scheduler_entries and it.waiting_uops: k = max(1, min(k, self.scheduler_entries // it.waiting_uops))
             s = issue
             if i - k >= 0 and done[i - k] > s: s = done[i - k]
             if it.dep_distance and i - it.dep_distance >= 0 and done[i - it.dep_distance] > s: s = done[i - it.dep_distance]
-            fin = s + it.compute_cycles
+            cc = max(it.compute_cycles, self.port_cycles(it)) if ports else it.compute_cycles
+            if it.first_touch_pages and fault_cycles: s += it.first_touch_pages * fault_cycles          # minor faults are serial kernel work
+            fin = s + cc; resolve = fin
             for r in rs:
+                kd = r.kind; is_st = sbn > 0 and kd is not None and kd in (AccessKind.STORE, AccessKind.NT_STORE); pf = kd is AccessKind.PREFETCH
                 t = s + r.tlb_cycles
+                if is_st: sm = heapq.heappop(sb); t = t if t > sm else sm; s_in = t                            # a store needs a store-buffer entry; it waits for one only when all are in use
+                if kd is AccessKind.NT_STORE:                                                                  # write-combined line: a fill-buffer entry for the transfer, no read
+                    m = heapq.heappop(ms); t = (t if t > m else m) + r.walk_cycles
+                    if bus: t = max(t, bus_free) + xfer; bus_free = t
+                    else: t += xfer
+                    heapq.heappush(ms, t)
+                    if is_st:
+                        td = t if (t > sb_last or not sb_ord) else sb_last; sb_last = td; heapq.heappush(sb, td); t = s_in
+                    if t > fin and not pf: fin = t
+                    continue
                 early = mem.mshrs.allocate_before_walk and (r.level > 0 or mem.mshrs.hits_consume_entry or r.walk_cycles > 0)
                 if early:                                                                              # one entry for walk + fill, taken before the walk
                     if r.dram_cap and r.dram_cap < len(ms):
@@ -494,11 +587,17 @@ class CorePipeline:
                 else:
                     t += r.data_cycles
                     if early: heapq.heappush(ms, t)                                                     # a walk that ended in an L1 hit releases its entry
-                if t > fin: fin = t
+                if r.wb and bus: bus_free = max(bus_free, t) + r.wb * xfer                               # dirty lines written back by this access's fills share the channel
+                if is_st:
+                    td = t if (t > sb_last or not sb_ord) else sb_last; sb_last = td; heapq.heappush(sb, td); t = s_in                  # the store retires into the buffer: the iteration waits only for the entry
+                if t > fin and not pf: fin = t                                                           # a software prefetch is never waited for
             for line, fs in it.coherence:           # an ownership transfer holds a fill-buffer entry; transfers of the SAME line serialize (ping-pong), different lines overlap
                 m = heapq.heappop(ms); t0 = max(s, m, line_free.get(line, 0.0)); t = t0 + fabric.transfer_ownership(line, fs); heapq.heappush(ms, t); line_free[line] = t
                 if t > fin: fin = t
-            done[i] = fin; issue = s + it.compute_cycles
+            done[i] = fin; issue = s + cc
+            q = min(1.0, it.branches * it.mispredict_rate)
+            if q > 0 and self.mispredict_penalty_cycles > 0:                                                # a wrong guess is found when the branch's inputs have arrived; the front end then needs the penalty
+                issue = (1.0 - q) * issue + q * (max(fin, issue) + self.mispredict_penalty_cycles)
         total = max(done) if n else 0.0
         return max(total, mem.dram.bandwidth_floor_cycles(dram_lines, self.clock_ghz))
 
@@ -521,6 +620,6 @@ class HardwarePlatform:
             for it in (iterations if warmup is None else warmup):
                 for g in it.gathers: self.mem.access_gather(g)
         d0 = self.mem.dram_lines; recs = [[r for g in it.gathers for r in self.mem.access_gather(g)] for it in iterations]
-        return self.core.schedule(iterations, recs, self.mem, self.fabric, self.mem.dram_lines - d0) / max(1, len(iterations))
+        return self.core.schedule(iterations, recs, self.mem, self.fabric, self.mem.dram_lines - d0, self.os_mm.minor_fault_cycles) / max(1, len(iterations))
 
     def cycles_to_ns(self, cycles: float) -> float: return cycles / self.core.clock_ghz

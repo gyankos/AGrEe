@@ -8,7 +8,7 @@ import json, os, sys
 from enum import Enum
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from machine_sim.adapters import generic_platform
-from machine_sim.hw import PageWalkCache, Prefetcher, VirtualMemoryMMU
+from machine_sim.hw import PageWalkCache, Prefetcher, VirtualMemoryMMU, OpClass, StorePath
 
 
 def coerce(v):
@@ -30,6 +30,16 @@ def parameters(constants):
         if b in c: put(a, int(c[b]) if isinstance(c[b], (int,)) or a.endswith(('_bytes', '_assoc', '_entries', 'size', '_walkers')) else c[b], pv[b])
     for a, b in (('l1_cycles', 'l1_ns'), ('l2_cycles', 'l2_ns'), ('llc_cycles', 'llc_ns'), ('dtlb_l2_latency', 'dtlb_l2_latency_ns'), ('fma_latency_cycles', 'fma_lat_ns')):
         if b in c: put(a, c[b] * clock, pv[b] + ' (ns x clock)')
+    for a, b in (('mispredict_penalty_cycles', 'mispredict_penalty_ns'), ('minor_fault_cycles', 'minor_fault_ns')):
+        if b in c: put(a, c[b] * clock, pv[b] + ' (ns x clock)')
+    for cls in ('FMA', 'VEC_ALU', 'SHUFFLE', 'FP_DIV', 'FP_SQRT', 'INT_DIV', 'TRANSCENDENTAL', 'BIT', 'MASKED'):          # per-class throughput (operations per cycle) and latency (cycles)
+        if f'op_tp_ns_{cls}' in c: P.setdefault('op_units', {})[cls] = 1.0 / (c[f'op_tp_ns_{cls}'] * clock); src['op_units'] = 'measured (1 / (ns per operation x clock))'
+        if f'op_lat_ns_{cls}' in c: P.setdefault('op_latency', {})[cls] = c[f'op_lat_ns_{cls}'] * clock; src['op_latency'] = 'measured (ns x clock)'
+    for a in ('load_ports', 'store_ports', 'issue_width'):
+        if f'{a}_per_cycle' in c: put(a, c[f'{a}_per_cycle'], pv[f'{a}_per_cycle'])
+        elif a == 'issue_width' and 'issue_per_cycle' in c: put(a, c['issue_per_cycle'], pv['issue_per_cycle'])
+    for a in ('store_buffer_entries', 'store_drain_in_order', 'dram_writeback', 'nt_stores_bypass_cache', 'sw_prefetch_level', 'prefetch_stores'):          # store path and software prefetch: rule flags chosen by calibration (absent = off)
+        if a in c: put(a, c[a], pv[a])
     if 'fma_tp_ns' in c: put('fma_units', max(1, round(1.0 / (c['fma_tp_ns'] * clock))), 'derived (1 / (throughput ns x clock))')
     return P, src
 
@@ -38,7 +48,7 @@ def platform_from_constants(path, **overrides):
     constants = json.load(open(path)); P, src = parameters(constants); nested = {k: v for k, v in overrides.items() if '.' in k}; P.update({k: v for k, v in overrides.items() if '.' not in k})
     hp = generic_platform(**P)
     for k, v in nested.items():
-        comp, attr = k.split('.', 1); obj = {'pwc': hp.mem.mmu.pwc, 'prefetcher': hp.mem.prefetcher, 'mmu': hp.mem.mmu, 'mshrs': hp.mem.mshrs, 'os': hp.os_mm, 'core': hp.core, 'dram': hp.mem.dram}[comp]
+        comp, attr = k.split('.', 1); obj = {'pwc': hp.mem.mmu.pwc, 'prefetcher': hp.mem.prefetcher, 'mmu': hp.mem.mmu, 'mshrs': hp.mem.mshrs, 'os': hp.os_mm, 'core': hp.core, 'dram': hp.mem.dram, 'stores': hp.mem.stores, 'mem': hp.mem}[comp]
         old = getattr(obj, attr)
         if isinstance(old, Enum) and isinstance(v, str): v = type(old)[v.upper()]
         setattr(obj, attr, v)
@@ -48,7 +58,8 @@ def platform_from_constants(path, **overrides):
 def emit_code(P):
     g = lambda k, d: P.get(k, d)
     return f"""hw = HardwarePlatform(
-    core=CorePipeline(rob_entries={g('rob_entries', 256)}, fma_units={g('fma_units', 2)}, clock_ghz={g('clock_ghz', 3.0)}, fma_latency_cycles={g('fma_latency_cycles', 4.0):.3f}, scheduler_entries={g('scheduler_entries', None)}),
+    core=CorePipeline(rob_entries={g('rob_entries', 256)}, fma_units={g('fma_units', 2)}, clock_ghz={g('clock_ghz', 3.0)}, fma_latency_cycles={g('fma_latency_cycles', 4.0):.3f}, scheduler_entries={g('scheduler_entries', None)},
+                      op_units={{{', '.join(f'OpClass.{k}: {v:.4f}' for k, v in g('op_units', {}).items())}}}, op_latency={{{', '.join(f'OpClass.{k}: {v:.3f}' for k, v in g('op_latency', {}).items())}}}, load_ports={g('load_ports', 0.0)}, store_ports={g('store_ports', 0.0)}, issue_width={g('issue_width', 0.0)}, mispredict_penalty_cycles={g('mispredict_penalty_cycles', 0.0):.3f}),
     mem=MemorySubsystem(
         mmu=VirtualMemoryMMU(page_size={g('page_size', 4096)}, thp_enabled=False, huge_page_size={g('huge_page_size', 2 << 20)},
                              dtlb_l1=TLB("dTLB_L1", entries={g('dtlb_l1_entries', 64)}, associativity=4),
@@ -58,10 +69,11 @@ def emit_code(P):
         l2_unified=CacheLevel("L2", {g('l2_size_bytes', 524288)}, {g('line', 64)}, {g('l2_assoc', 8)}, {g('l2_cycles', 14.0):.3f}, fills_per_set={g('l2_fills_per_set', 0)}),
         llc=CacheLevel("LLC", {g('llc_size_bytes', 16777216)}, {g('line', 64)}, {g('llc_assoc', 16)}, {g('llc_cycles', 45.0):.3f}),
         dram=DRAMController(base_latency_ns={g('dram_latency_ns', 65.0):.2f}, peak_bandwidth_gbps={g('dram_bandwidth_gbps', 40.0):.2f}, line_size={g('line', 64)}, bank_masks={tuple(g('dram_bank_masks', ()))}, row_shift={g('dram_row_shift', 18)}, bank_busy_ns={g('dram_bank_busy_ns', 0.0)}, channel_queue={bool(g('dram_channel_queue', True))}, spacing_model=DramSpacingModel.{g('dram_spacing_model', 'NONE')}, spacing_curve={tuple(tuple(x) for x in g('dram_spacing_curve', ()))}),
-        prefetcher=Prefetcher(),
+        prefetcher=Prefetcher(trains_on_stores={bool(g('prefetch_stores', False))}),
         mshrs=MSHRFile(max_entries={g('mshr_entries', 16)}, allocate_before_walk={bool(g('mshr_alloc_before_walk', False))}),
+        stores=StorePath(buffer_entries={g('store_buffer_entries', 0)}, drain_in_order={bool(g('store_drain_in_order', False))}, writeback={bool(g('dram_writeback', False))}, nt_bypasses_cache={bool(g('nt_stores_bypass_cache', False))}), sw_prefetch_level={g('sw_prefetch_level', None)},
     ),
-    os_mm=OSPageManager({'' if g('frame_contiguity', None) is None else f"frame_policy=FramePolicy.CONTIGUOUS_RUNS, contiguity={g('frame_contiguity', 0.0):.3f}"}),
+    os_mm=OSPageManager(minor_fault_cycles={g('minor_fault_cycles', 1500.0):.1f}{'' if g('frame_contiguity', None) is None else f", frame_policy=FramePolicy.CONTIGUOUS_RUNS, contiguity={g('frame_contiguity', 0.0):.3f}"}),
     fabric=CoherenceFabric(),
 )"""
 
