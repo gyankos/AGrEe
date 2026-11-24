@@ -203,7 +203,7 @@ check('array loops: a DRAM stream never runs faster than the controller\'s peak 
 _rd, _ = _arr(1 << 17, state=State(resident=(('x', 1, False),))); _wr, _ = _arr(1 << 17, store=True, state=State(resident=(('x', 1, False), ('out', 1, True))))
 check('array loops: a store stream costs more than the same loop without it (RFO from the level that holds the line and the dirty victim move through that level)', _wr.cycles > 1.1 * _rd.cycles, f'{_wr.cycles:.0f} vs {_rd.cycles:.0f}')
 _nf, _ = _arr(1 << 17, store=True, state=State(resident=(('x', 1, False),))); _fr, _ = _arr(1 << 17, store=True, fresh=True, state=State(resident=(('x', 1, False),)))
-check('array loops: first touch of fresh output pages adds the minor-fault cost, one fault per page', _fr.cycles > _nf.cycles + 0.8 * ((1 << 17) * 4 / 4096) * 2000.0, f'{_fr.cycles - _nf.cycles:.0f} vs {((1 << 17) * 4 / 4096) * 2000.0:.0f}')
+check('array loops: first touch of fresh output pages adds the minor-fault cost, one fault per page (part of it hides under the misses in flight, never more than the faults themselves)', 0.5 * ((1 << 17) * 4 / 4096) * 2000.0 < _fr.cycles - _nf.cycles <= 1.05 * ((1 << 17) * 4 / 4096) * 2000.0, f'{_fr.cycles - _nf.cycles:.0f} vs {((1 << 17) * 4 / 4096) * 2000.0:.0f}')
 _s = [{'x': a} for a in (1,)]  # placeholder to keep the section self-contained
 
 # ---- the infrastructure carries no machine-specific rule: every optional mechanism is OFF in the classes themselves; a machine switches it on in its wiring (calibrated constants) ----------
