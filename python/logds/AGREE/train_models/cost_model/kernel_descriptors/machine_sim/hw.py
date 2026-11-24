@@ -28,6 +28,13 @@ class Virtualization(Enum):
     NESTED = 1        # guest of a hypervisor: two-dimensional walk, cost scaled by MMU.nested_factor
 
 
+class IndexHash(Enum):
+    """set index of a set-associative structure: LINEAR = number mod sets (the L1 dTLB on every Intel generation measured); XOR_FOLD = low log2(sets) bits XOR the next
+    log2(sets) bits (the L2 sTLB from Skylake on: XOR-7 on Skylake/Coffee Lake, XOR-8 on Broadwell Xeon; Gras et al., TLBleed, USENIX Security 2018, Table 1 and Fig. 5)"""
+    LINEAR = 0
+    XOR_FOLD = 1
+
+
 class FramePolicy(Enum):
     RANDOM = 0        # physical frames of 4 KiB pages are scattered (a fresh process)
     SEQUENTIAL = 1    # frames handed out consecutively
@@ -37,19 +44,24 @@ class FramePolicy(Enum):
 # elementary state: set-associative LRU
 # ----------------------------------------------------------------------------------------------------------------------------------------------------------------
 class SetAssocLRU:
-    def __init__(self, entries: int, ways: int):
+    def __init__(self, entries: int, ways: int, index: "IndexHash" = None):
         """capacity `entries`, nominal associativity `ways`. Hardware indexes by address BITS: the number of sets is a power of two (floor of entries / ways); a capacity that is not a power of
         two (an effective LLC of 11.8 MB) is kept by adjusting the ways per set, so that regular strides alias exactly as they do with bit indexing."""
         entries = max(1, int(entries)); nominal = max(1, int(ways)); self.num_sets = 1 << max(0, (max(1, entries // nominal)).bit_length() - 1)
         self.ways = max(1, round(entries / self.num_sets)); self.sets = [OrderedDict() for _ in range(self.num_sets)]
+        self.xor_fold = index is IndexHash.XOR_FOLD; self.bits = self.num_sets.bit_length() - 1
+
+    def _set(self, i: int) -> OrderedDict:
+        if self.xor_fold: i ^= i >> self.bits
+        return self.sets[i % self.num_sets]
 
     def contains(self, set_idx: int, tag: int) -> bool:
-        s = self.sets[set_idx % self.num_sets]
+        s = self._set(set_idx)
         if tag in s: s.move_to_end(tag); return True
         return False
 
     def insert(self, set_idx: int, tag: int) -> None:
-        s = self.sets[set_idx % self.num_sets]
+        s = self._set(set_idx)
         if tag in s: s.move_to_end(tag); return
         if len(s) >= self.ways: s.popitem(last=False)          # evict the true least recently used
         s[tag] = True
@@ -92,7 +104,8 @@ class TLB:
     entries: int
     associativity: int
     hit_latency: float = 0.0
-    def __post_init__(self): self.store = SetAssocLRU(self.entries, self.associativity)
+    index: IndexHash = IndexHash.LINEAR
+    def __post_init__(self): self.store = SetAssocLRU(self.entries, self.associativity, self.index)
     def lookup(self, vpn: int) -> bool: return self.store.access(vpn, vpn)           # True on a hit; a miss installs the translation
 
 
@@ -220,6 +233,9 @@ class DRAMController:
     def line_cycles(self, clock_ghz: float) -> float: return self.base_latency_ns * clock_ghz
     def transfer(self, bytes_count: int, clock_ghz: float = 3.0) -> float: return self.base_latency_ns * clock_ghz + bytes_count / self.peak_bandwidth_gbps * clock_ghz
     def bandwidth_floor_cycles(self, lines: float, clock_ghz: float) -> float: return lines * self.line_size / self.peak_bandwidth_gbps * clock_ghz
+    channel_queue: bool = True          # demand lines from DRAM share one transfer channel: a line occupies it for line / bandwidth, so k misses issued together wait
+                                        # (k + 1) / 2 transfers on average (Van den Steen & Eeckhout, memory-bus contention, thesis eq. 4.5); False: bandwidth floor only
+    def transfer_cycles(self, clock_ghz: float) -> float: return self.line_size / self.peak_bandwidth_gbps * clock_ghz
 
 
 @dataclass
@@ -385,6 +401,7 @@ class CorePipeline:
         fill-buffer pool (an L1 miss holds an entry for its latency) and the walker pool (a walk holds a walker; the miss of the same access starts after it)."""
         n = len(iters); done = [0.0] * n; issue = 0.0; pwc = mem.mmu.pwc; line_free: Dict[int, float] = {}
         wk = [0.0] * max(1, pwc.walkers); ms = [0.0] * max(1, mem.mshrs.max_entries); heapq.heapify(wk); heapq.heapify(ms)
+        nlev = len(mem.levels); bus = mem.dram.channel_queue; xfer = mem.dram.transfer_cycles(self.clock_ghz); bus_free = 0.0
         for i, (it, rs) in enumerate(zip(iters, recs)):
             k = max(1, self.rob_entries // max(1, it.uops))
             if self.scheduler_entries and it.waiting_uops: k = max(1, min(k, self.scheduler_entries // it.waiting_uops))
@@ -398,7 +415,10 @@ class CorePipeline:
                     w = heapq.heappop(wk); t0 = t if t > w else w; t = t0 + r.walk_cycles; heapq.heappush(wk, t)
                     if not pwc.serialize_with_miss: t = s
                 if r.level > 0 or mem.mshrs.hits_consume_entry:
-                    m = heapq.heappop(ms); t0 = t if t > m else m; t = t0 + r.data_cycles; heapq.heappush(ms, t)
+                    m = heapq.heappop(ms); t0 = t if t > m else m; t = t0 + r.data_cycles               # a full fill-buffer pool delays the miss until an entry frees (thesis eq. 4.4)
+                    if r.level == nlev and bus:
+                        t = t if t > bus_free + xfer else bus_free + xfer; bus_free = t                  # the line's transfer on the channel (eq. 4.5)
+                    heapq.heappush(ms, t)
                 else: t += r.data_cycles
                 if t > fin: fin = t
             for line, fs in it.coherence:           # an ownership transfer holds a fill-buffer entry; transfers of the SAME line serialize (ping-pong), different lines overlap

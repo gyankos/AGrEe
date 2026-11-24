@@ -26,8 +26,8 @@ def parameters(constants):
     def put(name, value, how): P[name] = value; src[name] = how
     for a, b in (('line', 'line'), ('page_size', 'page_size'), ('huge_page_size', 'huge_page_size'), ('l1_size_bytes', 'l1_size_bytes'), ('l2_size_bytes', 'l2_size_bytes'), ('llc_size_bytes', 'llc_size_bytes'),
                  ('l1_assoc', 'l1_assoc'), ('l2_assoc', 'l2_assoc'), ('llc_assoc', 'llc_assoc'), ('mshr_entries', 'mshr_entries'), ('rob_entries', 'rob_entries'), ('scheduler_entries', 'scheduler_entries'), ('dtlb_l1_entries', 'dtlb_l1_entries'),
-                 ('dtlb_l2_entries', 'dtlb_l2_entries'), ('dram_latency_ns', 'dram_ns'), ('dram_bandwidth_gbps', 'dram_bandwidth_gbps')):
-        if b in c: put(a, int(c[b]) if isinstance(c[b], (int,)) or a.endswith(('_bytes', '_assoc', '_entries', 'size')) else c[b], pv[b])
+                 ('dtlb_l2_entries', 'dtlb_l2_entries'), ('dram_latency_ns', 'dram_ns'), ('dram_bandwidth_gbps', 'dram_bandwidth_gbps'), ('pwc_walkers', 'pwc_walkers'), ('dtlb_l2_index', 'dtlb_l2_index'), ('dtlb_l2_assoc', 'dtlb_l2_assoc')):
+        if b in c: put(a, int(c[b]) if isinstance(c[b], (int,)) or a.endswith(('_bytes', '_assoc', '_entries', 'size', '_walkers')) else c[b], pv[b])
     for a, b in (('l1_cycles', 'l1_ns'), ('l2_cycles', 'l2_ns'), ('llc_cycles', 'llc_ns'), ('dtlb_l2_latency', 'dtlb_l2_latency_ns'), ('fma_latency_cycles', 'fma_lat_ns')):
         if b in c: put(a, c[b] * clock, pv[b] + ' (ns x clock)')
     if 'fma_tp_ns' in c: put('fma_units', max(1, round(1.0 / (c['fma_tp_ns'] * clock))), 'derived (1 / (throughput ns x clock))')
@@ -52,8 +52,8 @@ def emit_code(P):
     mem=MemorySubsystem(
         mmu=VirtualMemoryMMU(page_size={g('page_size', 4096)}, thp_enabled=False, huge_page_size={g('huge_page_size', 2 << 20)},
                              dtlb_l1=TLB("dTLB_L1", entries={g('dtlb_l1_entries', 64)}, associativity=4),
-                             dtlb_l2=TLB("dTLB_L2", entries={g('dtlb_l2_entries', 1024)}, associativity=8, hit_latency={g('dtlb_l2_latency', 7.0):.3f}),
-                             pwc=PageWalkCache()),
+                             dtlb_l2=TLB("dTLB_L2", entries={g('dtlb_l2_entries', 1024)}, associativity={g('dtlb_l2_assoc', 8)}, index=IndexHash.{g('dtlb_l2_index', 'LINEAR')}, hit_latency={g('dtlb_l2_latency', 7.0):.3f}),
+                             pwc=PageWalkCache(walkers={g('pwc_walkers', 4)})),
         l1_data=CacheLevel("L1D", {g('l1_size_bytes', 32768)}, {g('line', 64)}, {g('l1_assoc', 8)}, {g('l1_cycles', 4.0):.3f}, is_vipt=True, has_4k_aliasing=True),
         l2_unified=CacheLevel("L2", {g('l2_size_bytes', 524288)}, {g('line', 64)}, {g('l2_assoc', 8)}, {g('l2_cycles', 14.0):.3f}),
         llc=CacheLevel("LLC", {g('llc_size_bytes', 16777216)}, {g('line', 64)}, {g('llc_assoc', 16)}, {g('llc_cycles', 45.0):.3f}),

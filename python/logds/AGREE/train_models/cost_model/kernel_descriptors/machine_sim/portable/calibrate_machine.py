@@ -154,6 +154,8 @@ def run(a, pin):
         if v: sweep.append((k, v))
     T['chain_sweep'] = sweep
     if sweep: best = min(v for _, v in sweep); put('mshr_entries', next(k for k, v in sweep if v <= 1.12 * best), 'measured', 'fewest independent chains within 12% of the best ns/access (DRAM span, huge pages)')
+    T['chain_sweep_4k'] = [(k, v) for k, v in ((k, M.run('chase', 0, far, 0, k, 0)) for k in (16, 32, 48)) if v]      # 4 KiB pages: the walks, not the fill buffers, set the floor
+    T['far_span'] = far
     bwv = M.run('bw', far, 2)
     if bwv: put('dram_bandwidth_gbps', bwv, 'measured', 'sequential vector read beyond the LLC, one core')
     # ---- TLB ladder -------------------------------------------------------------------------------------------------------------------------------------------------
@@ -173,6 +175,20 @@ def run(a, pin):
             big = [(n, v) for n, v in tl if p2 and v > 1.5 * p2 + 1.0]
             if big: put('dtlb_l2_entries', max(dtlb, big[0][0] // 2), 'measured', 'pages at which the chase leaves the second plateau')
             if tl[-1][1] > 1.5 * (p2 or base): put('page_walk_ns', tl[-1][1] - base, 'measured', 'largest page count of the ladder minus the resident plateau')
+    # ---- second-level TLB set index: TLBleed's linear-hypothesis test (Gras et al., USENIX Security 2018, sec. 4) ------------------------------------------------------
+    # K pages, one line each (L1-resident data), at a stride of 2^m pages. From 2^m >= L1 dTLB sets every access misses the L1 dTLB (constant second-level hit cost);
+    # with a LINEAR second level of S sets and W ways the pages pile into one set once S >> m pages per set exceed W, and every access walks. The first m at which the
+    # time jumps is matched against the linear prediction for every power-of-two S; no match (or no jump) means a hashed index (XOR_FOLD), as on Skylake and later.
+    pg = C.get('page_size', {}).get('value') or os.sysconf('SC_PAGE_SIZE'); Kp = 32
+    ix = [(m, M.run('chase', 3, Kp, pg << m, 1, 0)) for m in range(0, 15)]; ix = [(m, v) for m, v in ix if v]; T['stlb_index_probe'] = ix
+    e2 = C.get('dtlb_l2_entries', {}).get('value'); d1 = C.get('dtlb_l1_entries', {}).get('value') or 64
+    if len(ix) >= 10 and e2:
+        l1sets = max(1, d1 // 4); plat = statistics.median([v for m, v in ix if (1 << m) >= l1sets][:3]); jump = next((m for m, v in ix if (1 << m) >= l1sets and v > 1.5 * plat + 1.0), None)
+        first = lambda S, W: next((m for m in range(15) if -(-Kp // max(1, S >> m)) > W), None)
+        cand = [S for S in (2 ** k for k in range(4, 11)) if e2 // S >= 2 and first(S, e2 // S) == jump]
+        if jump is not None and cand:
+            S = cand[0]; put('dtlb_l2_index', 'LINEAR', 'measured', f'{Kp} pages at a stride of 2^m pages first walk at m = {jump}: linear index with {S} sets'); put('dtlb_l2_assoc', e2 // S, 'measured', f'entries / {S} linear sets')
+        else: put('dtlb_l2_index', 'XOR_FOLD', 'measured', f'first walk at m = {jump}: inconsistent with every linear index (entries {e2}): hashed set index (XOR fold)')
     # ---- reorder window ---------------------------------------------------------------------------------------------------------------------------------------------
     nops = [0, 16, 32, 64, 96, 128, 192, 256, 320, 384, 448, 512, 640, 768, 1024]; rb = [(n, M.run('rob', n)) for n in nops]; rb = [(n, v) for n, v in rb if v]; T['rob_ladder'] = rb
     if len(rb) > 5:
@@ -187,7 +203,36 @@ def run(a, pin):
             mid = t0 + 0.5 * (t1 - t0); n = next((n for n, v in rl if v >= mid), rl[-1][0]); put('scheduler_entries', n, 'measured', 'dependent (waiting) FP adds between two independent misses at which the pair time reaches the midpoint: the scheduler holds the waiting uops')
         else: put('scheduler_entries', rl[-1][0], 'measured', 'no serialization up to %d waiting uops: at least that large' % rl[-1][0])
     meta = dict(compiler=M.compiler, cpu=platform.processor() or platform.machine(), python=sys.version.split()[0], core=core, environment=ENV, quick=a.quick, thp=T['thp_mode'], note='not measured (generic defaults in the simulator): prefetcher geometry, page-walk cache, walkers, nested factor, associativity where sysfs is silent')
-    json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1); print('wrote', a.out)
+    json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
+    if T.get('chain_sweep') and T.get('far_span'):
+        n, e = fit_mshr(a.out, T['far_span'], T['chain_sweep'], 30000)
+        put('mshr_entries', n, 'fitted', f'miss-handling entries: simulator (entries hold a miss until its line returns; full pool delays the next miss, Van den Steen eq. 4.4) fitted to the huge-page chain sweep at the DRAM span (mean |err| {100 * e:.1f}%)')
+        json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
+    if T.get('chain_sweep_4k'):
+        w, e = fit_walkers(a.out, T['far_span'], T['chain_sweep_4k'], 60000 if a.quick else 200000)
+        put('pwc_walkers', w, 'fitted', f'concurrent page walks: simulator fitted to the 4 KiB-page chain floor at the DRAM span (mean |err| {100 * e:.1f}%)')
+        json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
+    print('wrote', a.out)
+
+
+def fit_mshr(path, far, sweep, cap):
+    """model selection on the calibration sweep (huge pages: no walks): the entry count whose simulated chain times are closest to the measured ones"""
+    import random; sys.path.insert(0, HERE); import validate_machine as vm
+    pts = [(k, v) for k, v in sweep if k >= 4]; best = None
+    for n in range(8, 68, 4):
+        e = sum(abs((lambda hp, c: hp.cycles_to_ns(c))(*vm.sim_chase(path, {'mshr_entries': n}, far, k, 1, random.Random(11), cap)) / v - 1) for k, v in pts) / len(pts)
+        if best is None or e < best[1] - 1e-9: best = (n, e)
+    return best
+
+
+def fit_walkers(path, far, points, cap):
+    """model selection: the walker count whose simulated 4 KiB-page chain times (the rest of the machine as measured) are closest to the measured ones"""
+    import random; sys.path.insert(0, HERE); import validate_machine as vm
+    best = None
+    for w in range(1, 9):
+        e = sum(abs((lambda hp, c: hp.cycles_to_ns(c))(*vm.sim_chase(path, {'pwc.walkers': w}, far, k, 0, random.Random(11), cap)) / v - 1) for k, v in points) / len(points)
+        if best is None or e < best[1] - 1e-9: best = (w, e)
+    return best
 
 
 if __name__ == '__main__': main()

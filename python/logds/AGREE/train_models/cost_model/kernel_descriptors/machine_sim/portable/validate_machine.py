@@ -44,7 +44,11 @@ def sim_runwalk(path, ov, mode, span, run, stride, fma, thp, rng, llc):
             its.append(LoopIteration([g(off, nv, vb, vb)], nv * fma * hp.core.fma_latency_cycles, nv * (1 + fma) + 2, 0, waiting_uops=nv * fma))      # the FMA chain waits in the scheduler
         return its
     its = mk()
-    return hp, hp.run_loop(its, warm=True, warmup=mk() if mode == 0 else None)
+    if mode != 0: return hp, hp.run_loop(its, warm=True)
+    ps = hp.mem.mmu.effective_page_size(); pte_lines = span // ps * hp.mem.mmu.pwc.pte_bytes // 64          # leaf page-table footprint in lines
+    warm = []
+    for _ in range(max(1, -(-4 * pte_lines // n))): warm += mk()                                            # steady state: the real probe repeats 5 x 65536 runs, so its page-table lines sit in the caches
+    return hp, hp.run_loop(its, warm=True, warmup=warm)
 
 
 def sim_stream(path, ov, rng):
@@ -54,19 +58,23 @@ def sim_stream(path, ov, rng):
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument('--constants', default='machine_constants.json'); ap.add_argument('--out', default='validation_report.json'); ap.add_argument('--core', default=None, help="default: the core the constants were calibrated on; 'auto' re-selects with bench_cores"); ap.add_argument('--shield', action='store_true', default=None); ap.add_argument('--governor', action='store_true', default=None)
-    ap.add_argument('--quick', action='store_true'); ap.add_argument('--reps', type=int, default=3); ap.add_argument('--set', action='append', default=[]); ap.add_argument('--build', default=None, help='CMake build directory (default: the one the constants were calibrated with, else $LOGDS_BUILD / /tmp/cfg_new)'); a = ap.parse_args()
+    ap.add_argument('--quick', action='store_true'); ap.add_argument('--reps', type=int, default=3); ap.add_argument('--set', action='append', default=[]); ap.add_argument('--replay', default=None, help='earlier validation_report.json: re-score the simulator against its real times, no probes run'); ap.add_argument('--build', default=None, help='CMake build directory (default: the one the constants were calibrated with, else $LOGDS_BUILD / /tmp/cfg_new)'); a = ap.parse_args()
     ov = {k: bm.coerce(v) for k, v in (x.split('=') for x in a.set)}
-    K = json.load(open(a.constants)); core_arg = a.core if a.core is not None else K['meta'].get('core', 0)
+    K = json.load(open(a.constants))
+    if a.replay: return body(a, ov, K, None, json.load(open(a.replay)))     # simulator only: the real times come from an earlier report of the same machine
+    core_arg = a.core if a.core is not None else K['meta'].get('core', 0)
     sys.path.insert(0, HERE); from pinning import pinned
     with pinned(core_arg, a.shield, a.governor) as pin: body(a, ov, K, pin)
 
 
-def body(a, ov, K, pin):
-    C = {k: v['value'] for k, v in K['constants'].items()}; T = K['tables']; core = pin.core
-    if core != K['meta'].get('core'): print(f"WARNING: constants were calibrated on core {K['meta'].get('core')}, validating on core {core}")
-    for w in cal.environment(core)['warnings']: print('WARNING:', w)
-    calibrated = K['meta'].get('compiler', {}); exe, comp = cal.probe_binary(cal.build_dir(a.build or calibrated.get('build'))); M = cal.Machine(exe, comp, core, pin.prefix); 
-    if calibrated.get('buildinfo') and calibrated['buildinfo'] != comp.get('buildinfo'): print(f"WARNING: constants calibrated with {calibrated['buildinfo']}, validating with {comp.get('buildinfo')}: compare like with like")
+def body(a, ov, K, pin, replay=None):
+    C = {k: v['value'] for k, v in K['constants'].items()}; T = K['tables']; core = pin.core if pin else K['meta'].get('core')
+    if replay is None:
+        if core != K['meta'].get('core'): print(f"WARNING: constants were calibrated on core {K['meta'].get('core')}, validating on core {core}")
+        for w in cal.environment(core)['warnings']: print('WARNING:', w)
+        calibrated = K['meta'].get('compiler', {}); exe, comp = cal.probe_binary(cal.build_dir(a.build or calibrated.get('build'))); M = cal.Machine(exe, comp, core, pin.prefix)
+    else: M = None; seen = {(r['family'], r['label']): r for r in replay['rows']}
+    if replay is None and calibrated.get('buildinfo') and calibrated['buildinfo'] != comp.get('buildinfo'): print(f"WARNING: constants calibrated with {calibrated['buildinfo']}, validating with {comp.get('buildinfo')}: compare like with like")
     rng = random.Random(11); cap = 60000 if a.quick else CAP
     l1, l2, llc = C['l1_size_bytes'], C['l2_size_bytes'], C['llc_size_bytes']; line = C['line']; thp_ok = '[never]' not in T.get('thp_mode', ''); H = 1 if thp_ok else 0
     far = int(min(16 * llc, 1 << 29)); dtlb, stlb = C.get('dtlb_l1_entries', 64), C.get('dtlb_l2_entries', 1024); ways = C.get('l1_assoc', 8); maxn = int(l2 // 128); cases = []
@@ -94,9 +102,14 @@ def body(a, ov, K, pin):
     add('streaming read', 'calibration', f'span {far >> 20} MiB', ('bw', far, 2), lambda: sim_stream(a.constants, ov, rng))
     rows = []; t0 = time.time()
     for family, role, label, args, fn in cases:
-        vals = sorted(v for v in (M.run(*args) for _ in range(a.reps)) if v); real = vals[len(vals) // 2] if vals else None; spread = vals[-1] / vals[0] - 1 if vals else 0
-        if real is None or real <= 0: print(f'  skip {family} {label}: probe unavailable'); continue
-        if args[0] == 'bw': real = line / (real)                          # GB/s -> ns per line
+        if replay is not None:
+            r0 = seen.get((family, label))
+            if r0 is None: print(f'  skip {family} {label}: not in the replayed report'); continue
+            real, spread = r0['real_ns'], r0.get('real_spread', 0)
+        else:
+            vals = sorted(v for v in (M.run(*args) for _ in range(a.reps)) if v); real = vals[len(vals) // 2] if vals else None; spread = vals[-1] / vals[0] - 1 if vals else 0
+            if real is None or real <= 0: print(f'  skip {family} {label}: probe unavailable'); continue
+            if args[0] == 'bw': real = line / (real)                          # GB/s -> ns per line
         hp, cyc = fn(); sim = hp.cycles_to_ns(cyc)
         if args[0] == 'chase' and args[1] == 0: pass
         rows.append(dict(family=family, role=role, label=label, real_ns=real, sim_ns=sim, err=sim / real - 1, real_spread=spread)); print(f'{family:30s} {role:11s} {label:40s} real {real:9.2f}  sim {sim:9.2f}  {100 * (sim / real - 1):+7.1f}%  noise {100 * spread:4.0f}%{"  NOISY" if spread > 0.25 else ""}   ({time.time() - t0:.0f}s)', flush=True)
@@ -107,7 +120,7 @@ def body(a, ov, K, pin):
     for role in ('calibration', 'heldout'):
         e = [abs(r['err']) for r in rows if r['role'] == role]
         if e: print(f'  ALL {role:11s} n={len(e)} median {100 * statistics.median(e):.1f}%  90th {100 * sorted(e)[int(0.9 * (len(e) - 1))]:.1f}%')
-    json.dump(dict(meta=K['meta'], validated_on=dict(compiler=M.compiler, **cal.environment(core), selected_by=pin.how, shielded=pin.shielded, governor_set=pin.governor), overrides=ov, rows=rows), open(a.out, 'w'), indent=1); print('wrote', a.out)
+    json.dump(dict(meta=K['meta'], validated_on=(dict(replay_of=a.replay, **replay.get('validated_on', {})) if replay is not None else dict(compiler=M.compiler, **cal.environment(core), selected_by=pin.how, shielded=pin.shielded, governor_set=pin.governor)), overrides=ov, rows=rows), open(a.out, 'w'), indent=1); print('wrote', a.out)
 
 
 if __name__ == '__main__': main()

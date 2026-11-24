@@ -3,6 +3,7 @@
  *            mode 0: random lines inside a span of <a> bytes            (<b> unused)
  *            mode 1: <a> lines at a constant stride of <b> bytes, visited in random order      (cache-set conflicts)
  *            mode 2: <a> distinct pages, one line each, page size from <b> (0 = 4 KiB, else the byte size); offsets spread so the DATA stays cache resident   (TLB reach)
+ *          mode 3: <a> pages, one line each, at a stride of <b> bytes (page multiple), sparse buffer: the TLB set-index probe
  *          <chains>: independent chains interleaved; <thp>: 0 MADV_NOHUGEPAGE, 1 MADV_HUGEPAGE (2 MiB aligned), 2 OS default
  *   runwalk <mode> <span> <run> <stride> <fma> <thp>    runs of <run> bytes (one native-width vector load per vector), f dependent FMAs per vector; ns per run
  *            mode 0: random run starts; mode 1: constant stride between runs; mode 2: cyclic over span/stride lines (set conflicts)
@@ -28,11 +29,11 @@
 static double now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e9 + t.tv_nsec; }
 static uint64_t rng_state = 88172645463325252ull;
 static uint64_t rnd(void) { rng_state ^= rng_state << 13; rng_state ^= rng_state >> 7; rng_state ^= rng_state << 17; return rng_state; }
-static void* alloc_buf(size_t bytes, int thp) {
+static void* alloc_buf(size_t bytes, int thp, int touch = 1) {
     size_t pg = (size_t)sysconf(_SC_PAGESIZE), huge = 2u << 20; void* m = nullptr; size_t b = (bytes + pg - 1) / pg * pg;
     if (thp == 1) { b = (bytes + huge - 1) / huge * huge; if (posix_memalign(&m, huge, b)) return nullptr; madvise(m, b, MADV_HUGEPAGE); }
     else { if (posix_memalign(&m, pg, b)) return nullptr; if (thp == 0) madvise(m, b, MADV_NOHUGEPAGE); }
-    memset(m, 1, b);                                                                  /* first touch before timing */
+    if (touch) memset(m, 1, b);                                                       /* first touch before timing (sparse buffers: only the nodes written below become resident) */
     return m;
 }
 #endif
@@ -134,8 +135,11 @@ static double chase(int mode, size_t a, size_t b, int chains, int thp) {
     size_t n = 0, stride = 64, span = 0; uint64_t* off = nullptr;                              /* node i lives at byte offset off[i]; the chase follows a random cycle */
     if (mode == 0) { n = a / 64; if (n < 2) n = 2; off = (uint64_t*)malloc(n * sizeof *off); for (size_t i = 0; i < n; i++) off[i] = i * 64; span = n * 64; }
     else if (mode == 1) { n = a; stride = b; off = (uint64_t*)malloc(n * sizeof *off); for (size_t i = 0; i < n; i++) off[i] = i * stride; span = n * stride + 64; }
-    else { n = a; size_t ps = b ? b : (size_t)sysconf(_SC_PAGESIZE); off = (uint64_t*)malloc(n * sizeof *off); for (size_t i = 0; i < n; i++) off[i] = i * ps + ((i * 2654435761u) % (ps / 64)) * 64; span = n * ps + 64; }
-    char* buf = (char*)alloc_buf(span, thp); if (!buf) return 0;
+    else if (mode == 2) { n = a; size_t ps = b ? b : (size_t)sysconf(_SC_PAGESIZE); off = (uint64_t*)malloc(n * sizeof *off); for (size_t i = 0; i < n; i++) off[i] = i * ps + ((i * 2654435761u) % (ps / 64)) * 64; span = n * ps + 64; }
+    else { n = a; size_t pg = (size_t)sysconf(_SC_PAGESIZE), ps = b ? b / pg * pg : pg; if (!ps) ps = pg; off = (uint64_t*)malloc(n * sizeof *off);           /* mode 3: one node per page at a stride of b bytes (a page multiple), */
+           for (size_t i = 0; i < n; i++) off[i] = i * ps + ((i * 2654435761u) % (pg / 64)) * 64;                                                          /* line offset inside the OS page: page numbers alias exactly (TLB set index) */
+           span = n * ps + 64; }
+    char* buf = (char*)alloc_buf(span, thp, mode != 3); if (!buf) return 0;
     for (size_t i = n - 1; i > 0; i--) { size_t j = rnd() % i; uint64_t t = off[i]; off[i] = off[j]; off[j] = t; }          /* Sattolo: one cycle through all nodes */
     for (size_t i = 0; i < n; i++) *(uint64_t*)(buf + off[i]) = off[(i + 1) % n];
     if (chains > 64) chains = 64; uint64_t p[64]; for (int j = 0; j < chains; j++) p[j] = off[(size_t)j * n / chains];
