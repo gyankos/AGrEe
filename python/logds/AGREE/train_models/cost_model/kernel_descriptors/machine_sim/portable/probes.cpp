@@ -36,6 +36,13 @@
 #define PROBES_HELPERS
 static double now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e9 + t.tv_nsec; }
 static uint64_t rng_state = 88172645463325252ull;
+/* perf stat --control fifo:CTL,ACK -D -1: the probe enables the counters around its timed loop only (setup, allocation and first touch are not counted).
+   LOGDS_PERF_CTL / LOGDS_PERF_ACK name the two FIFOs; absent: nothing happens. */
+static void perf_ctl(int on) {
+    const char* c = getenv("LOGDS_PERF_CTL"); const char* a = getenv("LOGDS_PERF_ACK"); if (!c || !a) return;
+    FILE* f = fopen(c, "w"); if (!f) return; fputs(on ? "enable\n" : "disable\n", f); fclose(f);
+    FILE* g = fopen(a, "r"); if (!g) return; char buf[16]; if (!fgets(buf, sizeof buf, g)) buf[0] = 0; fclose(g);
+}
 static uint64_t rnd(void) { rng_state ^= rng_state << 13; rng_state ^= rng_state >> 7; rng_state ^= rng_state << 17; return rng_state; }
 static void* alloc_buf(size_t bytes, int thp, int touch = 1) {
     size_t pg = (size_t)sysconf(_SC_PAGESIZE), huge = 2u << 20; void* m = nullptr; size_t b = (bytes + pg - 1) / pg * pg;
@@ -117,8 +124,8 @@ static double runwalk(int mode, size_t span, size_t run, size_t stride, int fma,
     for (int trial = 0; trial < 5; trial++) {
         if (mode == 0) for (size_t i = 0; i < nruns; i++) off[i] = (rnd() % slots) * run;
         if (mode == 3) { size_t k = (slots * run) / (stride ? stride : run); if (!k) k = 1; for (size_t i = 0; i < nruns; i++) off[i] = (rnd() % k) * (stride ? stride : run); }          /* fresh random run starts every trial: no replay of the previous trial's lines */
-        double t0 = now_ns(); vsink = HWY_DYNAMIC_DISPATCH(Runs)(buf, off, nruns, nv, fma);
-        double t = (now_ns() - t0) / (double)nruns; if (t < best) best = t;
+        perf_ctl(1); double t0 = now_ns(); vsink = HWY_DYNAMIC_DISPATCH(Runs)(buf, off, nruns, nv, fma);
+        double t = (now_ns() - t0) / (double)nruns; perf_ctl(0); if (t < best) best = t;      /* counters (perf_check.py) cover only this loop */
     }
     free(buf); free(off); return best;
 }
