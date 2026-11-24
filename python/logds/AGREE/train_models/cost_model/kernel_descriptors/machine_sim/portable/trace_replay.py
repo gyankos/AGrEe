@@ -5,23 +5,34 @@ loop_lo/hi: the loop's instruction addresses relative to the binary (objdump) ->
 import sys, json, collections
 sys.path.insert(0, '.'); sys.path.insert(0, '..'); sys.path.insert(0, '../..')
 
-def parse(path, lo, hi):
-    """[(iteration index, [(kind, addr, size, pc)])] of the accesses issued by instructions whose pc low 20 bits lie in [lo, hi]"""
-    cnt = collections.Counter(int(l[3:].split(',')[0], 16) for l in open(path) if l[0] == 'I')       # run-time base: the most executed instruction whose low 12 bits are the loop's first
-    win = [p for p in cnt if lo <= (p & 0xFFF) + (lo & ~0xFFF) <= hi or lo <= (p & 0xFFF) + (lo & ~0xFFF) + 0x1000 <= hi]            # the most executed instruction of the window [lo, hi] is in the loop; the load base is page aligned
-    hot = max(win, key=lambda p: cnt[p]); f = next(c for c in ((hot & 0xFFF) + (lo & ~0xFFF) + d for d in (0, 0x1000, -0x1000)) if lo <= c <= hi); lo_a, hi_a = hot - f + lo, hot - f + hi
-    its, cur, last_pc, seen = [], [], None, set(); pc = None
-    for ln in open(path):
-        t = ln[0:2]
-        if ln[0] == 'I':
-            pc = int(ln[3:].split(',')[0], 16); continue
-        if t not in (' L', ' S', ' M') or pc is None or not (lo_a <= pc <= hi_a): continue
+EXE_REGION = 0x3000000                       # valgrind maps a PIE executable low (0x108000) and ld.so / libc far above it: libc's hot loops (memset...) must not be taken for the kernel
+
+def find_base(path, lo, hi):
+    """run-time load base of the executable from a SMALL trace file: the most executed instruction of the window [lo, hi] is in the kernel loop; the load base is page aligned"""
+    cnt = collections.Counter(int(l[3:].split(',')[0], 16) for l in open(path) if l[0] == 'I')
+    win = [p for p in cnt if p < EXE_REGION and (lo <= (p & 0xFFF) + (lo & ~0xFFF) <= hi or lo <= (p & 0xFFF) + (lo & ~0xFFF) + 0x1000 <= hi)]
+    if not win: return None
+    hot = max(win, key=lambda p: cnt[p]); f = next(c for c in ((hot & 0xFFF) + (lo & ~0xFFF) + d for d in (0, 0x1000, -0x1000)) if lo <= c <= hi); return hot - f
+
+def parse_stream(lines, base, lo, hi, cap=600000):
+    """[[(kind, addr, size, pc)] per loop iteration] from the lines of a lackey trace, read as they are produced (the file is never stored): only the accesses of instructions in [base + lo, base + hi]; at most `cap` iterations"""
+    lo_a, hi_a = base + lo, base + hi; its, cur, seen, pc, first_pc = [], [], set(), None, None
+    for ln in lines:
+        if ln[0] == 'I': pc = int(ln[3:].split(',')[0], 16); continue
+        if ln[:2] not in (' L', ' S', ' M') or pc is None or not (lo_a <= pc <= hi_a): continue
         a, sz = ln[3:].strip().split(','); a = int(a, 16); sz = int(sz)
-        if pc in seen and cur and pc == first_pc: its.append(cur); cur = []; seen = set()
+        if pc in seen and cur and pc == first_pc:
+            its.append(cur); cur = []; seen = set()
+            if len(its) >= cap: return its
         if not cur: first_pc = pc
-        seen.add(pc); cur.append((t[1], a, sz, pc))
+        seen.add(pc); cur.append((ln[1], a, sz, pc))
     if cur: its.append(cur)
     return its
+
+def parse(path, lo, hi):
+    """the same from a trace file (small traces)"""
+    b = find_base(path, lo, hi)
+    return [] if b is None else parse_stream(open(path), b, lo, hi)
 
 def replay(its, ops, constants, cap=300000, **override):
     """(platform, cycles per iteration) of the whole ordered trace from empty caches"""

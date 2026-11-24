@@ -452,7 +452,7 @@ class MemorySubsystem:
 
     def _quiet(self, fn) -> None:
         """runs a state-setting action without counting its traffic"""
-        c = (self.dram_lines, self.dram_writes, self._wb); fn(); self.dram_lines, self.dram_writes, self._wb = c
+        c = (self.dram_lines, self.dram_writes, self._wb, dict(self._pf)); fn(); self.dram_lines, self.dram_writes, self._wb, self._pf = c
 
     def preload(self, base: int, nbytes: int, level: int = 0, dirty: bool = False, translations: bool = True) -> None:
         """the lines of [base, base + nbytes) are resident in cache levels `level` and below (level 0 = L1, in address order, the highest address most recent), dirty or clean, with their
@@ -487,6 +487,7 @@ class MemorySubsystem:
         """fills level i; a dirty line that leaves the last level is written back (StorePath.writeback: counted in `_wb`, charged to the next access record)"""
         lv = self.levels; v = lv[i].fill(vaddr, paddr)
         if i == len(lv) - 1 and v is not None and v in self._dirty: self._dirty.discard(v); self._wb += 1; self.dram_writes += 1; self.dram_lines += 1
+        elif v is not None and v in self._dirty and self.stores.writeback: self._pf[i + 1] = self._pf.get(i + 1, 0) + 1          # a dirty victim moves down one level: it occupies that level's channel
 
     def load(self, vaddr: int, paddr: int, start: int = 0) -> Tuple[int, float]:
         """first level >= start that holds the line (len(levels) = DRAM) and its latency; fills the levels from `start` up to it"""
@@ -527,6 +528,7 @@ class MemorySubsystem:
                 if src > 1: self._pf[src] = self._pf.get(src, 0) + 1                    # a line already in the prefetch target (L2) moves nowhere
                 for i in range(1, len(self.levels)): self._fill(i, a, pa)
             if recs and self._pf: recs[-1].pf_src = tuple(self._pf.items()); self._pf = {}
+        if recs and self._pf: recs[-1].pf_src = tuple(self._pf.items()) + recs[-1].pf_src; self._pf = {}          # lines moved between levels by this access's fills (prefetched lines, dirty victims)
         return recs
 
     def execute_gather(self, desc: GatherDescriptor) -> float:

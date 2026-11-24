@@ -34,7 +34,7 @@ the validation families `execution ports`, `branch misprediction`, `first touch`
 
 ## Trace protocol (hw.py correctness, independent of the probe-call front end)
 
-`trace_check.py --probe <build>/probe_machine --constants machine_constants.json --cpu N` times the array probes (sum, dot, axpy, scale at 1/2 L2, 1/2 effective LLC and 4 x effective LLC),
+`trace_check.py --probe <build>/probe_machine --constants machine_constants.json [--core N] [--shield] [--governor]` (the same pinning as run_all.sh: the core of the constants, `pinning.pinned`, `Machine.run`; all timings first, traces afterwards) times the array probes (sum, dot, axpy, scale at 1/2 L2, 1/2 effective LLC and 4 x effective LLC),
 records the ORDERED memory trace of the same probe with `valgrind --tool=lackey --trace-mem=yes` (true addresses, order, issuing instruction) and replays it through hw.py (`trace_replay.py`).
 Both runs use the AVX2 variant (`LOGDS_PROBE_NO_AVX512=1`: valgrind has no AVX-512). Needs valgrind and binutils; `trace_check.json` is the result to send back. A disagreement here is hw.py plus the
 constants, not the walker or `probecalls.instantiate`. `llc_effective_bytes` (core_calibration) is the knee of the sequential-read bandwidth: a VM's host cache can be larger than the one it reports.

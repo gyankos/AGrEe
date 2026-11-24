@@ -190,6 +190,22 @@ check('probe-call program: an indirect access is parametric in the extent of the
 pr = to_program(desc_of('indirect'), ['MERGE_TWO_POINTER'])
 check('the walker compiles a descriptor to a program whose parameters are symbols of the data inputs (trip count, index extent, branch rate)', pr is not None and pr.root.trips == '(n)' and any(getattr(b, 'extent', None) == 'ext_x' for b in pr.root.body if isinstance(b, Access)) and any(isinstance(b, Branch) and b.rate == 'rate_MERGE_TWO_POINTER' for b in pr.root.body))
 
+# ---- array loops (consecutive unrolled vectors, per-level delivery, write traffic, fresh pages) ----------------------------------------------------------------------------------------
+def _arr(n, store=False, fresh=False, state=State(), **kw):
+    body = [Access('x', ArrayClass.UNIT, count=4)] + ([Access('out', ArrayClass.UNIT, AccessKind.STORE, count=4)] if store else []) + [Ops({OpClass.FP_ADD: 4}, {OpClass.FP_ADD: 1})]
+    pr = Program(Loop('(n)/(4*L)', body, fresh=('out',) if fresh else (), label='arr'), {'x': '(n)*4', 'out': '(n)*4'}, state)
+    hp = generic_platform(l2_serve_bytes_per_cycle=32.0, llc_serve_bytes_per_cycle=16.0, dram_writeback=True, minor_fault_cycles=2000.0, **kw); return simulate(pr, hp, dict(n=n, L=8), 4, 32, 20000, 1), hp
+_l1, _ = _arr(4096, state=State(resident=(('x', 0, False),))); _l2, _ = _arr(1 << 17, state=State(resident=(('x', 1, False),))); _ll, _ = _arr(1 << 20, state=State(resident=(('x', 2, False),))); _dr, _hd = _arr(1 << 25)
+_pe = lambda r, n: r.cycles / n
+check('array loops: cost per element grows L1 < L2 < LLC < DRAM', _pe(_l1, 4096) < _pe(_l2, 1 << 17) < _pe(_ll, 1 << 20) < _pe(_dr, 1 << 25), f'{_pe(_l1, 4096):.3f} {_pe(_l2, 1 << 17):.3f} {_pe(_ll, 1 << 20):.3f} {_pe(_dr, 1 << 25):.3f} cycles/element')
+_gbps = 4 / _pe(_dr, 1 << 25) * _hd.core.clock_ghz
+check('array loops: a DRAM stream never runs faster than the controller\'s peak bandwidth (no bandwidth is created by the loop shape)', _gbps <= _hd.mem.dram.peak_bandwidth_gbps * 1.02, f'{_gbps:.1f} <= {_hd.mem.dram.peak_bandwidth_gbps:.1f} GB/s')
+_rd, _ = _arr(1 << 17, state=State(resident=(('x', 1, False),))); _wr, _ = _arr(1 << 17, store=True, state=State(resident=(('x', 1, False), ('out', 1, True))))
+check('array loops: a store stream costs more than the same loop without it (RFO from the level that holds the line and the dirty victim move through that level)', _wr.cycles > 1.1 * _rd.cycles, f'{_wr.cycles:.0f} vs {_rd.cycles:.0f}')
+_nf, _ = _arr(1 << 17, store=True, state=State(resident=(('x', 1, False),))); _fr, _ = _arr(1 << 17, store=True, fresh=True, state=State(resident=(('x', 1, False),)))
+check('array loops: first touch of fresh output pages adds the minor-fault cost, one fault per page', _fr.cycles > _nf.cycles + 0.8 * ((1 << 17) * 4 / 4096) * 2000.0, f'{_fr.cycles - _nf.cycles:.0f} vs {((1 << 17) * 4 / 4096) * 2000.0:.0f}')
+_s = [{'x': a} for a in (1,)]  # placeholder to keep the section self-contained
+
 # ---- the infrastructure carries no machine-specific rule: every optional mechanism is OFF in the classes themselves; a machine switches it on in its wiring (calibrated constants) ----------
 from machine_sim.hw import DRAMController, PageWalkCache, DramSpacingModel, IndexHash, TLB
 _d = DRAMController(); _m = MSHRFile(8); _p = PageWalkCache(); _c = CacheLevel.__dataclass_fields__['fills_per_set'].default if 'CacheLevel' in globals() else 0

@@ -29,7 +29,7 @@ def declared_state(kernel: int, n: int, C: dict) -> State:
     for lvl, key in enumerate(('l1_size_bytes', 'l2_size_bytes', 'llc_size_bytes')):
         size = max(C.get(key, 0), C.get('llc_effective_bytes', 0)) if lvl == 2 else C.get(key, 0)
         if ws <= 0.9 * size: return State(resident=tuple((a, lvl, a == dirty) for a in arrs))
-    return State()
+    return State(pollute=1.0, pollute_dirty=0.5 if dirty else 0.0)           # larger than the last level: the previous call left it full of its own lines, the written array's (half of them) dirty
 
 
 def sim_arrays(path, ov, kernel, n, fresh, cap):
@@ -63,5 +63,5 @@ def sizes(kernel, C, which):
         b = {'l1': 0.25 * C['l1_size_bytes'], 'l2': 0.5 * C['l2_size_bytes'], 'llc': max(0.5 * LLC, 2 * C['l2_size_bytes']), 'dram': 4 * LLC}[w]
         if kernel == 3:
             m = max(16, int(round((b / 4) ** 0.5 / 16)) * 16); m += 16 if m & (m - 1) == 0 else 0; out.append(m)
-        else: out.append(max(q, int(b / 4 / (2 if kernel in (1, 2) else 1)) // (4 * (vb // 4)) * (4 * (vb // 4))))
+        else: out.append(max(q, int(b / 4 / (2 if kernel in (1, 2, 4) else 1)) // (4 * (vb // 4)) * (4 * (vb // 4))))
     return out
