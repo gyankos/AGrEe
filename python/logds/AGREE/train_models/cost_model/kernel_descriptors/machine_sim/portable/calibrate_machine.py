@@ -48,10 +48,23 @@ class Machine:
     def run_lines(self, *args, root=False, timeout=900):
         """all output lines of a multi-line probe; root: inside the pinned prefix through `sudo -n` (physical addresses from pagemap), affinity is inherited"""
         core = self.core; env = dict(os.environ, LOGDS_PROBE_CPU=str(core))
-        cmd = (self.prefix or ['taskset', '-c', str(core)]) + (['sudo', '-n', 'env', f'LOGDS_PROBE_CPU={core}'] if root else []) + [self.exe, *map(str, args)]
+        cmd = (root_prefix(self.prefix, core) if root else (self.prefix or ['taskset', '-c', str(core)])) + [self.exe, *map(str, args)]
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
         if r.returncode == 3: raise SystemExit('PINNING FAILED: ' + r.stderr.strip())
-        return r.stdout.splitlines(), r.returncode
+        return r.stdout.splitlines(), r.returncode, r.stderr.strip()[-300:]
+
+
+def root_prefix(prefix, core):
+    """the pinned prefix of bench_cores, run as root: the shielded forms already start with sudo but drop back to the invoking user (`sudo -n -u USER env ...`) inside
+    a scope without a terminal, where a nested `sudo -n` cannot reuse the cached credentials. Remove that drop instead of nesting; unshielded: one sudo in front."""
+    p = list(prefix or ['taskset', '-c', str(core)]); env = ['env', f'LOGDS_PROBE_CPU={core}']
+    if p and p[0] == 'sudo':
+        if '-u' in p:                                                                      # systemd backend: ... -- sudo -n -u USER env -C DIR VAR=... taskset -c N
+            i = p.index('-u'); j = i - 1
+            while j > 0 and p[j] != 'sudo': j -= 1
+            k = p.index('taskset', i); p = p[:j] + p[k:]
+        t = p.index('taskset'); return p[:t] + env + p[t:]
+    return ['sudo', '-n'] + env + p
 
 
 def environment(core):
@@ -166,8 +179,8 @@ def run(a, pin):
     T['far_span'] = far
     # ---- DRAM addressing (DRAMA, Pessl et al. 2016) and first-touch frames: needs root for physical addresses; skipped with a note otherwise ------------------------
     sys.path.insert(0, HERE); import dram_map
-    lines, rc = M.run_lines('dram', 1024, 8, 1500, root=True)
-    res = dram_map.analyse(lines) if lines else dict(accepted=False, reason=f'probe failed (exit {rc}): no root or no x86-64')
+    lines, rc, err = M.run_lines('dram', 1024, 8, 1500, root=True)
+    res = dram_map.analyse(lines) if lines and rc == 0 else dict(accepted=False, reason=f"probe failed (exit {rc}): {err or (lines[-1] if lines else 'no output')}")
     T['dram_probe'] = res; print('  dram probe:', {k: res[k] for k in res if k not in ('bank_masks',)})
     if res.get('frame_contiguity') is not None: put('frame_contiguity', res['frame_contiguity'], 'measured', 'fraction of consecutive 4 KiB pages that get consecutive physical frames at first touch (/proc/self/pagemap)')
     if res.get('accepted'):
