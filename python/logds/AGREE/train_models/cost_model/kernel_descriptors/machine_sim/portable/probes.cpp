@@ -25,6 +25,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#include <algorithm>
 #include <ctime>
 #include <sched.h>
 #include <unistd.h>
@@ -236,14 +237,18 @@ static uint64_t phys(int fd, const void* v) {                                   
     if (pread(fd, &e, 8, (off_t)(va / pg * 8)) != 8 || !(e >> 63)) return 0;
     const uint64_t pfn = e & ((1ull << 55) - 1); return pfn ? pfn * pg + va % pg : 0;
 }
-static double pair_ns(const volatile char* a, const volatile char* b, int reps) {   /* both lines from DRAM every time: the second waits for the first's bank if they share it */
-    double best = 1e30;
-    for (int t = 0; t < 3; t++) {
-        double t0 = now_ns();
-        for (int i = 0; i < reps; i++) { (void)*a; (void)*b; _mm_clflush((const void*)a); _mm_clflush((const void*)b); _mm_mfence(); }
-        double v = (now_ns() - t0) / reps; if (v < best) best = v;
+static double tsc_per_ns = 0;
+static double pair_ns(const volatile char* a, const volatile char* b, int reps) {   /* DRAMA timing: TSC around the two loads only (flush and fence outside), median over reps:
+                                                                                       the row-conflict penalty (tens of cycles) is not buried in the flush cost, and a burst of
+                                                                                       interference moves the median of one pair, not the clusters */
+    if (tsc_per_ns == 0) { unsigned x; double t0 = now_ns(); uint64_t c0 = __rdtscp(&x); while (now_ns() - t0 < 2e7) {} tsc_per_ns = (double)(__rdtscp(&x) - c0) / (now_ns() - t0); }
+    std::vector<uint32_t> v((size_t)reps); unsigned aux;
+    for (int i = 0; i < reps; i++) {
+        _mm_clflush((const void*)a); _mm_clflush((const void*)b); _mm_mfence();
+        const uint64_t c0 = __rdtscp(&aux); _mm_lfence(); (void)*a; (void)*b; _mm_lfence(); const uint64_t c1 = __rdtscp(&aux);
+        v[(size_t)i] = (uint32_t)(c1 - c0);
     }
-    return best;
+    std::nth_element(v.begin(), v.begin() + reps / 2, v.end()); return v[(size_t)reps / 2] / tsc_per_ns;
 }
 static double set_ns(char** s, int n, int reps) {                                 /* independent loads to n lines, flushed each round: ns per access */
     double best = 1e30; volatile uint64_t sink = 0;

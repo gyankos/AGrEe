@@ -176,6 +176,8 @@ def run(a, pin):
     T['chain_sweep'] = sweep
     if sweep: best = min(v for _, v in sweep); put('mshr_entries', next(k for k, v in sweep if v <= 1.12 * best), 'measured', 'fewest independent chains within 12% of the best ns/access (DRAM span, huge pages)')
     T['chain_sweep_4k'] = [(k, v) for k, v in ((k, M.run('chase', 0, far, 0, k, 0)) for k in (16, 32, 48)) if v]      # 4 KiB pages: the walks, not the fill buffers, set the floor
+    mid = int((llc or (16 << 20)) // 2); T['chain_sweep_4k_llc'] = [mid, [(k, v) for k, v in ((k, M.run('chase', 0, mid, 0, k, 0)) for k in (8, 16, 32)) if v]]   # and LLC-resident (cheap walks):
+                                                                                                                                                           # a span the validation does not use
     T['far_span'] = far
     # ---- DRAM addressing (DRAMA, Pessl et al. 2016) and first-touch frames: needs root for physical addresses; skipped with a note otherwise ------------------------
     sys.path.insert(0, HERE); import dram_map
@@ -243,7 +245,7 @@ def run(a, pin):
         put('mshr_entries', n, 'fitted', f'miss-handling entries: simulator (entries hold a miss until its line returns; full pool delays the next miss, Van den Steen eq. 4.4) fitted to the huge-page chain sweep at the DRAM span (mean |err| {100 * e:.1f}%)')
         json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
     if T.get('chain_sweep_4k'):
-        w, e = fit_walkers(a.out, T['far_span'], T['chain_sweep_4k'], 60000 if a.quick else 200000)
+        w, e = fit_walkers(a.out, [(T['far_span'], T['chain_sweep_4k'])] + ([tuple(T['chain_sweep_4k_llc'])] if T.get('chain_sweep_4k_llc') else []), 60000 if a.quick else 200000)
         put('pwc_walkers', w, 'fitted', f'concurrent page walks: simulator fitted to the 4 KiB-page chain floor at the DRAM span (mean |err| {100 * e:.1f}%)')
         json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
     print('wrote', a.out)
@@ -259,12 +261,14 @@ def fit_mshr(path, far, sweep, cap):
     return best
 
 
-def fit_walkers(path, far, points, cap):
-    """model selection: the walker count whose simulated 4 KiB-page chain times (the rest of the machine as measured) are closest to the measured ones"""
+def fit_walkers(path, groups, cap):
+    """model selection: the walker count whose simulated 4 KiB-page chain times (the rest of the machine as measured) are closest to the measured ones, over every
+    (span, [(chains, ns)]) group: the DRAM span alone could not tell 1 from 2 walkers (run 7 picked 1, the LLC-resident chains then ran 2-3x too slow)"""
     import random; sys.path.insert(0, HERE); import validate_machine as vm
-    best = None
+    best = None; pts = [(span, k, v) for span, g in groups for k, v in g]
     for w in range(1, 9):
-        e = sum(abs((lambda hp, c: hp.cycles_to_ns(c))(*vm.sim_chase(path, {'pwc.walkers': w}, far, k, 0, random.Random(11), cap)) / v - 1) for k, v in points) / len(points)
+        e = sum(abs((lambda hp, c: hp.cycles_to_ns(c))(*vm.sim_chase(path, {'pwc.walkers': w}, span, k, 0, random.Random(11), max(cap, span // 64 + 1) if span // 64 <= vm.CAP else cap)) / v - 1) for span, k, v in pts) / len(pts)
+        # (a resident span is replayed as a full permutation, as the validation does: a sample of fresh addresses would never reach steady state)
         if best is None or e < best[1] - 1e-9: best = (w, e)
     return best
 
