@@ -156,6 +156,21 @@ lo_b = lower_function(desc_of('unit'), ['MERGE_TWO_POINTER', 'SORT'], wl)
 mp0 = generic_platform().run_loop(lo_b.iterations, warm=False); mp1 = plat(core__mispredict_penalty_cycles=20.0).run_loop(lo_b.iterations, warm=False)
 check('lowering: a merge loop carries one data-dependent branch per iteration (a penalty then costs rate x penalty), and an unmodelled trait (SORT) is reported, not guessed', mp1 - mp0 > 8.0 and lo_b.unmodelled == ['SORT'] and lo_b.assumptions, f'{mp0:.1f} -> {mp1:.1f}')
 
+
+# ---- machine state: caches that are empty, full of this array, or full of someone else's dirty lines -------------------------------------------------------------------------------
+def scan(hp, n=400, **kw): return hp.run_loop([LoopIteration([g(i * 64)], 0.0, 3, 1) for i in range(n)], warm=False, **kw)         # dependent: latency per line
+nb = 400 * 64
+hc = plat(); hc.mem.flush(); cold = scan(hc)
+h1 = plat(); h1.mem.preload(0, nb, level=0); in_l1 = scan(h1)
+h2 = plat(); h2.mem.preload(0, nb, level=1); in_l2 = scan(h2)
+check('machine state: a range preloaded into L1 is faster than one preloaded into L2, which is faster than a flushed machine', in_l1 < in_l2 < cold, f'{in_l1:.1f} < {in_l2:.1f} < {cold:.1f}')
+hp0 = plat(stores__writeback=True); hp0.mem.pollute(1.0, dirty_fraction=0.0); scan(hp0, 60000)
+hp1 = plat(stores__writeback=True); hp1.mem.pollute(1.0, dirty_fraction=1.0); scan(hp1, 60000)
+check('machine state: caches full of foreign DIRTY lines cost write-backs when the loop evicts them, clean foreign lines do not', hp1.mem.dram_writes > 1000 and hp0.mem.dram_writes == 0, f'{hp1.mem.dram_writes} vs {hp0.mem.dram_writes}')
+ha = plat(); ha.mem.preload(0, nb, level=0); sn = ha.mem.snapshot(); scan(ha, 60000); after_b = scan(ha); r = scan(ha, initial=sn)
+check('machine state: snapshot / restore returns to the same state (the loop that follows costs the same again, and a run that moved the state costs differently)', abs(r - in_l1) < 1e-9 and abs(after_b - in_l1) > 1e-6, f'{r:.2f} vs {in_l1:.2f} (moved: {after_b:.2f})')
+hq = plat(); hq.mem.preload(0, nb, level=0, dirty=True); check('machine state: setting up a state does not count as the loop\'s traffic', hq.mem.dram_lines == 0 and hq.mem.dram_writes == 0)
+
 # ---- the infrastructure carries no machine-specific rule: every optional mechanism is OFF in the classes themselves; a machine switches it on in its wiring (calibrated constants) ----------
 from machine_sim.hw import DRAMController, PageWalkCache, DramSpacingModel, IndexHash, TLB
 _d = DRAMController(); _m = MSHRFile(8); _p = PageWalkCache(); _c = CacheLevel.__dataclass_fields__['fills_per_set'].default if 'CacheLevel' in globals() else 0

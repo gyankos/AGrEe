@@ -5,6 +5,7 @@
 Nothing here describes one machine: every number is a constructor parameter (generic textbook defaults), and every architectural alternative is a parameter too (enums below). A concrete machine
 is obtained ONLY by setting parameters and composing these objects (see adapters.py); the classes are never subclassed or restructured per machine.
 Unit: CYCLES of the core clock (CorePipeline.clock_ghz converts the nanosecond quantities: DRAM latency, bandwidth)."""
+import copy
 import heapq
 import math
 import random
@@ -419,6 +420,63 @@ class MemorySubsystem:
     @property
     def levels(self) -> List[CacheLevel]: return [l for l in [self.l1_data, self.l2_unified, self.llc, *self.extra_levels] if l is not None]
 
+    # ---- machine state: what earlier computations left in the caches, the TLBs, the page-walk cache and the prefetch tables --------------------------------------------------
+    def _parts(self) -> dict:
+        pf = self.prefetcher
+        return dict(levels=[l.store.sets for l in self.levels], tlb1=self.mmu.dtlb_l1.store.sets, tlb2=self.mmu.dtlb_l2.store.sets, pwc=self.mmu.pwc.store.sets,
+                    stride=pf._stride, stream=pf._stream, dirty=self._dirty, recent=self._recent)
+
+    def snapshot(self) -> dict:
+        """a copy of the whole state (restore() puts it back): lets a composition start every kernel from the state the previous one left, or from a fixed one"""
+        return copy.deepcopy(self._parts())
+
+    def restore(self, st: dict) -> None:
+        st = copy.deepcopy(st)
+        for l, sets in zip(self.levels, st['levels']): l.store.sets = sets
+        self.mmu.dtlb_l1.store.sets = st['tlb1']; self.mmu.dtlb_l2.store.sets = st['tlb2']; self.mmu.pwc.store.sets = st['pwc']
+        self.prefetcher._stride = st['stride']; self.prefetcher._stream = st['stream']; self._dirty = st['dirty']; self._recent = st['recent']
+
+    def flush(self, caches: bool = True, tlb: bool = True, prefetcher: bool = True) -> None:
+        """cold start: everything the selected structures held is gone (dirty lines are dropped, not written back: it models a state, not an event)"""
+        if caches:
+            for l in self.levels:
+                for st in l.store.sets: st.clear()
+            self._dirty.clear()
+        if tlb:
+            for t in (self.mmu.dtlb_l1.store, self.mmu.dtlb_l2.store, self.mmu.pwc.store):
+                for st in t.sets: st.clear()
+        if prefetcher: self.prefetcher._stride.clear(); self.prefetcher._stream.clear(); self._recent.clear()
+
+    def _quiet(self, fn) -> None:
+        """runs a state-setting action without counting its traffic"""
+        c = (self.dram_lines, self.dram_writes, self._wb); fn(); self.dram_lines, self.dram_writes, self._wb = c
+
+    def preload(self, base: int, nbytes: int, level: int = 0, dirty: bool = False, translations: bool = True) -> None:
+        """the lines of [base, base + nbytes) are resident in cache levels `level` and below (level 0 = L1, in address order, the highest address most recent), dirty or clean, with their
+        translations in the TLBs: what a previous kernel that streamed over this array leaves behind (it keeps only what fits, as the LRU decides)"""
+        ls = self.l1_data.line_size
+        def go():
+            for line in range(base // ls, -(-(base + nbytes) // ls)):
+                va = line * ls
+                if translations: self.mmu.translate(va)
+                pa = self.mmu.physical(va)
+                for i in range(level, len(self.levels)): self._fill(i, va, pa)
+                if dirty: self._dirty.add(pa // ls)
+        self._quiet(go)
+
+    def pollute(self, fraction: float, levels: Optional[List[int]] = None, dirty_fraction: float = 0.0, seed: int = 7) -> None:
+        """`fraction` of the capacity of each given level (default: all) holds lines of unrelated earlier work, `dirty_fraction` of them dirty: a cache that is 'full from previous computations'.
+        The lines are spread over the sets by random physical addresses in a region no array of a loop uses."""
+        rng = random.Random(seed); ls = self.l1_data.line_size; lv = self.levels
+        def go():
+            for i in (range(len(lv)) if levels is None else levels):
+                n = int(fraction * lv[i].size_bytes // ls)
+                for _ in range(n):
+                    pa = (1 << 45) + rng.getrandbits(34) * ls
+                    self._fill(i, pa, pa)
+                    if i == len(lv) - 1 and rng.random() < dirty_fraction: self._dirty.add(pa // ls)
+        self._quiet(go)
+
     def level_cycles(self, idx: int) -> float:
         lv = self.levels; return lv[idx].latency_cycles if idx < len(lv) else self.dram.line_cycles(self.clock_ghz)
 
@@ -612,10 +670,11 @@ class HardwarePlatform:
     def __post_init__(self):
         self.mem.clock_ghz = self.core.clock_ghz; self.mem.mmu.attach(self.os_mm, self.mem)
 
-    def run_loop(self, iterations: List[LoopIteration], warm: bool = True, warmup: Optional[List[LoopIteration]] = None) -> float:
+    def run_loop(self, iterations: List[LoopIteration], warm: bool = True, warmup: Optional[List[LoopIteration]] = None, initial: Optional[dict] = None) -> float:
         """cycles per iteration in steady state: the loop (or, when given, `warmup` = a different sample of the same access pattern) is replayed once to warm every cache / TLB / page-table
         line / prefetch table, then `iterations` are timed"""
         iterations = list(iterations)
+        if initial is not None: self.mem.restore(initial)          # start from a given machine state (MemorySubsystem.snapshot / flush / preload / pollute)
         if warm:
             for it in (iterations if warmup is None else warmup):
                 for g in it.gathers: self.mem.access_gather(g)

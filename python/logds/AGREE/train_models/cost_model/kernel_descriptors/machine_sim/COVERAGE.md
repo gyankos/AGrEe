@@ -29,3 +29,9 @@ Known gaps found while building this (validation rows `execution ports`, `branch
 * software prefetch: with the level chosen by selection (L1 here) distance 16 matches (real 26.9 ns, simulated 25.2 ns) but the no-prefetch baseline with 384 NOPs between the loads is
   54% too slow in the model (real 80 ns, simulated 124 ns): the window overlap of a load with the NOPs after it is under-modelled; the 128/256-NOP rows used by the selection are closer;
 * branch loop (random bits +20%, sorted bits -39% on the VM): the loop's own overhead is only approximated by `issue_width` (probe `issue`: NOPs, not real uops); calibration noise on the penalty is about 10% between sessions.
+
+## Machine state (what earlier computations left behind)
+
+`MemorySubsystem.snapshot() / restore()`, `flush()`, `preload(base, bytes, level, dirty)` and `pollute(fraction, levels, dirty_fraction)` set the caches, TLBs, page-walk cache and prefetch
+tables to a state, and `HardwarePlatform.run_loop(..., initial=state, warm=False)` starts a loop from it (`warm=True` replays the loop first and so forgets the state). Setting a state
+never counts as the loop's DRAM traffic. A composition of kernels either carries the state from one kernel to the next (the platform object keeps it) or restarts each kernel from a chosen one.
