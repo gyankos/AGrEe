@@ -178,8 +178,9 @@ def run(a, pin):
         if v: sweep.append((k, v))
     T['chain_sweep'] = sweep
     if sweep: best = min(v for _, v in sweep); put('mshr_entries', next(k for k, v in sweep if v <= 1.12 * best), 'measured', 'fewest independent chains within 12% of the best ns/access (DRAM span, huge pages)')
-    T['chain_sweep_4k'] = [(k, v) for k, v in ((k, M.run('chase', 0, far, 0, k, 0)) for k in (16, 32, 48)) if v]      # 4 KiB pages: the walks, not the fill buffers, set the floor
-    mid = int((llc or (16 << 20)) // 2); T['chain_sweep_4k_llc'] = [mid, [(k, v) for k, v in ((k, M.run('chase', 0, mid, 0, k, 0)) for k in (8, 16, 32)) if v]]   # and LLC-resident (cheap walks):
+    med3 = lambda *args: (lambda xs: xs[len(xs) // 2] if xs else None)(sorted(x for x in (M.run(*args) for _ in range(3)) if x))    # fit inputs: median of 3 processes
+    T['chain_sweep_4k'] = [(k, v) for k, v in ((k, med3('chase', 0, far, 0, k, 0)) for k in (16, 32, 48)) if v]      # 4 KiB pages: the walks, not the fill buffers, set the floor
+    mid = int((llc or (16 << 20)) // 2); T['chain_sweep_4k_llc'] = [mid, [(k, v) for k, v in ((k, med3('chase', 0, mid, 0, k, 0)) for k in (8, 16, 32)) if v]]   # and LLC-resident (cheap walks):
                                                                                                                                                            # a span the validation does not use
     T['far_span'] = far
     # fills in flight per cache set: 24 chains at the DRAM span (huge pages: the set bits are physical = virtual up to 2 MiB), lines confined to k sets of L1 (2^6 sets
@@ -187,7 +188,13 @@ def run(a, pin):
     # Recorded only (no model fitted yet). Caveat: confining lines to k sets also shrinks the distinct lines to span * k / sets; for L2 at small k they fit in the LLC,
     # so those rows measure crowded LLC hits, not DRAM misses.
     l2sets = max(1, int((l2b or (1 << 20)) // 64 // (caches.get(2, {}).get('ways') or 16))).bit_length() - 1
+    # spacing curve (for DramSpacingModel.CURVE): random lines at the DRAM span whose address bits [6, j) are fixed, i.e. spaced 2^j bytes, 24 chains, j = 6..16
+    # (beyond 64 KiB too few distinct lines remain to miss). Built from the k = 1 rows only; the selection below is scored on other rows.
+    T['spacing_curve'] = [(64 << s, v) for s, v in ((s, med3('chase', 4, far, (s << 16) | 1, 24, thp)) for s in range(0, 11)) if v]
+    # the same on 4 KiB pages: walks plus crowding (run 9: 4096-byte stride 17-19 ns on 4 KiB pages, 10 on huge pages); selects mshr_alloc_before_walk below
+    T['spacing_curve_4k'] = [(64 << s, v) for s, v in ((s, med3('chase', 4, far, (s << 16) | 1, 24, 0)) for s in (0, 2, 4, 6, 8, 10)) if v]
     T['set_crowding'] = {lvl: [(k, M.run('chase', 4, far, (s << 16) | k, 24, thp)) for k in (1, 2, 4, 8, 16, 64) if k <= (1 << s)] for lvl, s in (('L1', 6), ('L2', l2sets))}
+    T['set_crowding_L2_bits'] = l2sets
     # ---- DRAM addressing (DRAMA, Pessl et al. 2016) and first-touch frames: needs root for physical addresses; skipped with a note otherwise ------------------------
     sys.path.insert(0, HERE); import dram_map
     lines, rc, err = M.run_lines('dram', 1024, 8, 1500, root=True)
@@ -253,13 +260,50 @@ def run(a, pin):
         n, e = fit_mshr(a.out, T['far_span'], T['chain_sweep'], 30000)
         put('mshr_entries', n, 'fitted', f'miss-handling entries: simulator (entries hold a miss until its line returns; full pool delays the next miss, Van den Steen eq. 4.4) fitted to the huge-page chain sweep at the DRAM span (mean |err| {100 * e:.1f}%)')
         json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
+    if T.get('spacing_curve') and T.get('set_crowding'):
+        sel, scores = select_spacing_model(a.out, T, 30000)
+        put('dram_spacing_model', sel, 'fitted', f'rule flag, model selection on the set-crowding rows with k >= 2 and the huge-page chain sweep (not used to build the curve): mean |err| {scores}')
+        if sel == 'CURVE': put('dram_spacing_curve', T['spacing_curve'], 'measured', 'ns per access vs spacing of the lines (24 chains, DRAM span, huge pages)')
+        json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
     if T.get('chain_sweep_4k'):
         (w, st, fb), e = fit_walkers(a.out, [(T['far_span'], T['chain_sweep_4k'])] + ([tuple(T['chain_sweep_4k_llc'])] if T.get('chain_sweep_4k_llc') else []), 60000 if a.quick else 200000)
         put('pwc_walkers', w, 'fitted', f'concurrent page walks, selected with the walk rule below on the 4 KiB-page chains (DRAM span and LLC/2; mean |err| {100 * e:.1f}%)')
         put('pwc_starts_at', st, 'fitted', 'rule flag: the walker reads the page table through L1 or from L2 (model selection, same data)')
         put('pwc_walk_fb', fb, 'fitted', 'rule flag: a walk that misses L1 holds a fill-buffer entry (the PTE line is filled into L1; model selection, same data)')
         json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
+    if T.get('spacing_curve_4k'):
+        sel, scores = select_walk_alloc(a.out, T, 30000)
+        put('mshr_alloc_before_walk', sel, 'fitted', f'rule flag: the fill-buffer entry is taken at the TLB miss and held through the walk (RIDL: page-table entries are read through the LFB); model selection on the 4 KiB-page spacing curve: mean |err| {scores}')
+        json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
     print('wrote', a.out)
+
+
+def select_walk_alloc(path, T, cap):
+    """False (entry after translation: the model so far, the fallback) vs True (entry from the TLB miss), scored on the 4 KiB-page spacing curve (walks + crowding,
+    data no other fit uses); True is kept only if it scores better"""
+    import random; sys.path.insert(0, HERE); import validate_machine as vm
+    far = T['far_span']; scores = {}
+    for flag in (False, True):
+        e = [abs((lambda hp, c: hp.cycles_to_ns(c))(*vm.sim_crowd(path, {'mshrs.allocate_before_walk': flag}, far, (sp // 64).bit_length() - 1, 1, 24, 0, random.Random(11), cap)) / v - 1) for sp, v in T['spacing_curve_4k']]
+        scores[flag] = round(100 * sum(e) / len(e), 1)
+    return scores[True] < scores[False], scores
+
+
+def select_spacing_model(path, T, cap):
+    """NONE (the model so far, the fallback) vs CURVE, scored on calibration rows that did not build the curve: set-crowding rows with k >= 2 (several low-bit values,
+    so a spacing between the curve's points) and the huge-page chain sweep (spread lines: CURVE must not change them). CURVE is kept only if it scores better."""
+    import random; sys.path.insert(0, HERE); import validate_machine as vm
+    far = T['far_span']
+    pts = [('crowd', 6, k, v) for k, v in T['set_crowding']['L1'] if k >= 2 and v] + [('crowd', T.get('set_crowding_L2_bits', 11), k, v) for k, v in T['set_crowding']['L2'] if k >= 2 and v]
+    pts += [('chain', 0, k, v) for k, v in T.get('chain_sweep', []) if k in (8, 16, 24, 48)]
+    scores = {}
+    for model in ('NONE', 'CURVE'):
+        ov = {'dram_spacing_model': model, 'dram_spacing_curve': T['spacing_curve']}; e = []
+        for kind, s, k, v in pts:
+            hp, c = (vm.sim_crowd(path, ov, far, s, k, 24, 1, random.Random(11), cap) if kind == 'crowd' else vm.sim_chase(path, ov, far, k, 1, random.Random(11), cap))
+            e.append(abs(hp.cycles_to_ns(c) / v - 1))
+        scores[model] = round(100 * sum(e) / len(e), 1)
+    return ('CURVE' if scores['CURVE'] < scores['NONE'] else 'NONE'), scores
 
 
 def fit_mshr(path, far, sweep, cap):
@@ -277,7 +321,7 @@ def fit_walkers(path, groups, cap):
     (span, [(chains, ns)]) group: the DRAM span alone could not tell 1 from 2 walkers (run 7 picked 1, the LLC-resident chains then ran 2-3x too slow)"""
     import random; sys.path.insert(0, HERE); import validate_machine as vm
     best = None; pts = [(span, k, v) for span, g in groups for k, v in g]
-    for w, st, fb in [(w, st, fb) for w in (1, 2, 3, 4, 6, 8) for st, fb in (('L2', False), ('L1', False), ('L1', True))]:
+    for w, st, fb in [(w, 'L2', False) for w in (1, 2, 3, 4, 6, 8)]:          # the walk rule flags stay at their defaults: selecting them (run 9) followed noise, not evidence
         ov = {'pwc.walkers': w, 'pwc.starts_at': st, 'pwc.walk_holds_fill_buffer': fb}
         e = sum(abs((lambda hp, c: hp.cycles_to_ns(c))(*vm.sim_chase(path, ov, span, k, 0, random.Random(11), max(cap, span // 64 + 1) if span // 64 <= vm.CAP else cap)) / v - 1) for span, k, v in pts) / len(pts)
         w = (w, st, fb)

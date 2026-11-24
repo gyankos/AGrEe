@@ -6,6 +6,7 @@ Nothing here describes one machine: every number is a constructor parameter (gen
 is obtained ONLY by setting parameters and composing these objects (see adapters.py); the classes are never subclassed or restructured per machine.
 Unit: CYCLES of the core clock (CorePipeline.clock_ghz converts the nanosecond quantities: DRAM latency, bandwidth)."""
 import heapq
+import math
 import random
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
@@ -33,6 +34,13 @@ class IndexHash(Enum):
     log2(sets) bits (the L2 sTLB from Skylake on: XOR-7 on Skylake/Coffee Lake, XOR-8 on Broadwell Xeon; Gras et al., TLBleed, USENIX Security 2018, Table 1 and Fig. 5)"""
     LINEAR = 0
     XOR_FOLD = 1
+
+
+class DramSpacingModel(Enum):
+    """how the spacing of the DRAM misses in flight limits them (rule flag, chosen by the calibration's model selection)"""
+    NONE = 0          # every miss can use any fill-buffer entry (the model up to run 9)
+    CURVE = 1         # empirical: misses whose addresses share their low bits (spacing 2^j) get fewer entries, by the measured spacing curve (ns per access vs spacing,
+                      # 24 chains, DRAM span, huge pages): entries(s) = mshr_entries x ns(64 B) / ns(s). A channel / bank-group interleaving signature, not a mechanism
 
 
 class FramePolicy(Enum):
@@ -209,6 +217,7 @@ class CacheLevel:
     line_size: int
     associativity: int
     latency_cycles: float
+    fills_per_set: int = 0                   # fills in flight one set accepts (0: unlimited); measured by the set-crowding probe (misses confined to k sets)
     is_vipt: bool = False
     has_4k_aliasing: bool = False
     alias_penalty_cycles: float = 5.0
@@ -242,6 +251,15 @@ class DRAMController:
     channel_queue: bool = True          # demand lines from DRAM share one transfer channel: a line occupies it for line / bandwidth, so k misses issued together wait
                                         # (k + 1) / 2 transfers on average (Van den Steen & Eeckhout, memory-bus contention, thesis eq. 4.5); False: bandwidth floor only
     def transfer_cycles(self, clock_ghz: float) -> float: return self.line_size / self.peak_bandwidth_gbps * clock_ghz
+    spacing_model: "DramSpacingModel" = None              # None / NONE: off
+    spacing_curve: Tuple[Tuple[int, float], ...] = ()    # ((spacing bytes, ns per access), ...) ascending, first entry = 64 B (every line)
+    def spacing_ns(self, spacing: int) -> float:
+        c = self.spacing_curve; lg = math.log2(max(spacing, c[0][0]))
+        if lg >= math.log2(c[-1][0]): return c[-1][1]
+        for (s0, v0), (s1, v1) in zip(c, c[1:]):
+            l0, l1 = math.log2(s0), math.log2(s1)
+            if l0 <= lg <= l1: return v0 + (v1 - v0) * (lg - l0) / (l1 - l0)
+        return c[0][1]
     bank_masks: Tuple[int, ...] = ()    # bank = parities of (paddr & mask) (XOR functions of physical-address bits; DRAMA, Pessl et al. 2016); () = no bank model
     row_shift: int = 18                 # row = paddr >> row_shift
     bank_busy_ns: float = 0.0           # a bank that opens a new row cannot start another one for this long (measured: independent flushed loads to one bank)
@@ -308,6 +326,8 @@ class MSHRFile:
     max_entries: int = 16
     active_misses: int = 0
     hits_consume_entry: bool = False         # do L1 hits occupy fill-buffer entries?
+    allocate_before_walk: bool = False       # rule flag: the access takes its fill-buffer entry at the TLB miss and holds it through the walk and the fill (the MMU reads
+                                             # page-table entries through the LFB at every walk: van Schaik et al., RIDL, S&P 2019, sec. VI.E); False: after translation
 
     def effective_parallel_latency(self, miss_latencies: List[float]) -> float:
         if not miss_latencies: return 0.0
@@ -336,6 +356,8 @@ class AccessRecord:
     walk_cycles: float        # page walk (needs a walker)
     paddr: int = 0            # physical address (DRAM bank and row)
     walk_fb: bool = False     # the walk holds a fill-buffer entry (PageWalkCache.walk_holds_fill_buffer and its fetch missed L1)
+    vaddr: int = 0            # virtual address (VIPT set index)
+    dram_cap: int = 0         # fill-buffer entries this DRAM miss may use (DramSpacingModel.CURVE; 0 = all)
 
 
 @dataclass
@@ -349,7 +371,7 @@ class MemorySubsystem:
     mshrs: MSHRFile
     extra_levels: List[CacheLevel] = field(default_factory=list)       # optional levels beyond the LLC (L4 / eDRAM)
     clock_ghz: float = 3.0                                              # set by HardwarePlatform from the core
-    def __post_init__(self): self.dram_lines = 0; self.dram_line_cycles = 0.0
+    def __post_init__(self): self.dram_lines = 0; self.dram_line_cycles = 0.0; self._recent = deque(maxlen=max(2, self.mshrs.max_entries))
 
     @property
     def levels(self) -> List[CacheLevel]: return [l for l in [self.l1_data, self.l2_unified, self.llc, *self.extra_levels] if l is not None]
@@ -371,7 +393,14 @@ class MemorySubsystem:
         recs = []; ls = self.l1_data.line_size
         for line in desc.lines(ls):
             va = line * ls; pa, tlb, walk = self.mmu.translate(va); pwc = self.mmu.pwc; wfb = walk > 0 and pwc.walk_holds_fill_buffer and pwc.last_missed_l1; level, cyc = self.load(va, pa)
-            cyc += self.l1_data.alias_stall(va, desc.is_write); recs.append(AccessRecord(level, cyc, tlb, walk, pa, wfb))
+            cyc += self.l1_data.alias_stall(va, desc.is_write); cap = 0
+            if level == len(self.levels) and self.dram.spacing_model is DramSpacingModel.CURVE and self.dram.spacing_curve:
+                ln = pa // ls; x = 0                                                             # spacing of the recent DRAM misses: the lowest address bit in which they differ
+                for o in self._recent: x |= o ^ ln
+                self._recent.append(ln)
+                sp = ls << ((x & -x).bit_length() - 1) if x else self.dram.spacing_curve[-1][0]
+                cap = max(1, round(self.mshrs.max_entries * self.dram.spacing_curve[0][1] / self.dram.spacing_ns(sp)))
+            recs.append(AccessRecord(level, cyc, tlb, walk, pa, wfb, va, cap))
         if self.l2_unified is not None:
             for a in self.prefetcher.observe_and_prefetch(desc, self.mmu, self.l2_unified):
                 pa = self.mmu.physical(a)
@@ -417,6 +446,7 @@ class CorePipeline:
         n = len(iters); done = [0.0] * n; issue = 0.0; pwc = mem.mmu.pwc; line_free: Dict[int, float] = {}
         wk = [0.0] * max(1, pwc.walkers); ms = [0.0] * max(1, mem.mshrs.max_entries); heapq.heapify(wk); heapq.heapify(ms)
         nlev = len(mem.levels); bus = mem.dram.channel_queue; xfer = mem.dram.transfer_cycles(self.clock_ghz); bus_free = 0.0
+        levs = mem.levels; crowd = any(L.fills_per_set for L in levs); set_q: Dict[Tuple[int, int], List[float]] = {}
         banks = bool(mem.dram.bank_masks) and mem.dram.bank_busy_ns > 0; busy = mem.dram.bank_busy_ns * self.clock_ghz; bank_free: Dict[int, float] = {}; open_row: Dict[int, int] = {}
         for i, (it, rs) in enumerate(zip(iters, recs)):
             k = max(1, self.rob_entries // max(1, it.uops))
@@ -427,21 +457,42 @@ class CorePipeline:
             fin = s + it.compute_cycles
             for r in rs:
                 t = s + r.tlb_cycles
+                early = mem.mshrs.allocate_before_walk and (r.level > 0 or mem.mshrs.hits_consume_entry or r.walk_cycles > 0)
+                if early:                                                                              # one entry for walk + fill, taken before the walk
+                    if r.dram_cap and r.dram_cap < len(ms):
+                        kth = heapq.nsmallest(len(ms) - r.dram_cap + 1, ms)[-1]; t = t if t > kth else kth
+                    m = heapq.heappop(ms); t = t if t > m else m
                 if r.walk_cycles > 0:
                     w = heapq.heappop(wk); t0 = t if t > w else w
-                    if r.walk_fb:                                                                       # the PTE fill also needs a fill-buffer entry
+                    if r.walk_fb and not early:                                                         # the PTE fill also needs a fill-buffer entry
                         mf = heapq.heappop(ms); t0 = t0 if t0 > mf else mf; heapq.heappush(ms, t0 + r.walk_cycles)
                     t = t0 + r.walk_cycles; heapq.heappush(wk, t)
                     if not pwc.serialize_with_miss: t = s
                 if r.level > 0 or mem.mshrs.hits_consume_entry:
-                    m = heapq.heappop(ms); t0 = t if t > m else m; t = t0 + r.data_cycles               # a full fill-buffer pool delays the miss until an entry frees (thesis eq. 4.4)
+                    if early: t0 = t                                                                    # already holds its entry
+                    else:
+                        if r.dram_cap and r.dram_cap < len(ms):                                        # only `dram_cap` entries usable: wait for the (n - cap + 1)-th earliest release
+                            kth = heapq.nsmallest(len(ms) - r.dram_cap + 1, ms)[-1]; t = t if t > kth else kth
+                        m = heapq.heappop(ms); t0 = t if t > m else m                                   # a full fill-buffer pool delays the miss until an entry frees (thesis eq. 4.4)
+                    slots = []
+                    if crowd:                                                                           # the sets it fills (each level it missed) must have a free slot
+                        for li in range(min(r.level, nlev)):
+                            L = levs[li]
+                            if L.fills_per_set:
+                                key = (li, L._key(r.vaddr, r.paddr)[0]); q = set_q.setdefault(key, [])
+                                if len(q) >= L.fills_per_set: f0 = heapq.heappop(q); t0 = t0 if t0 > f0 else f0
+                                slots.append(q)
+                    t = t0 + r.data_cycles
                     if r.level == nlev and banks:                                                        # bank occupancy: a new row waits for the bank (same row: one transfer)
                         b, row = mem.dram.bank_row(r.paddr); bf = bank_free.get(b, 0.0); st = t0 if t0 > bf else bf; t = st + r.data_cycles
                         bank_free[b] = st + (xfer if open_row.get(b) == row else busy); open_row[b] = row
                     if r.level == nlev and bus:
                         t = t if t > bus_free + xfer else bus_free + xfer; bus_free = t                  # the line's transfer on the channel (eq. 4.5)
                     heapq.heappush(ms, t)
-                else: t += r.data_cycles
+                    for q in slots: heapq.heappush(q, t)
+                else:
+                    t += r.data_cycles
+                    if early: heapq.heappush(ms, t)                                                     # a walk that ended in an L1 hit releases its entry
                 if t > fin: fin = t
             for line, fs in it.coherence:           # an ownership transfer holds a fill-buffer entry; transfers of the SAME line serialize (ping-pong), different lines overlap
                 m = heapq.heappop(ms); t0 = max(s, m, line_free.get(line, 0.0)); t = t0 + fabric.transfer_ownership(line, fs); heapq.heappush(ms, t); line_free[line] = t

@@ -23,6 +23,15 @@ def sim_chase(path, ov, span, chains, thp, rng, cap):
     return hp, hp.run_loop(mk([rng.randrange(lines) for _ in range(cap)]), warm=True, warmup=mk([rng.randrange(lines) for _ in range(cap)]))      # fresh addresses: steady-state caches, TLBs and page-table lines
 
 
+def sim_crowd(path, ov, span, s, k, chains, thp, rng, cap):
+    """chase mode 4: random lines of the span confined to k of the 2^s sets (set bits [6, 6 + s)), `chains` independent chains"""
+    hp, P, _ = bm.platform_from_constants(path, thp_enabled=bool(thp == 1), **ov); sets = 1 << s; step = max(1, sets // max(1, k)); L = span // 64
+    pick = lambda: (lambda l: l - (l % sets) % step)(rng.randrange(L))
+    mk = lambda n: [LoopIteration([g(pick() * 64)], 0.0, 3, chains) for _ in range(n)]
+    n = min(cap, max(2, L // step))
+    return hp, hp.run_loop(mk(n), warm=True, warmup=mk(n))
+
+
 def sim_stride_chase(path, ov, K, stride, rng):
     hp, P, _ = bm.platform_from_constants(path, **ov); order = list(range(K)); rng.shuffle(order); seq = order * max(1, 20000 // K)
     return hp, hp.run_loop([LoopIteration([g(o * stride)], 0.0, 3, 1) for o in seq], warm=True)
