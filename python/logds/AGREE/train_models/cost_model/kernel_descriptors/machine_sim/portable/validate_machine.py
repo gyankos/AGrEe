@@ -40,11 +40,12 @@ def sim_runwalk(path, ov, mode, span, run, stride, fma, thp, rng, llc):
         for i in range(n):
             if mode == 0: off = rng.randrange(slots) * run
             elif mode == 1: off = (i * stride) % (slots * run)
+            elif mode == 3: off = rng.randrange(max(1, slots * run // stride)) * stride
             else: st = max(stride, vb); off = (i % max(span // st, 1)) * st
             its.append(LoopIteration([g(off, nv, vb, vb)], nv * fma * hp.core.fma_latency_cycles, nv * (1 + fma) + 2, 0, waiting_uops=nv * fma))      # the FMA chain waits in the scheduler
         return its
     its = mk()
-    if mode != 0: return hp, hp.run_loop(its, warm=True)
+    if mode not in (0, 3): return hp, hp.run_loop(its, warm=True)
     ps = hp.mem.mmu.effective_page_size(); pte_lines = span // ps * hp.mem.mmu.pwc.pte_bytes // 64          # leaf page-table footprint in lines
     warm = []
     for _ in range(max(1, -(-4 * pte_lines // n))): warm += mk()                                            # steady state: the real probe repeats 5 x 65536 runs, so its page-table lines sit in the caches
@@ -96,6 +97,9 @@ def body(a, ov, K, pin, replay=None):
             for f in (1, 4, 16): add('runs under compute', 'heldout', f'span {s >> 10} KiB run {run} fma {f}', ('runwalk', 0, s, run, 0, f, 2), lambda s=s, run=run, f=f: sim_runwalk(a.constants, ov, 0, s, run, 0, f, 2, rng, llc))
     for st in ((256, 4096, 65536) if not a.quick else (4096,)):
         for run in (64, 256): add('strided runs', 'heldout', f'stride {st} run {run}', ('runwalk', 1, far, run, st, 1, 2), lambda st=st, run=run: sim_runwalk(a.constants, ov, 1, far, run, st, 1, 2, rng, llc))
+    for st in ((4096, 65536) if not a.quick else ()):    # discriminator: the strided starts in RANDOM order keep the cache-set concentration of a power-of-two stride but lose the
+        for thp in ((0, 1) if thp_ok else (0,)):       # sequential order (prefetchers, DRAM row / bank locality of the misses in flight). Slow like mode 1: sets; fast like random: order
+            add('strided starts, random order', 'heldout', f'stride {st} run 64' + (', THP' if thp else ''), ('runwalk', 3, far, 64, st, 1, thp), lambda st=st, thp=thp: sim_runwalk(a.constants, ov, 3, far, 64, st, 1, thp, rng, llc))
     if thp_ok:      # discriminator: with huge pages the walks vanish; if real strided runs stay at the 4 KiB-page cost the limit is the fill/DRAM side, if they drop it is the walker side
         for st in ((4096, 65536) if not a.quick else ()):
             for run in (64, 256): add('strided runs, huge pages', 'heldout', f'stride {st} run {run}, THP', ('runwalk', 1, far, run, st, 1, 1), lambda st=st, run=run: sim_runwalk(a.constants, ov, 1, far, run, st, 1, 1, rng, llc))
