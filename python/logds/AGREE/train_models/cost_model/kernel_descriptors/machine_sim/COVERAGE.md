@@ -35,3 +35,11 @@ Known gaps found while building this (validation rows `execution ports`, `branch
 `MemorySubsystem.snapshot() / restore()`, `flush()`, `preload(base, bytes, level, dirty)` and `pollute(fraction, levels, dirty_fraction)` set the caches, TLBs, page-walk cache and prefetch
 tables to a state, and `HardwarePlatform.run_loop(..., initial=state, warm=False)` starts a loop from it (`warm=True` replays the loop first and so forgets the state). Setting a state
 never counts as the loop's DRAM traffic. A composition of kernels either carries the state from one kernel to the next (the platform object keeps it) or restarts each kernel from a chosen one.
+
+## Probe-call programs (the walker as a compiler for the hardware)
+
+`probecalls.py`: `Program(root, arrays, state)`; `Loop(trips, body)` iterates over basic operations (`Access` UNIT / STRIDED / INDIRECT / APPEND with a kind LOAD / STORE / NT_STORE / PREFETCH,
+`Ops`, `Branch`), `Seq`, `Repeat`. Trip counts, strides, index extents, index locality and branch misprediction rates are expressions (symbols of the data inputs), evaluated at an `env`
+when the program is instantiated (`instantiate` -> `LoopIteration`s) or simulated (`simulate`). The declared `State` defaults to empty caches (`flush()`); resident arrays and pollution are
+opt-in. `lowering.to_program(descriptor, census traits)` compiles an extractor descriptor to a program (symbols `ext_<array>`, `clustered_<array>`, `rate_<TRAIT>`; assumptions and unmodelled
+traits listed on the program). The second backend, a pricer from the measured probes alone, is not written yet.

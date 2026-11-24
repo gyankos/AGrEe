@@ -1,18 +1,18 @@
-"""Lowering of an extractor descriptor (extract.py: loops, array access classes, per-iteration operation counts, trip expressions) to simulator workloads (`LoopIteration` lists of hw.py).
-The hardware is not involved: the lowering only says WHAT the loop does (addresses, operation classes, branches, stores, prefetches); how long it takes is the platform's parameters.
- access class   -> address stream:   unit / append / range / unknown: consecutive elements (vector width when the loop issues vector loads);  strided: coefficient x element size;
-                                     indirect: a random element of the array's extent (`Workload.index_extent`, uniform unless `clustered` > 0: that fraction of draws repeats a recent index)
- classes        -> operations:       arith -> FMA, div -> FP_DIV, sqrt -> FP_SQRT, reduce -> SHUFFLE (horizontal), load / store -> load / store ports, gather / scatter -> one access per lane
- census traits  -> branches:         a function with MERGE_TWO_POINTER / BINARY_SEARCH / BITMAP_SCAN has one data-dependent branch per iteration (rate `Workload.branch_rates[trait]`, default 0.5),
-                                     other LOOP_BRANCH functions have one branch whose misprediction rate is `Workload.branch_rates['LOOP_BRANCH']` (default 0.05)
- Nothing the loop does is guessed silently: `Lowered.assumptions` lists every workload choice and `Lowered.unmodelled` every census trait present that this lowering cannot express (sort, hash,
- opaque library calls: those need a trace generator or a measured cost)."""
-import os, random, sys
+"""The tree-sitter walker as a compiler for the hardware: an extractor descriptor (extract.py: loops, array access classes, per-iteration operation counts, trip expressions) is compiled to a
+PROBE-CALL PROGRAM (probecalls.py), not to instructions. Every number that the data decides stays a symbol of the data inputs; the program is instantiated and priced later.
+ access class   -> Access:    unit / append / range / unknown: UNIT (or APPEND);  strided: STRIDED with the descriptor's coefficient expression;  indirect: INDIRECT over the extent symbol `ext_<array>`
+                              (index locality: `clustered_<array>`)
+ classes        -> Ops:       arith -> FMA, div -> FP_DIV, sqrt -> FP_SQRT, reduce -> SHUFFLE; k loop-carried accumulators -> a chain of arith / k operations
+ census traits  -> Branch:    MERGE_TWO_POINTER / BINARY_SEARCH / BITMAP_SCAN: one data-dependent branch per iteration, rate symbol `rate_<TRAIT>`; other LOOP_BRANCH: `rate_LOOP_BRANCH`
+ `Program.assumptions` lists every choice made for the workload and `Program.unmodelled` every census trait the program cannot express (sort, hash, opaque library calls, growth by copying).
+`Workload` supplies values for the data-input symbols (defaults for the ones a caller leaves open); `lower_function` is the compact path used by the checks: program -> iterations."""
+import os, sys
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, os.path.dirname(HERE))
 from features import evaluate
-from machine_sim.hw import AccessKind, GatherDescriptor, LoopIteration, OpClass
+from machine_sim.hw import AccessKind, LoopIteration, OpClass
+from machine_sim.probecalls import Access, ArrayClass, Branch, Loop, Ops, Program, Seq, base_layout_for, instantiate, ev
 
 DATA_DEPENDENT_BRANCH = ('MERGE_TWO_POINTER', 'BINARY_SEARCH', 'BITMAP_SCAN')
 UNMODELLED = ('SORT', 'HASH_CONTAINER_OP', 'OPAQUE_LIB', 'DYN_GROW', 'CHASE_DEPENDENT')       # traits whose cost is not an access stream of the loop itself
@@ -20,7 +20,7 @@ UNMODELLED = ('SORT', 'HASH_CONTAINER_OP', 'OPAQUE_LIB', 'DYN_GROW', 'CHASE_DEPE
 
 @dataclass
 class Workload:
-    env: Dict[str, float]                                  # canonical sizes / parameter values of the function (trip expressions, strides)
+    env: Dict[str, float]                                  # values of the data inputs (trip expressions, strides)
     index_extent: Dict[str, int] = field(default_factory=dict)      # elements of an indirectly addressed array (default `default_extent`)
     default_extent: int = 1 << 20
     elem_bytes: int = 4
@@ -37,67 +37,65 @@ class Lowered:
     warmup: List[LoopIteration]
     assumptions: List[str]
     unmodelled: List[str]
+    program: Optional[Program] = None
 
 
-def _eval(expr, env, default=None):
-    try: return evaluate(expr, env)
-    except Exception: return default
+def _leaf_loops(desc: dict) -> List[dict]: return [l for l in desc.get('loops', []) if l.get('leaf')]
 
 
-def lower_loop(loop: dict, traits: Optional[List[str]], w: Workload) -> Optional[Lowered]:
-    """one leaf loop -> iterations (None when its trip count cannot be evaluated)"""
-    n = _eval(loop.get('trips') or loop.get('trips_exact') or '0', w.env)
-    if not n or n < 1: return None
-    n = int(min(n, w.max_iterations)); rng = random.Random(w.seed); ass: List[str] = []; ops_pi = loop.get('classes') or {}; ao = loop.get('array_ops') or {}; acc = loop.get('access') or {}
-    arrays = sorted(set(ao) | set(acc)); span = 1 << 30; base = {a: (k + 1) * span for k, a in enumerate(arrays)}; recent: Dict[str, List[int]] = {}
-    vb = w.vector_bytes; eb = w.elem_bytes
-    def addr(arr, i, vec):
-        cls = (acc.get(arr) or {}).get('cls', 'unit'); step = vb if vec else eb
-        if cls == 'strided':
-            c = _eval((acc[arr] or {}).get('coef', '1'), w.env)
-            if c is None: ass.append(f'{arr}: stride coefficient {acc[arr].get("coef")} unknown, taken as unit'); c = 1
-            return base[arr] + i * int(c) * eb
-        if cls == 'indirect':
-            ext = w.index_extent.get(arr, w.default_extent); r = recent.setdefault(arr, [])
-            idx = rng.choice(r) if r and rng.random() < w.clustered else rng.randrange(ext)
-            r.append(idx); del r[:-16]; return base[arr] + idx * eb
-        if cls in ('range', 'unknown'): ass.append(f'{arr}: access class {cls} taken as unit stride')
-        return base[arr] + i * step
-    fn_traits = set(traits or ()); br = 0.0; rate = 0.0
-    dd = [t for t in DATA_DEPENDENT_BRANCH if t in fn_traits]
-    if dd: br = 1.0; rate = w.branch_rates.get(dd[0], 0.5); ass.append(f'one data-dependent branch per iteration ({dd[0]}), misprediction rate {rate}')
-    elif 'LOOP_BRANCH' in fn_traits: br = 1.0; rate = w.branch_rates.get('LOOP_BRANCH', 0.05); ass.append(f'one branch per iteration (LOOP_BRANCH), misprediction rate {rate}')
+def loop_to_probe_loop(loop: dict, traits, ass: List[str]) -> Loop:
+    trips = loop.get('trips') or loop.get('trips_exact') or '0'; acc = loop.get('access') or {}; ao = loop.get('array_ops') or {}; ops_pi = loop.get('classes') or {}
+    body = []
+    for arr in sorted(set(ao) | set(acc)):
+        c = (acc.get(arr) or {}).get('cls', 'unit'); o = ao.get(arr, {}); cls = {'strided': ArrayClass.STRIDED, 'indirect': ArrayClass.INDIRECT, 'append': ArrayClass.APPEND}.get(c, ArrayClass.UNIT)
+        if c in ('range', 'unknown'): ass.append(f'{arr}: access class {c} taken as unit stride')
+        extra = dict(stride=str(acc[arr].get('coef', '1')) if cls is ArrayClass.STRIDED else '1', extent=f'ext_{arr}' if cls is ArrayClass.INDIRECT else None, clustered=f'clustered_{arr}' if cls is ArrayClass.INDIRECT else '0')
+        for key, kind, vec in (('vload', AccessKind.LOAD, True), ('sload', AccessKind.LOAD, False), ('vstore', AccessKind.STORE, True), ('sstore', AccessKind.STORE, False)):
+            if o.get(key): body.append(Access(arr, cls, kind, vec, int(o[key]), **extra))
+        if o.get('vgather'): body.append(Access(arr, cls, AccessKind.LOAD, False, int(o['vgather']), lanes=0, **extra))        # lanes filled by the instantiator's vector width below
     ops = {}
-    for k, cls in (('arith', OpClass.FMA), ('div', OpClass.FP_DIV), ('sqrt', OpClass.FP_SQRT), ('reduce', OpClass.SHUFFLE)):
-        if ops_pi.get(k): ops[cls] = int(ops_pi[k])
-    k_acc = int(loop.get('chains') or 0); chain = {OpClass.FMA: max(1, round(ops[OpClass.FMA] / k_acc))} if k_acc and OpClass.FMA in ops else {}          # k independent loop-carried accumulators: each carries arith / k operations
-    its = []
-    for i in range(n):
-        gs = []; loads = stores = 0; stream = 0
-        for arr in arrays:
-            o = ao.get(arr, {}); vec_l, vec_s, vg = o.get('vload', 0), o.get('vstore', 0), o.get('vgather', 0); sl, ss = o.get('sload', 0), o.get('sstore', 0)
-            stream += 1
-            for _ in range(vec_l + sl):
-                gs.append(GatherDescriptor(addr(arr, i, vec_l > 0), [1], [0], vb if vec_l else eb, stream)); loads += 1
-            for _ in range(vec_s + ss):
-                gs.append(GatherDescriptor(addr(arr, i, vec_s > 0), [1], [0], vb if vec_s else eb, stream + 100, True, AccessKind.STORE)); stores += 1
-            for _ in range(vg):
-                lanes = max(1, vb // eb)
-                for _l in range(lanes): gs.append(GatherDescriptor(addr(arr, i, False), [1], [0], eb, stream + 200)); loads += 1
-        its.append(LoopIteration(gs, 0.0, max(2, sum(ops.values()) + loads + stores + 2), 0, ops=dict(ops), chain=dict(chain), loads=loads, stores=stores, branches=br, mispredict_rate=rate))
-    un = sorted(t for t in UNMODELLED if t in fn_traits)
+    for k, cl in (('arith', OpClass.FMA), ('div', OpClass.FP_DIV), ('sqrt', OpClass.FP_SQRT), ('reduce', OpClass.SHUFFLE)):
+        if ops_pi.get(k): ops[cl] = int(ops_pi[k])
+    k_acc = int(loop.get('chains') or 0); chain = {OpClass.FMA: max(1, round(ops[OpClass.FMA] / k_acc))} if k_acc and OpClass.FMA in ops else {}          # k independent accumulators: each carries arith / k operations
     if not k_acc and ops_pi.get('arith'): ass.append('no loop-carried accumulator chain recorded: arithmetic is throughput-bound')
-    warm = its[: max(1, n // 2)] if n > 64 else its
-    return Lowered(its, warm, ass, un)
+    if ops or chain: body.append(Ops(ops, chain))
+    tr = set(traits or ()); dd = [t for t in DATA_DEPENDENT_BRANCH if t in tr]
+    if dd: body.append(Branch('1', f'rate_{dd[0]}')); ass.append(f'one data-dependent branch per iteration ({dd[0]}): misprediction rate is the data input rate_{dd[0]} (default 0.5)')
+    elif 'LOOP_BRANCH' in tr: body.append(Branch('1', 'rate_LOOP_BRANCH')); ass.append('one branch per iteration (LOOP_BRANCH): misprediction rate is the data input rate_LOOP_BRANCH (default 0.05)')
+    return Loop(trips, body, label=f"loop {loop.get('id', '')}")
 
 
-def leaf_loops(desc: dict) -> List[dict]: return [l for l in desc.get('loops', []) if l.get('leaf')]
+def to_program(desc: dict, traits=None) -> Optional[Program]:
+    """the hottest leaf loop of the function (largest trip count at unit sizes is unknown symbolically: all leaf loops are emitted as a Seq, the caller instantiates with its env)"""
+    ass: List[str] = []; loops = _leaf_loops(desc) or desc.get('loops', [])
+    if not loops: return None
+    nodes = [loop_to_probe_loop(l, traits, ass) for l in loops]
+    return Program(nodes[0] if len(nodes) == 1 else Seq(nodes), assumptions=ass, unmodelled=sorted(t for t in UNMODELLED if t in set(traits or ())))
 
 
-def lower_function(desc: dict, traits: Optional[List[str]], w: Workload) -> Optional[Lowered]:
-    """the leaf loop with the most trips (the one that dominates the time); None when no leaf loop can be evaluated"""
-    best = None
-    for l in leaf_loops(desc) or desc.get('loops', []):
-        t = _eval(l.get('trips') or '0', w.env)
-        if t and (best is None or t > best[0]): best = (t, l)
-    return lower_loop(best[1], traits, w) if best else None
+def _env(w: Workload, prog: Program) -> Dict[str, float]:
+    e = dict(w.env)
+    for t in DATA_DEPENDENT_BRANCH: e.setdefault(f'rate_{t}', w.branch_rates.get(t, 0.5))
+    e.setdefault('rate_LOOP_BRANCH', w.branch_rates.get('LOOP_BRANCH', 0.05))
+    def walk(n):
+        if isinstance(n, Loop):
+            for b in n.body:
+                if isinstance(b, Access):
+                    e.setdefault(f'ext_{b.array}', w.index_extent.get(b.array, w.default_extent)); e.setdefault(f'clustered_{b.array}', w.clustered)
+        elif isinstance(n, Seq):
+            for c in n.children: walk(c)
+    walk(prog.root); return e
+
+
+def lower_function(desc: dict, traits, w: Workload) -> Optional[Lowered]:
+    """compact path: the leaf loop with the most trips at the workload's sizes -> iterations"""
+    prog = to_program(desc, traits)
+    if prog is None: return None
+    env = _env(w, prog); leaves = prog.root.children if isinstance(prog.root, Seq) else [prog.root]
+    best = max(leaves, key=lambda l: ev(l.trips, env)); 
+    if ev(best.trips, env) < 1: return None
+    for b in best.body:                                                       # vector gathers: one element access per lane
+        if isinstance(b, Access) and b.lanes == 0: b.lanes = max(1, w.vector_bytes // w.elem_bytes)
+    base = base_layout_for(best)
+    its, _ = instantiate(best, env, base, prog.arrays, w.elem_bytes, w.vector_bytes, w.max_iterations, w.seed)
+    return Lowered(its, its[: max(1, len(its) // 2)] if len(its) > 64 else its, prog.assumptions, prog.unmodelled, prog)
