@@ -260,6 +260,13 @@ def run(a, pin):
         n, e = fit_mshr(a.out, T['far_span'], T['chain_sweep'], 30000)
         put('mshr_entries', n, 'fitted', f'miss-handling entries: simulator (entries hold a miss until its line returns; full pool delays the next miss, Van den Steen eq. 4.4) fitted to the huge-page chain sweep at the DRAM span (mean |err| {100 * e:.1f}%)')
         json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
+    if T.get('chain_sweep'):                                                               # DRAM channel queue (Van den Steen eq. 4.5): a wiring choice, not an infrastructure default
+        import random; sys.path.insert(0, HERE); import validate_machine as vm
+        pts = [(k, v) for k, v in T['chain_sweep'] if k >= 4]; sc = {}
+        for q in (True, False):
+            sc[q] = round(100 * sum(abs((lambda hp, c: hp.cycles_to_ns(c))(*vm.sim_chase(a.out, {'dram_channel_queue': q}, T['far_span'], k, 1, random.Random(11), 30000)) / v - 1) for k, v in pts) / len(pts), 1)
+        put('dram_channel_queue', sc[True] <= sc[False], 'fitted', f'rule flag: DRAM lines share one transfer channel (Van den Steen eq. 4.5); model selection on the huge-page chain sweep: mean |err| {sc} (on when tied: the composition so far)')
+        json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
     if T.get('spacing_curve') and T.get('set_crowding'):
         sel, scores = select_spacing_model(a.out, T, 30000)
         put('dram_spacing_model', sel, 'fitted', f'rule flag, model selection on the set-crowding rows with k >= 2 and the huge-page chain sweep (not used to build the curve): mean |err| {scores}')

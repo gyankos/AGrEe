@@ -108,4 +108,10 @@ if os.path.exists(conf):
     hp, pv = platform_from_profile(conf, conf.replace('machine.conf', 'machine.fingerprint'))
     check('profile adapter builds the platform by parameter setting; every parameter has a provenance', len(pv.items) >= 25 and hp.mem.mshrs.max_entries >= 1)
     check('unmeasured structure is reported as DEFAULT, not as measured', 'l2_assoc' in pv.defaults() and pv.items['mshr_entries'] is Prov.MEASURED)
+
+# ---- the infrastructure carries no machine-specific rule: every optional mechanism is OFF in the classes themselves; a machine switches it on in its wiring (calibrated constants) ----------
+from machine_sim.hw import DRAMController, PageWalkCache, DramSpacingModel, IndexHash, TLB
+_d = DRAMController(); _m = MSHRFile(8); _p = PageWalkCache(); _c = CacheLevel.__dataclass_fields__['fills_per_set'].default if 'CacheLevel' in globals() else 0
+check('hw.py classes default to neutral mechanisms (channel queue, spacing curve, banks, allocate-before-walk, walk fill buffer, per-set fill limit, XOR index all off)',
+      not _d.channel_queue and _d.spacing_model in (None, DramSpacingModel.NONE) and not _d.bank_masks and not _m.allocate_before_walk and not _p.walk_holds_fill_buffer and _c == 0 and TLB('t', 8, 2, 1.0).index is IndexHash.LINEAR)
 print('\n%d/%d checks passed' % (sum(OK), len(OK))); sys.exit(0 if all(OK) else 1)

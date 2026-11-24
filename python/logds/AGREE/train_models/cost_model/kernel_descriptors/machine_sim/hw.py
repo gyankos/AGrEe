@@ -248,7 +248,8 @@ class DRAMController:
     def line_cycles(self, clock_ghz: float) -> float: return self.base_latency_ns * clock_ghz
     def transfer(self, bytes_count: int, clock_ghz: float = 3.0) -> float: return self.base_latency_ns * clock_ghz + bytes_count / self.peak_bandwidth_gbps * clock_ghz
     def bandwidth_floor_cycles(self, lines: float, clock_ghz: float) -> float: return lines * self.line_size / self.peak_bandwidth_gbps * clock_ghz
-    channel_queue: bool = True          # demand lines from DRAM share one transfer channel: a line occupies it for line / bandwidth, so k misses issued together wait
+    channel_queue: bool = False         # (off in the infrastructure; the machine wiring switches it on from the calibrated constants)
+                                        # demand lines from DRAM share one transfer channel: a line occupies it for line / bandwidth, so k misses issued together wait
                                         # (k + 1) / 2 transfers on average (Van den Steen & Eeckhout, memory-bus contention, thesis eq. 4.5); False: bandwidth floor only
     def transfer_cycles(self, clock_ghz: float) -> float: return self.line_size / self.peak_bandwidth_gbps * clock_ghz
     spacing_model: "DramSpacingModel" = None              # None / NONE: off
