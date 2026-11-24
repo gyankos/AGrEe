@@ -6,7 +6,8 @@
  *          mode 3: <a> pages, one line each, at a stride of <b> bytes (page multiple), sparse buffer: the TLB set-index probe
  *          <chains>: independent chains interleaved; <thp>: 0 MADV_NOHUGEPAGE, 1 MADV_HUGEPAGE (2 MiB aligned), 2 OS default
  *   runwalk <mode> <span> <run> <stride> <fma> <thp>    runs of <run> bytes (one native-width vector load per vector), f dependent FMAs per vector; ns per run
- *            mode 0: random run starts; mode 1: constant stride between runs; mode 2: cyclic over span/stride lines (set conflicts)
+ *            mode 0: random run starts; mode 1: constant stride between runs; mode 2: cyclic over span/stride lines (set conflicts);
+ *            mode 3: the run starts of mode 1 (multiples of <stride>) in random order: same cache sets as mode 1, no sequential order
  *   bw     <span> <thp>                    sequential read, GB/s (8 independent vector accumulators)
  *   fma    lat|tp                          ns per native-width-vector FMA (Highway), dependent chain / 8 independent chains
  *   clock                                  core clock estimate in GHz from a dependent integer-add chain (x86-64 / aarch64; else 0)
@@ -107,11 +108,13 @@ static double runwalk(int mode, size_t span, size_t run, size_t stride, int fma,
     for (size_t i = 0; i < nruns; i++) {
         if (mode == 0) off[i] = (rnd() % slots) * run;
         else if (mode == 1) off[i] = (i * stride) % (slots * run);
+        else if (mode == 3) { size_t k = (slots * run) / (stride ? stride : run); if (!k) k = 1; off[i] = (rnd() % k) * (stride ? stride : run); }
         else { size_t st = stride > vb ? stride : vb; size_t k = span / st; if (!k) k = 1; off[i] = (i % k) * st; }
     }
     double best = 1e30;
     for (int trial = 0; trial < 5; trial++) {
-        if (mode == 0) for (size_t i = 0; i < nruns; i++) off[i] = (rnd() % slots) * run;          /* fresh random run starts every trial: no replay of the previous trial's lines */
+        if (mode == 0) for (size_t i = 0; i < nruns; i++) off[i] = (rnd() % slots) * run;
+        if (mode == 3) { size_t k = (slots * run) / (stride ? stride : run); if (!k) k = 1; for (size_t i = 0; i < nruns; i++) off[i] = (rnd() % k) * (stride ? stride : run); }          /* fresh random run starts every trial: no replay of the previous trial's lines */
         double t0 = now_ns(); vsink = HWY_DYNAMIC_DISPATCH(Runs)(buf, off, nruns, nv, fma);
         double t = (now_ns() - t0) / (double)nruns; if (t < best) best = t;
     }
