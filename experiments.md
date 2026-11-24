@@ -1,7 +1,7 @@
 # 1. Compiling the project and installing the dependencies
 
 ```
-make .. -DCMAKE_BUILD_TYPE=Release   -DLOGDS_BLAS=MKL -DLOGDS_MKL=ON   -DLOGDS_OPENMP=OFF -DLOGDS_WITH_TORCH=OFF -DLOGDS_BUILD_EXAMPLES=ON
+cmake .. -DCMAKE_BUILD_TYPE=Release   -DLOGDS_BLAS=MKL -DLOGDS_MKL=ON   -DLOGDS_OPENMP=OFF -DLOGDS_WITH_TORCH=OFF -DLOGDS_BUILD_EXAMPLES=ON
 ```
 
 # 2. Experimental evaluation

@@ -34,3 +34,6 @@
 [submodule "submodules/json"]
 	path = submodules/json
 	url = https://github.com/nlohmann/json
+[submodule "submodules/dynamrio"]
+	path = submodules/dynamorio
+	url = https://github.com/DynamoRIO/dynamorio.git
