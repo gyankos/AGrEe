@@ -26,7 +26,7 @@ def parameters(constants):
     def put(name, value, how): P[name] = value; src[name] = how
     for a, b in (('line', 'line'), ('page_size', 'page_size'), ('huge_page_size', 'huge_page_size'), ('l1_size_bytes', 'l1_size_bytes'), ('l2_size_bytes', 'l2_size_bytes'), ('llc_size_bytes', 'llc_size_bytes'),
                  ('l1_assoc', 'l1_assoc'), ('l2_assoc', 'l2_assoc'), ('llc_assoc', 'llc_assoc'), ('mshr_entries', 'mshr_entries'), ('rob_entries', 'rob_entries'), ('scheduler_entries', 'scheduler_entries'), ('dtlb_l1_entries', 'dtlb_l1_entries'),
-                 ('dtlb_l2_entries', 'dtlb_l2_entries'), ('dram_latency_ns', 'dram_ns'), ('dram_bandwidth_gbps', 'dram_bandwidth_gbps'), ('pwc_walkers', 'pwc_walkers'), ('pwc_starts_at', 'pwc_starts_at'), ('pwc_walk_fb', 'pwc_walk_fb'), ('l1_fills_per_set', 'l1_fills_per_set'), ('l2_fills_per_set', 'l2_fills_per_set'), ('dram_spacing_model', 'dram_spacing_model'), ('dram_spacing_curve', 'dram_spacing_curve'), ('dtlb_l2_index', 'dtlb_l2_index'), ('dtlb_l2_assoc', 'dtlb_l2_assoc'), ('dram_bank_masks', 'dram_bank_masks'), ('dram_row_shift', 'dram_row_shift'), ('dram_bank_busy_ns', 'dram_bank_busy_ns'), ('frame_contiguity', 'frame_contiguity')):
+                 ('dtlb_l2_entries', 'dtlb_l2_entries'), ('dram_latency_ns', 'dram_ns'), ('dram_bandwidth_gbps', 'dram_bandwidth_gbps'), ('pwc_walkers', 'pwc_walkers'), ('pwc_starts_at', 'pwc_starts_at'), ('pwc_walk_fb', 'pwc_walk_fb'), ('l1_fills_per_set', 'l1_fills_per_set'), ('l2_fills_per_set', 'l2_fills_per_set'), ('dram_spacing_model', 'dram_spacing_model'), ('dram_spacing_curve', 'dram_spacing_curve'), ('mshr_alloc_before_walk', 'mshr_alloc_before_walk'), ('dtlb_l2_index', 'dtlb_l2_index'), ('dtlb_l2_assoc', 'dtlb_l2_assoc'), ('dram_bank_masks', 'dram_bank_masks'), ('dram_row_shift', 'dram_row_shift'), ('dram_bank_busy_ns', 'dram_bank_busy_ns'), ('frame_contiguity', 'frame_contiguity')):
         if b in c: put(a, int(c[b]) if isinstance(c[b], (int,)) or a.endswith(('_bytes', '_assoc', '_entries', 'size', '_walkers')) else c[b], pv[b])
     for a, b in (('l1_cycles', 'l1_ns'), ('l2_cycles', 'l2_ns'), ('llc_cycles', 'llc_ns'), ('dtlb_l2_latency', 'dtlb_l2_latency_ns'), ('fma_latency_cycles', 'fma_lat_ns')):
         if b in c: put(a, c[b] * clock, pv[b] + ' (ns x clock)')
@@ -59,7 +59,7 @@ def emit_code(P):
         llc=CacheLevel("LLC", {g('llc_size_bytes', 16777216)}, {g('line', 64)}, {g('llc_assoc', 16)}, {g('llc_cycles', 45.0):.3f}),
         dram=DRAMController(base_latency_ns={g('dram_latency_ns', 65.0):.2f}, peak_bandwidth_gbps={g('dram_bandwidth_gbps', 40.0):.2f}, line_size={g('line', 64)}, bank_masks={tuple(g('dram_bank_masks', ()))}, row_shift={g('dram_row_shift', 18)}, bank_busy_ns={g('dram_bank_busy_ns', 0.0)}, spacing_model=DramSpacingModel.{g('dram_spacing_model', 'NONE')}, spacing_curve={tuple(tuple(x) for x in g('dram_spacing_curve', ()))}),
         prefetcher=Prefetcher(),
-        mshrs=MSHRFile(max_entries={g('mshr_entries', 16)}),
+        mshrs=MSHRFile(max_entries={g('mshr_entries', 16)}, allocate_before_walk={bool(g('mshr_alloc_before_walk', False))}),
     ),
     os_mm=OSPageManager({'' if g('frame_contiguity', None) is None else f"frame_policy=FramePolicy.CONTIGUOUS_RUNS, contiguity={g('frame_contiguity', 0.0):.3f}"}),
     fabric=CoherenceFabric(),

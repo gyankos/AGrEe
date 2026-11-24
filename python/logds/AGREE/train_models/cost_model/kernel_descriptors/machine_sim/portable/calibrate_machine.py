@@ -191,6 +191,8 @@ def run(a, pin):
     # spacing curve (for DramSpacingModel.CURVE): random lines at the DRAM span whose address bits [6, j) are fixed, i.e. spaced 2^j bytes, 24 chains, j = 6..16
     # (beyond 64 KiB too few distinct lines remain to miss). Built from the k = 1 rows only; the selection below is scored on other rows.
     T['spacing_curve'] = [(64 << s, v) for s, v in ((s, med3('chase', 4, far, (s << 16) | 1, 24, thp)) for s in range(0, 11)) if v]
+    # the same on 4 KiB pages: walks plus crowding (run 9: 4096-byte stride 17-19 ns on 4 KiB pages, 10 on huge pages); selects mshr_alloc_before_walk below
+    T['spacing_curve_4k'] = [(64 << s, v) for s, v in ((s, med3('chase', 4, far, (s << 16) | 1, 24, 0)) for s in (0, 2, 4, 6, 8, 10)) if v]
     T['set_crowding'] = {lvl: [(k, M.run('chase', 4, far, (s << 16) | k, 24, thp)) for k in (1, 2, 4, 8, 16, 64) if k <= (1 << s)] for lvl, s in (('L1', 6), ('L2', l2sets))}
     T['set_crowding_L2_bits'] = l2sets
     # ---- DRAM addressing (DRAMA, Pessl et al. 2016) and first-touch frames: needs root for physical addresses; skipped with a note otherwise ------------------------
@@ -269,7 +271,22 @@ def run(a, pin):
         put('pwc_starts_at', st, 'fitted', 'rule flag: the walker reads the page table through L1 or from L2 (model selection, same data)')
         put('pwc_walk_fb', fb, 'fitted', 'rule flag: a walk that misses L1 holds a fill-buffer entry (the PTE line is filled into L1; model selection, same data)')
         json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
+    if T.get('spacing_curve_4k'):
+        sel, scores = select_walk_alloc(a.out, T, 30000)
+        put('mshr_alloc_before_walk', sel, 'fitted', f'rule flag: the fill-buffer entry is taken at the TLB miss and held through the walk (RIDL: page-table entries are read through the LFB); model selection on the 4 KiB-page spacing curve: mean |err| {scores}')
+        json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
     print('wrote', a.out)
+
+
+def select_walk_alloc(path, T, cap):
+    """False (entry after translation: the model so far, the fallback) vs True (entry from the TLB miss), scored on the 4 KiB-page spacing curve (walks + crowding,
+    data no other fit uses); True is kept only if it scores better"""
+    import random; sys.path.insert(0, HERE); import validate_machine as vm
+    far = T['far_span']; scores = {}
+    for flag in (False, True):
+        e = [abs((lambda hp, c: hp.cycles_to_ns(c))(*vm.sim_crowd(path, {'mshrs.allocate_before_walk': flag}, far, (sp // 64).bit_length() - 1, 1, 24, 0, random.Random(11), cap)) / v - 1) for sp, v in T['spacing_curve_4k']]
+        scores[flag] = round(100 * sum(e) / len(e), 1)
+    return scores[True] < scores[False], scores
 
 
 def select_spacing_model(path, T, cap):

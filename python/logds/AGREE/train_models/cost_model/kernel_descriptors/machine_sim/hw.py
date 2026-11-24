@@ -326,6 +326,8 @@ class MSHRFile:
     max_entries: int = 16
     active_misses: int = 0
     hits_consume_entry: bool = False         # do L1 hits occupy fill-buffer entries?
+    allocate_before_walk: bool = False       # rule flag: the access takes its fill-buffer entry at the TLB miss and holds it through the walk and the fill (the MMU reads
+                                             # page-table entries through the LFB at every walk: van Schaik et al., RIDL, S&P 2019, sec. VI.E); False: after translation
 
     def effective_parallel_latency(self, miss_latencies: List[float]) -> float:
         if not miss_latencies: return 0.0
@@ -455,16 +457,23 @@ class CorePipeline:
             fin = s + it.compute_cycles
             for r in rs:
                 t = s + r.tlb_cycles
+                early = mem.mshrs.allocate_before_walk and (r.level > 0 or mem.mshrs.hits_consume_entry or r.walk_cycles > 0)
+                if early:                                                                              # one entry for walk + fill, taken before the walk
+                    if r.dram_cap and r.dram_cap < len(ms):
+                        kth = heapq.nsmallest(len(ms) - r.dram_cap + 1, ms)[-1]; t = t if t > kth else kth
+                    m = heapq.heappop(ms); t = t if t > m else m
                 if r.walk_cycles > 0:
                     w = heapq.heappop(wk); t0 = t if t > w else w
-                    if r.walk_fb:                                                                       # the PTE fill also needs a fill-buffer entry
+                    if r.walk_fb and not early:                                                         # the PTE fill also needs a fill-buffer entry
                         mf = heapq.heappop(ms); t0 = t0 if t0 > mf else mf; heapq.heappush(ms, t0 + r.walk_cycles)
                     t = t0 + r.walk_cycles; heapq.heappush(wk, t)
                     if not pwc.serialize_with_miss: t = s
                 if r.level > 0 or mem.mshrs.hits_consume_entry:
-                    if r.dram_cap and r.dram_cap < len(ms):                                            # only `dram_cap` entries usable: wait for the (n - cap + 1)-th earliest release
-                        kth = heapq.nsmallest(len(ms) - r.dram_cap + 1, ms)[-1]; t = t if t > kth else kth
-                    m = heapq.heappop(ms); t0 = t if t > m else m                                       # a full fill-buffer pool delays the miss until an entry frees (thesis eq. 4.4)
+                    if early: t0 = t                                                                    # already holds its entry
+                    else:
+                        if r.dram_cap and r.dram_cap < len(ms):                                        # only `dram_cap` entries usable: wait for the (n - cap + 1)-th earliest release
+                            kth = heapq.nsmallest(len(ms) - r.dram_cap + 1, ms)[-1]; t = t if t > kth else kth
+                        m = heapq.heappop(ms); t0 = t if t > m else m                                   # a full fill-buffer pool delays the miss until an entry frees (thesis eq. 4.4)
                     slots = []
                     if crowd:                                                                           # the sets it fills (each level it missed) must have a free slot
                         for li in range(min(r.level, nlev)):
@@ -481,7 +490,9 @@ class CorePipeline:
                         t = t if t > bus_free + xfer else bus_free + xfer; bus_free = t                  # the line's transfer on the channel (eq. 4.5)
                     heapq.heappush(ms, t)
                     for q in slots: heapq.heappush(q, t)
-                else: t += r.data_cycles
+                else:
+                    t += r.data_cycles
+                    if early: heapq.heappush(ms, t)                                                     # a walk that ended in an L1 hit releases its entry
                 if t > fin: fin = t
             for line, fs in it.coherence:           # an ownership transfer holds a fill-buffer entry; transfers of the SAME line serialize (ping-pong), different lines overlap
                 m = heapq.heappop(ms); t0 = max(s, m, line_free.get(line, 0.0)); t = t0 + fabric.transfer_ownership(line, fs); heapq.heappush(ms, t); line_free[line] = t
