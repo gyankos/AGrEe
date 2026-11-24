@@ -152,7 +152,10 @@ def run(a, pin):
     sys_llc = max([v['bytes'] for k, v in caches.items() if k >= 3], default=None); T['sysfs_llc_bytes'] = sys_llc
     llc = llc_knee or sys_llc
     if llc and sys_llc and sys_llc < llc: llc = sys_llc
-    put('llc_size_bytes', int(llc) if llc else None, 'measured', 'end of the last cache plateau of the latency ladder (effective for this process / VM; sysfs may report the whole socket: %s)' % sys_llc)
+    # the ladder is a grid (about 1.4x steps): the plateau end lands on 16.8 or 23.7 MiB from run to run for a 24 MiB LLC (sessions 2-7). When the measured end is
+    # consistent with sysfs (within one grid step below it) the exact sysfs size is used; a clearly smaller effective LLC (a VM, a partitioned cache) stays measured.
+    if llc and sys_llc and llc >= sys_llc / 1.6: put('llc_size_bytes', int(sys_llc), 'os', f'sysfs; the latency ladder agrees within its grid (plateau end {int(llc)})')
+    else: put('llc_size_bytes', int(llc) if llc else None, 'measured', 'end of the last cache plateau of the latency ladder (effective for this process / VM; sysfs may report the whole socket: %s)' % sys_llc)
     def med(lo_b, hi_b):
         v = [ns for s, ns in ladder if lo_b <= s <= hi_b]; return statistics.median(v) if v else None
     if l1b: put('l1_ns', med(0, l1b / 2), 'measured', 'ladder below half of L1')
@@ -179,6 +182,12 @@ def run(a, pin):
     mid = int((llc or (16 << 20)) // 2); T['chain_sweep_4k_llc'] = [mid, [(k, v) for k, v in ((k, M.run('chase', 0, mid, 0, k, 0)) for k in (8, 16, 32)) if v]]   # and LLC-resident (cheap walks):
                                                                                                                                                            # a span the validation does not use
     T['far_span'] = far
+    # fills in flight per cache set: 24 chains at the DRAM span (huge pages: the set bits are physical = virtual up to 2 MiB), lines confined to k sets of L1 (2^6 sets
+    # of 64-byte lines per 4 KiB) and of L2. If a set can only take as many fills as it has ways, few sets cap the misses in flight (strided rows: 15-18 ns vs 9 random).
+    # Recorded only (no model fitted yet). Caveat: confining lines to k sets also shrinks the distinct lines to span * k / sets; for L2 at small k they fit in the LLC,
+    # so those rows measure crowded LLC hits, not DRAM misses.
+    l2sets = max(1, int((l2b or (1 << 20)) // 64 // (caches.get(2, {}).get('ways') or 16)).bit_length() - 1
+    T['set_crowding'] = {lvl: [(k, M.run('chase', 4, far, (s << 16) | k, 24, thp)) for k in (1, 2, 4, 8, 16, 64) if k <= (1 << s)] for lvl, s in (('L1', 6), ('L2', l2sets))}
     # ---- DRAM addressing (DRAMA, Pessl et al. 2016) and first-touch frames: needs root for physical addresses; skipped with a note otherwise ------------------------
     sys.path.insert(0, HERE); import dram_map
     lines, rc, err = M.run_lines('dram', 1024, 8, 1500, root=True)
@@ -245,8 +254,10 @@ def run(a, pin):
         put('mshr_entries', n, 'fitted', f'miss-handling entries: simulator (entries hold a miss until its line returns; full pool delays the next miss, Van den Steen eq. 4.4) fitted to the huge-page chain sweep at the DRAM span (mean |err| {100 * e:.1f}%)')
         json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
     if T.get('chain_sweep_4k'):
-        w, e = fit_walkers(a.out, [(T['far_span'], T['chain_sweep_4k'])] + ([tuple(T['chain_sweep_4k_llc'])] if T.get('chain_sweep_4k_llc') else []), 60000 if a.quick else 200000)
-        put('pwc_walkers', w, 'fitted', f'concurrent page walks: simulator fitted to the 4 KiB-page chain floor at the DRAM span (mean |err| {100 * e:.1f}%)')
+        (w, st, fb), e = fit_walkers(a.out, [(T['far_span'], T['chain_sweep_4k'])] + ([tuple(T['chain_sweep_4k_llc'])] if T.get('chain_sweep_4k_llc') else []), 60000 if a.quick else 200000)
+        put('pwc_walkers', w, 'fitted', f'concurrent page walks, selected with the walk rule below on the 4 KiB-page chains (DRAM span and LLC/2; mean |err| {100 * e:.1f}%)')
+        put('pwc_starts_at', st, 'fitted', 'rule flag: the walker reads the page table through L1 or from L2 (model selection, same data)')
+        put('pwc_walk_fb', fb, 'fitted', 'rule flag: a walk that misses L1 holds a fill-buffer entry (the PTE line is filled into L1; model selection, same data)')
         json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
     print('wrote', a.out)
 
@@ -266,8 +277,10 @@ def fit_walkers(path, groups, cap):
     (span, [(chains, ns)]) group: the DRAM span alone could not tell 1 from 2 walkers (run 7 picked 1, the LLC-resident chains then ran 2-3x too slow)"""
     import random; sys.path.insert(0, HERE); import validate_machine as vm
     best = None; pts = [(span, k, v) for span, g in groups for k, v in g]
-    for w in range(1, 9):
-        e = sum(abs((lambda hp, c: hp.cycles_to_ns(c))(*vm.sim_chase(path, {'pwc.walkers': w}, span, k, 0, random.Random(11), max(cap, span // 64 + 1) if span // 64 <= vm.CAP else cap)) / v - 1) for span, k, v in pts) / len(pts)
+    for w, st, fb in [(w, st, fb) for w in (1, 2, 3, 4, 6, 8) for st, fb in (('L2', False), ('L1', False), ('L1', True))]:
+        ov = {'pwc.walkers': w, 'pwc.starts_at': st, 'pwc.walk_holds_fill_buffer': fb}
+        e = sum(abs((lambda hp, c: hp.cycles_to_ns(c))(*vm.sim_chase(path, ov, span, k, 0, random.Random(11), max(cap, span // 64 + 1) if span // 64 <= vm.CAP else cap)) / v - 1) for span, k, v in pts) / len(pts)
+        w = (w, st, fb)
         # (a resident span is replayed as a full permutation, as the validation does: a sample of fresh addresses would never reach steady state)
         if best is None or e < best[1] - 1e-9: best = (w, e)
     return best

@@ -4,6 +4,7 @@
  *            mode 1: <a> lines at a constant stride of <b> bytes, visited in random order      (cache-set conflicts)
  *            mode 2: <a> distinct pages, one line each, page size from <b> (0 = 4 KiB, else the byte size); offsets spread so the DATA stays cache resident   (TLB reach)
  *          mode 3: <a> pages, one line each, at a stride of <b> bytes (page multiple), sparse buffer: the TLB set-index probe
+ *          mode 4: random lines of a span of <a> bytes restricted to k sets of a level with 2^s sets, <b> = s << 16 | k (fills in flight per set)
  *          <chains>: independent chains interleaved; <thp>: 0 MADV_NOHUGEPAGE, 1 MADV_HUGEPAGE (2 MiB aligned), 2 OS default
  *   runwalk <mode> <span> <run> <stride> <fma> <thp>    runs of <run> bytes (one native-width vector load per vector), f dependent FMAs per vector; ns per run
  *            mode 0: random run starts; mode 1: constant stride between runs; mode 2: cyclic over span/stride lines (set conflicts);
@@ -144,6 +145,11 @@ static double chase(int mode, size_t a, size_t b, int chains, int thp) {
     size_t n = 0, stride = 64, span = 0; uint64_t* off = nullptr;                              /* node i lives at byte offset off[i]; the chase follows a random cycle */
     if (mode == 0) { n = a / 64; if (n < 2) n = 2; off = (uint64_t*)malloc(n * sizeof *off); for (size_t i = 0; i < n; i++) off[i] = i * 64; span = n * 64; }
     else if (mode == 1) { n = a; stride = b; off = (uint64_t*)malloc(n * sizeof *off); for (size_t i = 0; i < n; i++) off[i] = i * stride; span = n * stride + 64; }
+    else if (mode == 4) {                                                                    /* lines of a span of <a> bytes whose set-index bits [6, 6 + s) take only k values (b = s << 16 | k): */
+        const size_t s = b >> 16, k = (b & 0xFFFF) ? (b & 0xFFFF) : 1, sets = (size_t)1 << s, step = sets / k ? sets / k : 1;     /* misses crowded into k sets of a level with 2^s sets */
+        const size_t L = a / 64; n = 0; off = (uint64_t*)malloc((L / step + 1) * sizeof *off);
+        for (size_t l = 0; l < L; l++) if ((l % sets) % step == 0) off[n++] = l * 64;
+        span = L * 64; if (n < 2) { free(off); return 0; } }
     else if (mode == 2) { n = a; size_t ps = b ? b : (size_t)sysconf(_SC_PAGESIZE); off = (uint64_t*)malloc(n * sizeof *off); for (size_t i = 0; i < n; i++) off[i] = i * ps + ((i * 2654435761u) % (ps / 64)) * 64; span = n * ps + 64; }
     else { n = a; size_t pg = (size_t)sysconf(_SC_PAGESIZE), ps = b ? b / pg * pg : pg; if (!ps) ps = pg; off = (uint64_t*)malloc(n * sizeof *off);           /* mode 3: one node per page at a stride of b bytes (a page multiple), */
            for (size_t i = 0; i < n; i++) off[i] = i * ps + ((i * 2654435761u) % (pg / 64)) * 64;                                                          /* line offset inside the OS page: page numbers alias exactly (TLB set index) */

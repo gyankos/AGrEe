@@ -146,8 +146,10 @@ class PageWalkCache:
     starts_at: WalkStart = WalkStart.L2
     serialize_with_miss: bool = True        # a cache miss of an access waits for the access's own walk
     walkers: int = 4                        # concurrent hardware walks
+    walk_holds_fill_buffer: bool = False    # a walk whose page-table fetch misses L1 fills L1 like a load (an STLB miss puts the PTE line in L1: J. McCalpin, Intel forum;
+                                            # walk = ~14 cycles + the latency of the level holding the PTE), so it holds a fill-buffer entry for its duration (rule flag)
     table_base: int = 1 << 46               # physical area of the page tables, outside every data frame
-    def __post_init__(self): self.store = SetAssocLRU(self.entries, self.ways)
+    def __post_init__(self): self.store = SetAssocLRU(self.entries, self.ways); self.last_missed_l1 = False
 
     def _pte_addr(self, level: int, leaf: int, vpn: int) -> int:
         """address of the page-table entry of `level` for page number `vpn` (of the leaf granularity: 4 KiB pages -> leaf 0, 2 MiB pages -> leaf 1)"""
@@ -158,11 +160,11 @@ class PageWalkCache:
     def walk(self, vpn: int, mem: "MemorySubsystem", leaf: int = 0) -> float:
         """the lowest `levels - hit_levels` levels are always fetched; the cached upper levels are fetched too when the walk cache misses their region. Every fetch is a load through the caches."""
         start = 0 if self.starts_at is WalkStart.L1 else 1; fetched = max(1, self.levels - self.hit_levels); top = self.levels - 1; cycles = 0.0
-        region = vpn >> (9 * fetched)
+        region = vpn >> (9 * fetched); self.last_missed_l1 = False
         upper_cached = self.store.access(region, region)
         for lv in range(top, leaf - 1, -1):
             if lv >= leaf + fetched and upper_cached: continue
-            a = self._pte_addr(lv, leaf, vpn); cycles += mem.load(a, a, start=start)[1]
+            a = self._pte_addr(lv, leaf, vpn); lvl, c = mem.load(a, a, start=start); cycles += c; self.last_missed_l1 = self.last_missed_l1 or (start == 0 and lvl > 0)          # only a walk that reads through L1 fills it
         return cycles
 
 
@@ -333,6 +335,7 @@ class AccessRecord:
     tlb_cycles: float         # TLB-hit latency (no walker)
     walk_cycles: float        # page walk (needs a walker)
     paddr: int = 0            # physical address (DRAM bank and row)
+    walk_fb: bool = False     # the walk holds a fill-buffer entry (PageWalkCache.walk_holds_fill_buffer and its fetch missed L1)
 
 
 @dataclass
@@ -367,8 +370,8 @@ class MemorySubsystem:
         """functional access of one gather (state updates, no timing composition): one record per distinct line"""
         recs = []; ls = self.l1_data.line_size
         for line in desc.lines(ls):
-            va = line * ls; pa, tlb, walk = self.mmu.translate(va); level, cyc = self.load(va, pa)
-            cyc += self.l1_data.alias_stall(va, desc.is_write); recs.append(AccessRecord(level, cyc, tlb, walk, pa))
+            va = line * ls; pa, tlb, walk = self.mmu.translate(va); pwc = self.mmu.pwc; wfb = walk > 0 and pwc.walk_holds_fill_buffer and pwc.last_missed_l1; level, cyc = self.load(va, pa)
+            cyc += self.l1_data.alias_stall(va, desc.is_write); recs.append(AccessRecord(level, cyc, tlb, walk, pa, wfb))
         if self.l2_unified is not None:
             for a in self.prefetcher.observe_and_prefetch(desc, self.mmu, self.l2_unified):
                 pa = self.mmu.physical(a)
@@ -425,7 +428,10 @@ class CorePipeline:
             for r in rs:
                 t = s + r.tlb_cycles
                 if r.walk_cycles > 0:
-                    w = heapq.heappop(wk); t0 = t if t > w else w; t = t0 + r.walk_cycles; heapq.heappush(wk, t)
+                    w = heapq.heappop(wk); t0 = t if t > w else w
+                    if r.walk_fb:                                                                       # the PTE fill also needs a fill-buffer entry
+                        mf = heapq.heappop(ms); t0 = t0 if t0 > mf else mf; heapq.heappush(ms, t0 + r.walk_cycles)
+                    t = t0 + r.walk_cycles; heapq.heappush(wk, t)
                     if not pwc.serialize_with_miss: t = s
                 if r.level > 0 or mem.mshrs.hits_consume_entry:
                     m = heapq.heappop(ms); t0 = t if t > m else m; t = t0 + r.data_cycles               # a full fill-buffer pool delays the miss until an entry frees (thesis eq. 4.4)
