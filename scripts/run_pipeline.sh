@@ -14,6 +14,7 @@
 #   exp3folds  K-fold CROSS-VALIDATION on the exp3 table, folds by BASE case (a case and its gradients stay together): per fold models trained on the other folds only, then fs_gate / fs_open / cold / legacy on the held-out cases
 #                                                                                                                              -> W/exp3/folds/fold_<i>/ (models, e2e)
 #   exp3report tables and figures: W/exp3/report/{exp3_report.md,exp3_speedup.png,exp3_scatter.png}  (models from the thin table)  and  W/exp3/report_folds/ (every case scored by models that never saw it; python from the main run)
+# `exp3report` first checks (commons/pincheck.py) that every recorded core in the results is the one timing core.
 # Default phases: "env exp3tab noise exp1a 1bc exp3models exp3e2e exp3folds exp3report". Each phase is resumable (re-run the same command); a finished phase is skipped by its sub-script.
 #
 # Environment (all optional):
@@ -32,9 +33,13 @@ SH=(); [ "${SHIELD:-0}" = 1 ] && SH=(--shield)
 # ONE timing core for every timed phase (table, 1b/1c table + python + ablation, exp1a, end-to-end, folds): chosen once by bench_cores.py (or forced with CPU=n) and kept in W/env/timing_core, so the training labels, the
 # end-to-end test and the ablation all come from the same physical core. Sessions are sequential passes on it (CORES is therefore 1).
 mkdir -p "$W/env"; export PYTHONPATH="$REPO/python:${PYTHONPATH:-}"
+FPNOW=$( (hostname; grep -m1 "model name" /proc/cpuinfo; nproc --all) | sha256sum | cut -c1-12 )
 if [ -n "${CPU:-}" ]; then TCPU=$CPU; TSIB=$("$PYA" -m logds.AGREE.experiments.commons.bench_cores siblings "$CPU")
-elif [ -s "$W/env/timing_core" ]; then read -r TCPU TSIB < "$W/env/timing_core"
-else read -r TCPU TSIB < <("$PYA" -m logds.AGREE.experiments.commons.bench_cores select 1 2> "$W/env/timing_core.rank"); echo "$TCPU $TSIB" > "$W/env/timing_core"; fi
+elif [ -s "$W/env/timing_core" ]; then read -r TCPU TSIB FP < "$W/env/timing_core"
+  [ "$FP" = "$FPNOW" ] || { echo "$W/env/timing_core was chosen on another machine / CPU state ($FP, now $FPNOW): remove it (and the old results) to start clean" >&2; exit 2; }
+else read -r TCPU TSIB < <("$PYA" -m logds.AGREE.experiments.commons.bench_cores select 1 2> "$W/env/timing_core.rank"); echo "$TCPU $TSIB $FPNOW" > "$W/env/timing_core"; fi
+[ -s "$W/env/timing_core" ] && [ -z "${FP:-}" ] && { read -r P0 _ < "$W/env/timing_core"; [ "$P0" = "$TCPU" ] || { echo "CPU=$TCPU differs from the core of this work directory ($P0): one work directory = one core" >&2; exit 2; }; }
+[ -s "$W/env/timing_core" ] || echo "$TCPU $TSIB $FPNOW" > "$W/env/timing_core"
 CORES=1; export CPUS=$TCPU CPU=$TCPU TIME_CORE=$TCPU
 case ",$TSIB," in *",$TC,"*) echo "TRAIN_CORE=$TC is the timing core or its SMT sibling ($TCPU / $TSIB): set TRAIN_CORE to another cpu" >&2; exit 2 ;; esac
 echo "timing core: $TCPU (SMT siblings $TSIB)   training core: $TC"
@@ -43,6 +48,7 @@ GOVSAVE=(); restore_governor() { for e in "${GOVSAVE[@]}"; do echo "${e#*:}" | s
 if [ "${GOVERNOR:-0}" = 1 ]; then trap restore_governor EXIT; [ "$(id -u)" = 0 ] || sudo -v; IFS=, read -ra GA <<< "$TSIB"
   for c in "${GA[@]}"; do g=/sys/devices/system/cpu/cpu$c/cpufreq/scaling_governor; [ -f "$g" ] || continue; GOVSAVE+=("$c:$(cat "$g")"); echo performance | sudo tee "$g" >/dev/null || echo "cannot set the governor of cpu$c" >&2; done; fi
 has() { [[ " $PH " == *" $1 "* ]]; }
+pincheck() { "$PYA" -m logds.AGREE.experiments.commons.pincheck "$W" "$TCPU" | tail -4; }
 mkdir -p "$W"
 for b in bench_yaml tune_routes; do [ -x "$BUILD/$b" ] || { echo "no $BUILD/$b: build the repo first (cmake --build $BUILD --target $b)" >&2; exit 2; }; done
 X3=$W/exp3; EXPD=$X3/experiments; WL3=$X3/wl; TAB3=$X3/table; MOD=$X3/models; E2E=$X3/e2e; FOL=$X3/folds
@@ -98,7 +104,7 @@ if has exp3folds; then step "exp3folds: $K-fold cross-validation by base case on
   done
 fi
 
-if has exp3report; then step "exp3report"
+if has exp3report; then step "exp3report"; pincheck || { echo "STOP: some evidence was timed on another core (see above)" >&2; exit 4; }
   "$PYA" -m logds.AGREE.experiments.exp3.reports.analyze_exp3 "$E2E" --out "$X3/report" --title "experiment 3 (1d): models trained on the thin table"
   if ls "$FOL"/fold_*/e2e/e2e_fs_gate.csv >/dev/null 2>&1; then
     "$PYA" -m logds.AGREE.experiments.exp3.reports.analyze_exp3 $(ls -d "$FOL"/fold_*/e2e) --python-dir "$E2E" --out "$X3/report_folds" --title "experiment 3 (1d): $K-fold CV on its own table"
