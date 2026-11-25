@@ -8,7 +8,9 @@
 #   noise      noise floor of that table (within / between sessions, first-repetition bias, decidable vs ambiguous cases)     -> W/exp3/noise/noise_floor.{md,png}   (exit 3 = machine state NOT clean: stop and fix)
 #   exp1a      the gated-MLP pipeline without the einsum node, C++ vs PyTorch + report and figures (run_exp1.sh)              -> W/exp1a/analysis/
 #   1bc        run_1bc.sh with all its phases (table, python, prep, train, ablate, analyze)                                   -> W/exp1bc/report/{1bc_summary.md,diagnosis.md,1b_oracles.png,1c_regret.png}
+#   thintable  only the route table of the thin workload (1bc phases table+prep), the training data of exp3models; scripts/run_exp3.sh uses it instead of the whole 1bc
 #   python3    the hand-written Python variants of experiment 3 are timed inside exp3e2e (arm python); nothing to run alone
+#   (THIN_TABLE=<table.csv of an earlier 1bc run> lets exp3models run without the 1bc phase; without models the main e2e runs only legacy / cold / python and the fs arms come from the folds)
 #   exp3models FINAL models from the whole thin table of 1bc (the 36 exp3 cases are not in it = held out)                      -> W/exp3/models/
 #   exp3e2e    end-to-end arms legacy / cold / fs_gate / fs_open / python on the 36 cases, interleaved per (case, repetition)  -> W/exp3/e2e/e2e_<arm>.csv
 #   exp3folds  K-fold CROSS-VALIDATION on the exp3 table, folds by BASE case (a case and its gradients stay together): per fold models trained on the other folds only, then fs_gate / fs_open / cold / legacy on the held-out cases
@@ -82,14 +84,19 @@ if has 1bc; then step "1bc: structural workloads, ablation vs best Python"
   mkdir -p "$W/exp1bc"; [ -f "$W/exp1bc/table.csv" ] || zcat "$W/exp1bc/table/run/table_cells.csv.gz" > "$W/exp1bc/table.csv"
 fi
 
-if has exp3models; then step "exp3models: final models from the whole thin table (the 36 exp3 cases are held out)"
-  [ -s "$W/exp1bc/table.csv" ] || { echo "no $W/exp1bc/table.csv: run the 1bc phase first" >&2; exit 2; }
-  PYTHON="$PYA" TRAIN_CORE=$TC "$HERE/exp3/make_models.sh" "$W/exp1bc/table.csv" "$MOD" "$BUILD"
+if has thintable; then step "thintable: route table of the thin workload (training data for the models; no Python timings, no ablation)"
+  PYTHON="$PYA" PYTHON_BIN="$PYB" CORES=$CORES SESSIONS=$SESSIONS REPS=$REPS "$HERE/run_1bc.sh" "$BUILD" "$W/exp1bc" "table prep"
 fi
+
+if has exp3models; then [ -n "${MODELS_DIR:-}" ] && { MOD=$MODELS_DIR; echo "using the given models $MOD"; } || { step "exp3models: final models from the whole thin table (the 36 exp3 cases are held out)"
+  THIN=${THIN_TABLE:-$W/exp1bc/table.csv}; [ -s "$THIN" ] || { echo "no thin table $THIN: run the 1bc phase, or give THIN_TABLE=<table.csv of an earlier 1bc run>" >&2; exit 2; }
+  PYTHON="$PYA" TRAIN_CORE=$TC "$HERE/exp3/make_models.sh" "$THIN" "$MOD" "$BUILD"; }
+fi
+[ -n "${MODELS_DIR:-}" ] && MOD=$MODELS_DIR
 
 if has exp3e2e; then step "exp3e2e: end-to-end arms on the 36 cases"
   [ -f "$EXPD/einsum.yaml" ] || "$PYB" -m logds.AGREE.data_gen.gen_experiments --out "$EXPD" --suite einsum
-  "$PYA" -m logds.AGREE.experiments.exp3.run_experiment3 e2e --build-dir "$BUILD" --config "$EXPD/einsum.yaml" --out "$E2E" --cpus "$TCPU" --sessions "$ES" --reps "$ER" --models "$MOD" --python "$PYB" "${SH[@]}"
+  "$PYA" -m logds.AGREE.experiments.exp3.run_experiment3 e2e --build-dir "$BUILD" --config "$EXPD/einsum.yaml" --out "$E2E" --cpus "$TCPU" --sessions "$ES" --reps "$ER" --python "$PYB" "${SH[@]}" $([ -s "$MOD/experts.txt" ] && echo "--models $MOD" || echo "--arms legacy,cold,python")
   "$PYA" -m logds.AGREE.experiments.exp3.reports.merge_exp3 "$E2E"
 fi
 
@@ -105,7 +112,7 @@ if has exp3folds; then step "exp3folds: $K-fold cross-validation by base case on
 fi
 
 if has exp3report; then step "exp3report"; pincheck || { echo "STOP: some evidence was timed on another core (see above)" >&2; exit 4; }
-  "$PYA" -m logds.AGREE.experiments.exp3.reports.analyze_exp3 "$E2E" --out "$X3/report" --title "experiment 3 (1d): models trained on the thin table"
+  [ -s "$E2E/e2e_fs_gate.csv" ] && "$PYA" -m logds.AGREE.experiments.exp3.reports.analyze_exp3 "$E2E" --out "$X3/report" --title "experiment 3 (1d): models trained on the thin table"
   if ls "$FOL"/fold_*/e2e/e2e_fs_gate.csv >/dev/null 2>&1; then
     "$PYA" -m logds.AGREE.experiments.exp3.reports.analyze_exp3 $(ls -d "$FOL"/fold_*/e2e) --python-dir "$E2E" --out "$X3/report_folds" --title "experiment 3 (1d): $K-fold CV on its own table"
   fi
