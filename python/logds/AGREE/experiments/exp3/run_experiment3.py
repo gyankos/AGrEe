@@ -112,7 +112,7 @@ def e2e_arms(a):
     return arms
 
 def mode_e2e(a, cpus):
-    b = os.path.join(a.build_dir, 'bench_yaml'); cases = subprocess.run([b, '--config', a.config, '--list'], capture_output=True, text=True).stdout.split(); arms = e2e_arms(a); wanted = a.arms.split(',') if a.arms else list(arms)
+    b = os.path.join(a.build_dir, 'bench_yaml'); cases = subprocess.run([b, '--config', a.config, '--list'], capture_output=True, text=True).stdout.split(); cases = [c for c in cases if not a.cases or c in a.cases.split(',')]; arms = e2e_arms(a); wanted = a.arms.split(',') if a.arms else list(arms)
     plan = {c: [] for c in cpus}; amap = distribute(a.sessions, cpus)
     for s in range(a.sessions):
         order = cases[:]; random.Random(2000 + s).shuffle(order)
@@ -200,7 +200,7 @@ def main():
     ap.add_argument('--bind', default='native', help="operand bindings per query; exp3 binds the sparse input natively. 'native,all:pinned,all:fresh' is the training-table set: it costs ~10-15x more per query (chain3 n512 d0.1 took 480 s per session)"); ap.add_argument('--isolate', type=int, default=1); ap.add_argument('--mem-gb', type=float, default=6.0); ap.add_argument('--case-timeout', type=int, default=600); ap.add_argument('--item-timeout', type=int, default=3600)
     ap.add_argument('--shield', action='store_true', help='isolate the selected physical cores (primary + SMT siblings): systemd AllowedCPUs on cgroup v2, else cset (SHIELD_BACKEND=systemd|cset); needs sudo'); ap.add_argument('--dry-run', action='store_true'); ap.add_argument('--force', action='store_true', help='redo items already done')
     ap.add_argument('--config', help='e2e: experiments/einsum.yaml (from python/logds/AGREE/data_gen/gen_experiments.py --suite einsum)'); ap.add_argument('--models', help='e2e: directory with experts.txt student_fwd.txt student_bwd.txt gateway.txt gateway_bwd.txt'); ap.add_argument('--arms', help='e2e: comma list of legacy,cold,fs_gate,fs_open,python')
-    ap.add_argument('--python', help='e2e: python interpreter for the hand-written variants (needs torch)'); ap.add_argument('--repo', default=repo_root())
+    ap.add_argument('--cases', help='e2e: comma list of case ids (a fold\'s held-out cases); default all'); ap.add_argument('--python', help='e2e: python interpreter for the hand-written variants (needs torch)'); ap.add_argument('--repo', default=repo_root())
     ap.add_argument('--cover-scales', default='1,2,4,8', help='table: scales of the cover cases (empty = none)'); ap.add_argument('--cover-densities', default='0.5,1,2', help='table: densities of the cover cases')
     a = ap.parse_args()
     if a.cpus: cpus = [int(x) for x in a.cpus.split(',')]; from logds.AGREE.experiments.commons import bench_cores as bc; a.siblings = bc.siblings_of(cpus)
