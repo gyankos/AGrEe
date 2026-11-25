@@ -20,7 +20,8 @@
 #   SHIELD=1 GOVERNOR=1     isolate / performance-governor the timing cores (needs sudo; recommended: this is what makes the machine "stable")
 #   PYTHON_BIN              python with torch + scipy + pyyaml for the Python timings and the exp1a / exp3 generators (default python3)
 #   PYTHON                  analysis python (numpy pandas matplotlib scikit-learn torch; default python3);  TRAIN_CORE=1 core for training (never the timing core)
-#   CORES=3 SESSIONS=3 REPS=5   table sizes;   E2E_SESSIONS=3 E2E_REPS=3   end-to-end;   FOLDS=4   QUICK=1  a smoke test (1 session, few reps, 2 folds, exp1a quick)
+#   CPU=n                   force the ONE timing core (default: bench_cores picks it once and every timed phase uses it)
+#   SESSIONS=3 REPS=5       table sizes (sessions are sequential passes on the one core);   E2E_SESSIONS=3 E2E_REPS=3   end-to-end;   FOLDS=4   QUICK=1  a smoke test (1 session, few reps, 2 folds, exp1a quick)
 #   NOISE_MAX=1.10          clean-machine limit of the median between-session spread; above it `noise` stops the pipeline (NOISE_MAX=0 = report only)
 set -euo pipefail
 BUILD=${1:?build_dir (cmake build with bench_yaml and tune_routes)}; W=${2:?work_dir}; PH=${3:-"env exp3tab noise exp1a 1bc exp3models exp3e2e exp3folds exp3report"}
@@ -28,8 +29,21 @@ HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/.." && pwd); PYA=${PYTHON:
 CORES=${CORES:-3}; SESSIONS=${SESSIONS:-3}; REPS=${REPS:-5}; ES=${E2E_SESSIONS:-3}; ER=${E2E_REPS:-3}; K=${FOLDS:-4}; NOISE_MAX=${NOISE_MAX:-1.10}
 if [ "${QUICK:-0}" = 1 ]; then CORES=1; SESSIONS=2; REPS=2; ES=1; ER=1; K=2; fi
 SH=(); [ "${SHIELD:-0}" = 1 ] && SH=(--shield)
+# ONE timing core for every timed phase (table, 1b/1c table + python + ablation, exp1a, end-to-end, folds): chosen once by bench_cores.py (or forced with CPU=n) and kept in W/env/timing_core, so the training labels, the
+# end-to-end test and the ablation all come from the same physical core. Sessions are sequential passes on it (CORES is therefore 1).
+mkdir -p "$W/env"; export PYTHONPATH="$REPO/python:${PYTHONPATH:-}"
+if [ -n "${CPU:-}" ]; then TCPU=$CPU; TSIB=$("$PYA" -m logds.AGREE.experiments.commons.bench_cores siblings "$CPU")
+elif [ -s "$W/env/timing_core" ]; then read -r TCPU TSIB < "$W/env/timing_core"
+else read -r TCPU TSIB < <("$PYA" -m logds.AGREE.experiments.commons.bench_cores select 1 2> "$W/env/timing_core.rank"); echo "$TCPU $TSIB" > "$W/env/timing_core"; fi
+CORES=1; export CPUS=$TCPU CPU=$TCPU TIME_CORE=$TCPU
+case ",$TSIB," in *",$TC,"*) echo "TRAIN_CORE=$TC is the timing core or its SMT sibling ($TCPU / $TSIB): set TRAIN_CORE to another cpu" >&2; exit 2 ;; esac
+echo "timing core: $TCPU (SMT siblings $TSIB)   training core: $TC"
+# the governor of the timing core and its siblings during the whole run (the sub-scripts set it for their own phases; the end-to-end / fold phases and the ablation have no such option, so it is set here and restored at the end)
+GOVSAVE=(); restore_governor() { for e in "${GOVSAVE[@]}"; do echo "${e#*:}" | sudo tee "/sys/devices/system/cpu/cpu${e%%:*}/cpufreq/scaling_governor" >/dev/null 2>&1 || true; done; }
+if [ "${GOVERNOR:-0}" = 1 ]; then trap restore_governor EXIT; [ "$(id -u)" = 0 ] || sudo -v; IFS=, read -ra GA <<< "$TSIB"
+  for c in "${GA[@]}"; do g=/sys/devices/system/cpu/cpu$c/cpufreq/scaling_governor; [ -f "$g" ] || continue; GOVSAVE+=("$c:$(cat "$g")"); echo performance | sudo tee "$g" >/dev/null || echo "cannot set the governor of cpu$c" >&2; done; fi
 has() { [[ " $PH " == *" $1 "* ]]; }
-mkdir -p "$W"; export PYTHONPATH="$REPO/python:${PYTHONPATH:-}"
+mkdir -p "$W"
 for b in bench_yaml tune_routes; do [ -x "$BUILD/$b" ] || { echo "no $BUILD/$b: build the repo first (cmake --build $BUILD --target $b)" >&2; exit 2; }; done
 X3=$W/exp3; EXPD=$X3/experiments; WL3=$X3/wl; TAB3=$X3/table; MOD=$X3/models; E2E=$X3/e2e; FOL=$X3/folds
 step() { echo; echo "=================== $1 ($(date +%T)) ==================="; }
@@ -41,7 +55,7 @@ if has env; then step env; mkdir -p "$W/env"
     echo "--- libraries linked by bench_yaml:"; ldd "$BUILD/bench_yaml" 2>/dev/null | grep -iE "mkl|blas|omp|tbb|numa" || echo "(none)"; } > "$W/env/build_info.txt" 2>&1 || true
   "$PYB" -c "import sys, platform, numpy, torch; print(sys.version.split()[0], platform.platform(), 'numpy', numpy.__version__, 'torch', torch.__version__, 'threads', torch.get_num_threads())" > "$W/env/python_env.txt" 2>&1 || echo "PYTHON_BIN has no torch: $PYB" >&2
   for c in $(ls /sys/devices/system/cpu | grep -E '^cpu[0-9]+$' | head -64); do g=/sys/devices/system/cpu/$c/cpufreq/scaling_governor; [ -f "$g" ] && echo "$c $(cat "$g")"; done > "$W/env/governors.txt" 2>/dev/null || true
-  "$PYA" -m logds.AGREE.experiments.commons.bench_cores select 1 > "$W/env/timing_core.txt" 2>&1 || true; cat "$W/env/timing_core.txt"; echo "environment written to $W/env/"
+  cp "$W/env/timing_core.rank" "$W/env/timing_core.txt" 2>/dev/null; echo "timing core $TCPU siblings $TSIB" >> "$W/env/timing_core.txt"; echo "environment written to $W/env/"
 fi
 
 if has exp3tab; then step "exp3tab: route table of the exact experiment-3 tensors"
@@ -69,7 +83,7 @@ fi
 
 if has exp3e2e; then step "exp3e2e: end-to-end arms on the 36 cases"
   [ -f "$EXPD/einsum.yaml" ] || "$PYB" -m logds.AGREE.data_gen.gen_experiments --out "$EXPD" --suite einsum
-  "$PYA" -m logds.AGREE.experiments.exp3.run_experiment3 e2e --build-dir "$BUILD" --config "$EXPD/einsum.yaml" --out "$E2E" --cores "$CORES" --sessions "$ES" --reps "$ER" --models "$MOD" --python "$PYB" "${SH[@]}"
+  "$PYA" -m logds.AGREE.experiments.exp3.run_experiment3 e2e --build-dir "$BUILD" --config "$EXPD/einsum.yaml" --out "$E2E" --cpus "$TCPU" --sessions "$ES" --reps "$ER" --models "$MOD" --python "$PYB" "${SH[@]}"
   "$PYA" -m logds.AGREE.experiments.exp3.reports.merge_exp3 "$E2E"
 fi
 
@@ -78,7 +92,7 @@ if has exp3folds; then step "exp3folds: $K-fold cross-validation by base case on
   "$PYA" -m logds.AGREE.experiments.exp3.make_folds "$FOL/table.csv" "$FOL" --k "$K" --seed 7
   for i in $(seq 0 $((K - 1))); do
     PYTHON="$PYA" TRAIN_CORE=$TC "$HERE/exp3/make_models.sh" "$FOL/fold_${i}_train.csv" "$FOL/fold_$i/models" "$BUILD"
-    "$PYA" -m logds.AGREE.experiments.exp3.run_experiment3 e2e --build-dir "$BUILD" --config "$EXPD/einsum.yaml" --out "$FOL/fold_$i/e2e" --cores "$CORES" --sessions "$ES" --reps "$ER" \
+    "$PYA" -m logds.AGREE.experiments.exp3.run_experiment3 e2e --build-dir "$BUILD" --config "$EXPD/einsum.yaml" --out "$FOL/fold_$i/e2e" --cpus "$TCPU" --sessions "$ES" --reps "$ER" \
         --models "$FOL/fold_$i/models" --arms legacy,cold,fs_gate,fs_open --cases "$(paste -sd, "$FOL/fold_${i}_cases.txt")" "${SH[@]}"
     "$PYA" -m logds.AGREE.experiments.exp3.reports.merge_exp3 "$FOL/fold_$i/e2e"
   done
