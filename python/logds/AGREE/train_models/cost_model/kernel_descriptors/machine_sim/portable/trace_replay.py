@@ -67,8 +67,8 @@ def parse(path, lo, hi):
     a, b, _ = find_loop(path)
     return [] if a is None else parse_stream(open(path), a, b)
 
-def replay(its, ops, constants, cap=300000, **override):
-    """(platform, cycles per iteration) of the whole ordered trace from empty caches"""
+def replay(its, ops, constants, cap=300000, warm=False, **override):
+    """(platform, cycles per iteration) of the whole ordered trace; warm=False: from empty caches (cold single pass), warm=True: the trace is replayed once first so the timed pass starts from the state the previous pass left (the steady state of a kernel called repeatedly)"""
     import build_machine as bm, hw
     from hw import GatherDescriptor, LoopIteration, AccessKind
     hp, P, _ = bm.platform_from_constants(constants, **override); sid = {}; out = []
@@ -76,7 +76,7 @@ def replay(its, ops, constants, cap=300000, **override):
     for it in its[:cap]:
         gs = [GatherDescriptor(a, [1], [0], sz, sid.setdefault(pc, len(sid) + 1) + (100 if k == 'S' else 0), k == 'S', AccessKind.STORE if k == 'S' else AccessKind.LOAD) for k, a, sz, pc in it]
         out.append(LoopIteration(gs, 0.0, max(2, int(sum(cnt.values()) + len(gs) + 2)), 0, ops=dict(cnt), chain=dict(ch), loads=sum(k == 'L' for k, *_ in it), stores=sum(k == 'S' for k, *_ in it)))
-    return hp, hp.run_loop(out, warm=False) 
+    return hp, hp.run_loop(out, warm=warm)
 
 if __name__ == '__main__':
     path, lo, hi, ops, consts = sys.argv[1], int(sys.argv[2], 16), int(sys.argv[3], 16), json.loads(sys.argv[4]), sys.argv[5]
