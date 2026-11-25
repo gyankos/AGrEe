@@ -112,9 +112,10 @@ if has exp3folds; then step "exp3folds: $K-fold cross-validation by base case on
 fi
 
 if has exp3report; then step "exp3report"; pincheck || { echo "STOP: some evidence was timed on another core (see above)" >&2; exit 4; }
-  [ -s "$E2E/e2e_fs_gate.csv" ] && "$PYA" -m logds.AGREE.experiments.exp3.reports.analyze_exp3 "$E2E" --out "$X3/report" --title "experiment 3 (1d): models trained on the thin table"
+  [ -s "$E2E/e2e_fs_gate.csv" ] && "$PYA" -m logds.AGREE.experiments.exp3.reports.analyze_exp3 "$E2E" --out "$X3/report" --title "experiment 3 (1d): models trained on the thin table" && "$PYA" -m logds.AGREE.experiments.exp3.reports.scalability_exp3 "$X3/report/exp3_table.csv"
   if ls "$FOL"/fold_*/e2e/e2e_fs_gate.csv >/dev/null 2>&1; then
     "$PYA" -m logds.AGREE.experiments.exp3.reports.analyze_exp3 $(ls -d "$FOL"/fold_*/e2e) --python-dir "$E2E" --out "$X3/report_folds" --title "experiment 3 (1d): $K-fold CV on its own table"
+    "$PYA" -m logds.AGREE.experiments.exp3.reports.scalability_exp3 "$X3/report_folds/exp3_table.csv"
   fi
   echo; echo "SEND BACK:  tar czf results_$(hostname).tgz -C $W env exp3/noise exp3/report exp3/report_folds exp3/table/run/meta.json exp3/table/run/runlog.csv exp3/e2e exp3/folds/fold_*/e2e exp1a/analysis exp1bc/report"
   echo "(add exp3/table/run/table_reps.csv.gz and exp1bc/table/run/table_reps.csv.gz if you want the raw repetitions; they are large)"
