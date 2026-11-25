@@ -83,3 +83,13 @@ scripts/run_1bc.sh build work "prep train ablate analyze"                       
 Report: `work/report/1bc_summary.md` (1b: best C++ vs best Python for the three oracles A dense/no-stream, B dense/stream, C any delivery/stream = reference; 1c: L1 baseline / L2 cost model / L3 experts+student, regret vs oracle C, speed-up vs torch.einsum),
 `diagnosis.md` (per variant: wrong-route loss vs decision/delivery cost, size tiers, worst cases, costly pick -> oracle confusions), `1b_oracles.png`, `1c_regret.png`. Send back `work/report/`, `work/ab/` and `work/table/run/*`.
 Folder names are free: `WL_DIR=wl_thin TABLE_DIR=table PY_DIR=py_thin AB_DIR=... SPLIT_DIR=... REPORT_DIR=...` (defaults `work/wl_thin`, `work/table`, `work/py`, ...), so data produced by hand with run_table.sh / run_python.sh can be reused. The script is for the THIN workload (1b/1c); experiment 3 / 1d is section 2-5 above.
+
+## 8. The whole pipeline on a clean machine: `scripts/run_pipeline.sh`
+One command for experiments 1a, 1b/1c and 3 (1d = 1a + the einsum node), with the noise floor and held-out models; every phase is resumable and uses the pinning of `run_table.sh` (`SHIELD=1 GOVERNOR=1`).
+```
+pip install -r requirements.txt
+SHIELD=1 GOVERNOR=1 PYTHON=python3 PYTHON_BIN=python3 scripts/run_pipeline.sh BUILD work            # all phases (many hours); QUICK=1 = smoke test
+scripts/run_pipeline.sh BUILD work "env exp3tab noise"                                                # first only the clean-machine evidence (route table + noise floor of experiment 3)
+```
+Phases: `env exp3tab noise exp1a 1bc exp3models exp3e2e exp3folds exp3report` (see the header of the script). `noise` writes `work/exp3/noise/noise_floor.md`: within-session and between-session spread, first-repetition bias, and which cases are DECIDABLE (same best route in every session, runner-up slower than the noise); it stops the pipeline (exit 3) when the median between-session spread exceeds `NOISE_MAX` (1.10), because labels from that machine state are not clean.
+Reports: `work/exp1a/analysis/`, `work/exp1bc/report/` (1bc_summary.md, diagnosis.md, 1b_oracles.png, 1c_regret.png), `work/exp3/report/` (exp3_report.md, exp3_speedup.png, exp3_scatter.png; models from the thin table) and `work/exp3/report_folds/` (K-fold cross-validation by base case on the experiment-3 table: every case is scored by models that did not train on it; every loss is printed next to the arm's own repetition spread, so a loss inside the noise is not read as a misclassification). The last lines of the run print the `tar` command with what to send back.
