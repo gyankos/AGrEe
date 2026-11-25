@@ -8,7 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); sys.path.insert(
 import array_sim as A, trace_replay as T
 
 OPS = {0: ({'FP_ADD': 4}, {'FP_ADD': 1}, 1), 1: ({'FMA': 4}, {'FMA': 1}, 2), 2: ({'FMA': 4}, {}, 2), 4: ({'FMA': 4}, {}, 1)}      # per iteration: counts, chain, arrays read
-VERSION = 'trace_check v3 (view cap 400M records, self-diagnosing rows)'
+VERSION = 'trace_check v4 (cold and warm replay, self-diagnosing rows)'
 SYM = {0: 'ArrSum', 1: 'ArrDot', 2: 'ArrAxpy', 4: 'ArrScale'}
 
 def function_range_unused(probe, name):
@@ -75,7 +75,8 @@ def main():
         if len(its) < 64: rows.append(dict(kernel=A.KERNELS[k], size=w, n=n, real_ns_per_1024=real[(k, w)], version=VERSION, trace_stats=st, error=f'trace has {len(its)} loop iterations: the loop was not found')); continue
         cnt, ch, narr = OPS[k]; elems = sum(g[2] for g in its[0] if g[0] == 'L') / 4 / narr
         hp, c = T.replay(its, {'counts': cnt, 'chain': ch}, a.constants); sim = hp.cycles_to_ns(c) * 1024 / elems
-        rows.append(dict(kernel=A.KERNELS[k], size=w, n=n, core=pin.core, real_ns_per_1024=round(real[(k, w)], 2), replay_ns_per_1024=round(sim, 2), error_pct=round(100 * (sim / real[(k, w)] - 1), 1), iterations=len(its), accesses_per_iteration=len(its[0])))
+        hw_, cw = T.replay(its, {'counts': cnt, 'chain': ch}, a.constants, warm=True); simw = hw_.cycles_to_ns(cw) * 1024 / elems
+        rows.append(dict(kernel=A.KERNELS[k], size=w, n=n, core=pin.core, real_ns_per_1024=round(real[(k, w)], 2), replay_ns_per_1024=round(sim, 2), error_pct=round(100 * (sim / real[(k, w)] - 1), 1), replay_warm_ns_per_1024=round(simw, 2), error_warm_pct=round(100 * (simw / real[(k, w)] - 1), 1), iterations=len(its), accesses_per_iteration=len(its[0])))
         print(rows[-1], flush=True)
     json.dump(rows, open(a.out, 'w'), indent=1)
 
