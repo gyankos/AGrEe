@@ -46,6 +46,12 @@ def main(out):
             mm = re.match(r'(.*)_r(\d+)_(\w+)$', rest); d = d.assign(case_id=mm.group(1), rep=int(mm.group(2))); arm = mm.group(3)
         else: arm = 'routes'
         fr.setdefault(arm, []).append(d)
+    if mode == 'e2e' and os.path.exists(os.path.join(out, 'runlog.csv')):     # items that did not deliver: failed / timed out / killed by the memory limit -> e2e_missing.csv (tag, arm, case, rc, reason); the figures draw them as missing points
+        miss = []
+        for r in pd.read_csv(os.path.join(out, 'runlog.csv')).itertuples():
+            mm = re.match(r's(\d+)_(.*)_r(\d+)_(\w+)$', str(r.tag))
+            if mm and int(r.rc) != 0: miss.append(dict(tag=r.tag, arm=mm.group(4), case_id=mm.group(2), rep=int(mm.group(3)), rc=int(r.rc), reason='timeout' if int(r.rc) == 124 else ('killed (memory limit / OOM)' if int(r.rc) in (-9, 137, -6, 134) else f'failed rc={int(r.rc)}')))
+        pd.DataFrame(miss, columns=['tag', 'arm', 'case_id', 'rep', 'rc', 'reason']).to_csv(os.path.join(out, 'e2e_missing.csv'), index=False); print(f'{len(miss)} items did not deliver -> e2e_missing.csv')
     for arm, L in fr.items():
         D = pd.concat(L, ignore_index=True); path = os.path.join(out, 'table_exp3_routes.csv' if arm == 'routes' else f'e2e_{arm}.csv'); D.to_csv(path, index=False)
         print(f'{arm}: {len(L)} parts, {len(D)} rows -> {path}' + (f'; sessions {sorted(D.session.unique())}; status {D.status.value_counts().to_dict()}' if 'status' in D else ''))

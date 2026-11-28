@@ -24,7 +24,7 @@ def count(v): return {k: int((v == k).sum()) for k in ('win', 'tie', 'loss')}
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); ap.add_argument('dirs', nargs='*'); ap.add_argument('--table'); ap.add_argument('--python-dir'); ap.add_argument('--out'); ap.add_argument('--cases'); ap.add_argument('--cases-file')
     ap.add_argument('--tol', type=float, default=0.10); ap.add_argument('--abs-ms', type=float, default=0.01); ap.add_argument('--title', default='experiment 3 (1d)'); a = ap.parse_args()
-    keep = set(a.cases.split(',')) if a.cases else (set(open(a.cases_file).read().split()) if a.cases_file else None); spread = {}
+    keep = set(a.cases.split(',')) if a.cases else (set(open(a.cases_file).read().split()) if a.cases_file else None); spread = {}; MISS = []
     if a.table:
         D = pd.read_csv(a.table); out = a.out or os.path.dirname(os.path.abspath(a.table))
         if keep is not None: D = D[D.case.isin(keep)]
@@ -42,20 +42,44 @@ def main():
             if keep is not None: py = py[py.case_id.isin(keep)]
             P = py.groupby(['case_id', 'phase', 'variant']).median_ms.median().unstack('variant'); fair = [c for c in P.columns if 'pre' not in c]
             T['py_fair'] = P[fair].min(axis=1); T['py_best'] = P.min(axis=1); T['py_best_variant'] = P.idxmin(axis=1)
-        D = pd.DataFrame(T); D.index.names = ['case', 'phase']; D = D.reset_index(); D.to_csv(os.path.join(out if os.makedirs(out, exist_ok=True) is None else out, 'exp3_table.csv'), index=False)
+        pp = load([a.python_dir] if a.python_dir else a.dirs, 'pyplan')       # PyTorch's own plan of the YAML model: eager (torch.einsum on the dense operands) and torch.jit.trace
+        if pp is not None:
+            pp = pp[pp.median_ms > 0]
+            if keep is not None: pp = pp[pp.case_id.isin(keep)]
+            for var, col in (('eager', 'py_eager'), ('script', 'py_jit'), ('script_fused', 'py_jit_fused'), ('compile', 'py_compile')):
+                v = pp[pp.variant == var]
+                if len(v): T[col] = v.groupby(['case_id', 'phase']).median_ms.median()
+        D = pd.DataFrame(T); D.index.names = ['case', 'phase']; D = D.reset_index(); mi = pd.MultiIndex.from_product([sorted(D.case.unique()), sorted(D.phase.unique())], names=['case', 'phase']); D = D.set_index(['case', 'phase']).reindex(mi).reset_index()   # every (case, phase): a cell without a result stays NaN = MISSING (drawn as missing, never dropped)
+        for d_ in [a.python_dir] + list(a.dirs):
+            if d_ and os.path.exists(os.path.join(d_, 'e2e_missing.csv')): MISS.append(pd.read_csv(os.path.join(d_, 'e2e_missing.csv')))
+        os.makedirs(out, exist_ok=True); D.to_csv(os.path.join(out, 'exp3_table.csv'), index=False)
     os.makedirs(out, exist_ok=True); D['workload'] = D.case.str.split('_').str[0]; arms = [x for x in ARMS if x in D]
     def nz(arm, d): return np.array([(spread[arm].get((c, p), np.nan) - 1) if arm in spread else 0.0 for c, p in zip(d.case, d.phase)]) if spread else None
     nzf = lambda arm, d: np.nan_to_num(nz(arm, d)) if spread else None
     S = D[D.phase.isin(STEADY)]; C0 = D[D.phase.isin(COLD)]; HP = 'py_fair' in D
     L = [f'# {a.title}: C++ engines vs hand-written Python', '', f'{len(D)} (case, phase) rows' + (f' (restricted to {len(keep)} cases)' if keep else '') + f'; medians over sessions x repetitions; arms {arms}' + (' + python' if HP else ''),
-         f'**Verdict rule: TIE when two times differ by less than {a.tol:.0%} or by less than {a.abs_ms} ms (or by the arms\' own repetition spread when larger); only differences beyond that are a WIN or a LOSS.** Steady phases (fwd, fwd_bwd) and one-shot first-call phases (cold_*) are separate.', '']
-    if HP:
-        Sp = S.dropna(subset=['py_fair']); L += [f'## Steady phases ({len(Sp)} rows with a Python reference): C++ arm vs fair Python and vs best Python (incl. pre-built sparse operands)', '', '| arm | summed ms | geomean speed-up vs fair | win / tie / loss vs fair | geomean vs best | win / tie / loss vs best |', '|---|---|---|---|---|---|', f'| python fair / best | {Sp.py_fair.sum():.1f} / {Sp.py_best.sum():.1f} | - | - | - | - |']
+         'Systems: fs_gate = AGrEe+ForeSum (Gate), fs_open = AGrEe+ForeSum (no gate: gate open = not activated), cold = AGrEe with the compiled-in decision, legacy = AGrEe legacy engine. Python references: PyTorch eager and PyTorch JIT are PyTorch\'s OWN plan of the same model (the dense operands it needs are PyTorch\'s cost); the hand-written variants are an oracle over per-query kernels, not what PyTorch does by default.', f'**Verdict rule: TIE when two times differ by less than {a.tol:.0%} or by less than {a.abs_ms} ms (or by the arms\' own repetition spread when larger); only differences beyond that are a WIN or a LOSS.** Steady phases (fwd, fwd_bwd) and one-shot first-call phases (cold_*) are separate.', '']
+    REFS = [(c, n) for c, n in (('py_eager', 'PyTorch eager (torch.einsum on the dense operands)'), ('py_jit', 'PyTorch JIT (torch.jit.trace of the model)'), ('py_compile', 'PyTorch torch.compile'), ('py_fair', 'hand-written PyTorch, from dense input (oracle over kernels)'), ('py_best', 'hand-written PyTorch, pre-built sparse operands (oracle)')) if c in D]
+    ref = 'fs_gate' if 'fs_gate' in D else arms[-1]
+    for rc, rn in REFS:
+        Sp = S.dropna(subset=[rc]); nmiss = int(S[rc].isna().sum()); L += [f'## Steady phases against {rn}', '', f'{len(Sp)} of {len(S)} steady rows have a result for this reference; **{nmiss} are MISSING** (the reference could not run: see "Missing points" below). Only rows where both sides have a result are scored.', '',
+                                                                                  '| arm | summed ms | geomean speed-up | win / tie / loss |', '|---|---|---|---|', f'| {rn} | {Sp[rc].sum():.1f} | - | - |']
         for n in arms:
-            vf = verdict(Sp.py_fair.values, Sp[n].values, a.tol, a.abs_ms, nzf(n, Sp)); vb = verdict(Sp.py_best.values, Sp[n].values, a.tol, a.abs_ms, nzf(n, Sp)); cf, cb = count(vf), count(vb)
-            L.append(f'| {n} | {Sp[n].sum():.1f} | {np.exp(np.log(Sp.py_fair / Sp[n]).mean()):.2f}x | {cf["win"]} / {cf["tie"]} / {cf["loss"]} | {np.exp(np.log(Sp.py_best / Sp[n]).mean()):.2f}x | {cb["win"]} / {cb["tie"]} / {cb["loss"]} |')
-        ref = 'fs_gate' if 'fs_gate' in D else arms[-1]; L += ['', f'### per workload ({ref}, steady phases, vs fair Python)', '', '| workload | phase | geomean | win / tie / loss |', '|---|---|---|---|']
-        for (w, ph), g in Sp.groupby(['workload', 'phase']): c = count(verdict(g.py_fair.values, g[ref].values, a.tol, a.abs_ms, nzf(ref, g))); L.append(f'| {w} | {ph} | {np.exp(np.log(g.py_fair / g[ref]).mean()):.2f}x | {c["win"]} / {c["tie"]} / {c["loss"]} |')
+            v = verdict(Sp[rc].values, Sp[n].values, a.tol, a.abs_ms, nzf(n, Sp)); c = count(v); L.append(f'| {n} | {Sp[n].sum():.1f} | {np.exp(np.log(Sp[rc] / Sp[n]).mean()):.2f}x | {c["win"]} / {c["tie"]} / {c["loss"]} |')
+        L.append('')
+    if REFS:
+        L += [f'### per workload ({ref}, steady phases)', '', '| workload | phase | ' + ' | '.join(c for c, _ in REFS) + ' |', '|---|---|' + '---|' * len(REFS)]
+        for (w, ph), g in S.groupby(['workload', 'phase']):
+            cells = []
+            for rc, _ in REFS: gg = g.dropna(subset=[rc]); c = count(verdict(gg[rc].values, gg[ref].values, a.tol, a.abs_ms, nzf(ref, gg))) if len(gg) else None; cells.append(f'{np.exp(np.log(gg[rc] / gg[ref]).mean()):.2f}x  {c["win"]}/{c["tie"]}/{c["loss"]}' + (f' ({len(g) - len(gg)} missing)' if len(gg) < len(g) else '') if len(gg) else f'all {len(g)} missing')
+            L.append(f'| {w} | {ph} | ' + ' | '.join(cells) + ' |')
+        L += ['', '(cells: geomean speed-up, win/tie/loss)']
+    M = pd.concat(MISS, ignore_index=True) if MISS else pd.DataFrame(columns=['arm', 'case_id', 'reason'])
+    holes = [(rc, r.case, r.phase) for rc, _ in REFS + [(x, x) for x in arms] for r in D[D.phase.isin(STEADY)].itertuples() if np.isnan(getattr(r, rc))]
+    if holes:
+        reason = {(r.arm, r.case_id): r.reason for r in M.itertuples()}; amap = {'py_eager': 'pyplan', 'py_jit': 'pyplan', 'py_compile': 'pyplan', 'py_fair': 'python', 'py_best': 'python'}
+        L += ['', '## Missing points (no result: not a tie, not a loss)', '', 'A result is missing when the run was killed by the memory limit, timed out, or the variant could not be built; these cases are drawn as crosses on the bottom edge of the scalability figures.', '', '| system | case | phase | reason |', '|---|---|---|---|']
+        L += [f'| {rc} | {c} | {p} | {reason.get((amap.get(rc, rc), c), "no result recorded")} |' for rc, c, p in holes]
     if 'fs_gate' in D and 'cold' in D:
         L += ['', '## ForeSum (fs_gate) against the compiled-in decision (cold): the decision alone, same engine and kernels', '']; vv = verdict(S.cold.values, S.fs_gate.values, a.tol, a.abs_ms, nzf('fs_gate', S)); c = count(vv)
         L.append(f'Steady phases ({len(S)} rows): fs_gate faster {c["win"]}, TIE {c["tie"]}, slower {c["loss"]}. Ties are rows where the two picks are equivalent within the noise: not misroutes.')
@@ -72,15 +96,15 @@ def main():
     open(os.path.join(out, 'exp3_report.md'), 'w').write('\n'.join(L) + '\n'); print('\n'.join(L))
     try:
         import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
-        if HP:
-            ref = 'fs_gate' if 'fs_gate' in D else arms[-1]; E = S.dropna(subset=['py_fair']).sort_values(['workload', 'case', 'phase']); r = (E.py_fair / E[ref]).values; fig, ax = plt.subplots(figsize=(14, 4.5))
-            cols = {'spmm': 'tab:blue', 'chain3': 'tab:orange', 'star': 'tab:green', 'batched': 'tab:red'}; v = verdict(E.py_fair.values, E[ref].values, a.tol, a.abs_ms, nzf(ref, E))
+        if REFS:
+            PREF = REFS[0][0]; ref = 'fs_gate' if 'fs_gate' in D else arms[-1]; E = S.dropna(subset=[PREF]).sort_values(['workload', 'case', 'phase']); r = (E[PREF] / E[ref]).values; fig, ax = plt.subplots(figsize=(14, 4.5))
+            cols = {'spmm': 'tab:blue', 'chain3': 'tab:orange', 'star': 'tab:green', 'batched': 'tab:red'}; v = verdict(E[PREF].values, E[ref].values, a.tol, a.abs_ms, nzf(ref, E))
             ax.bar(range(len(E)), r, color=[cols.get(w, 'gray') if x != 'tie' else 'lightgray' for w, x in zip(E.workload, v)], edgecolor=['k' if x == 'loss' else 'none' for x in v]); ax.axhspan(1 / (1 + a.tol), 1 + a.tol, color='gray', alpha=.15, zorder=0); ax.axhline(1, color='k', lw=1); ax.set_yscale('log')
-            ax.set_xticks(range(len(E))); ax.set_xticklabels([f'{c}:{p}' for c, p in zip(E.case, E.phase)], rotation=90, fontsize=6); ax.set_ylabel(f'{ref} vs fair Python (>1 = C++ faster; grey band / grey bars = TIE)'); ax.set_title(a.title + ' (steady phases)')
+            ax.set_xticks(range(len(E))); ax.set_xticklabels([f'{c}:{p}' for c, p in zip(E.case, E.phase)], rotation=90, fontsize=6); ax.set_ylabel(f'{ref} vs ' + PREF + ' (>1 = C++ faster; grey band / grey bars = TIE)'); ax.set_title(a.title + ' (steady phases)')
             ax.legend(handles=[plt.Rectangle((0, 0), 1, 1, color=c) for c in cols.values()] + [plt.Rectangle((0, 0), 1, 1, color='lightgray')], labels=list(cols) + ['tie'], ncol=5); fig.tight_layout(); fig.savefig(os.path.join(out, 'exp3_speedup.png'), dpi=130)
-            fig, ax = plt.subplots(figsize=(5.5, 5.5)); ax.loglog(E.py_fair, E[ref], '.', label=ref)
-            if 'cold' in E: ax.loglog(E.py_fair, E.cold, 'x', alpha=.5, label='cold')
-            lim = np.array([E[['py_fair', ref]].min().min() * .8, E[['py_fair', ref]].max().max() * 1.2]); ax.plot(lim, lim, 'k:'); ax.fill_between(lim, lim / (1 + a.tol), lim * (1 + a.tol), color='gray', alpha=.15, label=f'tie (+-{a.tol:.0%})'); ax.set_xlabel('fair Python ms'); ax.set_ylabel('C++ ms'); ax.legend(); fig.tight_layout(); fig.savefig(os.path.join(out, 'exp3_scatter.png'), dpi=130)
+            fig, ax = plt.subplots(figsize=(5.5, 5.5)); ax.loglog(E[PREF], E[ref], '.', label=ref)
+            if 'cold' in E: ax.loglog(E[PREF], E.cold, 'x', alpha=.5, label='cold')
+            lim = np.array([E[[PREF, ref]].min().min() * .8, E[[PREF, ref]].max().max() * 1.2]); ax.plot(lim, lim, 'k:'); ax.fill_between(lim, lim / (1 + a.tol), lim * (1 + a.tol), color='gray', alpha=.15, label=f'tie (+-{a.tol:.0%})'); ax.set_xlabel('' + PREF + ' ms'); ax.set_ylabel('C++ ms'); ax.legend(); fig.tight_layout(); fig.savefig(os.path.join(out, 'exp3_scatter.png'), dpi=130)
     except Exception as e: print('plots skipped:', e)
 
 if __name__ == '__main__': main()
