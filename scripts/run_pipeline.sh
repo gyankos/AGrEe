@@ -96,7 +96,7 @@ fi
 
 if has exp3e2e; then step "exp3e2e: end-to-end arms on the 36 cases"
   [ -f "$EXPD/einsum.yaml" ] || "$PYB" -m logds.AGREE.data_gen.gen_experiments --out "$EXPD" --suite einsum
-  "$PYA" -m logds.AGREE.experiments.exp3.run_experiment3 e2e --build-dir "$BUILD" --config "$EXPD/einsum.yaml" --out "$E2E" --cpus "$TCPU" --sessions "$ES" --reps "$ER" --python "$PYB" "${SH[@]}" $([ -s "$MOD/experts.txt" ] && echo "--models $MOD" || echo "--arms legacy,cold,python")
+  "$PYA" -m logds.AGREE.experiments.exp3.run_experiment3 e2e --build-dir "$BUILD" --config "$EXPD/einsum.yaml" --out "$E2E" --cpus "$TCPU" --sessions "$ES" --reps "$ER" --python "$PYB" "${SH[@]}" $([ -s "$MOD/experts.txt" ] && echo "--models $MOD" || echo "--arms legacy,cold,python,pyplan")
   "$PYA" -m logds.AGREE.experiments.exp3.reports.merge_exp3 "$E2E"
 fi
 
