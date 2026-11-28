@@ -101,7 +101,7 @@ fi
 
 if has exp3e2e; then step "exp3e2e: end-to-end arms on the 36 cases"
   [ -f "$EXPD/einsum.yaml" ] || "$PYB" -m logds.AGREE.data_gen.gen_experiments --out "$EXPD" --suite einsum
-  EX=(); if [ -s "$MOD/experts.txt" ]; then EX+=(--models "$MOD"); [ -n "${E2E_ARMS:-}" ] && EX+=(--arms "$E2E_ARMS"); else EX+=(--arms "${E2E_ARMS:-legacy,cold,python,pyplan}"); fi   # models present: all arms incl. fs_gate / fs_open
+  EX=(); if [ -s "$MOD/experts.bin" ] || [ -s "$MOD/experts.txt" ]; then EX+=(--models "$MOD"); [ -n "${E2E_ARMS:-}" ] && EX+=(--arms "$E2E_ARMS"); else EX+=(--arms "${E2E_ARMS:-legacy,cold,python,pyplan}"); fi   # models present: all arms incl. fs_gate / fs_open
   "$PYA" -m logds.AGREE.experiments.exp3.run_experiment3 e2e --build-dir "$BUILD" --config "$EXPD/einsum.yaml" --out "$E2E" --cpus "$TCPU" --sessions "$ES" --reps "$ER" --python "$PYB" "${SH[@]}" --mem-gb "$MEM_GB" --py-variants "$PYV" $([ "${FORCE:-0}" = 1 ] && echo --force) "${EX[@]}"
   "$PYA" -m logds.AGREE.experiments.exp3.reports.merge_exp3 "$E2E"
 fi

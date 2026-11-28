@@ -15,7 +15,7 @@ def parse(argv):
     ap = argparse.ArgumentParser(prog='fit_expert_stack')
     ap.add_argument('table'); ap.add_argument('test'); ap.add_argument('test_est')
     ap.add_argument('--trees', type=int, default=30); ap.add_argument('--leaf', type=int, default=3); ap.add_argument('--max-leaf-nodes', type=int, default=64)
-    ap.add_argument('--lambda', dest='lam', type=float, default=1.0); ap.add_argument('--export', default=None); ap.add_argument('--seed', type=int, default=0)
+    ap.add_argument('--lambda', dest='lam', type=float, default=1.0); ap.add_argument('--export', default=None, help='where C++ loads the experts from: a path ending in .bin = binary (fast to load), any other = the text format'); ap.add_argument('--export-text', default=None, help='ALSO write the text format here (optional: human-readable / diffable; C++ reads either)'); ap.add_argument('--seed', type=int, default=0)
     ap.add_argument('--dump', default=None); ap.add_argument('--all', action='store_true'); ap.add_argument('--phase', choices=['all', 'fwd', 'bwd'], default='all')
     return ap.parse_args(argv)
 
@@ -44,7 +44,8 @@ def run(argv, quiet=False):
     out = [f"{res['level']}", f"  n {res['n']}  picked {res['picked_ms']:.1f} ms / oracle {res['oracle_ms']:.1f}  mean ratio x{res['mean_ratio']:.3f}  best {res['best_pct']:.1f}%  within5 {res['within5']:.1f}%  failing picks {res['failed']}  picks that ran: {res['ran_ms']:.1f} / {res['ran_orc']:.1f}"]
     nodes, ntrees = C.tree_stats(experts); out.append(f'  {nodes} tree nodes in {ntrees} trees')
     if b.dump: test[['sample', 'cand', 'key', 'mean', 'sd', 'pok', 'ms', 'ok']].to_csv(b.dump, index=False)
-    if b.export: out.append(f'exported -> {b.export} ({C.write_experts(b.export, experts, feats) / 1e6:.1f} MB)')
+    if b.export: out.append(f'exported -> {b.export} ({C.export_experts(b.export, experts, feats) / 1e6:.1f} MB)')
+    if b.export_text: out.append(f'exported (text) -> {b.export_text} ({C.write_experts(b.export_text, experts, feats) / 1e6:.1f} MB)')
     if not quiet: print('\n'.join(out))
     ns.update(dict(R=R, train=train, test=test, F2=F2, FEATS=feats, experts=experts, picks=picks, args=b)); return ns
 

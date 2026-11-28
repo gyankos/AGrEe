@@ -24,13 +24,24 @@ struct Expert {
     Forest time, ok;
     bool has_const_time = false, has_okconst = false; double const_time = 0, okconst = 1;
 };
+// Binary file (experts_binary.cpp; written by python/.../cart/experts_io.py): little-endian, fixed-width, every section 8-byte aligned. Variable-size things are stored as  count, prefix sums, coalesced elements:
+//   header (64 B): magic[8] "LGEXPBIN", u32 byte-order mark 0x01020304, u32 version 1, u64 file bytes, u64 n_features, u64 n_experts, u64 total nodes, u64 total trees, u64 0
+//   features   : u64 offset[n_features+1] (prefix sums of the name lengths), the names' bytes coalesced
+//   experts    : u64 key[n] (strictly ascending: the numeric expert id, no names), u64 rows[n], f64 const_time[n], f64 okconst[n], u8 flags[n] (bit0 has_const_time, bit1 has_okconst)
+//   directory  : u64 byte_offset[2n+1] (prefix sums of the forest blob sizes; forest 2i = time of expert i, 2i+1 = its ok model)
+//   forests    : coalesced blobs, each: u32 ntrees, u32 nnodes, i32 root[ntrees] (prefix sums of the trees' node counts), i16 feat[nnodes], f64 thr[nnodes], f64 val[nnodes], i32 left[nnodes], i32 right[nnodes]
+//                (children are forest-global indices exactly as in Forest, leaves -1 / -1; each array padded to 8 bytes)
+inline constexpr char kBinaryMagic[8] = {'L', 'G', 'E', 'X', 'P', 'B', 'I', 'N'};
 struct Model {
     std::vector<std::string> features;
     std::vector<int> special;                         // per feature: -1 a case feature, else 0 thr 1 pin 2 legacy 3 dense_out 4 native_row 5 rep (the per-candidate inputs)
     std::vector<int> order;                           // feature indices sorted by name: a merge join with the (sorted) case features replaces one map lookup per feature
     std::vector<std::pair<Key, Expert>> list;         // sorted by key
     bool empty() const { return list.empty(); }
-    LoadError load(const std::string& path);
+    LoadError load(const std::string& path);         // text or binary: the file says which (the binary one starts with kBinaryMagic)
+    LoadError load_text(const std::string& path);
+    LoadError load_binary(const std::string& path);  // experts_binary.cpp: counts, prefix sums, coalesced arrays; buffered reads straight into the pre-sized vectors
+    void finalize();                                 // after a load: special / order from the feature names
     const Expert* find(Key k) const { const auto it = std::lower_bound(list.begin(), list.end(), k, [](const auto& a, Key v) { return a.first < v; }); return it != list.end() && it->first == k ? &it->second : nullptr; }
     const Expert* find(const std::string& name_bwd) const;   // "family|bwd" (tests, dumps)
 };
