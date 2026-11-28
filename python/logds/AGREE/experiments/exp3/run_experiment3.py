@@ -17,6 +17,9 @@ import argparse, csv, json, os, platform, random, shutil, subprocess, sys, threa
 from logds.AGREE.experiments.commons.paths import repo_root
 HERE = os.path.dirname(os.path.abspath(__file__))
 
+def experts_file(M):   # the binary experts file (fast to load) when the model directory has one, else the text one; C++ reads either
+    b = os.path.join(M, 'experts.bin'); return b if os.path.exists(b) else os.path.join(M, 'experts.txt')
+
 def select_cores(n, avoid0=True):
     """the N fastest PHYSICAL cores (bench_cores.py: measured speed, one logical cpu per core, cpu 0 avoided) and all logical cpus of those cores (the siblings stay idle under --shield)"""
     from logds.AGREE.experiments.commons import bench_cores as bc
@@ -105,7 +108,7 @@ def mode_routes(a, cpus):
 
 def e2e_arms(a):
     b = os.path.join(a.build_dir, 'bench_yaml'); base = [b, '--config', a.config, '--impl', 'std', '--variant', 'jit']; M = a.models; env = {}
-    fs = ([f'LOGDS_EXPERTS={M}/experts.txt', f'LOGDS_STUDENT={M}/student_fwd.txt', f'LOGDS_STUDENT_BWD={M}/student_bwd.txt', f'LOGDS_GATEWAY={M}/gateway.txt', f'LOGDS_GATEWAY_BWD={M}/gateway_bwd.txt'] if M else None)
+    fs = ([f'LOGDS_EXPERTS={experts_file(M)}', f'LOGDS_STUDENT={M}/student_fwd.txt', f'LOGDS_STUDENT_BWD={M}/student_bwd.txt', f'LOGDS_GATEWAY={M}/gateway.txt', f'LOGDS_GATEWAY_BWD={M}/gateway_bwd.txt'] if M else None)
     arms = {'legacy': base + ['--engine', 'legacy'], 'cold': base + ['--engine', 'auto', '--cold', '--sparse-inputs']}
     if fs: arms['fs_gate'] = ['env'] + fs + base + ['--engine', 'auto', '--cold', '--sparse-inputs']; arms['fs_open'] = ['env'] + fs + base + ['--engine', 'auto', '--cold', '--sparse-inputs', '--open-gate']
     if a.python: arms['python'] = [a.python, '-m', 'logds.AGREE.experiments.commons.bench_yaml', '--config', a.config, '--hand', '--variants', 'none']

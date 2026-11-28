@@ -215,12 +215,17 @@ int main(int argc, char** argv) {
         else { std::cerr << "unknown option " << k << "\n"; return 2; }
     }
     if (A.config.empty() && (A.model.empty() || A.tensors.empty())) { std::cerr << "usage: bench_yaml (--config file.yaml (--list | --case id) | --model m.yaml --tensors dir) [--impl std|numcpp] [--engine legacy|auto] [--variant plain|jit] [--phases fwd,fwd_bwd] [--min-time s] [--csv f] [--dump dir] [--reference subdir]\n"; return 2; }
-    if (A.config.empty()) return A.impl == "numcpp" ? run_case<NumCppBackend>(A, YAML::Node(), YAML::Node(), fs::path(".")) : run_case<StdBackend>(A, YAML::Node(), YAML::Node(), fs::path("."));
+    // The decision model (route registry, compiled-in cost models, the LOGDS_EXPERTS / STUDENT / GATEWAY files) is set up ONCE here, before any timed phase: loading is never part of a decision or of a timing (CLAUDE.md). Before this, the first routed call
+    // did it inside cold_first_fwd (profile: 92% of the instructions of a fs_gate first forward were the text parse of experts.txt). The legacy engine never routes and is left alone.
+    const auto preload = [&] { if (A.engine == "auto") coo::routes::ensure_builtin_routes(); };
+    if (A.config.empty()) { preload(); return A.impl == "numcpp" ? run_case<NumCppBackend>(A, YAML::Node(), YAML::Node(), fs::path(".")) : run_case<StdBackend>(A, YAML::Node(), YAML::Node(), fs::path(".")); }
     const YAML::Node cfg = YAML::LoadFile(A.config);
     const fs::path dir = fs::path(A.config).parent_path();
     if (A.list) { for (auto&& c : cfg["cases"]) std::cout << c["id"].as<std::string>() << '\n'; return 0; }
-    for (auto&& c : cfg["cases"]) if (c["id"].as<std::string>() == A.case_id)
+    for (auto&& c : cfg["cases"]) if (c["id"].as<std::string>() == A.case_id) {
+        preload();
         return A.impl == "numcpp" ? run_case<NumCppBackend>(A, cfg, c, dir) : run_case<StdBackend>(A, cfg, c, dir);
+    }
     std::cerr << "case '" << A.case_id << "' not found in " << A.config << "\n";
     return 2;
 }

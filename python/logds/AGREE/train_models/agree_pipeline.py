@@ -124,9 +124,9 @@ class Pipeline:
         mod, est = os.path.join(d, 'models.txt'), os.path.join(d, 'est.csv'); seed = str(self.a.seed)
         self.step('d1_cost_models', [tr, 'fit', tab, mod], [tr, tab], [mod], core=c, stdout=os.path.join(d, 'fit.log'))
         self.step('d2_estimates', [tr, 'estimate', tab, '--models', mod, '--write', est], [tr, tab, mod], [est], core=c, stdout=os.path.join(d, 'est.log'))
-        ex = os.path.join(d, 'experts.txt')
+        ex = os.path.join(d, 'experts.bin')   # binary (C++ loads it ~45x faster); --experts-text also writes experts.txt
         if self.a.expert in ('cart', 'both', 'dualhead'):      # the CART forest is what the C++ decision path reads, so it is always trained
-            self.step('d3a_experts_cart', [py, '-m', script_module('fit_expert_stack'), tab, tab, est, '--seed', seed, '--all', '--export', ex], [tab, est, script_file('fit_expert_stack')], [ex], core=c, stdout=os.path.join(d, 'experts.log'))
+            self.step('d3a_experts_cart', [py, '-m', script_module('fit_expert_stack'), tab, tab, est, '--seed', seed, '--all', '--export', ex] + (['--export-text', os.path.join(d, 'experts.txt')] if self.a.experts_text else []), [tab, est, script_file('fit_expert_stack')], [ex], core=c, stdout=os.path.join(d, 'experts.log'))
         if self.a.expert in ('dualhead', 'both'):
             o = os.path.join(d, 'dualhead')
             self.step('d3b_experts_dualhead', [py, '-m', script_module('train_eval'), 'train', '--table', tab, '--out', o, '--model', self.a.dh_model, '--beta', str(self.a.dh_beta), '--epochs', str(self.a.dh_epochs), '--seed', seed],
@@ -153,7 +153,7 @@ class Pipeline:
         with open(os.path.join(d, 'deploy.env'), 'w') as f:
             for k, v in env.items(): f.write(f'export {k}={v}\n')
             f.write(f'export LOGDS_GATE_META={gm}\n')
-        open(os.path.join(d, 'README.txt'), 'w').write(f'expert kind: {self.a.expert}. C++ reads the CART forest (experts.txt); the dual-head expert (dualhead/) is evaluated in Python by logds/AGREE/experiments/commons/evaluate_real.py. source deploy.env to run bench_yaml with these models.\n')
+        open(os.path.join(d, 'README.txt'), 'w').write(f'expert kind: {self.a.expert}. C++ reads the CART forest (experts.bin; experts.txt with --experts-text); the dual-head expert (dualhead/) is evaluated in Python by logds/AGREE/experiments/commons/evaluate_real.py. source deploy.env to run bench_yaml with these models.\n')
 
     def _grid_count(self, fg, grid):
         if self.a.dry_run and not os.path.exists(fg): return {'train': 3216, 'val': 1810, 'trainstar': 300}[grid]
@@ -162,7 +162,7 @@ class Pipeline:
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); ap.add_argument('--work', required=True); ap.add_argument('--stages', default='a,b,c,d')
-    ap.add_argument('--expert', default='cart', choices=['cart', 'dualhead', 'both']); ap.add_argument('--reps', type=int, default=5); ap.add_argument('--seed', type=int, default=7)
+    ap.add_argument('--experts-text', action='store_true', help='also write experts.txt (the readable text format) next to experts.bin'); ap.add_argument('--expert', default='cart', choices=['cart', 'dualhead', 'both']); ap.add_argument('--reps', type=int, default=5); ap.add_argument('--seed', type=int, default=7)
     ap.add_argument('--n-rand', type=int, default=300); ap.add_argument('--cap-flops', type=float, default=6.0e8); ap.add_argument('--build-dir', default='/tmp/cfg_avx2'); ap.add_argument('--mkl-root', default='/tmp/pt_env')
     ap.add_argument('--python', default='/tmp/pt_env/bin/python'); ap.add_argument('--time-core', type=int, default=0); ap.add_argument('--train-core', type=int, default=1); ap.add_argument('--no-taskset', action='store_true')
     ap.add_argument('--force'); ap.add_argument('--dry-run', action='store_true'); ap.add_argument('--quick', action='store_true'); ap.add_argument('--dh-model', default='torch'); ap.add_argument('--dh-beta', type=float, default=1.0); ap.add_argument('--dh-epochs', type=int, default=60)

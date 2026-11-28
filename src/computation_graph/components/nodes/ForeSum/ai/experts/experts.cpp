@@ -42,6 +42,11 @@ LoadError read_forest(std::istream& in, std::size_t ntrees, Forest& F) {
 }  // namespace
 
 LoadError Model::load(const std::string& path) {
+    char magic[8] = {};
+    { std::ifstream probe(path, std::ios::binary); if (!probe) { return LoadError::CannotOpen; } probe.read(magic, 8); if (probe.gcount() == 8 && std::equal(magic, magic + 8, kBinaryMagic)) return load_binary(path); }
+    return load_text(path);
+}
+LoadError Model::load_text(const std::string& path) {
     std::ifstream in(path); if (!in) { return LoadError::CannotOpen; }
     Model m; std::string kw; int ver = 0;
     if (!(in >> kw >> ver) || kw != "experts" || ver != 1) { return LoadError::NotExperts; }
@@ -64,11 +69,14 @@ LoadError Model::load(const std::string& path) {
         else { return LoadError::BadOkModel; }
     }
     std::sort(m.list.begin(), m.list.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    static const char* sp[] = {"thr", "pin", "legacy", "dense_out", "native_row", "rep"};
-    m.special.assign(m.features.size(), -1); m.order.resize(m.features.size());
-    for (std::size_t i = 0; i < m.features.size(); ++i) { m.order[i] = static_cast<int>(i); for (int k = 0; k < 6; ++k) if (m.features[i] == sp[k]) m.special[i] = k; }
-    std::sort(m.order.begin(), m.order.end(), [&](int a, int b) { return m.features[a] < m.features[b]; });
+    m.finalize();
     *this = std::move(m); return LoadError::Ok;
+}
+void Model::finalize() {
+    static const char* sp[] = {"thr", "pin", "legacy", "dense_out", "native_row", "rep"};
+    special.assign(features.size(), -1); order.resize(features.size());
+    for (std::size_t i = 0; i < features.size(); ++i) { order[i] = static_cast<int>(i); for (int k = 0; k < 6; ++k) if (features[i] == sp[k]) special[i] = k; }
+    std::sort(order.begin(), order.end(), [&](int a, int b) { return features[a] < features[b]; });
 }
 const Expert* Model::find(const std::string& name_bwd) const {
     const auto bar = name_bwd.rfind('|'); if (bar == std::string::npos) return nullptr;

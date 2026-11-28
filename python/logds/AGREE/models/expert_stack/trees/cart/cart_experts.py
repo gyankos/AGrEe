@@ -4,7 +4,8 @@ Nothing here reads a table or parses a command line; the fitting driver is train
   * inputs: the case features (F2: the 31 names of tree_feature_names()) + thr, pin, legacy, dense_out, native_row, rep
   * one forest on log1p(1000 * ms) of the delivered row and one on ok (class_weight balanced), per expert = (algorithm, forward/backward)
   * score of a candidate = expm1(mean + lambda * sd of the trees) / 1000 ms; candidates with p(ok) < 0.5 are excluded
-Export (text): "experts 1", "features <names>", then per expert "expert <algo|bwd> <rows>", "time <ntrees>", per tree "tree <n>" and n lines "f thr left right value" (f = -1: leaf), "ok <ntrees>" ...
+Export: binary (a path ending in .bin; experts_io.py documents the layout and converts old text files: experts_io pack in.txt out.bin) or text (below).
+Text export: "experts 1", "features <names>", then per expert "expert <algo|bwd> <rows>", "time <ntrees>", per tree "tree <n>" and n lines "f thr left right value" (f = -1: leaf), "ok <ntrees>" ...
 """
 import os
 import numpy as np, pandas as pd
@@ -64,6 +65,14 @@ def pick_by_score(test, t3, argmin_by):
 def tree_stats(experts):
     nodes = sum(len(t[0][0]) for e in experts.values() for k in ('time', 'ok') if e.get(k) for t in e[k])
     return nodes, sum(len(e[k]) for e in experts.values() for k in ('time', 'ok') if e.get(k))
+
+def export_experts(path, experts, feats):
+    """Write the experts where C++ loads them from. A path ending in .bin is the binary format (experts_io.py: fixed-width arrays, ~45x faster to load, same model as the text one: thresholds and leaf values carry the
+    text format's 9 significant digits); any other path is the text format (write_experts, the original, human-readable). Returns the file size."""
+    if str(path).endswith('.bin'):
+        from . import experts_io
+        return experts_io.write_binary(str(path), experts_io.Experts.from_training(experts, feats, quantize=True))
+    return write_experts(path, experts, feats)
 
 def write_experts(path, experts, feats):
     with open(path, 'w') as f:

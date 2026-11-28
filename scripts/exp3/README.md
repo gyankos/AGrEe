@@ -93,3 +93,16 @@ scripts/run_pipeline.sh BUILD work "env exp3tab noise"                          
 ```
 Phases: `env exp3tab noise exp1a 1bc exp3models exp3e2e exp3folds exp3report` (see the header of the script). `noise` writes `work/exp3/noise/noise_floor.md`: within-session and between-session spread, first-repetition bias, and which cases are DECIDABLE (same best route in every session, runner-up slower than the noise); it stops the pipeline (exit 3) when the median between-session spread exceeds `NOISE_MAX` (1.10), because labels from that machine state are not clean.
 Reports: `work/exp1a/analysis/`, `work/exp1bc/report/` (1bc_summary.md, diagnosis.md, 1b_oracles.png, 1c_regret.png), `work/exp3/report/` (exp3_report.md, exp3_speedup.png, exp3_scatter.png; models from the thin table) and `work/exp3/report_folds/` (K-fold cross-validation by base case on the experiment-3 table: every case is scored by models that did not train on it; every loss is printed next to the arm's own repetition spread, so a loss inside the noise is not read as a misclassification). The last lines of the run print the `tar` command with what to send back.
+
+
+## 9. Model files: binary by default
+
+`make_models.sh` writes `experts.bin` (fixed-width arrays; C++ loads it in about 1 ms for 3 MB instead of ~47 ms of `istream` parsing). `EXPERTS_TEXT=1` also writes the readable `experts.txt`;
+`fit_expert_stack.py --export experts.bin [--export-text experts.txt]` is the same switch for a direct run, and `agree_pipeline.py --experts-text` for the whole pipeline. C++ reads either format.
+An old model directory that has only `experts.txt` is converted, not retrained (`make_models.sh` does it, or by hand):
+
+    python -m logds.AGREE.models.expert_stack.trees.cart.experts_io pack   experts.txt experts.bin --check
+    python -m logds.AGREE.models.expert_stack.trees.cart.experts_io unpack experts.bin experts.txt --names <a text experts file with the names>
+    python -m logds.AGREE.models.expert_stack.trees.cart.experts_io info   experts.bin
+
+Both give the same model (checked field by field and by predictions). The student and gateway files are small and stay text. `bench_yaml` loads every model file once at start-up, before the timed phases.

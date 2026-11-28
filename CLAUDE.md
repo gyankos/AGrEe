@@ -14,6 +14,8 @@ These were set by the project owner and apply to all future development.
 
 ## Model objects
 * The experts and the student live in ONE singleton, `experts::DecisionModel`, which owns them (`unique_ptr`). They are set up once at initialisation (`init`, or LOGDS_EXPERTS / LOGDS_STUDENT at registry start), strictly before any query: loading is never part of a decision and never part of a timing. Auto nodes only read (plain pointer loads, no locks, no reference counts). A model may be replaced between experiments only (nobody runs); the old one is simply destroyed.
+* Model files are binary by default: fixed-width little-endian arrays that a loader fills with one buffered read into vectors it has already sized, no parsing, no protobuf / Cap'n Proto (they add (de)serialisation work of their own). Variable-size collections use the pattern: element count, then the prefix sums of the element sizes, then the coalesced elements (`experts.hpp` documents the experts file; writer and old-text converter: `models/expert_stack/trees/cart/experts_io.py`). The text format stays as an optional, human-readable export (`--export-text`); C++ reads either (the first 8 bytes say which). A binary file is validated while it is read: a corrupt one is a `LoadError`, never an out-of-range read.
+* Loading is done once, at initialisation, before any timed phase (`bench_yaml` registers the routes and loads the model files first): the first call of a timed run must not parse a file.
 * Tables that are read many times and written once are flat vectors filled in bulk, sorted once, searched by binary search (or direct index), never node-based maps keyed by strings.
 
 ## Decision cost
