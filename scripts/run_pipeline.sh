@@ -27,6 +27,7 @@
 #   SESSIONS=3 REPS=5       table sizes (sessions are sequential passes on the one core);   E2E_SESSIONS=3 E2E_REPS=3   end-to-end;   FOLDS=4   QUICK=1  a smoke test (1 session, few reps, 2 folds, exp1a quick)
 #   MEM_GB=6               memory cap (GB, prlimit --as) of every Python / PyTorch run of the end-to-end phases (CLAUDE.md: never exceed ~7 GB); a case that needs more is MISSING in the figures
 #   FORCE=1                re-time the selected end-to-end arms even if they are marked done (with E2E_ARMS=pyplan: only the PyTorch plan arm, e.g. after changing MEM_GB)
+#   PY_VARIANTS=eager,script,compile   PyTorch plans of the pyplan arm (default eager,script = torch.jit.trace; compile = torch.compile). Adding one needs FORCE=1 E2E_ARMS=pyplan (all variants of an arm are timed together, in one session)
 #   E2E_ARMS=pyplan        only these end-to-end arms (legacy,cold,python,pyplan,fs_gate,fs_open); finished arms are skipped anyway
 #   NOISE_MAX=1.10          clean-machine limit of the median between-session spread; above it `noise` stops the pipeline (NOISE_MAX=0 = report only)
 set -euo pipefail
@@ -100,7 +101,7 @@ fi
 if has exp3e2e; then step "exp3e2e: end-to-end arms on the 36 cases"
   [ -f "$EXPD/einsum.yaml" ] || "$PYB" -m logds.AGREE.data_gen.gen_experiments --out "$EXPD" --suite einsum
   EX=(); if [ -s "$MOD/experts.txt" ]; then EX+=(--models "$MOD"); [ -n "${E2E_ARMS:-}" ] && EX+=(--arms "$E2E_ARMS"); else EX+=(--arms "${E2E_ARMS:-legacy,cold,python,pyplan}"); fi   # models present: all arms incl. fs_gate / fs_open
-  "$PYA" -m logds.AGREE.experiments.exp3.run_experiment3 e2e --build-dir "$BUILD" --config "$EXPD/einsum.yaml" --out "$E2E" --cpus "$TCPU" --sessions "$ES" --reps "$ER" --python "$PYB" "${SH[@]}" --mem-gb "$MEM_GB" $([ "${FORCE:-0}" = 1 ] && echo --force) "${EX[@]}"
+  "$PYA" -m logds.AGREE.experiments.exp3.run_experiment3 e2e --build-dir "$BUILD" --config "$EXPD/einsum.yaml" --out "$E2E" --cpus "$TCPU" --sessions "$ES" --reps "$ER" --python "$PYB" "${SH[@]}" --mem-gb "$MEM_GB" --py-variants "${PY_VARIANTS:-eager,script}" $([ "${FORCE:-0}" = 1 ] && echo --force) "${EX[@]}"
   "$PYA" -m logds.AGREE.experiments.exp3.reports.merge_exp3 "$E2E"
 fi
 
