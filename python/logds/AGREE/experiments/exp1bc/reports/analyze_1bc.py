@@ -135,6 +135,8 @@ def _t(ms): v, u = (ms * 1e3, 'us') if ms < 1 else (ms, 'ms'); return f'{v:.1f} 
 PYI = ['torch.einsum', 'torch_dense', 'torch_sparse', 'scipy_csr']
 def _tab(header, rows, widths):   # pipe table whose separator dashes carry the relative column widths (pandoc/Quarto -> LaTeX wraps long cells by them); no <br> (it is not understood outside HTML)
     return '\n'.join(['| ' + ' | '.join(header) + ' |', '|' + '|'.join('-' * w for w in widths) + '|'] + ['| ' + ' | '.join(str(c) for c in r) + ' |' for r in rows])
+def _bp(g):   # the best Python implementation of the group: most frequent winner and its share of the group's cases
+    v = g.py_best_impl.value_counts(normalize=True); return f'`{v.index[0]}` ({100 * v.iloc[0]:.0f}%)' if len(v) else '-'
 rk, rp, ri, wrows = [], [], [], []
 for fam in FAM:
     f = b[b.family == fam]; f = f[f.cpp_C_ms.notna() & f.cpp_C_route.notna()]
@@ -142,7 +144,7 @@ for fam in FAM:
     sh = f.cpp_C_route.value_counts(); top = list(sh.index[:3]); rest = f[~f.cpp_C_route.isin(top)]
     for r in sh.index: wrows.append(dict(family=fam, route=r, cases=int(sh[r]), share=sh[r] / len(f), geomean_speedup_vs_best_python=gm(f[f.cpp_C_route == r].py_best_ms / f[f.cpp_C_route == r].cpp_C_ms)))
     for k, (lab, g) in enumerate([(f'`{r}`', f[f.cpp_C_route == r]) for r in top] + ([(f'other routes ({len(sh) - 3})', rest)] if len(rest) else [])):
-        rk.append([fam if k == 0 else '', lab, f'{len(g)} ({100 * len(g) / len(f):.0f}%)', _t(g.cpp_C_ms.median()), _t(g.py_best_ms.median()), f'{gm(g.py_best_ms / g.cpp_C_ms):.3g}x'])
+        rk.append([fam if k == 0 else '', lab, f'{len(g)} ({100 * len(g) / len(f):.0f}%)', _t(g.cpp_C_ms.median()), _t(g.py_best_ms.median()), f'{gm(g.py_best_ms / g.cpp_C_ms):.3g}x', _bp(g)])
     pim = f.py_best_impl.value_counts(normalize=True); pi = [f'`{i}` ({100 * v:.0f}%)' for i, v in pim.head(2).items()] + ['', '']
     rp.append([fam, len(f), _t(f.cpp_C_ms.median()), _t(f.py_best_ms.median()), f'{gm(f.py_best_ms / f.cpp_C_ms):.3g}x', pi[0], pi[1]])
     row = [fam, len(f)]
@@ -153,7 +155,7 @@ for fam in FAM:
 out += ['\n## 1b  most frequent winning routes (oracle C: fastest measured route of ANY delivery, per case) and the speed-up over Python\n',
         'Times are MEDIANS over the cases (oracle C vs the best Python implementation of each case, input conversion charged); speed-up = geomean of best Python / oracle C. The oracle is the best route per case: a lower bound for the automatic pick (the 1c tables show what ForeSum reaches).\n',
         '**winning routes per query (share of the family\'s cases; times and speed-up over the cases each route wins)**\n',
-        _tab(['query', 'winning route', 'cases (share)', 'oracle C', 'best Python', 'speed-up'], rk, [12, 34, 14, 12, 12, 10]),
+        _tab(['query', 'winning route', 'cases (share)', 'oracle C', 'best Python (time)', 'speed-up', 'best Python (impl, share)'], rk, [10, 30, 12, 10, 11, 9, 22]),
         '\n**per query (all cases)**\n',
         _tab(['query', 'cases', 'oracle C', 'best Python', 'speed-up', 'best Python (share)', '2nd best (share)'], rp, [12, 8, 12, 12, 10, 22, 22]),
         '\n**oracle C against each Python implementation separately: geomean speed-up (% of cases where oracle C is faster); only the cases where that implementation produced a time**\n',
