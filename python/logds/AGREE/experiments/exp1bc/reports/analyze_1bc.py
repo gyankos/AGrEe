@@ -133,28 +133,31 @@ out += ['\n## 1b  three oracles against the best Python implementation (A = dens
 # ---- most frequent winning routes (oracle C) and the speed-up over every Python implementation ---------------------------------------------------------------------------
 def _t(ms): v, u = (ms * 1e3, 'us') if ms < 1 else (ms, 'ms'); return f'{v:.1f} {u}' if v < 10 else f'{v:.0f} {u}'
 PYI = ['torch.einsum', 'torch_dense', 'torch_sparse', 'scipy_csr']
-rk, ri, wrows = [], [], []
+def _tab(header, rows, widths):   # pipe table whose separator dashes carry the relative column widths (pandoc/Quarto -> LaTeX wraps long cells by them); no <br> (it is not understood outside HTML)
+    return '\n'.join(['| ' + ' | '.join(header) + ' |', '|' + '|'.join('-' * w for w in widths) + '|'] + ['| ' + ' | '.join(str(c) for c in r) + ' |' for r in rows])
+rk, rp, ri, wrows = [], [], [], []
 for fam in FAM:
     f = b[b.family == fam]; f = f[f.cpp_C_ms.notna() & f.cpp_C_route.notna()]
     if f.empty: continue
-    sh = f.cpp_C_route.value_counts(); top = list(sh.index[:3]); rest = len(f) - int(sh.iloc[:3].sum())
-    gsp = {r: gm(f[f.cpp_C_route == r].py_best_ms / f[f.cpp_C_route == r].cpp_C_ms) for r in top}
+    sh = f.cpp_C_route.value_counts(); top = list(sh.index[:3]); rest = f[~f.cpp_C_route.isin(top)]
     for r in sh.index: wrows.append(dict(family=fam, route=r, cases=int(sh[r]), share=sh[r] / len(f), geomean_speedup_vs_best_python=gm(f[f.cpp_C_route == r].py_best_ms / f[f.cpp_C_route == r].cpp_C_ms)))
-    pim = f.py_best_impl.value_counts(normalize=True)
-    rk.append([fam, len(f), '<br>'.join([f'`{r}` {100 * sh[r] / len(f):.0f}%' for r in top] + ([f'other routes ({len(sh) - 3}) {100 * rest / len(f):.0f}%'] if rest else [])),
-               f'{_t(f.cpp_C_ms.median())} vs {_t(f.py_best_ms.median())}', f'{gm(f.py_best_ms / f.cpp_C_ms):.3g}x<br>' + '<br>'.join(f'{gsp[r]:.3g}x (`{r}`)' for r in top),
-               '<br>'.join(f'`{i}` {100 * v:.0f}%' for i, v in pim.head(3).items())])
+    for k, (lab, g) in enumerate([(f'`{r}`', f[f.cpp_C_route == r]) for r in top] + ([(f'other routes ({len(sh) - 3})', rest)] if len(rest) else [])):
+        rk.append([fam if k == 0 else '', lab, f'{len(g)} ({100 * len(g) / len(f):.0f}%)', _t(g.cpp_C_ms.median()), _t(g.py_best_ms.median()), f'{gm(g.py_best_ms / g.cpp_C_ms):.3g}x'])
+    pim = f.py_best_impl.value_counts(normalize=True); pi = [f'`{i}` ({100 * v:.0f}%)' for i, v in pim.head(2).items()] + ['', '']
+    rp.append([fam, len(f), _t(f.cpp_C_ms.median()), _t(f.py_best_ms.median()), f'{gm(f.py_best_ms / f.cpp_C_ms):.3g}x', pi[0], pi[1]])
     row = [fam, len(f)]
     for k in PYI:
         g = f[f[f'py_{k}_ms'].notna()] if f'py_{k}_ms' in f else f.iloc[0:0]
         row.append(f'{gm(g[f"py_{k}_ms"] / g.cpp_C_ms):.3g}x ({100 * (g.cpp_C_ms <= g[f"py_{k}_ms"] + MG).mean():.0f}%)' if len(g) else '-')
     ri.append(row)
 out += ['\n## 1b  most frequent winning routes (oracle C: fastest measured route of ANY delivery, per case) and the speed-up over Python\n',
-        'Shares are over the cases of the family. Times are the MEDIAN over the cases (oracle C vs the best Python implementation of each case, input conversion charged); the geomean speed-up is best Python / oracle C, overall and for the cases each route wins. '
-        'The oracle is the best route per case (a lower bound for the automatic pick: see the 1c tables for what ForeSum reaches).\n',
-        md_table(['query', 'cases', 'winning routes (oracle C, share of cases)', 'median time: oracle C vs best Python', 'geomean speed-up (overall, per winning route)', 'best Python (share of cases)'], rk),
-        '\n**oracle C against each Python implementation separately: geomean speed-up (% of cases where oracle C is faster); a column only counts the cases where that implementation produced a time**\n',
-        md_table(['query', 'cases'] + PYI, ri)]
+        'Times are MEDIANS over the cases (oracle C vs the best Python implementation of each case, input conversion charged); speed-up = geomean of best Python / oracle C. The oracle is the best route per case: a lower bound for the automatic pick (the 1c tables show what ForeSum reaches).\n',
+        '**winning routes per query (share of the family\'s cases; times and speed-up over the cases each route wins)**\n',
+        _tab(['query', 'winning route', 'cases (share)', 'oracle C', 'best Python', 'speed-up'], rk, [12, 34, 14, 12, 12, 10]),
+        '\n**per query (all cases)**\n',
+        _tab(['query', 'cases', 'oracle C', 'best Python', 'speed-up', 'best Python (share)', '2nd best (share)'], rp, [12, 8, 12, 12, 10, 22, 22]),
+        '\n**oracle C against each Python implementation separately: geomean speed-up (% of cases where oracle C is faster); only the cases where that implementation produced a time**\n',
+        _tab(['query', 'cases', '`torch.einsum`', '`torch_dense`', '`torch_sparse`', '`scipy_csr`'], ri, [12, 8, 17, 17, 17, 17])]
 pd.DataFrame(wrows).to_csv(os.path.join(a.out, '1b_winning_routes.csv'), index=False, float_format='%.6g')
 slow = b[b.cpp_C_ms > b.py_best_ms + MG]
 out.append(f'\nCases where even oracle C is slower than the best Python implementation: {len(slow)} of {len(b)}' + ('.\n' if not len(slow) else ' (listed in 1b_instances.csv: cpp_C_ms > py_best_ms).\n'))
