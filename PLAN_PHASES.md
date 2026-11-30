@@ -37,7 +37,7 @@ Similarities: same Highway kernels; tape and star are the same loops, so the bit
 
 Differences (open):
 1. The sparse strategies (SparseJoin, MklSpmm, RowSparse and ChainFused on sparse operands) and the legacy engine are kernels for a case of einsum, so they belong in a plan as a `Kernel` step (two or more operands, one intermediate, priced by the route cost models). That step is NOT written yet; until it is, the mimicry test cannot cover them (on dense operands the forced strategies collapse into the dense path).
-2. The fused library has chain3 kernels (`chain3_rowblock/assoc/tile`, default off). The exit plan maps `DenseChain3` to a left fold of two GEMMs, so the fused kernels are not plan steps: to be added as fused steps behind the same switch.
+2. The fused library's chain3 kernels are now routes (`dfused.chain3.rowblock/assoc/tile`, non-automatic), and so are the forward star kernels (`dfused.star.fused/presum`); the gradient kernel stays behind `dfused.star.dense`. A compile-time assert (`all_kernels_routed`, algorithm.hpp) stops the build when a `dense_fused::Kernel` has no route. Still to do: the exit plan maps `DenseChain3` to a left fold of two GEMMs; the fused kernels are not plan steps yet.
 3. GEMM programs sum in a different order than `NdVec::einsum` (EPS, not BIT).
 
 ## Cost coefficients: reproducible fit (no number is pasted into the code)

@@ -5,12 +5,17 @@
 #include <vector>
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/routes.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/tspmm/tspmm.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/dense/dense_fused.hpp"
 namespace logds::AGREE::coo::routes::kernels {
 std::string text_of(const Equation& E);
 bool probe_batched(const Equation& E, const std::vector<Arg>& a, Feat& f);
 bool probe_tspmm(const Equation& E, const std::vector<Arg>& a, Feat& f);
 bool probe_dfstar(const Equation& E, const std::vector<Arg>& a, Feat& f);          // dense star contraction (forward or gradient of a star input): the fused kernels of dense_fused.hpp
 bool run_dfstar(const Equation& E, const std::vector<Arg>& a, Output& o);
+bool probe_dfstar_fwd(const Equation& E, const std::vector<Arg>& a, Feat& f);                      // the forward star only (StarFused / StarPresum): the gradient has its own kernel
+std::function<bool(const Equation&, const std::vector<Arg>&, Output&)> run_dfstar_forced(AGREE::dense_fused::Kernel k);   // the forward star kernel `k`, forced
+bool probe_dfchain(const Equation& E, const std::vector<Arg>& a, Feat& f);                          // dense chain3 "ab,bc,cd->ad" (dense_fused.hpp)
+std::function<bool(const Equation&, const std::vector<Arg>&, Output&)> run_dfchain(AGREE::dense_fused::Kernel k);   // the chain3 kernel `k`, forced (the engine's own chain_enabled switch is the decision's business, not the route's)
 bool probe_tape(const Equation& E, const std::vector<Arg>& a, Feat& f);           // the universal tape (tape.hpp): any dense-representable einsum without a repeated output label
 bool run_tape(const Equation& E, const std::vector<Arg>& a, Output& o);
 bool probe_chainsp(const Equation& E, const std::vector<Arg>& a, Feat& f);        // one sparse operand x >= 2 dense ones (chain / its gradients), never densified

@@ -81,6 +81,11 @@ template <Algorithm A> Route make_route() {
     for (const Source& s : A::sources) r.meta.sources.push_back({std::string(kind_label(s.kind)), std::string(s.cite), std::string(s.note), s.verified});
     return r;
 }
+// Compile-time completeness of a kernel enumeration: every enumerator of `E` (but the `skip`ped ones) must be named in `covered` (the kernels some route runs). A new kernel added to the enum without a route stops the build.
+template <class E, std::size_t N, std::size_t M = 0> constexpr bool all_kernels_routed(const std::array<E, N>& all, const std::array<E, M>& covered, E skip) {
+    for (E k : all) { if (k == skip) continue; bool f = false; for (E c : covered) f = f || c == k; if (!f) return false; }
+    return true;
+}
 template <Algorithm A> void register_algorithm() { register_route(make_route<A>()); }
 
 // ---- self-registration (the pattern of registry.hpp): no list of the algorithms exists anywhere --------------------------------------------------------------------------------------------------------

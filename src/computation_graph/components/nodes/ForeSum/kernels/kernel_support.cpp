@@ -140,6 +140,45 @@ bool run_dfstar(const Equation& E, const std::vector<Arg>& a, Output& o) {
     dense_fused::run_into(k, E, sh, p.data(), o.dense.data());
     return true;
 }
+bool probe_dfstar_fwd(const Equation& E, const std::vector<Arg>& a, Feat& f) {
+    std::vector<const float*> p; std::vector<std::vector<std::int64_t>> sh; dense_fused::Kernel k; std::vector<std::int64_t> os;
+    if (!dfstar_plan(E, a, p, sh, k, os) || k == dense_fused::Kernel::StarBwd) return false;
+    return probe_dfstar(E, a, f);
+}
+std::function<bool(const Equation&, const std::vector<Arg>&, Output&)> run_dfstar_forced(dense_fused::Kernel forced) {
+    return [forced](const Equation& E, const std::vector<Arg>& a, Output& o) {
+        std::vector<const float*> p; std::vector<std::vector<std::int64_t>> sh; dense_fused::Kernel k; std::vector<std::int64_t> os;
+        if (!dfstar_plan(E, a, p, sh, k, os) || k == dense_fused::Kernel::StarBwd) return false;
+        std::size_t n = 1; for (auto d : os) n *= static_cast<std::size_t>(d);
+        o.format = Format::Dense; o.dims.assign(os.begin(), os.end()); o.dense = FloatBuf::uninitialised(n);
+        dense_fused::run_into(forced, E, sh, p.data(), o.dense.data());
+        return true;
+    };
+}
+// dense chain3 "ab,bc,cd->ad": the three fused kernels (row blocks / re-associated / register tile), each its own route so the decision can choose among them and the fit prices each one
+static bool dfchain_plan(const Equation& E, const std::vector<Arg>& a, std::vector<const float*>& p, dense_fused::ChainShape& cs) {
+    if (!E.valid || a.size() != 3) return false;
+    std::vector<std::vector<std::int64_t>> sh;
+    for (const Arg& x : a) { const float* q = x.sparse ? x.twin : x.dense; if (!q || x.ones) return false; p.push_back(q); const Dims& d = x.sparse ? x.sparse->dims : x.dense_dims; sh.emplace_back(d.begin(), d.end()); }
+    return dense_fused::parse_chain3(E, sh, cs);
+}
+bool probe_dfchain(const Equation& E, const std::vector<Arg>& a, Feat& f) {
+    std::vector<const float*> p; dense_fused::ChainShape cs;
+    if (!dfchain_plan(E, a, p, cs)) return false;
+    const double oc = static_cast<double>(cs.A) * static_cast<double>(cs.D);
+    f.v[I().cells] = oc; f.v[I().out_cells] = oc; f.v[I().out_stored] = oc;
+    return true;
+}
+std::function<bool(const Equation&, const std::vector<Arg>&, Output&)> run_dfchain(dense_fused::Kernel k) {
+    return [k](const Equation& E, const std::vector<Arg>& a, Output& o) {
+        std::vector<const float*> p; dense_fused::ChainShape cs;
+        if (!dfchain_plan(E, a, p, cs)) return false;
+        o.format = Format::Dense; o.dims = {static_cast<std::int64_t>(cs.A), static_cast<std::int64_t>(cs.D)}; o.dense = FloatBuf::uninitialised(cs.A * cs.D);
+        std::vector<std::vector<std::int64_t>> sh; for (const Arg& x : a) { const Dims& d = x.sparse ? x.sparse->dims : x.dense_dims; sh.emplace_back(d.begin(), d.end()); }
+        dense_fused::run_into(k, E, sh, p.data(), o.dense.data());
+        return true;
+    };
+}
 // ---- the universal tape (tape.hpp): every operand through its dense buffer (a sparse one through its twin, else densified into a thread-local buffer) ----
 namespace {
 bool tape_dims(const std::vector<Arg>& a, std::vector<std::vector<std::int64_t>>& dims) {
