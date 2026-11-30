@@ -187,6 +187,25 @@ TEST_CASE("Einsum reads a resident Coo operand: the engine's cost model decides 
     }
 }
 
+TEST_CASE("Einsum reads an empty resident Coo operand: density 0, no NaN, result equals the dense execution", "[layout][einsum]") {
+    EinsumEngineScope auto_engine(EinsumEngine::Auto);
+    const std::int64_t m = 0, k = 4, n = 3;
+    std::mt19937 g(5); std::uniform_real_distribution<float> w(-1.f, 1.f);
+    std::vector<float> wv(static_cast<std::size_t>(k * n)); for (auto& v : wv) v = w(g);
+    auto c = std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(coo::Dims{m, k}, {}, {}));
+    auto run = [&](bool sparse) {
+        TapeBuilder<A> bd(sb);
+        bd.register_input("X", Shape{m, k}); bd.register_parameter("W", sb->from_vector(wv, IntShape{k, n}));
+        OpOptions o; o.params = OpParams{{"equation", std::string("ij,jk->ik")}};
+        auto t = bd.add_operation("EinsteinSum", "e", {"X", "W"}, o).build();
+        t->set_verbose(false);
+        if (sparse) t->forward({}, {{"X", c}}); else t->forward({{"X", sb->from_vector(std::vector<float>{}, IntShape{m, k})}});
+        return sb->to_vector(t->tensor("e").value_of_data());
+    };
+    CHECK(run(true).size() == run(false).size());
+    CHECK(run(true).empty());
+}
+
 TEST_CASE("Einsum -> ReLU -> Einsum: results delivered in the registry's native format equal the dense execution", "[layout][einsum]") {
     EinsumEngineScope auto_engine(EinsumEngine::Auto);   // the default engine is Legacy: the resident-operand reads and the native / stream deliveries are the Auto engine's
     for (double density : {0.01, 0.1, 0.6}) for (std::int64_t n : {32, 128}) {

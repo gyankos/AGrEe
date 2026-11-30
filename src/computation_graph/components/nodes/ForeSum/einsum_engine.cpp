@@ -110,8 +110,8 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
         if (OperandCache* c = cache_of(k); c && c->pinned && c->pinned->numel() == n) { nz = c->pinned->nnz(); logds::sync::Guard<logds::sync::Mutex> lk(g_smu); g_stats.pinned_hits++; }   // bound sparse input: its nnz is known
         else if (c && c->stats_epoch == epoch && c->n == n) { nz = c->nz; logds::sync::Guard<logds::sync::Mutex> lk(g_smu); g_stats.count_hits++; }
         else { nz = coo::dense_simd::count_nonzero(x.values().data(), n); if (c) { c->stats_epoch = epoch; c->n = n; c->nz = nz; } }
-        rho[k] = static_cast<double>(nz) / static_cast<double>(n);
-        if (rho[k] > P.sparse_max_density) continue;
+        rho[k] = n ? static_cast<double>(nz) / static_cast<double>(n) : 0.0;   // an empty operand has density 0 (never NaN)
+        if (!(rho[k] <= P.sparse_max_density)) continue;
         cand[k] = true; ++ncand;
     }
     for (std::size_t k = 0; k < ops.size() && k < 32; ++k) if (cand[k]) cmask |= 1u << k;
