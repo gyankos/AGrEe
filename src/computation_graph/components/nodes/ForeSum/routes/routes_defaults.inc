@@ -1201,7 +1201,7 @@ param routes.thr.outer 390625
 param routes.thr.batched 8503056
 param routes.thr.chain3 12960000
 param routes.thr.star 0
-param routes.thr.triangle 1e30
+param routes.thr.triangle 1.7976931348623157e+308
 param routes.overhead_ms 0.016
 param threads.max 0
 )LOGDSMODELS"

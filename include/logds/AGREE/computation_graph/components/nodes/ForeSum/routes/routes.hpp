@@ -8,6 +8,7 @@
 #pragma once
 #include <cmath>
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/ai/DecisionModel.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/ai/gateway.hpp"
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -242,6 +243,7 @@ struct GatewayPick { RouteKey route; float score; };   // score = predicted log(
 // the applicable automatic routes of the query's gateway class, best first (tests, dumps, the verification against the Python fit); `modelled` = false when no gateway or no model for the class
 std::vector<GatewayPick> gateway_scores(const Equation& E, const std::vector<Arg>& args, bool* modelled = nullptr);
 void set_record_file(const char* path);   // LOGDS_RECORD: write every distinct query (direction, class, equation, pattern, operands) to the file; nullptr / empty: off
+experts::QClass query_class_of(const Equation& E);   // the same as an enum (gateway.hpp): what code and tests branch on
 const char* query_class_name(const Equation& E);   // the structure class the decision sees (outer2 batched chain3 star triangle other): the class a gateway table is keyed by
 RouteKey gateway_decide(const Equation& E, const std::vector<Arg>& args);   // the gateway's pick for the query (no run); 0 = none
 struct RouteInfo { RouteKey route = 0; double predicted_ms = 0, ran_ms = 0; bool specialised = false; bool explored = false, measured = false; std::uint64_t qkey = 0; std::vector<Candidate> ranked; };   // on a false return: route = the top-ranked route (a legacy.* one when the caller should run the planner and `record` its time under qkey)

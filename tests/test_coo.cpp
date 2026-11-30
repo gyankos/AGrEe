@@ -1220,8 +1220,10 @@ TEST_CASE("dispatcher: a 9-dimensional tensor of extent 100 is never densified; 
     Arg a, b; a.sparse = &A; b.sparse = &B;
     PlanInfo info;
     Coo r = einsum_auto("abcdefghi,abcdefghj->ij", {a, b}, &info);
-    CHECK(info.strategy == Strategy::SparseJoin);
-    CHECK_FALSE(info.dense_fits);
+    // two operands with a contracted label shared and a private one each are the batched (matmul) class, whose dflops (1e18 here) is above its size threshold: the registry answers (a join route, never a densified
+    // one: the result below is exact and the dense strategies stay out of budget); a query the registry declined would be the planner's SparseJoin
+    CHECK((info.strategy == Strategy::SparseJoin || info.strategy == Strategy::Routed));
+    if (info.strategy == Strategy::SparseJoin) CHECK_FALSE(info.dense_fits);
     CHECK_THROWS_AS(([&] { AutoOptions f; f.force = 1; return einsum_auto("abcdefghi,abcdefghj->ij", {a, b}, nullptr, f); })(), memory::OutOfBudget);
     CHECK_THROWS_AS(([&] { AutoOptions f; f.force = 2; return einsum_auto("abcdefghi,abcdefghj->ij", {a, b}, nullptr, f); })(), memory::OutOfBudget);
     std::vector<float> got(100 * 100, 0.f);
@@ -2131,6 +2133,7 @@ TEST_CASE("registry: delivery models, training ranges, plan signatures and memor
     // 3. the extrapolated route is explored on the 2nd and 3rd call (explore_unreliable = 1), the planner is told to run on the 1st
     const double mw = routes::param("routes.min_work"); routes::set_param("routes.min_work", 0);   // the operands here are empty: no header work to gate on
     const double md = routes::param("routes.min_dflops"); routes::set_param("routes.min_dflops", 0);     // ... nor dense flops: the size tier would send this tiny query to the default path
+    const double bc = routes::param("routes.by_class"); routes::set_param("routes.by_class", 0);          // ... and "mq,qn->mn" is the batched class, whose per-class threshold would send it there too
     routes::Request rq; rq.explore_after = 8;
     routes::Output o; routes::RouteInfo ri;
     CHECK_FALSE(routes::run_routed(*E, a, rq, o, &ri));   // call 1: the planner ranks first (the caller runs it)
@@ -2175,7 +2178,7 @@ TEST_CASE("registry: delivery models, training ranges, plan signatures and memor
     CHECK(routes::find_route("t.fast")->range.size() == 1);
     CHECK(routes::memory_size() == 1);
     routes::clear_memory(); routes::find_route("t.fast")->range.clear(); routes::find_route("t.slow")->into.clear();
-    routes::clear_feedback(); routes::set_param("routes.min_work", mw); routes::set_param("routes.min_dflops", md);
+    routes::clear_feedback(); routes::set_param("routes.min_work", mw); routes::set_param("routes.min_dflops", md); routes::set_param("routes.by_class", bc);
 }
 TEST_CASE("tune: delivery rows (want) round-trip through CSV and decision_report uses them", "[coo][dispatch][tune]") {
     using namespace logds::AGREE::coo;

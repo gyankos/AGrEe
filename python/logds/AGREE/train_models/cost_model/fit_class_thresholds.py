@@ -59,7 +59,7 @@ for k in res: print(f"{k:32s}"+''.join(f"{100*res[k][f][0]/res[k][f][2]:5.0f}/{1
 for S in (7,8,9): print('thresholds split',S,{f:(f'{v:.3g}') for f,v in sorted(thr_out[S].items())})
 
 # ---- thresholds for deployment: fitted on ALL cases; and per-split thresholds exported for the real run
-import json
+import json, sys
 ovall=collections.defaultdict(list)
 for s2 in (7,8,9):
     for c,(m,md,b) in nocut[s2].items():
@@ -73,4 +73,4 @@ for f in ('batched','chain3','outer2','star','triangle'):
     cost=lambda t: sum((float(base[c]['auto_ms']) if dfl[c]<t else float(base[c]['best_ms'])+ovf.get(f,0.01)) for c in tr)
     deploy[f]=min(cand,key=cost)
 print('deployment thresholds (all cases):',{f:f'{v:.3g}' for f,v in deploy.items()},'overhead us:',{f:round(v*1e3,1) for f,v in ovf.items() if f in deploy})
-json.dump({'deploy':{f:(v if v!=float('inf') else 1e30) for f,v in deploy.items()},'split':{S:{f:(v if v!=float('inf') else 1e30) for f,v in thr_out[S].items() if f in deploy} for S in thr_out}},open('thr/thresholds.json','w'),indent=1)
+json.dump({'deploy':{f:(v if v!=float('inf') else sys.float_info.max) for f,v in deploy.items()},'split':{S:{f:(v if v!=float('inf') else sys.float_info.max) for f,v in thr_out[S].items() if f in deploy} for S in thr_out}},open('thr/thresholds.json','w'),indent=1)

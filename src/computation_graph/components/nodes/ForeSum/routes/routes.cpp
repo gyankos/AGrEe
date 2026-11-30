@@ -305,7 +305,12 @@ using experts::QClass;   // gateway.hpp
 // the structure class of a query, from the compiled equation only (label masks, no text): decides which default-path cost the size threshold refers to
 static QClass query_class(const Equation& E) {
     const std::uint64_t o = E.out_mask;
-    if (E.nin == 2) { const std::uint64_t sh = E.in_mask[0] & E.in_mask[1]; if (!sh) return QClass::Outer; return (sh & o) ? QClass::Batched : QClass::Other; }
+    if (E.nin == 2) {
+        const std::uint64_t a = E.in_mask[0], b = E.in_mask[1], sh = a & b;
+        if (!sh) return QClass::Outer;
+        if (sh & o) return QClass::Batched;                       // a shared label that stays in the output (batch labels)
+        return ((a & ~b) && (b & ~a)) ? QClass::Batched : QClass::Other;   // a contraction with a private label on each side (matmul "pq,qz->pz": the generator's batched family at rank 2); dot / matvec stay Other
+    }
     if (E.nin == 3) {
         const std::uint64_t a = E.in_mask[0], b = E.in_mask[1], c = E.in_mask[2];
         const std::uint64_t once = (a & ~b & ~c) | (b & ~a & ~c) | (c & ~a & ~b);   // labels of exactly one operand
@@ -917,6 +922,7 @@ static bool gateway_run(const Equation& E, const std::vector<Arg>& args, QClass 
     }
     return false;
 }
+QClass query_class_of(const Equation& E) { return query_class(E); }
 const char* query_class_name(const Equation& E) { static const char* n[] = {"other", "outer2", "batched", "chain3", "star", "triangle"}; return n[static_cast<std::size_t>(query_class(E))]; }
 std::vector<GatewayPick> gateway_scores(const Equation& E, const std::vector<Arg>& args, bool* modelled) {
     std::vector<GatewayPick> v; if (modelled) *modelled = false;
