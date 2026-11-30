@@ -39,11 +39,15 @@ struct HwFeatures {
 // Cost coefficients (ns): ONE flat array of numbers, in the order of `kCoeffNames`, so that a fitted vector (from hw.py or from measurements) is loaded with no code change. A missing tail keeps the defaults.
 // The defaults are NOT fitted: gemm_mac_ns / call_ns are those of DispatchConstants (fitted there), the others are order-of-magnitude guesses to be replaced by the fit.
 struct CostCoeffs {
-    double call_ns = 79.0, gemm_mac_ns = 0.0146, strided_mac_ns = 0.25, tile_mac_ns = 0.05, perm_byte_ns = 0.15, reduce_byte_ns = 0.08, hadamard_mac_ns = 0.12, fused_byte_ns = 0.08, far_byte_ns = 0.6;
-    static constexpr std::size_t kCount = 9;
-    static constexpr std::array<const char*, kCount> kCoeffNames = {"call_ns", "gemm_mac_ns", "strided_mac_ns", "tile_mac_ns", "perm_byte_ns", "reduce_byte_ns", "hadamard_mac_ns", "fused_byte_ns", "far_byte_ns"};
+    double call_ns = 79.0, gemm_mac_ns = 0.0146, strided_mac_ns = 0.25, tile_mac_ns = 0.05, perm_byte_ns = 0.15, reduce_byte_ns = 0.08, hadamard_mac_ns = 0.12, fused_byte_ns = 0.08, far_byte_ns = 0.6,
+           step_ns = 40.0, run_ns = 150.0;   // step_ns: fixed cost of any step (dispatch, loop set-up), run_ns: fixed cost of a run (plan lookup, output allocation) - without them a tiny query is priced ~0
+    static constexpr std::size_t kCount = 11;
+    static constexpr std::array<const char*, kCount> kCoeffNames = {"call_ns", "gemm_mac_ns", "strided_mac_ns", "tile_mac_ns", "perm_byte_ns", "reduce_byte_ns", "hadamard_mac_ns", "fused_byte_ns", "far_byte_ns", "step_ns", "run_ns"};
+    // the ONE list of the fields, in kCoeffNames order: from_array, the file I/O, the cost and the fit all go through it
+    std::array<double*, kCount> fields() { return {&call_ns, &gemm_mac_ns, &strided_mac_ns, &tile_mac_ns, &perm_byte_ns, &reduce_byte_ns, &hadamard_mac_ns, &fused_byte_ns, &far_byte_ns, &step_ns, &run_ns}; }
+    std::array<double, kCount> values() const { CostCoeffs c = *this; std::array<double, kCount> v{}; const auto f = c.fields(); for (std::size_t i = 0; i < kCount; ++i) v[i] = *f[i]; return v; }
     static CostCoeffs from_array(const double* v, std::size_t n) {
-        CostCoeffs c; double* f[kCount] = {&c.call_ns, &c.gemm_mac_ns, &c.strided_mac_ns, &c.tile_mac_ns, &c.perm_byte_ns, &c.reduce_byte_ns, &c.hadamard_mac_ns, &c.fused_byte_ns, &c.far_byte_ns};
+        CostCoeffs c; const auto f = c.fields();
         for (std::size_t i = 0; i < kCount && i < n; ++i) if (std::isfinite(v[i]) && v[i] >= 0) *f[i] = v[i];
         return c;
     }
@@ -447,22 +451,32 @@ template <class Order, class Rule> struct ProgramDecompose {
 
 // ---- the cost of a program (generic: the plan, the hardware features and the coefficients) ----------------------------------------------------------------------------------------------------------
 struct ProgramCost {
-    static double of(const Program& p, const Ctx& c, const CostEnv& env) {
-        const CostCoeffs& k = env.k; double ns = 0;
+    // The cost is LINEAR in the coefficients: ns = sum_i f[i] * k[i]. `features` returns the f (what each coefficient is multiplied by), so the fit regresses measured times on them
+    // (scripts/fit_plan_coeffs.sh) and `of` is the dot product: ONE definition of the cost for the decision and for the fit.
+    static void features(const Program& p, const Ctx& c, const CostEnv& env, double* f) {
+        for (std::size_t i = 0; i < CostCoeffs::kCount; ++i) f[i] = 0;
+        enum { kCall, kGemm, kStrided, kTile, kPerm, kReduce, kHad, kFused, kFar, kStep, kRun };   // = kCoeffNames order
+        f[kRun] = 1;
         for (int i = 0; i < p.nsteps; ++i) {
             const Step& st = p.steps[static_cast<std::size_t>(i)]; const StepPay& sp = p.pay.s[static_cast<std::size_t>(i)];
             const double out_bytes = 4.0 * static_cast<double>(p.slots[static_cast<std::size_t>(st.out)].numel);
+            f[kStep] += 1;
             switch (st.kind) {
-                case StepKind::RowReduce: ns += 4.0 * static_cast<double>(sp.outer) * static_cast<double>(sp.inner) * k.reduce_byte_ns; break;
-                case StepKind::Hadamard: ns += static_cast<double>(sp.outer) * static_cast<double>(sp.inner) * st.nin * k.hadamard_mac_ns; break;
-                case StepKind::Strided: { double m = 1; for (int d = 0; d < sp.st.depth; ++d) m *= static_cast<double>(sp.st.dim[d]); ns += m * (st.nin == 2 ? k.strided_mac_ns : k.perm_byte_ns * 4.0); break; }
-                case StepKind::TilePack: { double m = static_cast<double>(sp.tp.M) * static_cast<double>(sp.tp.N) * static_cast<double>(sp.tp.K); for (int d = 0; d < sp.tp.bdepth; ++d) m *= static_cast<double>(sp.tp.bdim[d]); ns += m * k.tile_mac_ns; break; }
-                case StepKind::Gemm: ns += static_cast<double>(sp.batch) * (k.call_ns + static_cast<double>(sp.M) * static_cast<double>(sp.N) * static_cast<double>(sp.K) * k.gemm_mac_ns); break;
-                case StepKind::FusedStar: ns += 4.0 * c.anumel * k.fused_byte_ns; break;
+                case StepKind::RowReduce: f[kReduce] += 4.0 * static_cast<double>(sp.outer) * static_cast<double>(sp.inner); break;
+                case StepKind::Hadamard: f[kHad] += static_cast<double>(sp.outer) * static_cast<double>(sp.inner) * st.nin; break;
+                case StepKind::Strided: { double m = 1; for (int d = 0; d < sp.st.depth; ++d) m *= static_cast<double>(sp.st.dim[d]); if (st.nin == 2) f[kStrided] += m; else f[kPerm] += m * 4.0; break; }
+                case StepKind::TilePack: { double m = static_cast<double>(sp.tp.M) * static_cast<double>(sp.tp.N) * static_cast<double>(sp.tp.K); for (int d = 0; d < sp.tp.bdepth; ++d) m *= static_cast<double>(sp.tp.bdim[d]); f[kTile] += m; break; }
+                case StepKind::Gemm: f[kCall] += static_cast<double>(sp.batch); f[kGemm] += static_cast<double>(sp.batch) * static_cast<double>(sp.M) * static_cast<double>(sp.N) * static_cast<double>(sp.K); break;
+                case StepKind::FusedStar: f[kFused] += 4.0 * c.anumel; break;
                 default: break;
             }
-            if (out_bytes > env.hw.l3_bytes) ns += out_bytes * k.far_byte_ns;   // an intermediate that no longer fits the last-level cache is written far
+            if (out_bytes > env.hw.l3_bytes) f[kFar] += out_bytes;   // an intermediate that no longer fits the last-level cache is written far
         }
+    }
+    static double of(const Program& p, const Ctx& c, const CostEnv& env) {
+        double f[CostCoeffs::kCount]; features(p, c, env, f); const CostCoeffs& k = env.k;
+        const auto kv = k.values();
+        double ns = 0; for (std::size_t i = 0; i < CostCoeffs::kCount; ++i) ns += f[i] * kv[i];
         return ns;
     }
 };

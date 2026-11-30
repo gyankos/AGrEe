@@ -9,7 +9,7 @@ CASES=$1; SPL=$2; OUT=$3; VARIANTS=${4:-"baseline studentok_notier gwall"}; SPLI
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; PY="${PY:-/tmp/pt_env/bin/python}"
 export TUNE_ROUTES=${TUNE_ROUTES:-/tmp/cfg_new/tune_routes}
 [ -x "$TUNE_ROUTES" ] || { echo "no tune_routes at $TUNE_ROUTES (build it first, on another core, BEFORE the session)" >&2; exit 1; }
-busy=$(pgrep -a -f 'make |cc1plus|ld |valgrind|callgrind|cmake|pytest|python.*(fit_|train_|probegen|calibrate)' | grep -v "$$" | grep -v timing_session || true)
+source "$HERE/_busy.sh"; busy=$(timing_busy) || true
 [ -z "$busy" ] || { echo "something else is running: no timing (the protocol discards such sessions):"; echo "$busy"; exit 1; }
 export PYTHONPATH="$HERE/../python:${PYTHONPATH:-}"
 CORE=$("$PY" -I -c "import sys; sys.path.insert(0,'$HERE/../python'); from logds.AGREE.train_models.cost_model.kernel_descriptors import timing_core as t; print(t.cpu(None))")

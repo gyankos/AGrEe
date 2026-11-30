@@ -12,6 +12,7 @@
 #include <random>
 #include <string>
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/plan_general.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/plan_coeffs_io.hpp"
 #include "logds/AGREE/computation_graph/operands/backends/std/nd_vec_tensor.hpp"
 #include "logds/AGREE/computation_graph/operands/intermediate/sparse_coo.hpp"
 #include "logds/AGREE/hw/memory_budget.hpp"
@@ -201,10 +202,38 @@ TEST_CASE("plan: the cost is generic (operands + einsum + hardware features) and
     CHECK(pl::ProgramCost::of(*p, c, slow) > c0);
     // a coefficient vector in a flat array (the form hw.py writes) round-trips
     std::array<double, pl::CostCoeffs::kCount> arr{}; for (std::size_t i = 0; i < arr.size(); ++i) arr[i] = 1.0 + static_cast<double>(i);
-    const pl::CostCoeffs cc = pl::CostCoeffs::from_array(arr.data(), arr.size()); CHECK(cc.call_ns == 1.0); CHECK(cc.far_byte_ns == 9.0);
+    const pl::CostCoeffs cc = pl::CostCoeffs::from_array(arr.data(), arr.size()); CHECK(cc.call_ns == 1.0); CHECK(cc.far_byte_ns == 9.0); CHECK(cc.run_ns == 11.0);
     // a larger operand costs more than a smaller one for the same equation
     Dense small = make_args(g, {{4, 5}, {5, 6}, {6, 3}, {3, 4}}); pl::Ctx cs; REQUIRE(pl::Ctx::make(E, small.args, cs));
     CHECK(pl::GeneralPlan::estimate(E, small.args) < c0);
+}
+
+TEST_CASE("plan: coefficients are a file (round trip, foreign machine refused, cost = features . coefficients)", "[plan][plan_phases][cost][coeffs]") {
+    std::mt19937 g(31);
+    Dense d = make_args(g, {{8, 9}, {9, 10}, {10, 3}, {3, 7}}); const coo::Equation E = coo::parse_equation("ij,jk,kl,lm->im");
+    pl::Ctx c; REQUIRE(pl::Ctx::make(E, d.args, c));
+    const pl::CostEnv base = pl::ProgramEnv::get(); const pl::Program* p = pl::GeneralPlan::plan_for(c); REQUIRE(p != nullptr);
+    // the cost is the dot product of the features with the coefficients (what the fit regresses on)
+    double f[pl::CostCoeffs::kCount]; pl::ProgramCost::features(*p, c, base, f);
+    const auto kv = base.k.values();
+    double dot = 0; for (std::size_t i = 0; i < pl::CostCoeffs::kCount; ++i) dot += f[i] * kv[i];
+    CHECK(dot == pl::ProgramCost::of(*p, c, base));
+    const std::string path = "/tmp/plan_coeffs_test.txt";
+    pl::CostCoeffs w; w.call_ns = 11.5; w.gemm_mac_ns = 0.02; w.far_byte_ns = 1.25;
+    REQUIRE(pl::save_coeffs(path, w)); pl::CostCoeffs r; REQUIRE(pl::load_coeffs(path, r) == pl::CoeffsError::Ok);
+    CHECK(r.call_ns == 11.5); CHECK(r.gemm_mac_ns == 0.02); CHECK(r.far_byte_ns == 1.25); CHECK(r.tile_mac_ns == pl::CostCoeffs{}.tile_mac_ns);
+    // another machine's file is refused unless allowed; a missing / malformed / negative one changes nothing
+    REQUIRE(pl::save_coeffs(path, w, "some other machine")); pl::CostCoeffs o = w; o.call_ns = 3;
+    CHECK(pl::load_coeffs(path, o) == pl::CoeffsError::Machine); CHECK(o.call_ns == 3);
+    CHECK(pl::load_coeffs(path, o, true) == pl::CoeffsError::Ok); CHECK(o.call_ns == 11.5);
+    CHECK(pl::load_coeffs("/tmp/does_not_exist_plan_coeffs", o) == pl::CoeffsError::Open);
+    { std::FILE* fp = std::fopen(path.c_str(), "w"); std::fputs("format 1\nmachine x\ncall_ns -4\n", fp); std::fclose(fp); }
+    CHECK(pl::load_coeffs(path, o, true) == pl::CoeffsError::Value);
+    // installing bumps the environment version: a plan priced with other numbers is not reused from the cache
+    REQUIRE(pl::save_coeffs(path, w)); const std::uint32_t v0 = pl::ProgramEnv::get().version;
+    REQUIRE(pl::install_coeffs(path) == pl::CoeffsError::Ok); CHECK(pl::ProgramEnv::get().version == v0 + 1); CHECK(pl::ProgramEnv::get().k.call_ns == 11.5);
+    pl::ProgramEnv::get() = base; pl::ProgramEnv::get().version = v0 + 2;   // restore the numbers (a fresh version: no stale plan)
+    std::remove(path.c_str());
 }
 
 TEST_CASE("plan: the planned algorithms are Algorithms and building them registers nothing", "[plan][plan_phases][routes]") {
