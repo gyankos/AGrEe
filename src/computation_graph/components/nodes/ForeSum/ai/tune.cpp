@@ -670,40 +670,95 @@ double fit_gate(const Table& t, double overhead_ms, routes::Format want) {
     }
     return bestw;
 }
-std::vector<std::string> prune(const Table& t, double slack, double abs_ms, bool apply) {
-    // item = (case, want); delivered time of (route key, item): the row measured with that want, else the native row when the route's native format IS the want (or want "any")
-    std::map<std::pair<std::string, std::string>, std::map<routes::RouteKey, double>> items;
+namespace {
+// item = (case, want); delivered time of (route key, item): the row measured with that want, else the native row when the route's native format IS the want (or want "any")
+using PruneItems = std::map<std::pair<std::string, std::string>, std::map<routes::RouteKey, double>>;
+PruneItems prune_items(const Table& t) {
+    PruneItems items;
     const char* ws[] = {"any", "dense", "coo"};
     for (const Row& r : t.rows) {
-        const routes::Route* rt = routes::find_route(r.route); if (!rt) continue;
+        const routes::Route* rt = routes::find_route(r.route); if (!rt || !rt->automatic) continue;   // only routes the decision may choose take part (a route declared non-automatic, e.g. ndvec.einsum, cannot cover an item)
         const int thr = r.feat.count("thr") ? static_cast<int>(r.feat.at("thr")) : 1;
         const routes::RouteKey key = routes::make_route_key(rt->id, thr);
         if (r.want == "any") { for (const char* w : ws) { routes::Format f; routes::parse_format(w, f); if (f == routes::Format::Any || f == rt->native) { auto& m = items[{r.case_name, w}]; if (!m.count(key)) m[key] = r.ms; } } }
         else items[{r.case_name, r.want}][key] = r.ms;
     }
-    std::set<routes::RouteKey> keep, routes_seen;   // base keys
-    for (const Row& r : t.rows) { const routes::Route* rt = routes::find_route(r.route); if (!rt) continue; const routes::RouteKey k = routes::make_route_key(rt->id); routes_seen.insert(k); if (rt->legacy) keep.insert(k); }
+    return items;
+}
+struct PruneResult { std::set<routes::RouteKey> keep, seen; };
+// greedy set cover over the items of one table. A route is a candidate for removal only when the table GIVES EVIDENCE about it: measured (ok) on at least `min_cases` distinct cases. A route with less evidence
+// can neither be shown dominated nor needed, so it stays automatic (the table never decides on what it did not measure).
+PruneResult prune_keys(const Table& t, double slack, double abs_ms, int min_cases) {
+    const PruneItems items = prune_items(t);
+    PruneResult R;
+    std::map<routes::RouteKey, std::set<std::string>> cases_of;
+    for (const Row& r : t.rows) { const routes::Route* rt = routes::find_route(r.route); if (!rt || !rt->automatic) continue; const routes::RouteKey k = routes::make_route_key(rt->id); R.seen.insert(k); cases_of[k].insert(r.case_name); if (rt->legacy) R.keep.insert(k); }
+    for (const auto& [k, cs] : cases_of) if (static_cast<int>(cs.size()) < min_cases) R.keep.insert(k);   // not enough evidence: kept
     std::map<std::pair<std::string, std::string>, double> best;
     for (auto& [it, m] : items) { double b = 1e300; for (auto& [k, v] : m) b = std::min(b, v); best[it] = b; }
     std::set<std::pair<std::string, std::string>> left;
     for (auto& [it, m] : items) {
         bool covered = false;
-        for (auto& [k, v] : m) if (keep.count(routes::key_base(k)) && v <= best[it] * (1 + slack) + abs_ms) covered = true;
+        for (auto& [k, v] : m) if (R.keep.count(routes::key_base(k)) && v <= best[it] * (1 + slack) + abs_ms) covered = true;
         if (!covered) left.insert(it);
     }
     while (!left.empty()) {
         std::map<routes::RouteKey, int> gain;
-        for (const auto& it : left) for (auto& [k, v] : items[it]) if (v <= best[it] * (1 + slack) + abs_ms) ++gain[routes::key_base(k)];
+        for (const auto& it : left) for (auto& [k, v] : items.at(it)) if (v <= best[it] * (1 + slack) + abs_ms) ++gain[routes::key_base(k)];
         if (gain.empty()) break;
         auto top = std::max_element(gain.begin(), gain.end(), [](auto& a, auto& b) { return a.second < b.second; });
-        keep.insert(top->first);
-        for (auto i = left.begin(); i != left.end();) { bool cov = false; for (auto& [k, v] : items[*i]) if (routes::key_base(k) == top->first && v <= best[*i] * (1 + slack) + abs_ms) cov = true; if (cov) i = left.erase(i); else ++i; }
+        R.keep.insert(top->first);
+        for (auto i = left.begin(); i != left.end();) { bool cov = false; for (auto& [k, v] : items.at(*i)) if (routes::key_base(k) == top->first && v <= best[*i] * (1 + slack) + abs_ms) cov = true; if (cov) i = left.erase(i); else ++i; }
     }
+    return R;
+}
+std::vector<std::string> prune_names(const std::set<routes::RouteKey>& keep) {
     std::vector<std::string> names;   // the report of the pruning: names at the edge
     for (const routes::RouteKey k : keep) names.push_back(routes::route_name(k));
     std::sort(names.begin(), names.end());
-    if (apply) for (const routes::RouteKey k : routes_seen) if (routes::Route* r = routes::find_route_by_id(routes::key_id(k))) r->automatic = keep.count(k) > 0;
     return names;
+}
+void prune_apply(const PruneResult& R) { for (const routes::RouteKey k : R.seen) if (routes::Route* r = routes::find_route_by_id(routes::key_id(k))) if (!R.keep.count(k)) r->automatic = false; }   // pruning only ever switches OFF; a route the registration declared non-automatic stays so
+}  // namespace
+
+std::vector<std::string> prune(const Table& t, double slack, double abs_ms, bool apply, int min_cases) {
+    const PruneResult R = prune_keys(t, slack, abs_ms, min_cases);
+    if (apply) prune_apply(R);
+    return prune_names(R.keep);
+}
+
+// The motivation of the pruning is a cheaper and less noisy `choose` WITHOUT losing the best routes: the criterion is therefore the held-out regret of the kept set, not a fixed slack.
+// Folds by BASE case (a case and its backward / variants never straddle train and test, as in `split --by base`); for every slack of the grid the set is derived on the other folds and scored on the held one
+// (geomean over the held-out items of best-in-kept / best-overall). The largest slack (= the strongest pruning) whose cross-validated regret is within `tol` wins; none within tol: nothing is pruned.
+PruneReport prune_select(const Table& t, double tol, int folds, double abs_ms, int min_cases, bool apply) {
+    PruneReport rep;
+    folds = std::max(2, folds);
+    auto fold_of = [&](const Row& r) { return static_cast<int>(routes::alg_id(r.case_name.substr(0, r.case_name.find_first_of("@:"))) % static_cast<std::uint64_t>(folds)); };
+    const double grid[] = {0.02, 0.05, 0.10, 0.20, 0.50};
+    double chosen = -1;
+    for (const double slack : grid) {
+        double sum_log = 0; long n = 0;
+        for (int f = 0; f < folds; ++f) {
+            Table tr, te;
+            for (const Row& r : t.rows) (fold_of(r) == f ? te : tr).rows.push_back(r);
+            if (tr.rows.empty() || te.rows.empty()) continue;
+            const PruneResult R = prune_keys(tr, slack, abs_ms, min_cases);
+            for (const auto& [it, m] : prune_items(te)) {
+                double b = 1e300, bk = 1e300;
+                for (const auto& [k, v] : m) { b = std::min(b, v); if (R.keep.count(routes::key_base(k)) || !R.seen.count(routes::key_base(k))) bk = std::min(bk, v); }   // a route the training folds never saw is not pruned
+                if (b > 0 && bk < 1e299) { sum_log += std::log((bk + abs_ms) / (b + abs_ms)); ++n; }
+            }
+        }
+        const double regret = n ? std::exp(sum_log / static_cast<double>(n)) : 1.0;
+        rep.regret_by_slack.emplace_back(slack, regret);
+        if (regret <= 1.0 + tol) chosen = slack;
+    }
+    if (chosen < 0) { for (const Row& r : t.rows) if (const routes::Route* rt = routes::find_route(r.route)) rep.kept.push_back(routes::route_name(routes::make_route_key(rt->id))); std::sort(rep.kept.begin(), rep.kept.end()); rep.kept.erase(std::unique(rep.kept.begin(), rep.kept.end()), rep.kept.end()); return rep; }   // nothing pruned: every flag stays as registered
+    rep.pruned = true; rep.slack = chosen;
+    const PruneResult R = prune_keys(t, chosen, abs_ms, min_cases);
+    if (apply) prune_apply(R);
+    rep.kept = prune_names(R.keep);
+    return rep;
 }
 
 // ---- witnesses -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------

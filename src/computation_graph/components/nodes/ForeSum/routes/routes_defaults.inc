@@ -473,14 +473,12 @@ into batched.mkl.dense coo cv 0.2304290954325024 terms 4
   iterm out_far 1.2450505412181375e-06
   iterm nnzN*inv_thr 8.226142208290194e-08
 route batched.own.stream.coo cv 0.28963402470675326 terms 3
-auto batched.own.stream.coo 0
   term liveN 4.4478053488968532e-06
   term 1 0.0014606705391702469
   term nnzN 1.7251526200325703e-07
 range batched.own.stream.coo liveN 112 16354432
 range batched.own.stream.coo nnzN 128 160000000
 route batched.own.stream.dense cv 0.34928950378337009 terms 4
-auto batched.own.stream.dense 0
   term liveN 1.023595894374207e-06
   term cells 9.8587014102979479e-08
   term nnzN 1.0148743181424493e-07
@@ -524,14 +522,12 @@ into legacy.batched.coo dense cv 0.2627721681692225 terms 4
   iterm out_far 1.0783213005878638e-06
   iterm H2 0.0091297680923104734
 route plan.batched.join.coo cv 0.31338496656091486 terms 3
-auto plan.batched.join.coo 0
   term liveN 8.5905350224735926e-06
   term 1 0.0082441559853750415
   term nnzN 2.9697005771351894e-07
 range plan.batched.join.coo liveN 112 16354432
 range plan.batched.join.coo nnzN 128 160000000
 route plan.batched.join.dense cv 0.30764317014119325 terms 4
-auto plan.batched.join.dense 0
   term P4 0.00069656911138218371
   term liveN 1.4335826744522099e-06
   term out_far 1.2551643517690157e-06
@@ -541,7 +537,6 @@ range plan.batched.join.dense liveN 112 16354432
 range plan.batched.join.dense nnzN 128 160000000
 range plan.batched.join.dense out_far 0 112472576
 route plan.batched.dense_full.coo cv 0.2605617544535605 terms 4
-auto plan.batched.dense_full.coo 0
   term anumel 1.0871412851473546e-06
   term liveN 6.0418303484662094e-06
   term cells 1.4341780834244145e-06
@@ -551,7 +546,6 @@ range plan.batched.dense_full.coo cells 7744 120472576
 range plan.batched.dense_full.coo liveN 112 16354432
 range plan.batched.dense_full.coo out_far 0 112472576
 route plan.batched.dense_full.dense cv 0.27706449021209334 terms 3
-auto plan.batched.dense_full.dense 0
   term anumel 9.3733481118681372e-07
   term cells 1.1269713171842847e-06
   term out_far 3.675613570605387e-06
@@ -559,7 +553,6 @@ range plan.batched.dense_full.dense anumel 18392 225886080
 range plan.batched.dense_full.dense cells 7744 120472576
 range plan.batched.dense_full.dense out_far 0 112472576
 route plan.batched.dense_tiled.coo cv 0.23374524025552024 terms 4
-auto plan.batched.dense_tiled.coo 0
   term cells 5.4241380160212378e-06
   term liveN 7.8674273049503559e-06
   term nnzN 1.3117436345444418e-06
@@ -569,7 +562,6 @@ range plan.batched.dense_tiled.coo liveN 112 16354432
 range plan.batched.dense_tiled.coo nnzN 128 160000000
 range plan.batched.dense_tiled.coo out_far 0 112472576
 route plan.batched.dense_tiled.dense cv 0.20131836393383482 terms 4
-auto plan.batched.dense_tiled.dense 0
   term cells 5.2457355275795317e-06
   term nnzN 1.4273763600933054e-06
   term out_far 6.5806222649850015e-06
@@ -579,7 +571,6 @@ range plan.batched.dense_tiled.dense dflops 124416 1814078464
 range plan.batched.dense_tiled.dense nnzN 128 160000000
 range plan.batched.dense_tiled.dense out_far 0 112472576
 route plan.batched.mkl_spmm.coo cv 0.26318749040839751 terms 4
-auto plan.batched.mkl_spmm.coo 0
   term anumel 1.1439436122158905e-06
   term liveN 5.700114686462441e-06
   term cells 1.5062126441361152e-06
@@ -598,7 +589,6 @@ range plan.batched.mkl_spmm.dense liveN 112 16354432
 range plan.batched.mkl_spmm.dense nnzN 128 160000000
 range plan.batched.mkl_spmm.dense out_far 0 112472576
 route plan.batched.gemm.coo cv 0.27614596108344708 terms 4
-auto plan.batched.gemm.coo 0
   term cells 1.7095640508348784e-06
   term liveN 5.7290709187083047e-06
   term out_far 5.7800034536207526e-06
@@ -608,7 +598,6 @@ range plan.batched.gemm.coo cells 7744 120472576
 range plan.batched.gemm.coo liveN 112 16354432
 range plan.batched.gemm.coo out_far 0 112472576
 route plan.batched.gemm.dense cv 0.31901597122800962 terms 3
-auto plan.batched.gemm.dense 0
   term cells 2.0603631792783856e-06
   term nnzN 3.4912426128035381e-07
   term out_far 3.6445740039163986e-06
@@ -616,7 +605,6 @@ range plan.batched.gemm.dense cells 7744 120472576
 range plan.batched.gemm.dense nnzN 128 160000000
 range plan.batched.gemm.dense out_far 0 112472576
 route plan.batched.pairwise.coo cv 0.28133196896271384 terms 4
-auto plan.batched.pairwise.coo 0
   term cells 1.4290154773494376e-06
   term liveN 5.3294401900480061e-06
   term out_far 5.9390040243213512e-06
@@ -626,7 +614,6 @@ range plan.batched.pairwise.coo cells 7744 120472576
 range plan.batched.pairwise.coo liveN 112 16354432
 range plan.batched.pairwise.coo out_far 0 112472576
 route plan.batched.pairwise.dense cv 0.29368274779662085 terms 3
-auto plan.batched.pairwise.dense 0
   term cells 9.2545774800682742e-07
   term out_far 4.4026256440487309e-06
   term anumel 7.9733241602073699e-07
@@ -634,7 +621,6 @@ range plan.batched.pairwise.dense anumel 18392 225886080
 range plan.batched.pairwise.dense cells 7744 120472576
 range plan.batched.pairwise.dense out_far 0 112472576
 route plan.batched.chain_fused.coo cv 0.2764625627543349 terms 4
-auto plan.batched.chain_fused.coo 0
   term anumel 1.0282312557743951e-06
   term liveN 5.5451357416748926e-06
   term cells 1.4233659884668577e-06
@@ -644,7 +630,6 @@ range plan.batched.chain_fused.coo cells 7744 120472576
 range plan.batched.chain_fused.coo liveN 112 16354432
 range plan.batched.chain_fused.coo out_far 0 112472576
 route plan.batched.chain_fused.dense cv 0.30197079393822557 terms 3
-auto plan.batched.chain_fused.dense 0
   term anumel 8.3040486799653998e-07
   term out_far 4.2746302670236292e-06
   term cells 8.538601132439828e-07
@@ -707,7 +692,6 @@ route plan.star.join.dense cv 0.45822147584071576 terms 3
 range plan.star.join.dense nnz 24 2999472
 range plan.star.join.dense red 23.06509608 1075681.5190000001
 route plan.star.dense_full.coo cv 0.43345999729611939 terms 3
-auto plan.star.dense_full.coo 0
   term red 2.3198081866721298e-05
   term nsh 3.1688383907422642e-05
   term nnz 2.4571575052834878e-06
@@ -715,7 +699,6 @@ range plan.star.dense_full.coo nnz 24 2999472
 range plan.star.dense_full.coo nsh 100 390625
 range plan.star.dense_full.coo red 23.06509608 1075681.5190000001
 route plan.star.dense_full.dense cv 0.4030205165070489 terms 3
-auto plan.star.dense_full.dense 0
   term red 2.4473542100619163e-05
   term nsh 3.623105932415747e-05
   term nnz 2.4310423078296378e-06
@@ -723,7 +706,6 @@ range plan.star.dense_full.dense nnz 24 2999472
 range plan.star.dense_full.dense nsh 100 390625
 range plan.star.dense_full.dense red 23.06509608 1075681.5190000001
 route plan.star.dense_tiled.coo cv 0.37603027742762307 terms 3
-auto plan.star.dense_tiled.coo 0
   term red 4.7288591302800396e-05
   term nsh 3.32636553077371e-05
   term nnz 2.1513774986768303e-06
@@ -731,7 +713,6 @@ range plan.star.dense_tiled.coo nnz 24 2999472
 range plan.star.dense_tiled.coo nsh 100 390625
 range plan.star.dense_tiled.coo red 23.06509608 1075681.5190000001
 route plan.star.dense_tiled.dense cv 0.37779774093518087 terms 3
-auto plan.star.dense_tiled.dense 0
   term red 5.0695680692697922e-05
   term nsh 3.2714385423865294e-05
   term nnz 1.9283950018626505e-06
@@ -739,7 +720,6 @@ range plan.star.dense_tiled.dense nnz 24 2999472
 range plan.star.dense_tiled.dense nsh 100 390625
 range plan.star.dense_tiled.dense red 23.06509608 1075681.5190000001
 route plan.star.mkl_spmm.coo cv 0.44479188552510923 terms 3
-auto plan.star.mkl_spmm.coo 0
   term red 2.3623407455944019e-05
   term nsh 3.3011438195629562e-05
   term nnz 2.3231501179095235e-06
@@ -747,7 +727,6 @@ range plan.star.mkl_spmm.coo nnz 24 2999472
 range plan.star.mkl_spmm.coo nsh 100 390625
 range plan.star.mkl_spmm.coo red 23.06509608 1075681.5190000001
 route plan.star.mkl_spmm.dense cv 0.44755597398714986 terms 3
-auto plan.star.mkl_spmm.dense 0
   term red 2.2869208136022181e-05
   term nsh 3.1986690603986434e-05
   term nnz 2.4240556908567266e-06
@@ -755,7 +734,6 @@ range plan.star.mkl_spmm.dense nnz 24 2999472
 range plan.star.mkl_spmm.dense nsh 100 390625
 range plan.star.mkl_spmm.dense red 23.06509608 1075681.5190000001
 route plan.star.gemm.coo cv 0.44766742504854173 terms 3
-auto plan.star.gemm.coo 0
   term red 2.4922844224000978e-05
   term nsh 3.229345525112976e-05
   term nnz 2.285811738204081e-06
@@ -763,7 +741,6 @@ range plan.star.gemm.coo nnz 24 2999472
 range plan.star.gemm.coo nsh 100 390625
 range plan.star.gemm.coo red 23.06509608 1075681.5190000001
 route plan.star.gemm.dense cv 0.44149486953491179 terms 3
-auto plan.star.gemm.dense 0
   term red 2.4318059552429082e-05
   term nsh 3.1762464892894558e-05
   term nnz 2.2129509512819577e-06
@@ -771,7 +748,6 @@ range plan.star.gemm.dense nnz 24 2999472
 range plan.star.gemm.dense nsh 100 390625
 range plan.star.gemm.dense red 23.06509608 1075681.5190000001
 route plan.star.pairwise.coo cv 0.43733240315616151 terms 3
-auto plan.star.pairwise.coo 0
   term red 2.6238543342386395e-05
   term nsh 3.3635468043166885e-05
   term nnz 2.2002973219402894e-06
@@ -779,7 +755,6 @@ range plan.star.pairwise.coo nnz 24 2999472
 range plan.star.pairwise.coo nsh 100 390625
 range plan.star.pairwise.coo red 23.06509608 1075681.5190000001
 route plan.star.pairwise.dense cv 0.4576330991835002 terms 3
-auto plan.star.pairwise.dense 0
   term red 2.3319276322562858e-05
   term nsh 3.219058242903198e-05
   term nnz 2.2832866717582887e-06
@@ -787,7 +762,6 @@ range plan.star.pairwise.dense nnz 24 2999472
 range plan.star.pairwise.dense nsh 100 390625
 range plan.star.pairwise.dense red 23.06509608 1075681.5190000001
 route plan.star.chain_fused.coo cv 0.42777601337911142 terms 3
-auto plan.star.chain_fused.coo 0
   term red 2.6505113089043848e-05
   term nsh 3.2677091022445588e-05
   term nnz 2.1616178772676952e-06
@@ -795,7 +769,6 @@ range plan.star.chain_fused.coo nnz 24 2999472
 range plan.star.chain_fused.coo nsh 100 390625
 range plan.star.chain_fused.coo red 23.06509608 1075681.5190000001
 route plan.star.chain_fused.dense cv 0.45089858624020246 terms 3
-auto plan.star.chain_fused.dense 0
   term red 2.3779727537907927e-05
   term nsh 3.3168155309108786e-05
   term nnz 2.2235662968179254e-06
@@ -837,7 +810,6 @@ into legacy.outer.coo dense cv 0.20128002100720002 terms 4
   iterm out_stored 1.3662996500859293e-05
   iterm out_cells 9.5558297119048462e-08
 route plan.outer.join.coo cv 0.41562973663316632 terms 3
-auto plan.outer.join.coo 0
   term nB 0.00061947222174765879
   term out_stored 1.2258124185663177e-05
   term anumel 1.6580310964189638e-07
@@ -852,23 +824,19 @@ range plan.outer.join.dense out_cells 10000 113379904
 range plan.outer.join.dense out_far 0 105379904
 range plan.outer.join.dense out_stored 64 28156686
 route plan.outer.dense_full.coo cv 0.72059160099020969 terms 2
-auto plan.outer.dense_full.coo 0
   term 1 0.011775006602198218
   term out_stored 9.0980095015621533e-06
 range plan.outer.dense_full.coo out_stored 64 28156686
 route plan.outer.dense_full.dense cv 0.21160824350747309 terms 2
-auto plan.outer.dense_full.dense 0
   term out_cells 6.1821788116552064e-07
   term out_far 1.5322722372177382e-06
 range plan.outer.dense_full.dense out_cells 10000 113379904
 range plan.outer.dense_full.dense out_far 0 105379904
 route plan.outer.dense_tiled.coo cv 0.7312520081098548 terms 2
-auto plan.outer.dense_tiled.coo 0
   term 1 0.011539867521754423
   term out_stored 9.3520326659843885e-06
 range plan.outer.dense_tiled.coo out_stored 64 28156686
 route plan.outer.dense_tiled.dense cv 0.71751626491373743 terms 3
-auto plan.outer.dense_tiled.dense 0
   term anumel 6.3722423556885323e-05
   term out_far 2.7173931080417685e-06
   term out_stored 4.590050087045319e-06
@@ -876,7 +844,6 @@ range plan.outer.dense_tiled.dense anumel 200 21296
 range plan.outer.dense_tiled.dense out_far 0 105379904
 range plan.outer.dense_tiled.dense out_stored 64 28156686
 route plan.outer.mkl_spmm.coo cv 0.23248637806944161 terms 3
-auto plan.outer.mkl_spmm.coo 0
   term out_cells 1.372965263853141e-06
   term out_far 2.1245064314422485e-06
   term out_stored 6.0885218706715423e-06
@@ -884,13 +851,11 @@ range plan.outer.mkl_spmm.coo out_cells 10000 113379904
 range plan.outer.mkl_spmm.coo out_far 0 105379904
 range plan.outer.mkl_spmm.coo out_stored 64 28156686
 route plan.outer.mkl_spmm.dense cv 0.19799279824030133 terms 2
-auto plan.outer.mkl_spmm.dense 0
   term out_cells 5.3489926119402139e-07
   term out_far 1.5923635989637135e-06
 range plan.outer.mkl_spmm.dense out_cells 10000 113379904
 range plan.outer.mkl_spmm.dense out_far 0 105379904
 route plan.outer.gemm.coo cv 0.23663928580921326 terms 3
-auto plan.outer.gemm.coo 0
   term out_cells 1.344903209046988e-06
   term out_far 2.2795409015814597e-06
   term out_stored 6.2642282592939274e-06
@@ -898,13 +863,11 @@ range plan.outer.gemm.coo out_cells 10000 113379904
 range plan.outer.gemm.coo out_far 0 105379904
 range plan.outer.gemm.coo out_stored 64 28156686
 route plan.outer.gemm.dense cv 0.19390000538536539 terms 2
-auto plan.outer.gemm.dense 0
   term out_cells 4.9065976752389758e-07
   term out_far 1.6185713188608406e-06
 range plan.outer.gemm.dense out_cells 10000 113379904
 range plan.outer.gemm.dense out_far 0 105379904
 route plan.outer.pairwise.coo cv 0.25554665624852108 terms 3
-auto plan.outer.pairwise.coo 0
   term out_cells 1.3605189226917531e-06
   term out_far 2.2878363052057026e-06
   term out_stored 6.134291356774246e-06
@@ -912,13 +875,11 @@ range plan.outer.pairwise.coo out_cells 10000 113379904
 range plan.outer.pairwise.coo out_far 0 105379904
 range plan.outer.pairwise.coo out_stored 64 28156686
 route plan.outer.pairwise.dense cv 0.21284502969076613 terms 2
-auto plan.outer.pairwise.dense 0
   term out_cells 4.9749259416663979e-07
   term out_far 1.6550528102746686e-06
 range plan.outer.pairwise.dense out_cells 10000 113379904
 range plan.outer.pairwise.dense out_far 0 105379904
 route plan.outer.chain_fused.coo cv 0.25051884688338166 terms 3
-auto plan.outer.chain_fused.coo 0
   term out_cells 1.3618978507771393e-06
   term out_far 2.3669377708225098e-06
   term out_stored 5.6638009669372286e-06
@@ -966,12 +927,10 @@ into legacy.chain.coo dense cv 0.36707178027273835 terms 4
   iterm 1 0.020924365249618829
   iterm dflops 1.8229497389487288e-10
 route plan.chain.join.coo cv 0.27343883238391403 terms 2
-auto plan.chain.join.coo 0
   term out_stored 2.8484417127308779e-05
   term 1 0.01403854516723276
 range plan.chain.join.coo out_stored 123.0138458 16283926.560000001
 route plan.chain.join.dense cv 0.29599835730989077 terms 4
-auto plan.chain.join.dense 0
   term out_stored 2.897842482959986e-05
   term out_cells 4.1061291120675107e-07
   term out_far 2.3586068071154154e-06
@@ -980,7 +939,6 @@ range plan.chain.join.dense out_cells 1600 120472576
 range plan.chain.join.dense out_far 0 112472576
 range plan.chain.join.dense out_stored 123.0138458 16283926.560000001
 route plan.chain.dense_full.coo cv 0.32251126185786566 terms 4
-auto plan.chain.dense_full.coo 0
   term out_cells 1.3464231581463996e-06
   term rowsNZ 4.130081028684891e-07
   term dflops 3.0164570206236227e-09
@@ -997,7 +955,6 @@ range plan.chain.dense_full.dense dflops 1990656 29025255420
 range plan.chain.dense_full.dense nnzN 128 160000000
 range plan.chain.dense_full.dense out_cells 1600 120472576
 route plan.chain.dense_tiled.coo cv 0.31870773057011709 terms 4
-auto plan.chain.dense_tiled.coo 0
   term out_cells 1.7234189069721197e-06
   term out_stored 8.605795318138866e-06
   term dflops 2.479593693291258e-09
@@ -1007,7 +964,6 @@ range plan.chain.dense_tiled.coo nnzN 128 160000000
 range plan.chain.dense_tiled.coo out_cells 1600 120472576
 range plan.chain.dense_tiled.coo out_stored 123.0138458 16283926.560000001
 route plan.chain.dense_tiled.dense cv 0.34774137043392717 terms 4
-auto plan.chain.dense_tiled.dense 0
   term out_cells 2.2176789444353299e-06
   term nnzN 1.3172398890957035e-06
   term dflops 2.5779444500950187e-09
@@ -1017,7 +973,6 @@ range plan.chain.dense_tiled.dense nnzN 128 160000000
 range plan.chain.dense_tiled.dense out_cells 1600 120472576
 range plan.chain.dense_tiled.dense out_far 0 112472576
 route plan.chain.mkl_spmm.coo cv 0.28134070478279782 terms 4
-auto plan.chain.mkl_spmm.coo 0
   term out_cells 1.383307542476913e-06
   term dflops 3.9433603015909777e-09
   term out_stored 4.8671494457506313e-06
@@ -1035,7 +990,6 @@ range plan.chain.mkl_spmm.dense dflops 1990656 29025255420
 range plan.chain.mkl_spmm.dense out_far 0 112472576
 range plan.chain.mkl_spmm.dense out_stored 123.0138458 16283926.560000001
 route plan.chain.gemm.coo cv 0.27885169545686195 terms 4
-auto plan.chain.gemm.coo 0
   term out_cells 1.1815091699303153e-06
   term dflops 4.1619933135883191e-09
   term out_stored 5.7694910163071604e-06
@@ -1050,7 +1004,6 @@ route plan.chain.gemm.dense cv 0.37967402648964188 terms 2
 range plan.chain.gemm.dense dflops 1990656 29025255420
 range plan.chain.gemm.dense out_cells 1600 120472576
 route plan.chain.pairwise.coo cv 0.27439249610961197 terms 4
-auto plan.chain.pairwise.coo 0
   term out_cells 1.1749104674543539e-06
   term dflops 4.1151628666550192e-09
   term out_stored 6.2799511949703506e-06
@@ -1067,7 +1020,6 @@ range plan.chain.pairwise.dense nnzN 128 160000000
 range plan.chain.pairwise.dense out_cells 1600 120472576
 range plan.chain.pairwise.dense out_far 0 112472576
 route plan.chain.chain_fused.coo cv 0.29438231040025015 terms 4
-auto plan.chain.chain_fused.coo 0
   term out_cells 1.2779796466489409e-06
   term dflops 4.2674003712185919e-09
   term out_stored 6.0441233687299445e-06
@@ -1125,7 +1077,6 @@ into legacy.spgemm.coo dense cv 0.33548090581327394 terms 4
   iterm dflops 2.3688446955710519e-10
   iterm 1 0.0099298890207982476
 route plan.spgemm.join.coo cv 0.2645235350998415 terms 4
-auto plan.spgemm.join.coo 0
   term out_nnz 2.6252929046136119e-05
   term flops 1.3128831473870253e-05
   term 1 0.0064456588571103705
@@ -1142,13 +1093,11 @@ range plan.spgemm.join.dense dflops 1000000 1000000000000
 range plan.spgemm.join.dense flops 10 105730348
 range plan.spgemm.join.dense rows_ne 4 10000
 route plan.spgemm.dense_full.coo cv 0.22356149495586092 terms 2
-auto plan.spgemm.dense_full.coo 0
   term dflops 1.5899174831135149e-08
   term out_nnz 1.0236599266404019e-05
 range plan.spgemm.dense_full.coo dflops 1000000 1000000000000
 range plan.spgemm.dense_full.coo out_nnz 9.8613565609999991 9997746.0250000004
 route plan.spgemm.dense_full.dense cv 0.13670692540288382 terms 4
-auto plan.spgemm.dense_full.dense 0
   term dflops 1.4620619538515907e-08
   term rows_ne 0.00013191849348314212
   term out_cells 8.4162854620755295e-07
@@ -1158,7 +1107,6 @@ range plan.spgemm.dense_full.dense flops 10 105730348
 range plan.spgemm.dense_full.dense out_cells 10000 100000000
 range plan.spgemm.dense_full.dense rows_ne 4 10000
 route plan.spgemm.dense_tiled.coo cv 0.17831751825100911 terms 3
-auto plan.spgemm.dense_tiled.coo 0
   term dflops 1.5626155595615483e-08
   term out_nnz 8.2170527536128958e-06
   term rows_ne 0.00034324065147589767
@@ -1166,7 +1114,6 @@ range plan.spgemm.dense_tiled.coo dflops 1000000 1000000000000
 range plan.spgemm.dense_tiled.coo out_nnz 9.8613565609999991 9997746.0250000004
 range plan.spgemm.dense_tiled.coo rows_ne 4 10000
 route plan.spgemm.dense_tiled.dense cv 0.16353275928094427 terms 3
-auto plan.spgemm.dense_tiled.dense 0
   term dflops 1.6016758805279903e-08
   term rows_ne 0.00040061266239332759
   term flops 1.2075956772596366e-07
@@ -1174,7 +1121,6 @@ range plan.spgemm.dense_tiled.dense dflops 1000000 1000000000000
 range plan.spgemm.dense_tiled.dense flops 10 105730348
 range plan.spgemm.dense_tiled.dense rows_ne 4 10000
 route plan.spgemm.mkl_spmm.coo cv 0.11621532590821146 terms 3
-auto plan.spgemm.mkl_spmm.coo 0
   term dflops 1.6374894187233353e-08
   term out_nnz 5.9688018961951535e-06
   term out_cells 1.9507854529136764e-06
@@ -1182,7 +1128,6 @@ range plan.spgemm.mkl_spmm.coo dflops 1000000 1000000000000
 range plan.spgemm.mkl_spmm.coo out_cells 10000 100000000
 range plan.spgemm.mkl_spmm.coo out_nnz 9.8613565609999991 9997746.0250000004
 route plan.spgemm.mkl_spmm.dense cv 0.07697649491708404 terms 3
-auto plan.spgemm.mkl_spmm.dense 0
   term dflops 1.5003590071901247e-08
   term out_cells 1.4200013171669921e-06
   term flops 1.5968079200776497e-08
@@ -1190,7 +1135,6 @@ range plan.spgemm.mkl_spmm.dense dflops 1000000 1000000000000
 range plan.spgemm.mkl_spmm.dense flops 10 105730348
 range plan.spgemm.mkl_spmm.dense out_cells 10000 100000000
 route plan.spgemm.gemm.coo cv 0.082190164674426525 terms 3
-auto plan.spgemm.gemm.coo 0
   term dflops 1.6188482824474694e-08
   term out_nnz 6.8258936845686807e-06
   term out_cells 1.79365200604486e-06
@@ -1198,7 +1142,6 @@ range plan.spgemm.gemm.coo dflops 1000000 1000000000000
 range plan.spgemm.gemm.coo out_cells 10000 100000000
 range plan.spgemm.gemm.coo out_nnz 9.8613565609999991 9997746.0250000004
 route plan.spgemm.gemm.dense cv 0.059415669973065181 terms 3
-auto plan.spgemm.gemm.dense 0
   term dflops 1.512495686034096e-08
   term out_cells 1.2267363804118811e-06
   term out_nnz 2.4722310409861501e-07
@@ -1206,7 +1149,6 @@ range plan.spgemm.gemm.dense dflops 1000000 1000000000000
 range plan.spgemm.gemm.dense out_cells 10000 100000000
 range plan.spgemm.gemm.dense out_nnz 9.8613565609999991 9997746.0250000004
 route plan.spgemm.pairwise.coo cv 0.086711071283783234 terms 4
-auto plan.spgemm.pairwise.coo 0
   term dflops 1.6265422103970537e-08
   term rows_ne 0
   term out_nnz 5.7126434326041506e-06
@@ -1216,7 +1158,6 @@ range plan.spgemm.pairwise.coo out_cells 10000 100000000
 range plan.spgemm.pairwise.coo out_nnz 9.8613565609999991 9997746.0250000004
 range plan.spgemm.pairwise.coo rows_ne 4 10000
 route plan.spgemm.pairwise.dense cv 0.039733356976070895 terms 3
-auto plan.spgemm.pairwise.dense 0
   term dflops 1.5004085257722126e-08
   term out_cells 1.1820498450885589e-06
   term out_nnz 5.3997405141280078e-07

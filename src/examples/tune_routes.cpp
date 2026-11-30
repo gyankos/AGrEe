@@ -362,10 +362,18 @@ int main(int argc, char** argv) {
     if (cmd == "prune" && argc >= 4) {   // tune_routes prune <table.csv> <models.txt> [--slack 0.05]: routes not needed to stay within slack of the best delivery on every (case, want) become non-automatic
         coo::tune::Table t; std::string why; if (!t.read_csv(argv[2], &why)) { std::cerr << why << "\n"; return 1; }
         t.dedupe(); coo::routes::load_models(argv[3], &why);
-        for (const std::string& n : coo::routes::route_names()) if (auto* r = coo::routes::find_route(n)) r->automatic = true;
-        const auto keep = coo::tune::prune(t, std::atof(opt(argc, argv, "--slack", "0.05").c_str()));
-        std::printf("kept %zu of %zu routes:\n", keep.size(), coo::routes::route_names().size());
-        for (auto& k : keep) std::printf("  %s\n", k.c_str());
+        const int min_cases = std::atoi(opt(argc, argv, "--min-cases", "5").c_str());
+        if (!opt(argc, argv, "--slack").empty()) {   // a fixed slack (explicit)
+            const auto keep = coo::tune::prune(t, std::atof(opt(argc, argv, "--slack").c_str()), 0.005, true, min_cases);
+            std::printf("kept %zu of %zu routes (slack %s, min-cases %d):\n", keep.size(), coo::routes::route_names().size(), opt(argc, argv, "--slack").c_str(), min_cases);
+            for (auto& k : keep) std::printf("  %s\n", k.c_str());
+        } else {   // derived from the table: cross-validated regret decides the slack (default)
+            const auto rep = coo::tune::prune_select(t, std::atof(opt(argc, argv, "--tol", "0.03").c_str()), std::atoi(opt(argc, argv, "--folds", "5").c_str()), 0.005, min_cases);
+            for (auto& [sl, rg] : rep.regret_by_slack) std::printf("slack %.2f: held-out regret x%.4f\n", sl, rg);
+            if (rep.pruned) std::printf("slack %.2f chosen: kept %zu of %zu routes\n", rep.slack, rep.kept.size(), coo::routes::route_names().size());
+            else std::printf("no slack within tolerance: nothing pruned (%zu routes stay automatic)\n", rep.kept.size());
+            for (auto& k : rep.kept) std::printf("  %s\n", k.c_str());
+        }
         coo::routes::save_models(argv[3], &why);
         return 0;
     }

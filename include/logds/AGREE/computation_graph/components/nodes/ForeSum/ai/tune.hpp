@@ -88,7 +88,11 @@ struct DecisionReport { int cases = 0, regrets = 0; double chosen_ms = 0, best_m
 DecisionReport decision_report(const Table& measured, const std::vector<TuneCase>& cases, routes::Format want = routes::Format::Any, bool holdout = false);
 // dominance pruning: the routes (planner routes always kept) that are needed to stay within `slack` (+ `abs_ms`) of the best measured delivery on every (case, want) item, by greedy set cover; the others are
 // marked non-automatic (still measurable and forceable). Fewer candidates mean a cheaper `choose` and fewer chances for a noisy model to win by luck.
-std::vector<std::string> prune(const Table& t, double slack = 0.05, double abs_ms = 0.005, bool apply = true);
+// A route is removed only on evidence: measured (ok) on at least `min_cases` distinct cases of the table; a route measured less often stays automatic.
+std::vector<std::string> prune(const Table& t, double slack = 0.05, double abs_ms = 0.005, bool apply = true, int min_cases = 5);
+// the slack is not a constant: the largest slack of a grid whose cross-validated regret (folds by base case, geomean best-in-kept / best-overall on the held-out fold) is within `tol`; none: nothing is pruned
+struct PruneReport { double slack = 0; bool pruned = false; std::vector<std::pair<double, double>> regret_by_slack; std::vector<std::string> kept; };
+PruneReport prune_select(const Table& t, double tol = 0.03, int folds = 5, double abs_ms = 0.005, int min_cases = 5, bool apply = true);
 // stores the native times measured for `tc` (rows with want "any" in `t`) as a plan-memory entry
 void memorise(const TuneCase& tc, const Table& t);
 
