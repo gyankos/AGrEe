@@ -22,3 +22,17 @@ P1 and P2 run the same Highway kernels in the same order: equal bits. P3/P4 GEMM
 
 ## What remains
 Integration (replace exits by `GeneralPlan` behind a parameter, keep the old path as fallback and compare picks), fitting `CostCoeffs` with the pinned harness (two agreeing sessions), sparse-join steps inside programs, timing tests (`[timing][.]`, hidden) under `run_all.sh` pinning.
+
+## Mimicry of the four fallbacks (`tests/test_plan_mimic.cpp`)
+Each fallback is run on the same operands and compared with the plan policy that stands for it. Verdicts: BIT (identical bits), EPS (within 16 eps scaled), n/a (the fallback does not take the query), DIFF (must never occur; the test fails).
+
+| Fallback | Plan | Result |
+|---|---|---|
+| tape (`tape.compose`) | `TapePlan` | BIT on every query |
+| fused star | `StarPlan` | BIT where the star kernel takes it (`sbx,sby->s`); n/a elsewhere. `GeneralPlan` EPS |
+| `NdVec::einsum` | `DenseProgramPlan`, `GeneralPlan` | BIT or EPS (EPS when the order of a GEMM program differs: `bij,bjk->bik`, `sa,sb,sc->s`, `ij,jk,kl,lm->im`) |
+| default planner (CmpFS) | forced strategies dense_full, dense_tiled, gemm, pairwise_chain, mkl_spmm, chain_fused | BIT/EPS on dense operands (they all degenerate to the dense path there); sparse_join n/a |
+
+Similarities: same Highway kernels; tape and star are the same loops, so the bits are equal; the dense fallbacks agree within rounding because only the summation order differs.
+
+Differences (open): (1) the sparse strategies (SparseJoin, MklSpmm, RowSparse and ChainFused on sparse operands) and the legacy engine are not plan steps yet; (2) the fused library also has chain3 kernels (default off) that `StarPlan` does not take; (3) GEMM programs sum in a different order than `NdVec::einsum`; (4) `CostCoeffs` are placeholders until fitted with the pinned harness (two agreeing sessions).

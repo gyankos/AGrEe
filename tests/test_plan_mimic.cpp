@@ -1,0 +1,107 @@
+// test_plan_mimic.cpp (Catch2) - can the templated plan (plan_*.hpp) mimic each of the four fallbacks of ForeSum? Each fallback is RUN (its own kernel, ForeSum untouched) and its result compared with the plan's:
+//   F1 the default planner (CmpFS), one forced strategy at a time   F2 NdVec::einsum   F3 the fused dense star kernel   F4 the einsum tape
+// Verdict per (fallback, query): BIT = equal bits to the plan policy meant to mimic it; EPS = equal within 16 FLT_EPSILON scaled by the magnitude (same mathematics, another summation order);
+// N/A = the fallback does not take the query (the plan must then not claim it either, for the star and the tape whose applicability is exact). The matrix is printed (ctest -V / --success) and is
+// the table of PLAN_PHASES.md "mimicry".
+#include <catch2/catch_test_macros.hpp>
+#include <cfloat>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <random>
+#include <string>
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/plan_general.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/dense/dense_fused.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/sparse_dispatch.hpp"
+#include "logds/AGREE/computation_graph/operands/backends/std/nd_vec_tensor.hpp"
+#include "logds/AGREE/hw/memory_budget.hpp"
+using namespace logds::AGREE;
+namespace rt = logds::AGREE::coo::routes;
+namespace pl = logds::AGREE::coo::routes::plan;
+
+namespace {
+struct Case { const char* eq; std::vector<std::vector<std::int64_t>> shapes; };
+const std::vector<Case>& cases() {
+    static const std::vector<Case> cs = {
+        {"ij,jk->ik", {{5, 4}, {4, 6}}}, {"bij,bjk->bik", {{3, 4, 5}, {3, 5, 2}}}, {"ab,cd->abcd", {{2, 3}, {3, 2}}},
+        {"sa,sb,sc->s", {{6, 3}, {6, 2}, {6, 4}}}, {"sbx,sby->s", {{4, 3, 5}, {4, 3, 2}}}, {"bi,ia,ac->bc", {{3, 4}, {4, 5}, {5, 2}}},
+        {"ij,jk,ki->", {{3, 4}, {4, 5}, {5, 3}}}, {"ijk->ki", {{2, 3, 4}}}, {"ij,jk,kl,lm->im", {{3, 4}, {4, 5}, {5, 3}, {3, 2}}},
+        {"ai,bi,ci->abc", {{2, 3}, {3, 3}, {2, 3}}}, {"ab,ab->ab", {{3, 4}, {3, 4}}}, {"ijk,jl,km->ilm", {{2, 3, 4}, {3, 3}, {4, 2}}},
+    };
+    return cs;
+}
+struct Data { std::vector<NdVec> ops; std::vector<coo::Arg> args; std::vector<std::vector<std::int64_t>> dims; std::vector<const float*> ptr; };
+Data make(std::mt19937& g, const Case& c) {
+    Data d; std::uniform_real_distribution<float> u(-1.f, 1.f);
+    for (const auto& sh : c.shapes) { IntShape s(sh.begin(), sh.end()); std::size_t n = 1; for (auto e : sh) n *= static_cast<std::size_t>(e); std::vector<float> v(n); for (auto& x : v) x = u(g); d.ops.push_back(NdVec(s, std::move(v))); }
+    for (const NdVec& o : d.ops) { coo::Arg a; a.dense = o.values().data(); a.dense_dims.assign(o.shape().begin(), o.shape().end()); d.args.push_back(a); d.dims.emplace_back(o.shape().begin(), o.shape().end()); d.ptr.push_back(o.values().data()); }
+    return d;
+}
+enum class Verdict { Bit, Eps, NotApplicable, Differs };
+const char* name(Verdict v) { switch (v) { case Verdict::Bit: return "BIT"; case Verdict::Eps: return "EPS"; case Verdict::NotApplicable: return "n/a"; default: return "DIFF"; } }
+Verdict compare(const float* a, const float* b, std::size_t n) {
+    if (std::memcmp(a, b, n * sizeof(float)) == 0) return Verdict::Bit;
+    double m = 1.0; for (std::size_t i = 0; i < n; ++i) m = std::max(m, std::abs(static_cast<double>(b[i])));
+    for (std::size_t i = 0; i < n; ++i) if (std::abs(static_cast<double>(a[i]) - b[i]) > 16.0 * FLT_EPSILON * m) return Verdict::Differs;
+    return Verdict::Eps;
+}
+}  // namespace
+
+TEST_CASE("plan mimics the four fallbacks: every query a fallback takes, a plan policy reproduces", "[plan][plan_mimic]") {
+    memory::set_budget_for_test(0);
+    std::mt19937 g(7);
+    std::map<std::string, std::map<std::string, Verdict>> matrix;   // equation -> column -> verdict
+    for (const Case& c : cases()) {
+        INFO(c.eq);
+        Data d = make(g, c);
+        const coo::Equation E = coo::parse_equation(c.eq); REQUIRE(E.valid);
+        rt::Output gen; REQUIRE(pl::GeneralPlan::run(E, d.args, gen));          // the generalised fallback (cheapest policy)
+        const std::size_t n = gen.dense.size();
+        auto& row = matrix[c.eq];
+        // F4 tape <- TapePlan (the same steps in the same order)
+        {
+            tape::Tape T; if (tape::compile(E, d.dims, tape::Options{}, T)) {
+                std::vector<float> ref(static_cast<std::size_t>(T.out_numel)); tape::run(T, d.ptr.data(), ref.data());
+                rt::Output o; REQUIRE(pl::TapePlan::run(E, d.args, o)); REQUIRE(o.dense.size() == ref.size());
+                row["tape/TapePlan"] = compare(o.dense.data(), ref.data(), ref.size()); CHECK(row["tape/TapePlan"] == Verdict::Bit);
+                row["tape/General"] = compare(gen.dense.data(), ref.data(), ref.size()); CHECK(row["tape/General"] != Verdict::Differs);
+            } else row["tape/TapePlan"] = Verdict::NotApplicable;
+        }
+        // F3 fused star <- StarPlan
+        {
+            dense_fused::Kernel k{}; std::vector<std::int64_t> osh;
+            const bool kernel_takes = dense_fused::plan(E, d.dims, k, osh);
+            rt::Output o; const bool plan_star = pl::StarPlan::run(E, d.args, o);
+            if (kernel_takes) {
+                std::int64_t on = 1; for (auto e : osh) on *= e;
+                std::vector<float> ref(static_cast<std::size_t>(on)); dense_fused::run_into(k, E, d.dims, d.ptr.data(), ref.data());
+                // the fused library also holds chain3 kernels (disabled by default): StarPlan is the star only, so a chain3 query is reproduced by the general policies (within eps), not bit for bit
+                if (plan_star) { row["star/StarPlan"] = compare(o.dense.data(), ref.data(), ref.size()); CHECK(row["star/StarPlan"] == Verdict::Bit); }
+                else row["star/StarPlan"] = Verdict::NotApplicable;
+                row["star/General"] = compare(gen.dense.data(), ref.data(), ref.size()); CHECK(row["star/General"] != Verdict::Differs);
+            } else { row["star/StarPlan"] = Verdict::NotApplicable; CHECK_FALSE(plan_star); }   // the plan declines exactly what the kernel declines
+        }
+        // F2 NdVec::einsum <- DenseProgramPlan (Selinger + batched GEMM) and General
+        {
+            const NdVec ref = NdVec::einsum(E, d.ops);
+            REQUIRE(ref.size() == n);
+            rt::Output o; REQUIRE(pl::DenseProgramPlan::run(E, d.args, o));
+            row["ndvec/DenseProgram"] = compare(o.dense.data(), ref.values().data(), n); CHECK(row["ndvec/DenseProgram"] != Verdict::Differs);
+            row["ndvec/General"] = compare(gen.dense.data(), ref.values().data(), n); CHECK(row["ndvec/General"] != Verdict::Differs);
+        }
+        // F1 the default planner, one forced strategy at a time (dense operands: the strategies that need a sparse operand decline or throw and are n/a)
+        for (const coo::Strategy s : {coo::Strategy::DenseFull, coo::Strategy::DenseTiled, coo::Strategy::Gemm, coo::Strategy::PairwiseChain, coo::Strategy::MklSpmm, coo::Strategy::ChainFused, coo::Strategy::SparseJoin}) {
+            const std::string col = std::string("planner/") + coo::strategy_name(s);
+            try {
+                coo::AutoOptions opt; opt.force = static_cast<int>(s); opt.routes = false; coo::PlanInfo info;
+                const NdVec ref = coo::einsum_auto_dense(E, d.args, &info, opt);
+                if (info.strategy != s || ref.size() != n) { row[col] = Verdict::NotApplicable; continue; }
+                row[col] = compare(gen.dense.data(), ref.values().data(), n); CHECK(row[col] != Verdict::Differs);
+            } catch (const std::exception&) { row[col] = Verdict::NotApplicable; }
+        }
+    }
+    std::printf("\nmimicry matrix (BIT: equal bits, EPS: equal within 16 eps, n/a: the fallback does not take the query, DIFF: must not happen)\n");
+    std::map<std::string, int> cols; for (auto& [e, r] : matrix) for (auto& [c, v] : r) cols[c]++;
+    std::printf("%-22s", "equation"); for (auto& [c, k] : cols) std::printf(" %s", c.c_str()); std::printf("\n");
+    for (auto& [e, r] : matrix) { std::printf("%-22s", e.c_str()); for (auto& [c, k] : cols) std::printf(" %*s", static_cast<int>(c.size()), r.count(c) ? name(r.at(c)) : "-"); std::printf("\n"); }
+}
