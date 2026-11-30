@@ -379,3 +379,93 @@ TEST_CASE("clipping policy gates the merges", "[merge][jit][clip]") {
         std::cout << std::format("{:<44} bwd {:>9.2e} (scale {:.1f}); clip ON would change the gradient by {:.2f}\n", "saturating Hadamard, clip OFF", max_diff(pl.grad, mg.grad), scale, max_diff(clipped.grad, pl.grad));
     }
 }
+
+// ---- one-operand einsum: a plain sum reduction becomes Aggregate(SUM), a plain permutation becomes Permute, the identity disappears ---------
+namespace {
+// the single-loop pointwise fusion (on in these tests, off by default) takes an EinsteinSum head plus its ScalarAlgebra reader before the unary rewrites run: switch it off here
+struct NoPointwise { bool saved = jit_options().pointwise; NoPointwise() { jit_options().pointwise = false; } ~NoPointwise() { jit_options().pointwise = saved; } };
+// X{32,4} -> Linear -> l1{32,3} -> Reshape r{4,8,3} (rank 3, so that a reduction can skip an axis) -> EinsteinSum u (one operand, `eq`) -> Aggregate "tail" (a consumer, so that u is not a sink)
+Builder unary_graph(const std::string& eq, bool rank3, bool with_consumer) {
+    auto bd = base(GradClip::off());
+    lin(bd, "l1", 21);
+    std::string src = "l1";
+    if (rank3) {
+        bd.add_operation("Reshape", "r", {"l1"}, {.params = {{"new_shape", std::vector<std::int64_t>{4, 8, 3}}}});
+        src = "r";
+    }
+    bd.add_operation("EinsteinSum", "u", {src}, {.params = {{"equation", eq}}});
+    if (with_consumer) bd.add_operation("ScalarAlgebra", "tail", {"u"}, {.params = {{"mode", "MUL"}, {"scalar", 2.0}}});
+    return bd;
+}
+// plain vs optimised: same values and gradients; `want` must appear in the optimised tape's report (empty: nothing of the unary rewrites may appear)
+void check_unary(const std::string& eq, bool rank3, bool with_consumer, const std::string& want) {
+    const NoPointwise guard;
+    auto bd = unary_graph(eq, rank3, with_consumer);
+    const std::vector<std::string> ps = {"W_l1", "B_l1"};
+    const auto plain = run(bd, false, x, ps), fused = run(bd, true, x, ps);
+    std::string report;
+    for (auto& l : fused.log) report += "\n    " + l;
+    INFO(eq << (rank3 ? "  (rank 3)" : "  (rank 2)") << "  jit report:" << report);
+    CHECK(max_diff(plain.out, fused.out) <= 1e-5 * std::max(1.0, max_abs(plain.out)));
+    CHECK(max_diff(plain.grad, fused.grad) <= 1e-5 * std::max(1.0, max_abs(plain.grad)));
+    if (!want.empty()) CHECK(has(fused.log, want));
+    else { CHECK_FALSE(has(fused.log, "unary[")); CHECK_FALSE(has(fused.log, "identity[einsum]")); }
+}
+}  // namespace
+
+TEST_CASE("EinsteinSum with one operand: sums, permutations, identity", "[merge][jit][unary]") {
+    for (const char* eq : {"bk->b", "bk->k", "bk->", "ab->a"}) check_unary(eq, false, true, "unary[Sum]");      // rank 2: rows kept, columns kept, everything summed
+    for (const char* eq : {"abc->ac", "abc->ab", "abc->c", "abc->a"}) check_unary(eq, true, true, "unary[Sum]");  // rank 3: retained axes not contiguous
+    check_unary("bk->kb", false, true, "unary[Permute]");
+    for (const char* eq : {"abc->cab", "abc->bca", "abc->acb"}) check_unary(eq, true, true, "unary[Permute]");
+    check_unary("bk->bk", false, true, "identity[einsum] u");   // read by `tail`: removed, tail reads the Linear output directly
+    check_unary("abc->abc", true, true, "identity[einsum] u");
+    check_unary("bk->bk", false, false, "");     // nobody reads it (a sink, an observable result): kept
+    check_unary("abc->ca", true, true, "");      // a reduction AND a permutation: stays an einsum
+    check_unary("abc->cb", true, true, "");
+}
+
+TEST_CASE("identity einsum: removed from the graph, its readers read its operand", "[merge][jit][unary]") {
+    const NoPointwise guard;
+    // Linear -> u (identity) -> {p1, p2}: both readers are rebuilt on the Linear output; u is absorbed (asking for it is an explicit error)
+    auto bd = base(GradClip::off());
+    lin(bd, "l1", 21);
+    bd.add_operation("EinsteinSum", "u", {"l1"}, {.params = {{"equation", "bk->bk"}}})
+        .add_operation("ScalarAlgebra", "p1", {"u"}, {.params = {{"mode", "MUL"}, {"scalar", 2.0}}})
+        .add_operation("ScalarAlgebra", "p2", {"u"}, {.params = {{"mode", "ADD"}, {"scalar", 1.0}}});
+    const std::vector<std::string> ps = {"W_l1", "B_l1"};
+    const auto plain = run(bd, false, x, ps), fused = run(bd, true, x, ps);
+    CHECK(has(fused.log, "identity[einsum] u"));
+    CHECK(has(fused.log, "read by 2 node(s)"));
+    CHECK(max_diff(plain.out, fused.out) <= 1e-6);
+    CHECK(max_diff(plain.grad, fused.grad) <= 1e-6);
+    CHECK(fused.out.size() == 2);   // p1 and p2 are the sinks
+    auto tape = bd.build(true);
+    CHECK_THROWS(tape->add_loss("u", LossFn<A>([](const A& p, const A*, const Backend<A>&) { return p; })));   // the removed node has no gradient entry point
+}
+
+TEST_CASE("einsum merges stop at csf::kMaxOps leaves", "[merge][jit][unary]") {
+    constexpr int kChain = 9;   // X and 9 matrices: 10 leaves if everything were merged
+    auto bd = base(GradClip::off());
+    std::vector<std::string> ps;
+    std::string prev = "X";
+    for (int i = 1; i <= kChain; ++i) {
+        const std::string w = "W" + std::to_string(i), e = "e" + std::to_string(i);
+        bd.register_parameter(w, param(30 + i, {4, 4}, 0.3), {.requires_grad = true});
+        bd.add_operation("EinsteinSum", e, {prev, w}, {.params = {{"equation", "ij,jk->ik"}}});
+        ps.push_back(w);
+        prev = e;
+    }
+    const auto plain = run(bd, false, x, ps), fused = run(bd, true, x, ps);
+    CHECK(max_diff(plain.out, fused.out) <= 1e-4 * std::max(1.0, max_abs(plain.out)));
+    CHECK(max_diff(plain.grad, fused.grad) <= 1e-4 * std::max(1.0, max_abs(plain.grad)));
+    // a chain of k einsums has k + 1 leaves: no merged node may have more than csf::kMaxOps of them, so the 9 nodes need (at least) two merges
+    std::size_t merges = 0;
+    for (auto& l : fused.log)
+        if (l.find("merge[Einsum]") != std::string::npos) {
+            ++merges;
+            const std::size_t members = 1 + static_cast<std::size_t>(std::count(l.begin(), l.end(), ','));
+            CHECK(members + 1 <= static_cast<std::size_t>(csf::kMaxOps));
+        }
+    CHECK(merges >= 2);
+}

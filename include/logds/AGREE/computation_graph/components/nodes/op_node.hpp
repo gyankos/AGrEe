@@ -180,6 +180,8 @@ public:
     const std::string& name() const { return name_; }
     const std::vector<TensorPtr>& inputs() const { return inputs_; }
     const TensorPtr& output() const { return output_; }
+    // JIT rewrites: the replacement operator computes into the tensor its predecessor owned, so every consumer keeps reading the same tensor object (same shape; set before the first forward)
+    void adopt_output(TensorPtr t) { output_ = std::move(t); }
     const Shape& output_shape() const { return output_shape_; }
     // gradient clipping policy (grad_clip.hpp); fused operators forward it to the operators they contain
     virtual void set_grad_clip(const GradClip& c) { clip_ = c; }

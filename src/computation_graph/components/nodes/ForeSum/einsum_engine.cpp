@@ -4,6 +4,7 @@
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/ai/gate_meta.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/routes.hpp"
 #include "logds/AGREE/computation_graph/operands/structures/layout.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/csf.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -68,7 +69,7 @@ void reset_einsum_engine_stats() { { logds::sync::Guard<logds::sync::Mutex> lk(g
 bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, std::uint32_t mask, NdVec& out, std::uint32_t* legacy_mask, const std::vector<OperandCache*>* caches, EinsumDelivery* delivery) {
     const auto& P = einsum_engine_params();
     if (legacy_mask) *legacy_mask = mask;
-    if (ops.empty() || ops.size() > 8) return false;
+    if (ops.empty() || ops.size() > static_cast<std::size_t>(csf::kMaxOps)) return false;
     const std::uint64_t mkey = memo_key(equation, ops, mask);
     if (memo_skip(mkey, P.memo_revalidate)) { if (legacy_mask) *legacy_mask = 0; logds::sync::Guard<logds::sync::Mutex> lk(g_smu); g_stats.memo_hits++; return false; }
     coo::routes::DecisionSlot* slot = P.node_memo > 0 ? coo::routes::current_decision_slot() : nullptr;
@@ -277,6 +278,11 @@ NdVec einsum_engine_run(std::string_view equation, const std::vector<NdVec>& ope
     };
     bool any_resident = false;
     if (caches) for (OperandCache* c : *caches) any_resident = any_resident || (c && c->resident && c->pinned);
+    // more operands than the sparse machinery handles (csf::kMaxOps, the same cap the JIT keeps when it merges einsums): no decision, the library (NdVec::einsum, dense plan) runs
+    if (operands.size() > static_cast<std::size_t>(csf::kMaxOps)) {
+        if (any_resident) densify_resident();
+        return NdVec::einsum(equation, *ops, mask);
+    }
     if (einsum_engine() == EinsumEngine::Auto) {
         { logds::sync::Guard<logds::sync::Mutex> lk(g_smu); g_stats.calls++; }
         NdVec out; std::uint32_t lm = mask;
@@ -302,7 +308,7 @@ private:
 }  // namespace
 
 std::shared_ptr<StreamSource> einsum_engine_stream(std::string_view equation, const std::vector<NdVec>& operands, const std::vector<OperandCache*>* caches, const coo::Dims& out_dims, std::size_t batch) {
-    if (operands.empty() || operands.size() > 8) return nullptr;
+    if (operands.empty() || operands.size() > static_cast<std::size_t>(csf::kMaxOps)) return nullptr;
     auto h = std::make_shared<StreamHold>(); h->eq = std::string(equation); h->ops = operands; h->args.resize(operands.size());
     bool any_sparse = false;
     for (std::size_t k = 0; k < operands.size(); ++k) {

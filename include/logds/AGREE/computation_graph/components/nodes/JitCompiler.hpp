@@ -33,6 +33,8 @@
 #pragma once
 #include <cstdlib>
 #include <queue>
+#include <unordered_map>
+#include <unordered_set>
 #include <set>
 
 #include "logds/AGREE/computation_graph/graph/graph_state.hpp"
@@ -44,6 +46,10 @@
 #include "logds/AGREE/computation_graph/components/nodes/JitFusedPointwiseOp.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/JitFusedScalarAffineOp.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/EinsteinSumOp.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/AxisAggregationOp.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/PermuteAxesOp.hpp"
+#include <magic_enum/magic_enum.hpp>
+#include "logds/AGREE/computation_graph/operands/intermediate/csf.hpp"
 
 namespace logds::AGREE {
 
@@ -69,6 +75,9 @@ inline JitOptions& jit_options() {
     return o;
 }
 
+// at namespace scope, not nested in the class template: magic_enum cannot reflect enums of a class template with clang-based compilers (icx/icpx)
+enum class JitUnaryKind : std::uint8_t { Sum, Permute };   // a one-operand einsum that is a plain sum reduction / a plain permutation
+
 template <class A>
 class JitCompiler {
 public:
@@ -77,8 +86,11 @@ public:
     using OpPtr = std::shared_ptr<OpNode<A>>;
 
     static std::shared_ptr<GraphState<A>> compile(const std::shared_ptr<GraphState<A>>& g, const BackendPtr& backend) {
-        JitCompiler c(*g, backend);
-        auto result = c.run(g);
+        const auto base = elide_identity_einsums(g, backend);   // == g when nothing is elided
+        const std::vector<std::string> elided_log = base != g ? base->jit_log : std::vector<std::string>{};
+        JitCompiler c(*base, backend);
+        auto result = c.run(base);
+        if (!elided_log.empty()) result->jit_log.insert(result->jit_log.begin(), elided_log.begin(), elided_log.end());
         // In-place pass: not a graph rewrite but a property of the execution -- temporaries are overwritten instead of reallocated,
         // gradients / node outputs keep their buffers across steps, GEMMs accumulate in place (see Backend, "in-place layer").
         // It is numerically transparent (same float operations). The flag lives on the Backend instance, i.e. on the builder.
@@ -94,13 +106,15 @@ public:
 
 private:
     struct Cluster {
-        enum class Kind { Chain, Affine, Pointwise, Merge } kind;
+        enum class Kind { Chain, Affine, Pointwise, Merge, Unary } kind;
         std::vector<Node> members;  // topological order, exit last
         std::size_t head_sum = 0;   // Affine: 1 if members[0] is a CellWiseSum
         // Merge: the new n-ary operator
         typename FusedMergedOp<A>::Kind merge_kind = FusedMergedOp<A>::Kind::Sum;
         std::string merge_equation;
         std::vector<std::shared_ptr<Tensor<A>>> merge_leaves;
+        JitUnaryKind unary_kind = JitUnaryKind::Sum;     // Unary: what the one-operand einsum is
+        std::vector<std::int64_t> unary_axes;      // Unary: Sum = the axes of the operand that survive; Permute = the permutation (output axis i reads input axis unary_axes[i])
     };
 
     JitCompiler(const GraphState<A>& g, BackendPtr b) : g_(g), b_(std::move(b)) {
@@ -343,7 +357,9 @@ private:
             if (used.find(c) == std::string::npos) return used += c, c;
         return std::nullopt;
     }
-    std::optional<EinTerm> ein_collect(Node n, std::set<int>& ids, std::string& used) const {
+    // `budget`: the most leaves the merged equation may have (csf::kMaxOps: beyond it the einsum engine runs the library path, so a bigger merge buys nothing and the planner would see a
+    // product it was not tuned for). An inner einsum is absorbed only while the leaves of the whole term, counting one per operand still to be read, stay within the budget.
+    std::optional<EinTerm> ein_collect(Node n, std::set<int>& ids, std::string& used, std::size_t budget = csf::kMaxOps) const {
         const auto& ins = g_.op_of[n]->inputs();
         EinsumSpec spec;
         try { spec = EinsumSpec::parse(g_.op_of[n]->effective_params().get_string("equation", ""), ins.size()); } catch (const std::exception&) { return std::nullopt; }
@@ -354,12 +370,14 @@ private:
         for (std::size_t k = 0; k < ins.size(); ++k) {
             std::optional<EinTerm> inner;
             std::set<int> sub;
-            if (auto p = absorbable(n, k, MK::Einsum, ids)) {
+            const std::size_t later = ins.size() - k - 1;   // operands still to come: at least one leaf each
+            const std::size_t room = budget > T.leaves.size() + later ? budget - T.leaves.size() - later : 0;
+            if (auto p = absorbable(n, k, MK::Einsum, ids); p && room >= 2) {
                 sub = ids;
                 sub.insert(g_.graph.id(*p));
                 std::string used_try = used;
-                inner = ein_collect(*p, sub, used_try);
-                if (inner && inner->out.size() == spec.inputs[k].size()) {
+                inner = ein_collect(*p, sub, used_try, room);
+                if (inner && inner->leaves.size() <= room && inner->out.size() == spec.inputs[k].size()) {
                     std::map<char, char> rename;
                     bool ok = true;
                     for (std::size_t m = 0; m < inner->out.size() && ok; ++m) {
@@ -421,6 +439,154 @@ private:
                 break;
             }
         }
+    }
+
+    // EinsteinSum with ONE operand that is a plain sum reduction or a plain permutation:
+    //   "ij->i", "ijk->ik", "ij->"  (output labels: a subsequence of the input labels, same order)  -> Aggregate(SUM, retained_axes)
+    //   "ij->ji", "ijk->kij"        (output labels: a permutation of the input labels)               -> Permute(permutation)
+    // The input labels must be distinct (no diagonal) and the output labels distinct. A reduction combined with a permutation ("ijk->ki") and a diagonal stay einsums (NdVec::einsum, unary_fast); the
+    // identity ("ij->ij") is not handled here: elide_identity_einsums removes the node before the passes run. grad_pattern "on" (gradient confined to the stored cells) stays an einsum. Runs after the
+    // merges: a unary einsum that feeds a bigger einsum is absorbed into its equation instead.
+    void find_unary_einsums() {
+        for (Node n : topo_) {
+            if (assigned_[static_cast<std::size_t>(g_.graph.id(n))] >= 0 || type_of(n) != "EinsteinSum" || g_.op_of[n]->inputs().size() != 1) continue;
+            const OpParams& P = g_.op_of[n]->effective_params();
+            if (P.get_string("grad_pattern", "off") == "on") continue;
+            EinsumSpec spec;
+            try { spec = EinsumSpec::parse(P.get_string("equation", ""), 1); } catch (const std::exception&) { continue; }
+            const std::string& in = spec.inputs[0];
+            std::set<char> seen_in, seen_out;
+            bool ok = true;
+            for (char c : in) ok = ok && seen_in.insert(c).second;
+            for (char c : spec.output) ok = ok && seen_out.insert(c).second;
+            std::vector<std::int64_t> pos;   // output axis i reads input axis pos[i]
+            for (char c : spec.output) {
+                const auto q = ok ? in.find(c) : std::string::npos;
+                if (q == std::string::npos) { ok = false; break; }
+                pos.push_back(static_cast<std::int64_t>(q));
+            }
+            if (!ok) continue;
+            const bool ascending = std::is_sorted(pos.begin(), pos.end());
+            Cluster c;
+            if (pos.size() == in.size()) {
+                if (ascending) continue;   // the identity
+                c.unary_kind = JitUnaryKind::Permute;
+            } else {
+                if (!ascending) continue;   // a reduction AND a permutation
+                c.unary_kind = JitUnaryKind::Sum;
+            }
+            commit(Cluster::Kind::Unary, {g_.graph.id(n)});
+            clusters_.back().unary_kind = c.unary_kind;
+            clusters_.back().unary_axes = std::move(pos);
+        }
+    }
+
+    // EinsteinSum with ONE operand and the identity equation ("ij->ij"): the node computes its operand. The graph is rewritten WITHOUT the node: every operator that read its output reads the einsum's
+    // operand instead. The operators are shared with the builder's own graph (the plain tape), so a reader is not edited: it is rebuilt through the registry (same name, parameters and OUTPUT tensor, the
+    // new input), which also leaves everything downstream untouched. The einsum's name becomes "absorbed" (no gradient entry point), like the nodes of a fused kernel. A node nobody reads is a sink
+    // (an observable result) and stays; so does everything if a reader cannot be rebuilt. Returns g itself when nothing is elided.
+    static std::shared_ptr<GraphState<A>> elide_identity_einsums(const std::shared_ptr<GraphState<A>>& g, const BackendPtr& backend) {
+        const GraphState<A>& G = *g;
+        std::unordered_map<const Tensor<A>*, std::vector<Node>> readers;
+        for (Node n : G.nodes())
+            for (auto& t : G.op_of[n]->inputs()) {
+                auto& v = readers[t.get()];
+                if (std::find(v.begin(), v.end(), n) == v.end()) v.push_back(n);
+            }
+        std::unordered_set<int> elide;
+        for (Node n : G.nodes()) {
+            const auto& op = *G.op_of[n];
+            if (op.type_name() != "EinsteinSum" || op.inputs().size() != 1 || !readers.contains(op.output().get())) continue;
+            if (op.effective_params().get_string("grad_pattern", "off") == "on") continue;
+            EinsumSpec spec;
+            try { spec = EinsumSpec::parse(op.effective_params().get_string("equation", ""), 1); } catch (const std::exception&) { continue; }
+            std::set<char> distinct(spec.inputs[0].begin(), spec.inputs[0].end());
+            if (distinct.size() == spec.inputs[0].size() && spec.output == spec.inputs[0]) elide.insert(G.graph.id(n));
+        }
+        if (elide.empty()) return g;
+        using TP = std::shared_ptr<Tensor<A>>;
+        using OpP = std::shared_ptr<OpNode<A>>;
+        std::unordered_map<const Tensor<A>*, TP> subst;   // an elided node's output -> the tensor read instead
+        std::unordered_map<int, OpP> op_for;               // surviving node id -> its operator (the original, or the rebuilt reader)
+        std::vector<std::string> log;
+        auto resolve = [&](const TP& t) { auto it = subst.find(t.get()); return it == subst.end() ? t : it->second; };
+        try {
+            for (Node n : G.topological_order()) {
+                const OpP& op = G.op_of[n];
+                if (elide.contains(G.graph.id(n))) {
+                    const TP src = resolve(op->inputs()[0]);
+                    subst[op->output().get()] = src;
+                    log.push_back(std::format("identity[einsum] {} <- {} (removed; read by {} node(s))", G.name_of[n], src->name, readers.at(op->output().get()).size()));
+                    continue;
+                }
+                std::vector<TP> ins;
+                bool changed = false;
+                for (auto& t : op->inputs()) { ins.push_back(resolve(t)); changed = changed || ins.back() != t; }
+                if (!changed) { op_for[G.graph.id(n)] = op; continue; }
+                auto fresh = OpRegistry<A>::instance().create(std::string(op->type_name()), G.name_of[n], ins, backend, op->effective_params());
+                if (!fresh) return g;
+                OpP rebuilt(std::move(fresh));
+                rebuilt->adopt_output(op->output());
+                rebuilt->set_grad_clip(op->grad_clip());
+                op_for[G.graph.id(n)] = std::move(rebuilt);
+            }
+        } catch (const std::exception&) { return g; }
+        auto ng = std::make_shared<GraphState<A>>();
+        ng->grad_clip = G.grad_clip;
+        ng->tensors = G.tensors;
+        ng->tracked = G.tracked;
+        ng->absorbed = G.absorbed;
+        ng->expansion_names = G.expansion_names;
+        ng->jit_log = std::move(log);
+        std::unordered_map<int, Node> new_of;
+        for (Node n : G.nodes()) {   // insertion order, like the original
+            const int id = G.graph.id(n);
+            if (elide.contains(id)) {
+                const TP src = resolve(G.op_of[n]->inputs()[0]);
+                const auto pit = G.producer_of.find(src.get());
+                ng->absorbed.emplace(G.name_of[n], pit != G.producer_of.end() ? G.name_of[pit->second] : src->name);
+                continue;
+            }
+            Node nn = ng->graph.addNode();
+            ng->name_of[nn] = G.name_of[n];
+            ng->op_of[nn] = op_for.at(id);
+            ng->node_by_name.emplace(G.name_of[n], nn);
+            ng->producer_of.emplace(ng->op_of[nn]->output().get(), nn);
+            new_of.emplace(id, nn);
+        }
+        // arcs: the producers of the tensors each node reads, plus the declared ordering edges (an edge into an elided node goes on to its readers)
+        std::unordered_map<int, std::vector<Node>> parents_of;
+        auto add_parent = [&](Node child, Node parent) {
+            if (child == parent) return;
+            auto& v = parents_of[ng->graph.id(child)];
+            if (std::find(v.begin(), v.end(), parent) == v.end()) v.push_back(parent);
+        };
+        for (auto& [id, nn] : new_of)
+            for (auto& t : ng->op_of[nn]->inputs())
+                if (auto p = ng->producer_of.find(t.get()); p != ng->producer_of.end()) add_parent(nn, p->second);
+        for (Node n : G.nodes())
+            for (auto a : G.in_arcs(n)) {
+                const int sid = G.graph.id(G.graph.source(a));
+                if (elide.contains(sid)) continue;   // its readers now read its operand: the data edge covers it
+                if (elide.contains(G.graph.id(n))) {
+                    for (Node r : readers.at(G.op_of[n]->output().get()))
+                        if (!elide.contains(G.graph.id(r))) add_parent(new_of.at(G.graph.id(r)), new_of.at(sid));
+                } else add_parent(new_of.at(G.graph.id(n)), new_of.at(sid));
+            }
+        for (Node n : G.nodes()) {
+            if (elide.contains(G.graph.id(n))) continue;
+            Node nn = new_of.at(G.graph.id(n));
+            const auto& op = ng->op_of[nn];
+            for (Node p : parents_of[ng->graph.id(nn)]) {
+                auto arc = ng->graph.addArc(p, nn);
+                const auto* out = ng->op_of[p]->output().get();
+                auto& slots = ng->feeds[arc];
+                for (std::size_t i = 0; i < op->inputs().size(); ++i)
+                    if (op->inputs()[i].get() == out) slots.push_back(i);
+            }
+        }
+        if (!ng->acyclic()) return g;
+        return ng;
     }
 
     void find_merges() {
@@ -522,7 +688,8 @@ private:
         find_pointwise();
         find_chains();
         find_sum_prod();  // before the plain merges: they would split Sum and Prod into two kernels
-        find_merges();  // last: only on nodes the other passes left free
+        find_merges();  // only on nodes the other passes left free
+        find_unary_einsums();  // last: a one-operand einsum that no merge took
         if (clusters_.empty()) {
             original->jit_log.clear();
             return original;
@@ -532,6 +699,8 @@ private:
         ng->grad_clip = g_.grad_clip;
         ng->tensors = g_.tensors;
         ng->tracked = g_.tracked;
+        ng->absorbed = g_.absorbed;
+        ng->expansion_names = g_.expansion_names;
 
         // phase 2: kernels
         std::vector<OpPtr> kernel(clusters_.size());
@@ -557,6 +726,15 @@ private:
                     if (mask != 0) sparsity_log_.push_back(std::format("sparsity[Einsum {}]: operands that may be sparse = 0x{:x} of {}", exit_name, mask, c.merge_leaves.size()));
                 }
                 kernel[ci] = merged;
+            } else if (c.kind == Cluster::Kind::Unary) {
+                const OpPtr& orig = g_.op_of[c.members.back()];
+                OpPtr node;
+                switch (c.unary_kind) {
+                    case JitUnaryKind::Sum: node = std::make_shared<AxisAggregationOp<A>>(exit_name, orig->inputs(), b_, OpParams{{"mode", "SUM"}, {"retained_axes", c.unary_axes}}); break;
+                    case JitUnaryKind::Permute: node = std::make_shared<PermuteAxesOp<A>>(exit_name, orig->inputs(), b_, OpParams{{"permutation", c.unary_axes}}); break;
+                }
+                node->adopt_output(orig->output());
+                kernel[ci] = node;
             } else {
                 OpPtr head;
                 std::vector<OpPtr> scalars;
@@ -567,7 +745,7 @@ private:
             for (Node m : c.members) line += g_.name_of[m] + (m == c.members.back() ? "" : ", ");
             for (Node m : c.members) ng->expansion_names[exit_name].push_back(g_.name_of[m]);
             kernel[ci]->set_grad_clip(g_.grad_clip);
-            ng->jit_log.push_back(std::format("{} {}", c.kind == Cluster::Kind::Chain ? "chain " : c.kind == Cluster::Kind::Pointwise ? "pointwise" : c.kind == Cluster::Kind::Merge ? std::format("merge[{}]", FusedMergedOp<A>::kind_name(c.merge_kind)) : "affine", line));
+            ng->jit_log.push_back(std::format("{} {}", c.kind == Cluster::Kind::Chain ? "chain " : c.kind == Cluster::Kind::Pointwise ? "pointwise" : c.kind == Cluster::Kind::Merge ? std::format("merge[{}]", FusedMergedOp<A>::kind_name(c.merge_kind)) : c.kind == Cluster::Kind::Unary ? std::format("unary[{}]", magic_enum::enum_name(c.unary_kind)) : "affine", line));
         }
 
         // phase 3: rebuild. New node for every untouched node (original position) and for every cluster (at its exit).
