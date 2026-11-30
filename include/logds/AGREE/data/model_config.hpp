@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "logds/AGREE/grad_engine/grad_clip.hpp"
 #include "logds/AGREE/utilities/params.hpp"
 #include "logds/AGREE/computation_graph/operands/structures/shape.hpp"
 
@@ -58,6 +59,7 @@ struct ModelConfig {
     std::vector<LossSpec> losses;
     OptimizerSpec optimizer;
     TrainingSpec training;
+    std::optional<GradClip> grad_clip;   // YAML `grad_clip`: absent = the tape's default policy (GradClip{}: contribution 2, node 5)
     std::map<std::string, std::vector<std::vector<double>>> data;  // named matrices (inputs and targets)
     std::string save, resume, dot;
 

@@ -444,6 +444,166 @@ TEST_CASE("identity einsum: removed from the graph, its readers read its operand
     CHECK_THROWS(tape->add_loss("u", LossFn<A>([](const A& p, const A*, const Backend<A>&) { return p; })));   // the removed node has no gradient entry point
 }
 
+TEST_CASE("EinsteinSum with zero operands: '->' parses; the JIT replaces it by a constant scalar 1", "[merge][jit][unary]") {
+    const NoPointwise guard;
+    const auto spec = EinsumSpec::parse("->", 0);
+    CHECK(spec.inputs.empty());
+    CHECK(spec.output.empty());
+    CHECK_THROWS(EinsumSpec::parse("i->i", 0));   // labels without operands
+    CHECK_THROWS(EinsumSpec::parse("", 0));
+    // Linear -> l1{32,3};  c = EinsteinSum() (a scalar);  t = einsum("bk,->bk", l1, c): the scalar 1 (empty product) leaves l1 unchanged
+    auto bd = base(GradClip::off());
+    lin(bd, "l1", 21);
+    bd.add_operation("EinsteinSum", "c", {}, {.params = {{"equation", "->"}}})
+        .add_operation("EinsteinSum", "t", {"l1", "c"}, {.params = {{"equation", "bk,->bk"}}});
+    const std::vector<std::string> ps = {"W_l1", "B_l1"};
+    const auto plain = run(bd, false, x, ps), fused = run(bd, true, x, ps);
+    std::string report;
+    for (auto& l : fused.log) report += "\n    " + l;
+    INFO("jit report:" << report);
+    CHECK(has(fused.log, "constant[EinsteinSum] c"));
+    CHECK(plain.out.at("t").size() == 96);
+    CHECK(fused.out.at("t") == plain.out.at("t"));   // scaling by the empty product changes nothing
+    CHECK(max_diff(plain.out, fused.out) <= 1e-5 * std::max(1.0, max_abs(plain.out)));
+    CHECK(max_diff(plain.grad, fused.grad) <= 1e-5 * std::max(1.0, max_abs(plain.grad)));
+    {   // scalar (0-D) sums must not crash: s = sum(l1) (0-D), t2 = s + c (both 0-D) -> s + 1
+        auto b2 = base(GradClip::off());
+        lin(b2, "l1", 21);
+        b2.add_operation("EinsteinSum", "c", {}, {.params = {{"equation", "->"}}})
+            .add_operation("EinsteinSum", "s", {"l1"}, {.params = {{"equation", "bk->"}}})
+            .add_operation("CellWiseSum", "t2", {"s", "c"});
+        const auto p2 = run(b2, false, x, ps), f2 = run(b2, true, x, ps);
+        CHECK(max_diff(p2.out, f2.out) <= 1e-5 * std::max(1.0, max_abs(p2.out)));
+        CHECK(max_diff(p2.grad, f2.grad) <= 1e-5 * std::max(1.0, max_abs(p2.grad)));
+    }
+    auto tape = bd.build(true);
+    CHECK_THROWS(tape->add_loss("c", LossFn<A>([](const A& p, const A*, const Backend<A>&) { return p; })));   // the removed node has no gradient entry point
+}
+
+TEST_CASE("CellWiseSum of two 0-D tensors is a plain scalar sum", "[merge][jit][unary]") {
+    const NoPointwise guard;
+    auto bd = base(GradClip::off());
+    lin(bd, "l1", 21);
+    bd.add_operation("EinsteinSum", "s1", {"l1"}, {.params = {{"equation", "bk->"}}})
+        .add_operation("EinsteinSum", "c", {}, {.params = {{"equation", "->"}}})
+        .add_operation("CellWiseSum", "t", {"s1", "c"});
+    const std::vector<std::string> ps = {"W_l1", "B_l1"};
+    const auto plain = run(bd, false, x, ps), fused = run(bd, true, x, ps);
+    REQUIRE(plain.out.at("t").size() == 1);
+    CHECK(max_diff(plain.out, fused.out) <= 1e-4);
+    CHECK(max_diff(plain.grad, fused.grad) <= 1e-5 * std::max(1.0, max_abs(plain.grad)));
+}
+
+TEST_CASE("CellWiseSum of two 0-D tensors is a scalar sum", "[merge][jit][unary]") {
+    const NoPointwise guard;
+    auto bd = base(GradClip::off());
+    lin(bd, "l1", 21);
+    bd.add_operation("EinsteinSum", "s1", {"l1"}, {.params = {{"equation", "bk->"}}})
+        .add_operation("EinsteinSum", "s2", {"l1", "l1"}, {.params = {{"equation", "bk,bk->"}}})
+        .add_operation("CellWiseSum", "t", {"s1", "s2"});
+    const std::vector<std::string> ps = {"W_l1", "B_l1"};
+    const auto plain = run(bd, false, x, ps), fused = run(bd, true, x, ps);
+    REQUIRE(plain.out.at("t").size() == 1);
+    CHECK(max_diff(plain.out, fused.out) <= 1e-4 * std::max(1.0, max_abs(plain.out)));
+    CHECK(max_diff(plain.grad, fused.grad) <= 1e-4 * std::max(1.0, max_abs(plain.grad)));
+}
+
+TEST_CASE("CellWiseSum / HadamardProduct with zero or one operand: constant, or the operand itself", "[merge][jit][unary]") {
+    const NoPointwise guard;
+    const std::vector<std::string> ps = {"W_l1", "B_l1"};
+    for (const char* kind : {"CellWiseSum", "HadamardProduct"}) {
+        const bool sum = std::string(kind) == "CellWiseSum";
+        {   // no operand: 0 for the sum, 1 for the product; read by an einsum that scales l1 by it
+            auto bd = base(GradClip::off());
+            lin(bd, "l1", 21);
+            bd.add_operation(kind, "c", {}).add_operation("EinsteinSum", "t", {"l1", "c"}, {.params = {{"equation", "bk,->bk"}}});
+            const auto plain = run(bd, false, x, ps), fused = run(bd, true, x, ps);
+            INFO(kind << " with no operand");
+            CHECK(has(fused.log, std::string("constant[") + kind + "] c = " + (sum ? "0" : "1")));
+            CHECK(max_diff(plain.out, fused.out) <= 1e-6);
+            CHECK(max_diff(plain.grad, fused.grad) <= 1e-6);
+            if (sum) for (float v : fused.out.at("t")) CHECK(v == 0.f);
+        }
+        {   // one operand: the node is its operand (removed when read), values and gradients unchanged
+            auto bd = base(GradClip::off());
+            lin(bd, "l1", 21);
+            bd.add_operation(kind, "u", {"l1"}).add_operation("ScalarAlgebra", "tail", {"u"}, {.params = {{"mode", "MUL"}, {"scalar", 2.0}}});
+            const auto plain = run(bd, false, x, ps), fused = run(bd, true, x, ps);
+            INFO(kind << " with one operand");
+            CHECK(has(fused.log, std::string("identity[") + kind + "] u"));
+            CHECK(max_diff(plain.out, fused.out) <= 1e-6);
+            CHECK(max_diff(plain.grad, fused.grad) <= 1e-6);
+        }
+        {   // one operand, nobody reads it (a sink): kept
+            auto bd = base(GradClip::off());
+            lin(bd, "l1", 21);
+            bd.add_operation(kind, "u", {"l1"});
+            const auto plain = run(bd, false, x, ps), fused = run(bd, true, x, ps);
+            CHECK_FALSE(has(fused.log, std::string("identity[") + kind));
+            CHECK(max_diff(plain.out, fused.out) <= 1e-6);
+            CHECK(max_diff(plain.grad, fused.grad) <= 1e-6);
+        }
+    }
+}
+
+TEST_CASE("0-D operands are ordinary scalars in CellWiseSum and HadamardProduct", "[merge][jit][unary]") {
+    const NoPointwise guard;
+    const std::vector<std::string> ps = {"W_l1", "B_l1"};
+    for (const char* kind : {"CellWiseSum", "HadamardProduct"}) {
+        auto bd = base(GradClip::off());
+        lin(bd, "l1", 21);
+        bd.add_operation("EinsteinSum", "s", {"l1"}, {.params = {{"equation", "bk->"}}})   // 0-D
+            .add_operation("EinsteinSum", "q", {"l1", "l1"}, {.params = {{"equation", "bk,bk->"}}})   // 0-D
+            .add_operation(kind, "t", {"s", "q"});
+        const auto plain = run(bd, false, x, ps), fused = run(bd, true, x, ps);
+        INFO(kind << " of two 0-D tensors");
+        CHECK(plain.out.at("t").size() == 1);
+        CHECK(max_diff(plain.out, fused.out) <= 1e-5 * std::max(1.0, max_abs(plain.out)));
+        CHECK(max_diff(plain.grad, fused.grad) <= 1e-5 * std::max(1.0, max_abs(plain.grad)));
+    }
+}
+
+TEST_CASE("one-operand nodes under active clipping: removed only where the gradients stay exact", "[merge][jit][unary]") {
+    const NoPointwise guard;
+    const std::vector<std::string> ps = {"W_l1", "B_l1"};
+    auto make = [&](const char* kind, int readers, const GradClip& clip) {
+        auto bd = base(clip);
+        lin(bd, "l1", 21);
+        if (std::string(kind) == "EinsteinSum") bd.add_operation(kind, "u", {"l1"}, {.params = {{"equation", "bk->bk"}}});
+        else bd.add_operation(kind, "u", {"l1"});
+        for (int r = 0; r < readers; ++r)
+            bd.add_operation("ScalarAlgebra", "p" + std::to_string(r), {"u"}, {.params = {{"mode", "MUL"}, {"scalar", 2.0 + r}}});
+        return bd;
+    };
+    for (const char* kind : {"EinsteinSum", "CellWiseSum", "HadamardProduct"}) {
+        INFO(kind);
+        {   // default clip {2, 5}, one reader: exact -> removed
+            auto bd = make(kind, 1, GradClip{});
+            const auto plain = run(bd, false, x, ps), fused = run(bd, true, x, ps);
+            CHECK(has(fused.log, std::string("identity[") + (std::string(kind) == "EinsteinSum" ? "einsum" : kind) + "] u"));
+            CHECK(max_diff(plain.grad, fused.grad) <= 1e-6);
+        }
+        {   // default clip, two readers: the sum of two clipped terms is clipped again by the node -> kept
+            auto bd = make(kind, 2, GradClip{});
+            const auto plain = run(bd, false, x, ps), fused = run(bd, true, x, ps);
+            CHECK_FALSE(has(fused.log, "identity["));
+            CHECK(max_diff(plain.grad, fused.grad) <= 1e-6);
+        }
+        {   // node clip below the contribution clip: not idempotent -> kept
+            auto bd = make(kind, 1, GradClip{5.0, 2.0});
+            const auto plain = run(bd, false, x, ps), fused = run(bd, true, x, ps);
+            CHECK_FALSE(has(fused.log, "identity["));
+            CHECK(max_diff(plain.grad, fused.grad) <= 1e-6);
+        }
+        {   // clipping off, two readers: removed
+            auto bd = make(kind, 2, GradClip::off());
+            const auto plain = run(bd, false, x, ps), fused = run(bd, true, x, ps);
+            CHECK(has(fused.log, "identity["));
+            CHECK(max_diff(plain.grad, fused.grad) <= 1e-6);
+        }
+    }
+}
+
 TEST_CASE("einsum merges stop at csf::kMaxOps leaves", "[merge][jit][unary]") {
     constexpr int kChain = 9;   // X and 9 matrices: 10 leaves if everything were merged
     auto bd = base(GradClip::off());

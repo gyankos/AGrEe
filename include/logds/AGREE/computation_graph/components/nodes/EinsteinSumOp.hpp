@@ -64,6 +64,7 @@ public:
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto sp = [this](const A& v) { return this->safe_softplus(v); };
         [[maybe_unused]] auto& out_t = *this->output_;
+        if (this->inputs_.empty()) { out_t.set_data(b.adds(b.zeros(IntShape{}), 1.0)); return this->output_; }   // "->": no operand, the empty product: a scalar 1 (the JIT normally replaces the node by a constant)
         std::vector<A> operands;
         for (std::size_t i = 0; i < this->inputs_.size(); ++i) {
             if constexpr (std::is_same_v<A, NdVec>) {   // a sparse-resident operand (Coo / Csf / RowSparse / Stream): shape only, the engine reads it through its pinned Coo (OperandCache::resident)

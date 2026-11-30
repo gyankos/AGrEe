@@ -14,6 +14,12 @@ EinsumSpec EinsumSpec::parse(const std::string& equation, std::size_t n) {
     const auto arrow = eq.find("->");
     const std::string lhs = eq.substr(0, arrow);
     EinsumSpec spec;
+    // zero operands: only the constant "->" (a scalar, no labels); the JIT rewrites such a node into a constant tensor
+    if (n == 0) {
+        if (arrow == std::string::npos || !lhs.empty() || eq.size() != 2)
+            throw ShapeValidationError(std::format("EinsteinSum: un nodo senza operandi accetta solo l'equazione '->' (ricevuta '{}').", equation));
+        return spec;
+    }
     for (std::size_t p = 0;;) {
         const auto q = lhs.find(',', p);
         spec.inputs.push_back(lhs.substr(p, q == std::string::npos ? std::string::npos : q - p));

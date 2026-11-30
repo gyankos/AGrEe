@@ -39,6 +39,8 @@ losses:                                      # mae | cross_entropy | focal | hub
   - {node: Sigmoid_Output,   type: mae,                  target: Y_sigmoid_mae}
   - {node: LeakyReLU_Output, type: mae,                  target: Y_leaky_mae}
 
+# gradient clipping (optional; omitted = the tape default {contribution: 2, node: 5}): `grad_clip: off`, or a map; an omitted field keeps its default, `off` / .inf disables one side
+# grad_clip: {contribution: 2.0, node: 5.0}
 training: {steps: 2000, max_norm: 0.5, log_every: 500, watch: K_Conv_Hidden, progress: true}   # progress: indicators bar (TTY only)
 
 data:

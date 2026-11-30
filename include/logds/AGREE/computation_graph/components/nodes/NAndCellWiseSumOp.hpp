@@ -26,7 +26,7 @@ public:
     }
 
     static Shape static_shape_inference([[maybe_unused]] const std::vector<Shape>& s, [[maybe_unused]] const OpParams& P) {
-        if (s.size() < 2) throw ShapeValidationError("La somma n-aria richiede almeno 2 tensori di input.");
+        if (s.empty()) return Shape{};    // empty sum: the scalar 0
         for (std::size_t i = 1; i < s.size(); ++i)
             if (!shapes_compatible(s[i], s[0]))
                 throw ShapeValidationError(std::format("Incoerenza geometrica nella somma cellulare. Tutte le forme devono coincidere. Rilevate differenze tra {} e {}.", repr(s[0]), repr(s[i])));
@@ -44,6 +44,8 @@ public:
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto sp = [this](const A& v) { return this->safe_softplus(v); };
         [[maybe_unused]] auto& out_t = *this->output_;
+        if (this->inputs_.empty()) { out_t.set_data(b.zeros(IntShape{})); return this->output_; }   // empty sum: a scalar 0 (the JIT replaces the node by a constant)
+        if (this->inputs_.size() == 1) { out_t.set_data(x(0)); return this->output_; }              // one term: the value itself (the JIT elides the node)
         if (this->sparse_merge_forward()) return this->output_;
         if (b.inplace()) {  // JIT mode: one block-wise pass into the persistent output (see ops/ew_fused.hpp)
             std::vector<const A*> ins;

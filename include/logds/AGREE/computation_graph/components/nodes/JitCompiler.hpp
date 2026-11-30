@@ -494,9 +494,29 @@ private:
                 if (std::find(v.begin(), v.end(), n) == v.end()) v.push_back(n);
             }
         std::unordered_set<int> elide;
+        std::unordered_map<int, double> constant_of;
+        // A one-operand node that computes its operand still CLIPS the gradient passing through it (contribution clip on each reader's term, node clip on their sum, contribution clip again
+        // towards the operand). Removing it is exact (same gradients as the plain tape) when clipping is off, or when ONE reader sends ONE term and clip_c(clip_n(clip_c(g))) == clip_c(g)
+        // (node >= contribution). Otherwise the node stays.
+        auto clip_exact = [&](const OpNode<A>& op) {
+            const auto it = readers.find(op.output().get());
+            if (it == readers.end()) return false;   // a sink: kept
+            if (!G.grad_clip.active()) return true;
+            if (!G.grad_clip.nested_idempotent() || it->second.size() != 1) return false;
+            const auto& rin = G.op_of[it->second[0]]->inputs();
+            return std::count_if(rin.begin(), rin.end(), [&](const auto& t) { return t.get() == op.output().get(); }) == 1;
+        };   // constant_of: zero-operand einsums (replaced by a constant tensor, not by an operand)
         for (Node n : G.nodes()) {
             const auto& op = *G.op_of[n];
-            if (op.type_name() != "EinsteinSum" || op.inputs().size() != 1 || !readers.contains(op.output().get())) continue;
+            if (op.inputs().empty() && readers.contains(op.output().get())) {   // no operand: "->" (empty product 1), an empty CellWiseSum (0), an empty HadamardProduct (1)
+                const std::string_view t = op.type_name();
+                const double v = t == "CellWiseSum" ? 0.0 : (t == "EinsteinSum" || t == "HadamardProduct") ? 1.0 : std::numeric_limits<double>::quiet_NaN();
+                if (!std::isnan(v)) { constant_of.emplace(G.graph.id(n), v); elide.insert(G.graph.id(n)); continue; }
+            }
+            if (op.inputs().size() == 1 && clip_exact(op) && (op.type_name() == "CellWiseSum" || op.type_name() == "HadamardProduct")) {
+                elide.insert(G.graph.id(n)); continue;   // one term / one factor: the node computes its operand (like the identity einsum)
+            }
+            if (op.type_name() != "EinsteinSum" || op.inputs().size() != 1 || !clip_exact(op)) continue;
             if (op.effective_params().get_string("grad_pattern", "off") == "on") continue;
             EinsumSpec spec;
             try { spec = EinsumSpec::parse(op.effective_params().get_string("equation", ""), 1); } catch (const std::exception&) { continue; }
@@ -513,10 +533,16 @@ private:
         try {
             for (Node n : G.topological_order()) {
                 const OpP& op = G.op_of[n];
+                if (constant_of.contains(G.graph.id(n))) {   // no operand: its readers read a constant scalar 1, the empty product (the empty product, a Parameter that needs no gradient; not registered by name)
+                    auto c = std::make_shared<Tensor<A>>(backend->adds(backend->zeros(IntShape{}), constant_of.at(G.graph.id(n))), G.name_of[n], false, to_shape(IntShape{}), TensorKind::Parameter);
+                    subst[op->output().get()] = c;
+                    log.push_back(std::format("constant[{}] {} = {} (removed; read by {} node(s))", op->type_name(), G.name_of[n], constant_of.at(G.graph.id(n)), readers.at(op->output().get()).size()));
+                    continue;
+                }
                 if (elide.contains(G.graph.id(n))) {
                     const TP src = resolve(op->inputs()[0]);
                     subst[op->output().get()] = src;
-                    log.push_back(std::format("identity[einsum] {} <- {} (removed; read by {} node(s))", G.name_of[n], src->name, readers.at(op->output().get()).size()));
+                    log.push_back(std::format("identity[{}] {} <- {} (removed; read by {} node(s))", op->type_name() == "EinsteinSum" ? "einsum" : std::string(op->type_name()), G.name_of[n], src->name, readers.at(op->output().get()).size()));
                     continue;
                 }
                 std::vector<TP> ins;
@@ -541,6 +567,7 @@ private:
         std::unordered_map<int, Node> new_of;
         for (Node n : G.nodes()) {   // insertion order, like the original
             const int id = G.graph.id(n);
+            if (constant_of.contains(id)) { ng->absorbed.emplace(G.name_of[n], "constant"); continue; }
             if (elide.contains(id)) {
                 const TP src = resolve(G.op_of[n]->inputs()[0]);
                 const auto pit = G.producer_of.find(src.get());

@@ -23,7 +23,7 @@ public:
     }
 
     static Shape static_shape_inference([[maybe_unused]] const std::vector<Shape>& s, [[maybe_unused]] const OpParams& P) {
-        if (s.size() < 2) throw ShapeValidationError("Il prodotto di Hadamard n-ario richiede almeno 2 tensori di input.");
+        if (s.empty()) return Shape{};    // empty product: the scalar 1
         for (std::size_t i = 1; i < s.size(); ++i)
             if (s[i] != s[0])
                 throw ShapeValidationError(std::format("Incoerenza geometrica nel prodotto di Hadamard. Tutte le forme devono coincidere. Rilevate differenze tra {} e {}.", repr(s[0]), repr(s[i])));
@@ -60,6 +60,8 @@ public:
                 }
             }
         }
+        if (this->inputs_.empty()) { out_t.set_data(b.adds(b.zeros(IntShape{}), 1.0)); return this->output_; }   // empty product: a scalar 1 (the JIT replaces the node by a constant)
+        if (this->inputs_.size() == 1) { out_t.set_data(x(0)); return this->output_; }                          // one factor: the value itself (the JIT elides the node)
         if (this->sparse_merge_forward()) return this->output_;
         if (b.inplace()) {  // JIT mode: one block-wise pass into the persistent output (see ops/ew_fused.hpp)
             std::vector<const A*> ins;
@@ -86,6 +88,7 @@ public:
         [[maybe_unused]] auto acc = [this](Tensor<A>& t, const A& g) { this->accumulate_grad(t, g); };
         [[maybe_unused]] auto sig = [this](const A& v) { return this->safe_sigmoid(v); };
         [[maybe_unused]] auto spd = [this](const A& v) { return this->safe_softplus_derivative(v); };
+        if (in.size() == 1) { if (in[0]->requires_grad) acc(*in[0], up); return; }   // the product of the other (no) factors is 1
         if constexpr (std::is_same_v<A, NdVec>) {
             if (const int k = sparse_factor(); k >= 0) {   // 2 inputs: the gradient of each is upstream times the other one
                 const std::size_t ks = static_cast<std::size_t>(k), ds = 1 - ks;

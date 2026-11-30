@@ -1,9 +1,38 @@
 #include <magic_enum/magic_enum.hpp>
+#include <limits>
 #include "logds/AGREE/data/model_config.hpp"
 
 #include "logds/AGREE/utilities/yaml_util.hpp"
 
 namespace logds::AGREE {
+
+namespace {
+// one bound of the clipping policy: a positive number, or off / inf / .inf (no clipping on that side)
+double clip_bound(const YAML::Node& n, const char* what) {
+    const std::string text = n.as<std::string>();
+    if (text == "off" || text == "inf" || text == ".inf" || text == ".Inf" || text == "none") return std::numeric_limits<double>::infinity();
+    double v = 0;
+    try { v = n.as<double>(); } catch (const std::exception&) { throw std::invalid_argument(std::string("grad_clip.") + what + ": a positive number or off, got '" + text + "'"); }
+    if (!(v > 0)) throw std::invalid_argument(std::string("grad_clip.") + what + " must be > 0 (or off), got '" + text + "'");
+    return v;
+}
+// `grad_clip: off` | `grad_clip: {contribution: c, node: n}`; an omitted field keeps its default (GradClip{}), an omitted block leaves the tape's default
+GradClip grad_clip_from_yaml(const YAML::Node& n) {
+    GradClip c;
+    if (n.IsScalar()) {
+        if (n.as<std::string>() != "off") throw std::invalid_argument("grad_clip: expected `off` or a map {contribution, node}");
+        return GradClip::off();
+    }
+    if (!n.IsMap()) throw std::invalid_argument("grad_clip: expected `off` or a map {contribution, node}");
+    for (auto&& kv : n) {
+        const std::string k = kv.first.as<std::string>();
+        if (k != "contribution" && k != "node") throw std::invalid_argument("grad_clip: unknown field '" + k + "' (contribution | node)");
+    }
+    if (n["contribution"]) c.contribution = clip_bound(n["contribution"], "contribution");
+    if (n["node"]) c.node = clip_bound(n["node"], "node");
+    return c;
+}
+}  // namespace
 
 std::shared_ptr<ModelConfig> ModelConfig::from_file(const std::string& path) {
     YAML::Node y = YAML::LoadFile(path);
@@ -48,6 +77,7 @@ std::shared_ptr<ModelConfig> ModelConfig::from_file(const std::string& path) {
         c->optimizer.name = o["name"].as<std::string>(c->optimizer.name);
         yaml::optimizer_params_from_yaml(o["params"], c->optimizer.params);
     }
+    if (auto g = y["grad_clip"]) c->grad_clip = grad_clip_from_yaml(g);
     if (auto t = y["training"]) {
         c->training.steps = t["steps"].as<std::size_t>(c->training.steps);
         c->training.log_every = t["log_every"].as<std::size_t>(0);

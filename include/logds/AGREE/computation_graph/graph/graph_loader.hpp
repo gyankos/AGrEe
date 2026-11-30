@@ -14,6 +14,7 @@ public:
         : cfg_(std::move(cfg)), b_(std::move(backend)), builder_(std::move(builder)) {}
 
     std::unique_ptr<GradientTape<A>> load() {
+        if (cfg_->grad_clip) builder_->set_grad_clip(*cfg_->grad_clip);   // before the operators: each one captures the policy when it is added
         for (auto& in : cfg_->inputs) builder_->register_input(in.name, in.shape);
         for (auto& p : cfg_->parameters) {
             if (p.init.type != "randn" && p.init.type != "zeros")
