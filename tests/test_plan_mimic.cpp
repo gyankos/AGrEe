@@ -206,3 +206,48 @@ TEST_CASE("plan fallbacks agree with NdVec::einsum on random dense queries", "[p
     std::printf("random plan equivalence: %d runs compared, %d declined\n", ran, declined);
     CHECK(ran > 400);
 }
+
+// Randomised equivalence with SPARSE operands: every query of the dense random test, with one random operand replaced by its COO twin (about 70% zeros). The plan (kernels off and on) must give the dense result.
+TEST_CASE("plan fallbacks agree with NdVec::einsum on random queries with a sparse operand", "[plan][plan_random_sparse]") {
+    memory::set_budget_for_test(0);
+    std::mt19937 g(4242); std::uniform_real_distribution<float> u(-1.f, 1.f), z(0.f, 1.f);
+    const bool saved = pl::ProgramEnv::get().opt.kernels;
+    int ran = 0, declined = 0, with_kernel = 0;
+    for (int it = 0; it < 300; ++it) {
+        const int nops = 2 + static_cast<int>(g() % 3), nlab = 2 + static_cast<int>(g() % 4);
+        std::int64_t ext[8]; for (int l = 0; l < nlab; ++l) ext[l] = 2 + static_cast<std::int64_t>(g() % 4);
+        std::string eq; std::vector<std::vector<std::int64_t>> shapes; std::uint32_t used = 0;
+        for (int k = 0; k < nops; ++k) {
+            std::uint32_t mine = 0; std::vector<std::int64_t> sh; const int r = 1 + static_cast<int>(g() % 3);
+            for (int a = 0; a < r; ++a) { const int l = static_cast<int>(g() % nlab); if (mine >> l & 1u) continue; mine |= 1u << l; eq += static_cast<char>('a' + l); sh.push_back(ext[l]); }
+            if (sh.empty()) { eq += 'a'; sh.push_back(ext[0]); mine |= 1u; }
+            used |= mine; shapes.push_back(sh); if (k + 1 < nops) eq += ',';
+        }
+        eq += "->"; for (int l = 0; l < nlab; ++l) if ((used >> l & 1u) && g() % 2 == 0) eq += static_cast<char>('a' + l);
+        INFO(eq);
+        const coo::Equation E = coo::parse_equation(eq); if (!E.valid) continue;
+        const std::size_t sp = g() % static_cast<std::size_t>(nops);
+        std::vector<NdVec> ops; std::vector<std::shared_ptr<coo::Coo>> coos; std::vector<coo::Arg> args;
+        for (std::size_t i = 0; i < shapes.size(); ++i) {
+            IntShape s(shapes[i].begin(), shapes[i].end()); std::size_t n = 1; for (auto e : shapes[i]) n *= static_cast<std::size_t>(e);
+            std::vector<float> v(n); for (auto& x : v) x = (i == sp && z(g) < 0.7f) ? 0.f : u(g); ops.push_back(NdVec(s, v));
+        }
+        for (std::size_t i = 0; i < ops.size(); ++i) {
+            coo::Arg a; a.dense = ops[i].values().data(); a.dense_dims.assign(ops[i].shape().begin(), ops[i].shape().end());
+            if (i == sp) { coos.push_back(std::make_shared<coo::Coo>(coo::Coo::from_dense(a.dense, a.dense_dims))); coo::Arg s; s.sparse = coos.back().get(); s.twin = a.dense; args.push_back(s); }
+            else args.push_back(a);
+        }
+        NdVec ref; try { ref = NdVec::einsum(E, ops); } catch (const std::exception&) { continue; }
+        for (const bool on : {false, true}) {
+            pl::ProgramEnv::get().opt.kernels = on;
+            rt::Output o; if (!pl::GeneralPlan::run(E, args, o)) { ++declined; continue; }
+            if (o.format != rt::Format::Dense) o.convert(rt::Format::Dense);
+            ++ran; REQUIRE(o.dense.size() == ref.size());
+            CHECK(compare(o.dense.data(), ref.values().data(), ref.size()) != Verdict::Differs);
+            if (on) { pl::Ctx cx; if (pl::Ctx::make(E, args, cx)) if (const pl::Program* pr = pl::GeneralPlan::plan_for(cx)) for (int i = 0; i < pr->nsteps; ++i) if (pr->steps[static_cast<std::size_t>(i)].kind == pl::StepKind::Kernel) { ++with_kernel; break; } }
+        }
+    }
+    pl::ProgramEnv::get().opt.kernels = saved;
+    std::printf("random sparse plan equivalence: %d runs compared, %d declined, %d plans with a Kernel step\n", ran, declined, with_kernel);
+    CHECK(ran > 300);
+}
