@@ -253,6 +253,17 @@ endif()
 file(GLOB LOGDS_ROUTE_SOURCES CONFIGURE_DEPENDS "${LOGDS_ROUTES_SRC}/*.cpp")
 list(REMOVE_ITEM LOGDS_SOURCES ${LOGDS_ROUTE_SOURCES})
 add_library(logds_routes OBJECT ${LOGDS_ROUTE_SOURCES})
+# the registration check is also a BUILD step that logds_routes depends on (every build, not only at configure time): an algorithm declared in a header and registered by no line stops the build, and a change of
+# any algorithm header or registration file re-runs the CMake configure (so a new file is globbed). Covers every route: the kernels, the dense-fused ones, the legacy.* / plan.* planner routes (algorithms/planner.hpp).
+if(Python3_Interpreter_FOUND)
+  file(GLOB LOGDS_ROUTE_HEADERS CONFIGURE_DEPENDS "${LOGDS_ROUTES_HDR}/*.hpp")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${LOGDS_ROUTE_HEADERS} ${LOGDS_ROUTE_SOURCES})
+  add_custom_target(logds_route_check
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/python/logds/AGREE/data_gen/check_algorithm_registration.py" "${LOGDS_ROUTES_HDR}" "${LOGDS_ROUTES_SRC}"
+    DEPENDS ${LOGDS_ROUTE_HEADERS} ${LOGDS_ROUTE_SOURCES}
+    COMMENT "checking that every algorithm is registered" VERBATIM)
+  add_dependencies(logds_routes logds_route_check)
+endif()
 target_include_directories(logds_routes PUBLIC include PRIVATE src)
 target_link_libraries(logds_routes PUBLIC logds_deps)
 logds_apply_cxx_standard(logds_routes)
@@ -289,7 +300,7 @@ target_include_directories(logds_routes PUBLIC $<TARGET_PROPERTY:logds_agree,INT
 # Drivers: each *.py file of the Python root folder is its own add_executable; tests are drivers too.
 # ---------------------------------------------------------------------------------------------------------------------
 if(LOGDS_BUILD_EXAMPLES)
-  foreach(ex main multiclause integration_test err_arch benchmark_nesy gradcheck test_jit bench_scalability bench_einsum bench_coo bench_coo_sort bench_tune cost_probe bench_highdim bench_overhead bench_mirror bench_scale bench_workloads tune_routes bench_engine bench_layouts bench_yaml calibrate bench_stats probe_visits probe_ss probe_plan probe_outer probe_kernel_cost probe_spgemm probe_overhead probe_precision probe_plan_cost bench_equation_ab bench_equation_ab_eq probe_decide_loop fit_plan_coeffs probe_warm_loop probe_order probe_dense_direct probe_dense_fit probe_mttkrp_plan probe_mkl_shape probe_mkl_batched probe_gemm_shape probe_fused_chain bench_dense_fused fit_gate probe_gated gbm_parity)
+  foreach(ex main multiclause integration_test err_arch benchmark_nesy gradcheck test_jit bench_scalability bench_einsum bench_coo bench_coo_sort bench_tune cost_probe bench_highdim bench_overhead bench_mirror bench_scale bench_workloads tune_routes bench_engine bench_layouts bench_yaml calibrate bench_stats probe_visits probe_ss probe_plan probe_outer probe_kernel_cost probe_spgemm probe_overhead probe_precision probe_plan_cost bench_equation_ab bench_equation_ab_eq probe_decide_loop fit_plan_coeffs dump_routes probe_warm_loop probe_order probe_dense_direct probe_dense_fit probe_mttkrp_plan probe_mkl_shape probe_mkl_batched probe_gemm_shape probe_fused_chain bench_dense_fused fit_gate probe_gated gbm_parity)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/examples/${ex}.cpp")
       add_executable(${ex} src/examples/${ex}.cpp)
       target_link_libraries(${ex} PRIVATE logds_agree)
