@@ -1,8 +1,10 @@
-# logds / AGREE — C++23 port
+# logds::AGrEe
 
-Port of the Python package `logds.AGREE` (tape autodiff over a DAG with fuzzy/boolean operators, optimisers, losses).
-All library classes live in **`namespace logds::AGREE`** (headers under `include/logds/AGREE/`); every Python script of the
-package root is a separate executable.
+This project provides some improvements over state-of-the-art Artificial Intelligence computation engines by ensuring proper support of sparse data for CPU computations.
+
+## Authors 
+
+ * Giacomo Bergami, PhD (2026-)
 
 ## Layout
 (one class → one file)
