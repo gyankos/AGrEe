@@ -36,7 +36,7 @@ struct FeatTable { logds::sync::Mutex mu; std::unordered_map<std::string, int> i
 FeatTable& ft() { static FeatTable t; return t; }
 // Immutable id-sorted view of the registered routes, republished (never edited) by register_route: readers on the decision path binary-search it with one atomic load, no lock.
 struct IdSnap { std::vector<std::pair<std::uint64_t, Route*>> v; };
-struct OrdSnap { std::vector<Route*> v; };   // the same routes in registration order
+struct OrdSnap { std::vector<Route*> v; std::array<std::vector<std::uint32_t>, kEqDeclared + 1> by_eq; };   // the same routes in registration order
 struct Reg { logds::sync::Mutex mu; std::vector<std::unique_ptr<Route>> routes; std::map<std::string, double> params; std::atomic<const IdSnap*> snap{nullptr}; std::atomic<const OrdSnap*> ord{nullptr}; std::vector<std::unique_ptr<IdSnap>> retired; std::vector<std::unique_ptr<OrdSnap>> retired_ord; };
 Reg& reg() { static Reg r; return r; }
 const std::map<std::string, double>& base_defaults() {
@@ -256,10 +256,17 @@ void register_route(Route rt) {
     if (replaced) return;
     rt.index = static_cast<std::uint32_t>(r.routes.size());
     r.routes.push_back(std::make_unique<Route>(std::move(rt)));
-    { auto on = std::make_unique<OrdSnap>(); for (auto& p : r.routes) on->v.push_back(p.get()); r.ord.store(on.get(), std::memory_order_release); r.retired_ord.push_back(std::move(on)); }
+    { auto on = std::make_unique<OrdSnap>(); for (auto& p : r.routes) on->v.push_back(p.get());
+      for (std::uint32_t c = 1; c <= kEqDeclared; ++c) for (std::uint32_t i = 0; i < on->v.size(); ++i) if (route_admits_equation(*on->v[i], c)) on->by_eq[c].push_back(i);   // the kernel index: the bucket of every declared equation, in registration order
+      r.ord.store(on.get(), std::memory_order_release); r.retired_ord.push_back(std::move(on)); }
     auto sn = std::make_unique<IdSnap>(); for (auto& p : r.routes) sn->v.emplace_back(p->id, p.get());
     std::sort(sn->v.begin(), sn->v.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     r.snap.store(sn.get(), std::memory_order_release); r.retired.push_back(std::move(sn));   // old snapshots stay alive: a concurrent reader never dangles
+}
+bool route_admits_equation(const Route& r, std::uint32_t cid) { return r.any_eq || (cid < 32 && ((r.eq_mask >> cid) & 1u)); }
+const std::vector<std::uint32_t>* eq_candidates(const Equation& E) {
+    const std::uint32_t c = E.cid; if (c == 0 || c > kEqDeclared) return nullptr;
+    const OrdSnap* o = reg().ord.load(std::memory_order_acquire); return o ? &o->by_eq[c] : nullptr;
 }
 const std::vector<Route*>& route_order() { static const std::vector<Route*> none; const OrdSnap* o = reg().ord.load(std::memory_order_acquire); return o ? o->v : none; }
 Route* find_route_by_id(std::uint64_t id) {
@@ -558,7 +565,10 @@ const GateMask* gate_mask(const Equation& E, const std::vector<Arg>& args, const
     const auto it = cache.find(sig);
     if (it != cache.end() && it->second->n == rs.size()) { ++g_gate_hit; return it->second.get(); }
     auto m = std::make_unique<GateMask>(); m->n = rs.size(); m->w.assign((rs.size() + 63) / 64, 0);
-    for (std::size_t i = 0; i < rs.size(); ++i) { const bool ap = probe_applies(rs[i], E, args); if (ap) m->w[i >> 6] |= std::uint64_t{1} << (i & 63); }
+    // cold path: the candidates of a declared equation (the kernel index), else every route; a route outside the candidates is not probed (its bit stays 0)
+    const std::vector<std::uint32_t>* cand = (&rs == &route_order()) ? eq_candidates(E) : nullptr;
+    if (cand) { for (const std::uint32_t i : *cand) if (probe_applies(rs[i], E, args)) m->w[i >> 6] |= std::uint64_t{1} << (i & 63); }
+    else for (std::size_t i = 0; i < rs.size(); ++i) { const bool ap = probe_applies(rs[i], E, args); if (ap) m->w[i >> 6] |= std::uint64_t{1} << (i & 63); }
     ++g_gate_build;
     if (cache.size() > 4096) cache.clear();
     return (cache[sig] = std::move(m)).get();

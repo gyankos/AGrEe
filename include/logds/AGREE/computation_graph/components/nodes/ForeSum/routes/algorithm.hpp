@@ -26,6 +26,7 @@
 #include <string_view>
 #include <vector>
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/routes.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/equation/equation_ids.hpp"
 namespace logds::AGREE::coo::routes {
 
 enum class Phase { Any, Fwd, Bwd };
@@ -69,6 +70,8 @@ template <Algorithm A> Route make_route() {
     r.name = std::string(A::name); r.family = std::string(A::family); r.native = A::native; r.phase = std::string(phase_label(A::phase));
     r.automatic = A::automatic; r.parallel = A::parallel; r.exploits_pattern = A::exploits_pattern;
     if constexpr (requires { A::dense_args; }) r.dense_args = A::dense_args;
+    // `equations`: the exact canonical equations (coo::EqId) the algorithm is written for; absent = a wildcard (a candidate for every equation). An undeclared equation is never prefiltered.
+    if constexpr (requires { A::equations; }) { r.any_eq = false; for (const coo::EqId id : A::equations) r.eq_mask |= 1u << static_cast<unsigned>(id); }
     r.probe = &A::probe; r.run = &A::run;
     for (const Term& t : A::library) r.library.emplace_back(t.feature);
     if constexpr (A::cold.size() > 0) {

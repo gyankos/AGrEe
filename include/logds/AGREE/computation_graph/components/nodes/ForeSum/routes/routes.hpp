@@ -158,7 +158,13 @@ struct Route {
     std::string phase = "any";                            // annotation: "fwd", "bwd" or "any" - the case the kernel was written for (documentation, reports, the learner's tags); not a restriction
     bool automatic = true;                                // eligible when the request does not name a route
     bool parallel = false;                                // the kernel honours current_threads(): `choose` offers it at 1 and at max_threads() threads (candidate "name@T")
+    std::uint32_t eq_mask = 0;                            // the exact canonical equations the route is written for: bit EqId (equation_ids.hpp). Only meaningful when !any_eq
+    bool any_eq = true;                                   // no declaration = a wildcard: a candidate for every equation (what every route was before the kernel index)
 };
+// The kernel index: the routes that can apply to a DECLARED canonical equation (an exact declaration or a wildcard), as positions in registration order. nullptr = the equation is not declared (EqId::Other / not compiled): every route is a
+// candidate. A prefilter, never an authority: a candidate is still probed; a route outside the bucket must not apply (tests/test_route_index.cpp checks it on every declared equation).
+const std::vector<std::uint32_t>* eq_candidates(const Equation& E);
+bool route_admits_equation(const Route& r, std::uint32_t cid);
 // threads: usable cores of THIS process (param threads.max when > 0, else the scheduler affinity mask, so `taskset -c 0` means 1). The kernels of a parallel route read current_threads() (set by run_routed).
 int max_threads();
 int current_threads();

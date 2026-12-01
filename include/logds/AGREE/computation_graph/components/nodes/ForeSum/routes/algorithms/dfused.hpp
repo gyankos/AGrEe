@@ -13,6 +13,7 @@ struct DfstarTraits {
     static constexpr std::string_view backward_of = "";
     static constexpr Phase phase = Phase::Any;
     static constexpr Witness witness = Witness{"sbx,sby,sbz->s", "D:3x4x5 D:3x4x6 D:3x4x2", false};
+    static constexpr std::array equations = {EqId::Star2, EqId::Star3, EqId::Star4};   // (the gradient einsums of a star input are other structures: undeclared, never prefiltered)
     static constexpr Format native = Format::Dense;
     static constexpr bool automatic = true, parallel = false, exploits_pattern = false, dense_args = true;   // reads the dense buffers (a sparse operand through its twin): no COO view needed
     static constexpr std::array library = {Term{"1"}, Term{"anumel"}, Term{"cells"}, Term{"out_far"}};
@@ -52,6 +53,7 @@ template <dense_fused::Kernel K> struct DfchainTraits {
     static constexpr std::string_view backward_of = "";
     static constexpr Phase phase = Phase::Any;
     static constexpr Witness witness = Witness{"ab,bc,cd->ad", "D:6x5 D:5x4 D:4x3", false};
+    static constexpr std::array equations = {EqId::Chain3};
     static constexpr Format native = Format::Dense;
     static constexpr bool automatic = false, parallel = false, exploits_pattern = false, dense_args = true;   // not automatic: measured not to beat one large library GEMM (dense_fused.hpp); the decision may still be asked to try it
     static constexpr std::array library = {Term{"1"}, Term{"anumel"}, Term{"cells"}, Term{"out_far"}};
