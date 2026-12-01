@@ -3,6 +3,9 @@
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/dense/dense_fused.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/ai/gate_meta.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/routes.hpp"
+#ifdef LOGDS_PLAN_FALLBACK
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/plan_general.hpp"
+#endif
 #include "logds/AGREE/computation_graph/operands/structures/layout.hpp"
 #include "logds/AGREE/computation_graph/operands/intermediate/csf.hpp"
 #include <algorithm>
@@ -11,6 +14,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <mutex>
 #include <string_view>
@@ -258,6 +262,20 @@ bool dense_fused_run(std::string_view equation, const std::vector<NdVec>& ops, N
     logds::sync::Guard<logds::sync::Mutex> lk(g_smu); g_stats.dense_fused++;
     return true;
 }
+#ifdef LOGDS_PLAN_FALLBACK
+// LOGDS_PLAN_FALLBACK (CMake option, off by default): the DENSE fallbacks (fused star kernels and the library path NdVec::einsum without a candidate mask) are replaced by the generalised plan
+// (plan.general: every policy of the dense program priced by the generic cost, with the registered-route Kernel steps on). A query the plan declines (more operands than it holds, diagonals ...) falls through to the old path.
+bool plan_fallback_run(std::string_view equation, const std::vector<NdVec>& ops, NdVec& out) {
+    const coo::Equation* Eq = coo::compile_equation(equation); if (!Eq || !Eq->valid || ops.empty()) return false;
+    std::vector<coo::Arg> args; args.reserve(ops.size());
+    for (const NdVec& o : ops) { if (!o.values().data()) return false; coo::Arg a; a.dense = o.values().data(); a.dense_dims.assign(o.shape().begin(), o.shape().end()); args.push_back(std::move(a)); }
+    coo::routes::Output r; coo::routes::plan::ProgramEnv::get();
+    if (!coo::routes::plan::GeneralPlan::run(*Eq, args, r) || r.format != coo::routes::Format::Dense) return false;
+    out = NdVec::uninitialised(IntShape(r.dims.begin(), r.dims.end()));
+    if (static_cast<std::size_t>(out.size()) != r.dense.size()) return false;
+    std::memcpy(out.values().data_for_overwrite(), r.dense.data(), r.dense.size() * sizeof(float)); return true;
+}
+#endif
 }  // namespace
 NdVec einsum_engine_run(std::string_view equation, const std::vector<NdVec>& operands, std::uint32_t mask, const std::vector<OperandCache*>* caches, EinsumDelivery* delivery) {
     // operands that hold no dense array (resident sparse values): only the Auto engine can read them through their views; when it declines (its cost model picked a dense route, the query is
@@ -288,6 +306,9 @@ NdVec einsum_engine_run(std::string_view equation, const std::vector<NdVec>& ope
         NdVec out; std::uint32_t lm = mask;
         if (einsum_auto_nd(equation, operands, mask, out, &lm, caches, delivery)) return out;
         if (any_resident) densify_resident();
+#ifdef LOGDS_PLAN_FALLBACK
+        if (lm == 0 && plan_fallback_run(equation, *ops, out)) return out;
+#endif
         if (lm == 0 && dense_fused_run(equation, *ops, out, caches)) return out;   // the operands are dense: fused star kernels (backends/dense_fused.hpp) before the library path
         return NdVec::einsum(equation, *ops, lm);   // declined: the legacy engine, without re-scanning the operands the gate already judged
     }

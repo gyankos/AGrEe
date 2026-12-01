@@ -8,6 +8,7 @@ option(LOGDS_USE_SUBMODULES "Build lemon / NumCpp / yaml-cpp / indicators from s
 option(LOGDS_WITH_TORCH     "Enable Backend<torch::Tensor> (needs libTorch: -DTorch_DIR=.../libtorch/share/cmake/Torch)" OFF)
 option(LOGDS_BUILD_PYTHON   "Build the nanobind module logds.AGREE.pipeline._core (C++ backends exposed to Python)" OFF)
 option(LOGDS_BUILD_EXAMPLES "Build the drivers of src/examples (one add_executable per Python root script)" ON)
+option(LOGDS_PLAN_FALLBACK "Replace the dense fallbacks of the einsum engine (fused star, NdVec::einsum without mask) by the generalised plan (plan.general); the old path remains behind it" OFF)
 option(LOGDS_BUILD_TESTS    "Build the Catch2 unit tests of tests/ (ctest discovers every TEST_CASE)" ON)
 set(LOGDS_CUDA_ROOT "" CACHE PATH "Optional CUDA toolkit root used together with LOGDS_WITH_TORCH (e.g. /usr/local/cuda-13.2)")
 
@@ -268,6 +269,9 @@ target_include_directories(logds_routes PUBLIC include PRIVATE src)
 target_link_libraries(logds_routes PUBLIC logds_deps)
 logds_apply_cxx_standard(logds_routes)
 add_library(logds_agree STATIC ${LOGDS_SOURCES})
+if(LOGDS_PLAN_FALLBACK)
+  target_compile_definitions(logds_agree PUBLIC LOGDS_PLAN_FALLBACK)
+endif()
 target_compile_definitions(logds_agree PRIVATE LOGDS_PROJECT_DIR="${CMAKE_CURRENT_SOURCE_DIR}")   # machine::config_path(): <project>/config/machine.conf
 target_sources(logds_agree INTERFACE $<TARGET_OBJECTS:logds_routes>)   # the registrations travel with the library into every executable / module that links it
 # 512-bit vectors for the transcendental kernels (GCC's default for AVX-512 targets is 256-bit); harmless where AVX-512 is absent.

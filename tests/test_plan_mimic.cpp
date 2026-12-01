@@ -164,3 +164,45 @@ TEST_CASE("plan Kernel step: chain3 fused kernel as a three-operand step", "[pla
     }
     pl::ProgramEnv::get().opt.kernels = saved;
 }
+
+// Randomised equivalence: many random einsum queries (1-4 operands, random label sharing, repeated-free, explicit outputs), dense operands. The fallbacks of the engine are the library path (NdVec::einsum) and the
+// plan fallbacks (plan.general, plan.dense_program, plan.tape_greedy); every one must give the same result (16 eps scaled by the magnitude), with PlanOptions::kernels off and on.
+TEST_CASE("plan fallbacks agree with NdVec::einsum on random dense queries", "[plan][plan_random]") {
+    memory::set_budget_for_test(0);
+    std::mt19937 g(2026); std::uniform_real_distribution<float> u(-1.f, 1.f);
+    const bool saved = pl::ProgramEnv::get().opt.kernels;
+    int ran = 0, declined = 0;
+    for (int it = 0; it < 400; ++it) {
+        const int nops = 1 + static_cast<int>(g() % 4), nlab = 2 + static_cast<int>(g() % 5);
+        std::int64_t ext[8]; for (int l = 0; l < nlab; ++l) ext[l] = 1 + static_cast<std::int64_t>(g() % 5);
+        std::string eq; std::vector<std::vector<std::int64_t>> shapes; std::uint32_t used = 0, cnt[8] = {};
+        for (int k = 0; k < nops; ++k) {
+            int r = 1 + static_cast<int>(g() % 3); std::uint32_t mine = 0; std::vector<std::int64_t> sh;
+            for (int a = 0; a < r; ++a) { int l; int tries = 0; do l = static_cast<int>(g() % nlab); while ((mine >> l & 1u) && ++tries < 20); if (mine >> l & 1u) continue; mine |= 1u << l; eq += static_cast<char>('a' + l); sh.push_back(ext[l]); ++cnt[l]; }
+            if (sh.empty()) { eq += 'a'; sh.push_back(ext[0]); ++cnt[0]; mine |= 1u; }
+            used |= mine; shapes.push_back(sh); if (k + 1 < nops) eq += ',';
+        }
+        eq += "->"; for (int l = 0; l < nlab; ++l) if ((used >> l & 1u) && (g() % 2 == 0 || cnt[l] == 1)) eq += static_cast<char>('a' + l);
+        INFO(eq);
+        // a label used by several operands must have one extent: operands were built from ext[] so it does
+        std::vector<NdVec> ops; std::vector<coo::Arg> args;
+        for (const auto& sh : shapes) { IntShape s(sh.begin(), sh.end()); std::size_t n = 1; for (auto e : sh) n *= static_cast<std::size_t>(e); std::vector<float> v(n); for (auto& x : v) x = u(g); ops.push_back(NdVec(s, v)); }
+        for (const NdVec& o : ops) { coo::Arg a; a.dense = o.values().data(); a.dense_dims.assign(o.shape().begin(), o.shape().end()); args.push_back(a); }
+        const coo::Equation E = coo::parse_equation(eq); if (!E.valid) continue;
+        NdVec ref; try { ref = NdVec::einsum(E, ops); } catch (const std::exception&) { continue; }
+        for (const bool on : {false, true}) {
+            pl::ProgramEnv::get().opt.kernels = on;
+            const auto check = [&](bool ok, rt::Output& o, const char* who) {
+                if (!ok) { ++declined; return; }
+                ++ran; INFO(who); REQUIRE(o.dense.size() == ref.size());
+                CHECK(compare(o.dense.data(), ref.values().data(), ref.size()) != Verdict::Differs);
+            };
+            { rt::Output o; const bool ok = pl::GeneralPlan::run(E, args, o); check(ok, o, "plan.general"); }
+            { rt::Output o; const bool ok = pl::DenseProgramPlan::run(E, args, o); check(ok, o, "plan.dense_program"); }
+            { rt::Output o; const bool ok = pl::TapeGreedyPlan::run(E, args, o); check(ok, o, "plan.tape_greedy"); }
+        }
+    }
+    pl::ProgramEnv::get().opt.kernels = saved;
+    std::printf("random plan equivalence: %d runs compared, %d declined\n", ran, declined);
+    CHECK(ran > 400);
+}
