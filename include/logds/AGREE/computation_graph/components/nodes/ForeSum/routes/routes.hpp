@@ -141,6 +141,7 @@ struct Route {
     std::uint32_t index = 0;                              // position in registration order (= the bit of the applicability mask), set at registration
     std::uint64_t probe_id = 0;                           // id52(probe_key): routes with the same non-zero id share ONE probe call per decision (0 = none), set at registration
     bool tspmm = false;                                   // the name starts with "tspmm." (set at registration)
+    bool planner = false;                                 // the name starts with "plan.": one planner strategy, forced (set at registration)
     std::uint64_t xfam = 0;                               // id of the route's expert family (experts::expert_family_id(name)), set at registration
     std::string name;                                     // unique, e.g. "batched.mkl.rowsparse"
     std::string family;                                   // the shape class the route belongs to (groups of the cross-validation, reports)

@@ -18,6 +18,7 @@
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/compiled/tape.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/dense/dense_fused.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/plan.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/routes.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/maths/dense_kernels.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/maths/tape_simd.hpp"
 #include "logds/AGREE/hw/machine.hpp"
@@ -53,9 +54,9 @@ struct CostCoeffs {
     }
 };
 struct PlanOptions {
-    bool hadamard = true, tilepack = true;
+    bool hadamard = true, tilepack = true, kernels = false;   // kernels: a pair with a sparse original operand may be run by a registered route (a Kernel step), chosen through the route ranking; off by default
     std::int64_t tile_min_bytes = 512 * 1024; double tile_min_intensity = 6.0;   // the tape's thresholds
-    std::uint32_t bits() const { return (hadamard ? 1u : 0u) | (tilepack ? 2u : 0u); }
+    std::uint32_t bits() const { return (hadamard ? 1u : 0u) | (tilepack ? 2u : 0u) | (kernels ? 4u : 0u); }
 };
 // everything a cost / rule needs besides the query: hardware, coefficients, options (read-only, set before the queries run)
 struct CostEnv { HwFeatures hw; CostCoeffs k; PlanOptions opt; std::uint32_t version = 1; };
@@ -66,6 +67,9 @@ struct StepPay {
     tape::TilePlan tp;                     // TilePack
     std::int64_t outer = 0, inner = 0;     // RowReduce [outer, inner]; Hadamard [S, N]
     std::int64_t batch = 1, M = 0, N = 0, K = 0;   // Gemm: [batch, M, K] x [batch, K, N] -> [batch, M, N], contiguous
+    std::uint64_t route_id = 0;            // Kernel: alg_id of the registered route that runs the pair (numeric identity; the name never appears here)
+    const Equation* sub = nullptr;         // Kernel: the interned pair equation the route is run on (its output labels are the output slot's axes)
+    double kernel_ns = 0;                  // Kernel: the route ranking's predicted time (ms) in ns, priced into ProgramCost (not a coefficient: the route models are fitted by tune_routes)
 };
 struct FusedPay {                          // FusedStar: the dense_fused kernel and the operand shapes it needs
     dense_fused::Kernel kernel = dense_fused::Kernel::None;
@@ -140,6 +144,19 @@ struct ProgKernels {
                 for (std::int64_t b = 0; b < sp.batch; ++b)
                     kernels::sgemm(false, false, static_cast<std::size_t>(sp.M), static_cast<std::size_t>(sp.N), static_cast<std::size_t>(sp.K), A + b * sp.M * sp.K, B + b * sp.K * sp.N, o + b * sp.M * sp.N, 0.f);
                 return true;
+            }
+            case StepKind::Kernel: {
+                const Route* r = find_route_by_id(sp.route_id); if (!r || !sp.sub || !r->run) return false;
+                std::vector<Arg> ar; ar.reserve(st.nin);
+                for (int j = 0; j < st.nin; ++j) {
+                    const int sl = st.in[static_cast<std::size_t>(j)];
+                    if (sl < c.nin) ar.push_back((*c.args)[static_cast<std::size_t>(sl)]);   // an original operand keeps its own storage (sparse, twin, dense)
+                    else { const Slot& s = p.slots[static_cast<std::size_t>(sl)]; Arg a; a.dense = w.read(p, sl); a.dense_dims.assign(s.dim.begin(), s.dim.begin() + s.rank); ar.push_back(std::move(a)); }   // an intermediate: dense
+                }
+                Output out; if (!r->run(*sp.sub, ar, out)) return false;
+                if (out.format != Format::Dense) out.convert(Format::Dense);
+                if (static_cast<std::int64_t>(out.dense.size()) != on) return false;
+                std::memcpy(o, out.dense.data(), static_cast<std::size_t>(on) * sizeof(float)); return true;
             }
             case StepKind::FusedStar: {
                 thread_local std::vector<std::vector<std::int64_t>> shapes;
@@ -231,6 +248,30 @@ inline bool make_tile(const Desc& A, const Desc& B, const Desc& C, std::uint64_t
     tp.M = dM; tp.N = dN; tp.K = dK; tp.bdepth = 0;
     for (std::uint64_t m = Bm; m; m &= m - 1) { const int l = std::countr_zero(m), d = tp.bdepth++; tp.bdim[d] = gdim[l]; tp.bsa[d] = label_stride(A, l); tp.bsb[d] = label_stride(B, l); tp.bsc[d] = label_stride(C, l); }
     return true;
+}
+// A pair with a sparse ORIGINAL operand may be run by a registered route: the pair equation is derived from the label ids (no text), interned (its canonical id keys the kernel index), and the route ranking
+// (`choose`: the experts / student / models of the registry) ranks the routes that apply to it; the best that is not the planner itself (legacy.* / plan.*: it would recurse) is the step. Plan-time only (the
+// plan is cached per signature); the run re-validates (a route that declines makes the program fail and the caller falls back).
+struct KernelPick { std::uint64_t route_id = 0; const Equation* sub = nullptr; double ns = 0; };
+inline bool kernel_pick(const Ctx& c, const Desc& A, const Desc& B, const Desc& C, KernelPick& kp) {
+    const auto sparse_original = [&](const Desc& D) { return D.slot < c.nin && (*c.args)[static_cast<std::size_t>(D.slot)].sparse != nullptr; };
+    if (!sparse_original(A) && !sparse_original(B)) return false;
+    const LabelList ins[2] = {{A.lab, A.rank}, {B.lab, B.rank}}; Equation R;
+    if (!derive_equation(*c.E, std::span<const LabelList>(ins, 2), LabelList{C.lab, C.rank}, R)) return false;
+    const Equation* sub = intern_equation(R); if (!sub) return false;
+    static const float dummy = 0.f;   // an intermediate does not exist at plan time: a dense operand of the right shape (the probes read headers, never the cells)
+    std::vector<Arg> ar; ar.reserve(2);
+    for (const Desc* D : {&A, &B}) {
+        if (sparse_original(*D)) { ar.push_back((*c.args)[static_cast<std::size_t>(D->slot)]); continue; }
+        Arg a; a.dense = (D->slot < c.nin) ? (*c.args)[static_cast<std::size_t>(D->slot)].dense : &dummy; if (D->slot < c.nin && !a.dense) a.dense = (*c.args)[static_cast<std::size_t>(D->slot)].twin;
+        a.dense_dims.assign(D->dim, D->dim + D->rank); ar.push_back(std::move(a));
+    }
+    Request req; req.want = Format::Dense;
+    for (const Candidate& cd : choose(*sub, ar, req)) {
+        if (!cd.rp || cd.rp->legacy || cd.rp->planner) continue;
+        kp = {cd.rp->id, sub, (cd.predicted_ms + cd.conversion_ms) * 1e6}; return true;
+    }
+    return false;
 }
 }  // namespace detail
 
@@ -408,8 +449,13 @@ template <class Order, class Rule> struct ProgramDecompose {
                 C = contiguous(seq, n, gdim);
             }
             const Pick pk = Rule::choose(A, Bj, C, inter, gdim, env);
+            detail::KernelPick kp; const bool kern = opt.kernels && detail::kernel_pick(c, A, Bj, C, kp);   // a registered route for a pair with a sparse original operand
             int produced = -1; StepPay* sp;
-            if (pk.kind == StepKind::Gemm) {
+            if (kern) {
+                const int cs = new_slot(C); if (cs < 0) return false; produced = cs;
+                if (!add_step(StepKind::Kernel, 2, A.slot, Bj.slot, cs, sp)) return false;
+                sp->route_id = kp.route_id; sp->sub = kp.sub; sp->kernel_ns = kp.ns;
+            } else if (pk.kind == StepKind::Gemm) {
                 // groups in ascending label id: batch (in both and still needed), M (A only), K (in both, contracted), N (B only)
                 const std::uint64_t Bm = A.mask & Bj.mask & inter, Km = A.mask & Bj.mask & ~inter, Mm = A.mask & ~Bj.mask, Nm = Bj.mask & ~A.mask;
                 std::uint8_t sA[kRank], sB[kRank], sC[kRank]; int nA = 0, nB = 0, nC = 0;
@@ -468,7 +514,7 @@ struct ProgramCost {
                 case StepKind::TilePack: { double m = static_cast<double>(sp.tp.M) * static_cast<double>(sp.tp.N) * static_cast<double>(sp.tp.K); for (int d = 0; d < sp.tp.bdepth; ++d) m *= static_cast<double>(sp.tp.bdim[d]); f[kTile] += m; break; }
                 case StepKind::Gemm: f[kCall] += static_cast<double>(sp.batch); f[kGemm] += static_cast<double>(sp.batch) * static_cast<double>(sp.M) * static_cast<double>(sp.N) * static_cast<double>(sp.K); break;
                 case StepKind::FusedStar: f[kFused] += 4.0 * c.anumel; break;
-                default: break;
+                default: break;   // Kernel: priced by `of` (the route ranking), not by a coefficient
             }
             if (out_bytes > env.hw.l3_bytes) f[kFar] += out_bytes;   // an intermediate that no longer fits the last-level cache is written far
         }
@@ -477,6 +523,7 @@ struct ProgramCost {
         double f[CostCoeffs::kCount]; features(p, c, env, f); const CostCoeffs& k = env.k;
         const auto kv = k.values();
         double ns = 0; for (std::size_t i = 0; i < CostCoeffs::kCount; ++i) ns += f[i] * kv[i];
+        for (int i = 0; i < p.nsteps; ++i) if (p.steps[static_cast<std::size_t>(i)].kind == StepKind::Kernel) ns += p.pay.s[static_cast<std::size_t>(i)].kernel_ns;
         return ns;
     }
 };

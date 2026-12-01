@@ -105,3 +105,36 @@ TEST_CASE("plan mimics the four fallbacks: every query a fallback takes, a plan 
     std::printf("%-22s", "equation"); for (auto& [c, k] : cols) std::printf(" %s", c.c_str()); std::printf("\n");
     for (auto& [e, r] : matrix) { std::printf("%-22s", e.c_str()); for (auto& [c, k] : cols) std::printf(" %*s", static_cast<int>(c.size()), r.count(c) ? name(r.at(c)) : "-"); std::printf("\n"); }
 }
+
+// A pair with a SPARSE original operand may be run by a registered route (StepKind::Kernel, PlanOptions::kernels): the plan must give the dense reference (within 16 eps) with the option on and off.
+TEST_CASE("plan Kernel step: sparse twins run through registered routes, same result as the dense reference", "[plan][plan_kernel]") {
+    memory::set_budget_for_test(0);
+    std::mt19937 g(11); std::uniform_real_distribution<float> u(-1.f, 1.f), z(0.f, 1.f);
+    struct Q { const char* eq; std::vector<std::vector<std::int64_t>> shapes; };
+    const std::vector<Q> qs = {{"ij,jk->ik", {{12, 9}, {9, 7}}}, {"bij,bjk->bik", {{3, 6, 5}, {3, 5, 4}}}, {"bi,ia,ac->bc", {{6, 8}, {8, 7}, {7, 5}}}};
+    const bool saved = pl::ProgramEnv::get().opt.kernels;
+    for (const Q& q : qs) {
+        INFO(q.eq);
+        std::vector<NdVec> ops; std::vector<std::shared_ptr<coo::Coo>> coos; std::vector<coo::Arg> dense_args, args;
+        for (std::size_t i = 0; i < q.shapes.size(); ++i) {
+            IntShape s(q.shapes[i].begin(), q.shapes[i].end()); std::size_t n = 1; for (auto e : q.shapes[i]) n *= static_cast<std::size_t>(e);
+            std::vector<float> v(n); for (auto& x : v) x = (i == 0 && z(g) < 0.8f) ? 0.f : u(g);   // operand 0 is ~80% zeros
+            ops.push_back(NdVec(s, v));
+        }
+        const coo::Equation E = coo::parse_equation(q.eq); REQUIRE(E.valid);
+        for (std::size_t i = 0; i < ops.size(); ++i) {
+            coo::Arg a; a.dense = ops[i].values().data(); a.dense_dims.assign(ops[i].shape().begin(), ops[i].shape().end()); dense_args.push_back(a);
+            if (i == 0) { coos.push_back(std::make_shared<coo::Coo>(coo::Coo::from_dense(a.dense, a.dense_dims))); coo::Arg s; s.sparse = coos.back().get(); s.twin = a.dense; args.push_back(s); }
+            else args.push_back(a);
+        }
+        const NdVec ref = NdVec::einsum(E, ops);
+        for (const bool on : {false, true}) {
+            pl::ProgramEnv::get().opt.kernels = on;
+            rt::Output o; if (!pl::GeneralPlan::run(E, args, o)) { CHECK(on); continue; }   // off: the plan may decline a sparse operand; on it must not be worse
+            if (o.format != rt::Format::Dense) o.convert(rt::Format::Dense);
+            REQUIRE(o.dense.size() == ref.size());
+            CHECK(compare(o.dense.data(), ref.values().data(), ref.size()) != Verdict::Differs);
+        }
+    }
+    pl::ProgramEnv::get().opt.kernels = saved;
+}

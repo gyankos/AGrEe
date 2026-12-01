@@ -29,7 +29,7 @@ inline constexpr int kMaxSteps = 24, kMaxSlots = 32, kMaxStepIn = kEqMaxOps;   /
 // how a tensor is held; a slot carries one, so intermediate and result formats are part of the plan
 enum class Layout : std::uint8_t { Dense, Coo, Csf, RowSparse, Stream };
 // the closed set of step strategies; `Naive` is the reference loop nest (tests, the last resort), the others are the kernels the fallbacks use
-enum class StepKind : std::uint8_t { Naive, RowReduce, Hadamard, Strided, TilePack, Gemm, SpMM, SparseJoin, FusedStar };
+enum class StepKind : std::uint8_t { Naive, RowReduce, Hadamard, Strided, TilePack, Gemm, SpMM, SparseJoin, FusedStar, Kernel };   // Kernel: a registered route (any kernel of the registry) merges two operands into one dense intermediate
 
 // The descriptors of ONE query, computed once per decision. The numbers are those of header_features (dflops = product of the label extents, ...).
 struct Ctx {
