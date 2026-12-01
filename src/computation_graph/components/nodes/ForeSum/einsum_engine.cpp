@@ -269,8 +269,10 @@ bool plan_fallback_run(std::string_view equation, const std::vector<NdVec>& ops,
     const coo::Equation* Eq = coo::compile_equation(equation); if (!Eq || !Eq->valid || ops.empty()) return false;
     std::vector<coo::Arg> args; args.reserve(ops.size());
     for (const NdVec& o : ops) { if (!o.values().data()) return false; coo::Arg a; a.dense = o.values().data(); a.dense_dims.assign(o.shape().begin(), o.shape().end()); args.push_back(std::move(a)); }
-    coo::routes::Output r; coo::routes::plan::ProgramEnv::get();
-    if (!coo::routes::plan::GeneralPlan::run(*Eq, args, r) || r.format != coo::routes::Format::Dense) return false;
+    coo::routes::Output r;
+    auto& opt = coo::routes::plan::ProgramEnv::get().opt; const bool was = opt.kernels; opt.kernels = true;   // the plan may use ANY registered kernel for a pair / the chain3 triple when the route ranking prices it below its own steps
+    const bool ok = coo::routes::plan::GeneralPlan::run(*Eq, args, r); opt.kernels = was;
+    if (!ok || r.format != coo::routes::Format::Dense) return false;
     out = NdVec::uninitialised(IntShape(r.dims.begin(), r.dims.end()));
     if (static_cast<std::size_t>(out.size()) != r.dense.size()) return false;
     std::memcpy(out.values().data_for_overwrite(), r.dense.data(), r.dense.size() * sizeof(float)); return true;

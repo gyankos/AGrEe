@@ -171,7 +171,7 @@ TEST_CASE("plan fallbacks agree with NdVec::einsum on random dense queries", "[p
     memory::set_budget_for_test(0);
     std::mt19937 g(2026); std::uniform_real_distribution<float> u(-1.f, 1.f);
     const bool saved = pl::ProgramEnv::get().opt.kernels;
-    int ran = 0, declined = 0;
+    int ran = 0, declined = 0, dense_kernel = 0;
     for (int it = 0; it < 400; ++it) {
         const int nops = 1 + static_cast<int>(g() % 4), nlab = 2 + static_cast<int>(g() % 5);
         std::int64_t ext[8]; for (int l = 0; l < nlab; ++l) ext[l] = 1 + static_cast<std::int64_t>(g() % 5);
@@ -197,13 +197,14 @@ TEST_CASE("plan fallbacks agree with NdVec::einsum on random dense queries", "[p
                 ++ran; INFO(who); REQUIRE(o.dense.size() == ref.size());
                 CHECK(compare(o.dense.data(), ref.values().data(), ref.size()) != Verdict::Differs);
             };
-            { rt::Output o; const bool ok = pl::GeneralPlan::run(E, args, o); check(ok, o, "plan.general"); }
+            { rt::Output o; const bool ok = pl::GeneralPlan::run(E, args, o); check(ok, o, "plan.general");
+              if (on && ok) { pl::Ctx cx; if (pl::Ctx::make(E, args, cx)) if (const pl::Program* pr = pl::GeneralPlan::plan_for(cx)) for (int i = 0; i < pr->nsteps; ++i) if (pr->steps[static_cast<std::size_t>(i)].kind == pl::StepKind::Kernel) { ++dense_kernel; break; } } }
             { rt::Output o; const bool ok = pl::DenseProgramPlan::run(E, args, o); check(ok, o, "plan.dense_program"); }
             { rt::Output o; const bool ok = pl::TapeGreedyPlan::run(E, args, o); check(ok, o, "plan.tape_greedy"); }
         }
     }
     pl::ProgramEnv::get().opt.kernels = saved;
-    std::printf("random plan equivalence: %d runs compared, %d declined\n", ran, declined);
+    std::printf("random plan equivalence: %d runs compared, %d declined, %d dense plans with a Kernel step\n", ran, declined, dense_kernel);
     CHECK(ran > 400);
 }
 
@@ -250,4 +251,28 @@ TEST_CASE("plan fallbacks agree with NdVec::einsum on random queries with a spar
     pl::ProgramEnv::get().opt.kernels = saved;
     std::printf("random sparse plan equivalence: %d runs compared, %d declined, %d plans with a Kernel step\n", ran, declined, with_kernel);
     CHECK(ran > 300);
+}
+
+// Dense pairs of realistic size: the registered route is used only when the ranking prices it below the plan's own step. Reported (not asserted: it depends on the fitted models), the result is checked.
+TEST_CASE("plan Kernel step: dense pairs at size, route chosen only when priced below the plan's own step", "[plan][plan_kernel][plan_kernel_dense]") {
+    memory::set_budget_for_test(0);
+    std::mt19937 g(9); std::uniform_real_distribution<float> u(-1.f, 1.f);
+    struct Q { const char* eq; std::vector<std::vector<std::int64_t>> shapes; };
+    const std::vector<Q> qs = {{"ij,jk->ik", {{256, 256}, {256, 256}}}, {"bij,bjk->bik", {{8, 64, 64}, {8, 64, 64}}}, {"sa,sb,sc->s", {{4096, 16}, {4096, 16}, {4096, 16}}}, {"ab,bc,cd->ad", {{128, 128}, {128, 128}, {128, 128}}}};
+    const bool saved = pl::ProgramEnv::get().opt.kernels;
+    for (const Q& q : qs) {
+        INFO(q.eq);
+        std::vector<NdVec> ops; std::vector<coo::Arg> args;
+        for (const auto& sh : q.shapes) { IntShape s(sh.begin(), sh.end()); std::size_t n = 1; for (auto e : sh) n *= static_cast<std::size_t>(e); std::vector<float> v(n); for (auto& x : v) x = u(g); ops.push_back(NdVec(s, v)); }
+        for (const NdVec& o : ops) { coo::Arg a; a.dense = o.values().data(); a.dense_dims.assign(o.shape().begin(), o.shape().end()); args.push_back(a); }
+        const coo::Equation E = coo::parse_equation(q.eq); REQUIRE(E.valid);
+        const NdVec ref = NdVec::einsum(E, ops);
+        pl::ProgramEnv::get().opt.kernels = true;
+        rt::Output o; REQUIRE(pl::GeneralPlan::run(E, args, o)); REQUIRE(o.dense.size() == ref.size());
+        CHECK(compare(o.dense.data(), ref.values().data(), ref.size()) != Verdict::Differs);
+        pl::Ctx cx; REQUIRE(pl::Ctx::make(E, args, cx)); const pl::Program* pr = pl::GeneralPlan::plan_for(cx); REQUIRE(pr);
+        int nk = 0; for (int i = 0; i < pr->nsteps; ++i) nk += pr->steps[static_cast<std::size_t>(i)].kind == pl::StepKind::Kernel;
+        std::printf("dense %-14s steps=%d kernel steps=%d\n", q.eq, pr->nsteps, nk);
+    }
+    pl::ProgramEnv::get().opt.kernels = saved;
 }

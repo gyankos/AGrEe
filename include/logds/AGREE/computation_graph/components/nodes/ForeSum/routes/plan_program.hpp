@@ -253,11 +253,10 @@ inline bool make_tile(const Desc& A, const Desc& B, const Desc& C, std::uint64_t
 // (`choose`: the experts / student / models of the registry) ranks the routes that apply to it; the best that is not the planner itself (legacy.* / plan.*: it would recurse) is the step. Plan-time only (the
 // plan is cached per signature); the run re-validates (a route that declines makes the program fail and the caller falls back).
 struct KernelPick { std::uint64_t route_id = 0; const Equation* sub = nullptr; double ns = 0; };
-inline bool kernel_pick(const Ctx& c, const Desc* D, int n, const Desc& C, KernelPick& kp) {
+inline bool kernel_pick(const Ctx& c, const Desc* D, int n, const Desc& C, double own_ns, KernelPick& kp) {
     const auto sparse_original = [&](const Desc& L) { return L.slot < c.nin && (*c.args)[static_cast<std::size_t>(L.slot)].sparse != nullptr; };
     LabelList ins[3]; if (n < 2 || n > 3) return false;
     bool any_sparse = false; for (int i = 0; i < n; ++i) { ins[i] = LabelList{D[i].lab, D[i].rank}; any_sparse |= sparse_original(D[i]); }
-    if (n == 2 && !any_sparse) return false;   // a dense pair is the planner's own business (Gemm / TilePack / Strided)
     Equation R;
     if (!derive_equation(*c.E, std::span<const LabelList>(ins, static_cast<std::size_t>(n)), LabelList{C.lab, C.rank}, R)) return false;
     const Equation* sub = intern_equation(R); if (!sub) return false;
@@ -273,9 +272,18 @@ inline bool kernel_pick(const Ctx& c, const Desc* D, int n, const Desc& C, Kerne
     Request req; req.want = Format::Dense;
     for (const Candidate& cd : choose(*sub, ar, req)) {
         if (!cd.rp || cd.rp->legacy || cd.rp->planner) continue;
-        kp = {cd.rp->id, sub, (cd.predicted_ms + cd.conversion_ms) * 1e6}; return true;
+        kp = {cd.rp->id, sub, (cd.predicted_ms + cd.conversion_ms) * 1e6};
+        // a sparse original operand has no plan step of its own (the Kernel step IS the way to run it); a dense pair / the chain3 triple must beat the plan's own steps (own_ns) under the same ranking
+        return any_sparse || kp.ns < own_ns;
     }
     return false;
+}
+// the plan's own price of a dense pair (Gemm / TilePack / Strided step: the multiply-adds over the union of the labels at the fitted rates, plus the step and call overheads; permutation passes are not
+// counted, which favours the plan's own step: a registered route has to be clearly cheaper)
+inline double own_pair_ns(const Desc& A, const Desc& B, StepKind k, const std::int64_t* gdim, const CostCoeffs& cf) {
+    double macs = 1; for (std::uint64_t m = A.mask | B.mask; m; m &= m - 1) macs *= static_cast<double>(gdim[std::countr_zero(m)]);
+    const double rate = k == StepKind::Gemm ? cf.gemm_mac_ns : k == StepKind::TilePack ? cf.tile_mac_ns : cf.strided_mac_ns;
+    return macs * rate + cf.step_ns + cf.call_ns;
 }
 }  // namespace detail
 
@@ -442,7 +450,7 @@ template <class Order, class Rule> struct ProgramDecompose {
             Desc act[kEqMaxOps]; for (int i = 0; i < na; ++i) act[i] = pool[static_cast<std::size_t>(active[i])];
             if (opt.kernels && na == 3) {   // the last three operands as ONE fused chain3 kernel (a registered route; dense, canonical ab,bc,cd->ad)
                 detail::KernelPick k3;
-                if (detail::kernel_pick(c, act, 3, outL, k3)) {
+                if (detail::kernel_pick(c, act, 3, outL, std::numeric_limits<double>::infinity(), k3)) {
                     const int rs = new_slot(outL); if (rs < 0) return false;
                     StepPay* sp3; if (!add_step(StepKind::Kernel, 3, act[0].slot, act[1].slot, rs, sp3)) return false;
                     p.steps[static_cast<std::size_t>(p.nsteps - 1)].in[2] = static_cast<std::int8_t>(act[2].slot);
@@ -462,7 +470,7 @@ template <class Order, class Rule> struct ProgramDecompose {
                 C = contiguous(seq, n, gdim);
             }
             const Pick pk = Rule::choose(A, Bj, C, inter, gdim, env);
-            detail::KernelPick kp; const bool kern = opt.kernels && detail::kernel_pick(c, std::array<Desc, 2>{A, Bj}.data(), 2, C, kp);   // a registered route for a pair with a sparse original operand
+            detail::KernelPick kp; const bool kern = opt.kernels && detail::kernel_pick(c, std::array<Desc, 2>{A, Bj}.data(), 2, C, detail::own_pair_ns(A, Bj, pk.kind, gdim, env.k), kp);   // a registered route for a pair with a sparse original operand
             int produced = -1; StepPay* sp;
             if (kern) {
                 const int cs = new_slot(C); if (cs < 0) return false; produced = cs;
