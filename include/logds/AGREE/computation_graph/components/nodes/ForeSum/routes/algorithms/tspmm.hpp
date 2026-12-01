@@ -8,6 +8,7 @@
 namespace logds::AGREE::coo::routes::algo {
 
 template <tspmm::Kernel K> struct TspmmTraits {   // out[b,c,:] = sum_r S[b,r,c] G[b,r,:]: the backward of a sparse input, dD = X^T g
+    static constexpr auto equations = kEqNone;   // the backward of a batched product: undeclared structures
     static constexpr bool L1 = K == tspmm::Kernel::L1Workspace;
     static constexpr std::string_view name = L1 ? "tspmm.l1ws.dense" : "tspmm.csc.dense";
     static constexpr std::string_view family = "tspmm", inputs = "transposed product: sparse S[b,r,c] (identity order, any stored order) x dense G[b,r,n] -> dense [b,c,n]";

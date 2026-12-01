@@ -8,6 +8,7 @@
 namespace logds::AGREE::coo::routes::algo {
 
 struct SddmmPatternTraits {   // the gradient of a fixed-mask sparse parameter: only the cells of the output pattern are computed
+    static constexpr auto equations = kEqNone;   // the gradient of a sparse parameter: undeclared structures only
     static constexpr std::string_view name = "sddmm.pattern.dense", family = "sddmm";
     static constexpr std::string_view inputs = "dense operands (>= 2) + an output pattern (Request::out_pattern); result dense, zero outside the pattern";
     static constexpr std::string_view summary = "sampled dense-dense product generalised: out[c] = sum over contracted labels of the product of the operands at the stored cells; >= 3 operands: dense intermediate first, then one binary pattern product; contiguous contraction by SIMD dot rows";
@@ -32,6 +33,7 @@ struct SddmmPatternAlg : SddmmPatternTraits {   // the gradient of a fixed-mask 
 // NEW (separate from sddmm.pattern.dense, which is unchanged): the same pattern product with a blocked dot kernel for the backward pass - four consecutive stored cells that share the A row (cells are sorted by
 // output key) are computed together from one load of the A vector, and the B rows of the next cells are prefetched (random column indices defeat the hardware prefetcher).
 struct SddmmBlockedTraits {
+    static constexpr auto equations = kEqNone;   // the gradient of a sparse parameter: undeclared structures only
     static constexpr std::string_view name = "sddmm.blocked.dense", family = "sddmm.blocked";
     static constexpr std::string_view inputs = SddmmPatternTraits::inputs;
     static constexpr std::string_view summary = "pattern-restricted einsum, blocked dot kernel: four stored cells sharing the A row per pass (one A load, four FMA chains), software prefetch of the next B rows; same results as sddmm.pattern.dense";
@@ -55,6 +57,7 @@ struct SddmmBlockedAlg : SddmmBlockedTraits {
 // time (panel x MB floats, ~1 MB in L2) with the vendor sgemm, and only the stored cells are gathered into the output. No full dense product is ever held, and the FMA work runs at GEMM rate; it pays when the pattern is
 // dense enough that nnz*N dot products cost more than cells*N of GEMM (the cost term pat_dflops). Other equations fall back to the dot kernel.
 struct SddmmTiledTraits {
+    static constexpr auto equations = kEqNone;   // the gradient of a sparse parameter: undeclared structures only
     static constexpr std::string_view name = "sddmm.tiled.dense", family = "sddmm.tiled";
     static constexpr std::string_view inputs = SddmmPatternTraits::inputs;
     static constexpr std::string_view summary = "pattern-restricted einsum, row-panel GEMM + gather of the stored cells (L2-sized panels, no full dense product); same results as sddmm.pattern.dense";
@@ -76,6 +79,7 @@ struct SddmmTiledAlg : SddmmTiledTraits {
 
 // NEW: cell-vectorised pattern product for short contractions: one SIMD lane per stored cell, a gather of both operands per contraction index and one FMA; no horizontal reduction per cell.
 struct SddmmCellvecTraits {
+    static constexpr auto equations = kEqNone;   // the gradient of a sparse parameter: undeclared structures only
     static constexpr std::string_view name = "sddmm.cellvec.dense", family = "sddmm.cellvec";
     static constexpr std::string_view inputs = SddmmPatternTraits::inputs;
     static constexpr std::string_view summary = "pattern-restricted einsum, cell-vectorised gather-FMA (a vector of stored cells, one gather pair + FMA per contraction index, no per-cell reduction); same results as sddmm.pattern.dense up to summation order";
@@ -97,6 +101,7 @@ struct SddmmCellvecAlg : SddmmCellvecTraits {
 
 // NEW route sddmm.pattern.coo: compact result (a Coo over the pattern's cells, native Coo): the dot kernel of sddmm.pattern.dense without the dense output (no zero-fill of rows*cols floats, no scatter)
 struct SddmmCooTraits {
+    static constexpr auto equations = kEqNone;   // the gradient of a sparse parameter: undeclared structures only
     static constexpr std::string_view name = "sddmm.pattern.coo", family = "sddmm.coo";
     static constexpr std::string_view inputs = SddmmPatternTraits::inputs;
     static constexpr std::string_view summary = "compact result (a Coo over the pattern's cells, native Coo): the dot kernel of sddmm.pattern.dense without the dense output (no zero-fill of rows*cols floats, no scatter)";
@@ -118,6 +123,7 @@ struct SddmmCooAlg : SddmmCooTraits {
 
 // NEW route sddmm.blocked.coo: compact (Coo) result with the blocked dot kernel (4 cells sharing the A row, prefetch)
 struct SddmmBlockedCooTraits {
+    static constexpr auto equations = kEqNone;   // the gradient of a sparse parameter: undeclared structures only
     static constexpr std::string_view name = "sddmm.blocked.coo", family = "sddmm.blocked.coo";
     static constexpr std::string_view inputs = SddmmPatternTraits::inputs;
     static constexpr std::string_view summary = "compact (Coo) result with the blocked dot kernel (4 cells sharing the A row, prefetch)";
@@ -139,6 +145,7 @@ struct SddmmBlockedCooAlg : SddmmBlockedCooTraits {
 
 // NEW route sddmm.cellvec.coo: compact (Coo) result with the cell-vectorised gather-FMA kernel, which reads a strided contraction directly (no operand transposes)
 struct SddmmCellvecCooTraits {
+    static constexpr auto equations = kEqNone;   // the gradient of a sparse parameter: undeclared structures only
     static constexpr std::string_view name = "sddmm.cellvec.coo", family = "sddmm.cellvec.coo";
     static constexpr std::string_view inputs = SddmmPatternTraits::inputs;
     static constexpr std::string_view summary = "compact (Coo) result with the cell-vectorised gather-FMA kernel, which reads a strided contraction directly (no operand transposes)";
@@ -160,6 +167,7 @@ struct SddmmCellvecCooAlg : SddmmCellvecCooTraits {
 
 // NEW route sddmm.colsorted.dense: blocked dot kernel over the cells in B-row order (a B row stays hot, the A rows stream: the CSC counterpart of the blocked kernel), dense result
 struct SddmmColsortedDenseTraits {
+    static constexpr auto equations = kEqNone;   // the gradient of a sparse parameter: undeclared structures only
     static constexpr std::string_view name = "sddmm.colsorted.dense", family = "sddmm.colsorted";
     static constexpr std::string_view inputs = SddmmPatternTraits::inputs;
     static constexpr std::string_view summary = "blocked dot kernel over the cells in B-row order (a B row stays hot, the A rows stream: the CSC counterpart of the blocked kernel), dense result";
@@ -181,6 +189,7 @@ struct SddmmColsortedDenseAlg : SddmmColsortedDenseTraits {
 
 // NEW route sddmm.colsorted.coo: blocked dot kernel over the cells in B-row order, compact (Coo) result
 struct SddmmColsortedCooTraits {
+    static constexpr auto equations = kEqNone;   // the gradient of a sparse parameter: undeclared structures only
     static constexpr std::string_view name = "sddmm.colsorted.coo", family = "sddmm.colsorted.coo";
     static constexpr std::string_view inputs = SddmmPatternTraits::inputs;
     static constexpr std::string_view summary = "blocked dot kernel over the cells in B-row order, compact (Coo) result";
@@ -202,6 +211,7 @@ struct SddmmColsortedCooAlg : SddmmColsortedCooTraits {
 
 // NEW route sddmm.fused.dense: 3+ operands, no dense intermediate: every stored cell walks all contracted labels; dense result
 struct SddmmFusedDenseTraits {
+    static constexpr auto equations = kEqNone;   // the gradient of a sparse parameter: undeclared structures only
     static constexpr std::string_view name = "sddmm.fused.dense", family = "sddmm.fused";
     static constexpr std::string_view inputs = "dense operands (>= 3) + an output pattern (Request::out_pattern); result dense, zero outside the pattern";
     static constexpr std::string_view summary = "3+ operands, no dense intermediate: every stored cell walks all contracted labels; dense result";
@@ -222,6 +232,7 @@ struct SddmmFusedDenseAlg : SddmmFusedDenseTraits {
 
 // NEW route sddmm.fused.coo: 3+ operands, no dense intermediate, compact (Coo) result
 struct SddmmFusedCooTraits {
+    static constexpr auto equations = kEqNone;   // the gradient of a sparse parameter: undeclared structures only
     static constexpr std::string_view name = "sddmm.fused.coo", family = "sddmm.fused.coo";
     static constexpr std::string_view inputs = "dense operands (>= 3) + an output pattern (Request::out_pattern); result a Coo over the pattern's cells";
     static constexpr std::string_view summary = "3+ operands, no dense intermediate, compact (Coo) result";
@@ -242,6 +253,7 @@ struct SddmmFusedCooAlg : SddmmFusedCooTraits {
 
 // NEW route sddmm.strip.dense: blocked dot kernel over the contraction in chunks of 512 floats (long contractions stay in L1), dense result
 struct SddmmStripDenseTraits {
+    static constexpr auto equations = kEqNone;   // the gradient of a sparse parameter: undeclared structures only
     static constexpr std::string_view name = "sddmm.strip.dense", family = "sddmm.strip";
     static constexpr std::string_view inputs = SddmmPatternTraits::inputs;
     static constexpr std::string_view summary = "blocked dot kernel over the contraction in chunks of 512 floats (long contractions stay in L1), dense result";
@@ -263,6 +275,7 @@ struct SddmmStripDenseAlg : SddmmStripDenseTraits {
 
 // NEW route sddmm.strip.coo: strip-mined blocked dot kernel, compact (Coo) result
 struct SddmmStripCooTraits {
+    static constexpr auto equations = kEqNone;   // the gradient of a sparse parameter: undeclared structures only
     static constexpr std::string_view name = "sddmm.strip.coo", family = "sddmm.strip.coo";
     static constexpr std::string_view inputs = SddmmPatternTraits::inputs;
     static constexpr std::string_view summary = "strip-mined blocked dot kernel, compact (Coo) result";
@@ -284,6 +297,7 @@ struct SddmmStripCooAlg : SddmmStripCooTraits {
 
 // NEW route sddmm.tilemask.dense: block-masked GEMM: only the 32x64 tiles that hold a stored cell are multiplied (sgemm per tile), the cells are gathered from the tile; dense result
 struct SddmmTilemaskDenseTraits {
+    static constexpr auto equations = kEqNone;   // the gradient of a sparse parameter: undeclared structures only
     static constexpr std::string_view name = "sddmm.tilemask.dense", family = "sddmm.tilemask";
     static constexpr std::string_view inputs = SddmmPatternTraits::inputs;
     static constexpr std::string_view summary = "block-masked GEMM: only the 32x64 tiles that hold a stored cell are multiplied (sgemm per tile), the cells are gathered from the tile; dense result";
@@ -305,6 +319,7 @@ struct SddmmTilemaskDenseAlg : SddmmTilemaskDenseTraits {
 
 // NEW route sddmm.tilemask.coo: block-masked GEMM, compact (Coo) result
 struct SddmmTilemaskCooTraits {
+    static constexpr auto equations = kEqNone;   // the gradient of a sparse parameter: undeclared structures only
     static constexpr std::string_view name = "sddmm.tilemask.coo", family = "sddmm.tilemask.coo";
     static constexpr std::string_view inputs = SddmmPatternTraits::inputs;
     static constexpr std::string_view summary = "block-masked GEMM, compact (Coo) result";

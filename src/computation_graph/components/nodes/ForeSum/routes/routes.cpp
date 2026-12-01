@@ -264,7 +264,11 @@ void register_route(Route rt) {
     r.snap.store(sn.get(), std::memory_order_release); r.retired.push_back(std::move(sn));   // old snapshots stay alive: a concurrent reader never dangles
 }
 bool route_admits_equation(const Route& r, std::uint32_t cid) { return r.any_eq || (cid < 32 && ((r.eq_mask >> cid) & 1u)); }
+static std::atomic<bool> g_eq_index{true};
+void set_equation_index(bool on) { g_eq_index.store(on, std::memory_order_relaxed); }
+bool equation_index_enabled() { return g_eq_index.load(std::memory_order_relaxed); }
 const std::vector<std::uint32_t>* eq_candidates(const Equation& E) {
+    if (!g_eq_index.load(std::memory_order_relaxed)) return nullptr;
     const std::uint32_t c = E.cid; if (c == 0 || c > kEqDeclared) return nullptr;
     const OrdSnap* o = reg().ord.load(std::memory_order_acquire); return o ? &o->by_eq[c] : nullptr;
 }
@@ -908,7 +912,7 @@ static bool gateway_run(const Equation& E, const std::vector<Arg>& args, QClass 
         if (best == nr) return false;
         const Route* r = rv[best]; if (r->legacy) return false;   // the planner is the pick: the caller runs it
         const int T = std::max(1, key_threads(gw->key(qc, best)));
-        FloatBuf seed = std::move(out.dense);   // destination reuse as in the registry path (forward only, guaranteed by the caller)
+        FloatBuf seed = std::move(out.dense);   // destination reuse as in the registry path: the caller hands over a buffer it no longer needs (any phase; the result is overwritten in full)
         out = Output(); out.dense = std::move(seed);
         g_threads = T; const bool ok = const_cast<Route*>(r)->run(E, args, out); g_threads = 1;
         if (!ok) { sc[best] = std::numeric_limits<float>::infinity(); continue; }

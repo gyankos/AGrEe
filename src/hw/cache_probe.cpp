@@ -1,3 +1,4 @@
+#include "logds/AGREE/utilities/os_page.hpp"
 #include "logds/AGREE/hw/cache_probe.hpp"
 
 #include <algorithm>
@@ -18,7 +19,7 @@ namespace logds::AGREE::coo::machine {
 namespace {
 struct alignas(64) Node { Node* next; std::uint8_t pad[56]; };
 struct FreeDeleter { void operator()(void* p) const { std::free(p); } };
-std::size_t os_page() { static const std::size_t p = sysconf(_SC_PAGESIZE) > 0 ? static_cast<std::size_t>(sysconf(_SC_PAGESIZE)) : 4096; return p; }   // the OS base page: probes step and align by it (16/64 KiB on some ARM64)
+std::size_t os_page() { return logds::AGREE::os_page_size(); }   // the OS base page: probes step and align by it (16/64 KiB on some ARM64)
 }  // namespace
 
 double chase_latency_ns(std::size_t bytes, std::size_t hops, int trials) {

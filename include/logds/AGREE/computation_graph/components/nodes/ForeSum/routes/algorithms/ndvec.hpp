@@ -8,6 +8,7 @@
 namespace logds::AGREE::coo::routes::algo {
 
 struct NdvecEinsumTraits {   // the tape's dense/sparse einsum engine
+    static constexpr auto equations = kEqAll;   // any equation
     static constexpr std::string_view name = "ndvec.einsum", family = "ndvec", inputs = "any equation; operands dense (sparse ones through their dense twin)";
     static constexpr std::string_view summary = "NdVec::einsum: pairwise contraction with cache-blocked kernels over dense operands";
     static constexpr std::string_view backward_of = "";
@@ -22,6 +23,7 @@ struct NdvecEinsumTraits {   // the tape's dense/sparse einsum engine
 };
 
 struct StreamAutoTraits {   // streamed delivery: the cursor consumed batch by batch, nothing kept
+    static constexpr auto equations = kEqAll;   // any equation
     static constexpr std::string_view name = "stream.auto", family = "stream", inputs = "any equation; operands sparse or dense";
     static constexpr std::string_view summary = "bounded-memory delivery of the planner's result as a cursor of batches (what a streaming consumer pays); not selected automatically";
     static constexpr std::string_view backward_of = "";

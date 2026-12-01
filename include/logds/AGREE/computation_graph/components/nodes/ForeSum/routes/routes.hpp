@@ -166,6 +166,9 @@ struct Route {
 // candidate. A prefilter, never an authority: a candidate is still probed; a route outside the bucket must not apply (tests/test_route_index.cpp checks it on every declared equation).
 const std::vector<std::uint32_t>* eq_candidates(const Equation& E);
 bool route_admits_equation(const Route& r, std::uint32_t cid);
+// the complete (slow) path behind the index: false = eq_candidates answers nullptr for every equation, so the gate probes every route (tests compare both; default true)
+void set_equation_index(bool on);
+bool equation_index_enabled();
 // threads: usable cores of THIS process (param threads.max when > 0, else the scheduler affinity mask, so `taskset -c 0` means 1). The kernels of a parallel route read current_threads() (set by run_routed).
 int max_threads();
 int current_threads();

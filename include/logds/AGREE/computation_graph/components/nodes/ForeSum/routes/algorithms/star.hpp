@@ -8,6 +8,7 @@
 namespace logds::AGREE::coo::routes::algo {
 
 template <bool Mirror, bool Bitmap> struct StarTraits {   // factorised star: private sums first, then galloping intersection of the sorted (shared-key, partial) lists
+    static constexpr std::array equations = {EqId::Dot, EqId::Hadamard, EqId::Star2, EqId::Star3, EqId::Star4};   // the mirror variant too: its probe accepts these once an operand has a mirror (state-dependent: found by the full test run, not by dump_applicability)
     static constexpr std::string_view name = Mirror ? "star.mirror" : (Bitmap ? "star.bitmap" : "star.keys");
     static constexpr std::string_view family = "star", inputs = "all operands sparse; labels = shared prefix then private labels; output a prefix of the shared labels (e.g. sbx,sby,sbz->s)";
     static constexpr std::string_view summary = Mirror ? "reduce each operand over its private labels with its dense mirror (needs the mirror or allow_mirror), then intersect" : Bitmap ? "reduce over private labels, intersect the partial lists with a bitmap over the shared key space" : "reduce over private labels in one linear pass over the sorted keys, intersect by galloping from the shortest list";

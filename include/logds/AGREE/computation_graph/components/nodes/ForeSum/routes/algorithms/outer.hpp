@@ -8,6 +8,7 @@
 namespace logds::AGREE::coo::routes::algo {
 
 struct OuterEmitTraits {   // sparse outer product: nothing to accumulate; Kronecker product of the two sorted entry lists
+    static constexpr std::array equations = {EqId::Outer, EqId::OuterMat};
     static constexpr std::string_view name = "outer.emit", family = "outer", inputs = "two sparse operands, no shared and no summed label; output = A's labels then B's (or B's then A's)";
     static constexpr std::string_view summary = "emits key(i,j) = keyA[i]*numel(B)+keyB[j], value valA[i]*valB[j] in order, written once and sequentially";
     static constexpr std::string_view backward_of = "";
@@ -28,6 +29,7 @@ struct OuterEmitAlg : OuterEmitTraits {   // sparse outer product: nothing to ac
 };
 
 struct OuterDenseTraits {   // dense delivery of the outer product: write-once broadcast kernel
+    static constexpr std::array equations = {EqId::Outer, EqId::OuterMat};
     static constexpr std::string_view name = "outer.dense", family = "outer", inputs = "two sparse operands, no shared and no summed label; output = A's labels then B's (or B's then A's)";
     static constexpr std::string_view summary = "operands densified, then out[i*nB+j] = a[i]*b[j] by a Highway broadcast: each output cell written once (no pre-zero, no read-modify-write)";
     static constexpr std::string_view backward_of = "";

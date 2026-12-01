@@ -12,6 +12,7 @@
 // Rule for code that writes: take the mutable pointer once (`float* p = x.data()`) and do not keep it across a copy of x - the
 // pointer belongs to the buffer x had at that moment. Every kernel of the library does exactly that.
 #pragma once
+#include "logds/AGREE/utilities/os_page.hpp"
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
@@ -62,7 +63,7 @@ inline float* alloc_zeroed_floats(std::size_t n, std::shared_ptr<float>& owner) 
 #if defined(__linux__)
     const std::size_t bytes = n * sizeof(float);
     if (bytes >= (std::size_t{1} << 20)) {
-        const std::size_t span = (bytes + 4095) / 4096 * 4096;
+        const std::size_t pg = logds::AGREE::os_page_size(), span = (bytes + pg - 1) / pg * pg;
         void* raw = mmap(nullptr, span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (raw != MAP_FAILED) { owner = std::shared_ptr<float>(static_cast<float*>(raw), [span](float* x) { munmap(x, span); }); return owner.get(); }
     }

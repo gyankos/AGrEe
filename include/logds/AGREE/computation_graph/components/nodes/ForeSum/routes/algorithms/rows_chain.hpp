@@ -8,6 +8,7 @@
 namespace logds::AGREE::coo::routes::algo {
 
 struct RowsChainTraits {   // sparse x dense x dense ... chains whose result support is whole rows: RowSparse result
+    static constexpr std::array equations = {EqId::Chain3};
     static constexpr std::string_view name = "rows.chain", family = "chain", inputs = "a sparse operand times dense factors; every touched row of the result is a dense vector";
     static constexpr std::string_view summary = "row-wise chain into the RowSparse format (sparse prefix, dense tail): index and emit paid once per row, empty rows never written";
     static constexpr std::string_view backward_of = "";

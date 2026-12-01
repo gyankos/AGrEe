@@ -8,6 +8,7 @@
 namespace logds::AGREE::coo::routes::algo {
 
 struct SpgemmTwoPhaseTraits {   // C = A.B for two sparse matrices, Gustavson with a symbolic pass
+    static constexpr std::array equations = {EqId::Matmul, EqId::Dot};
     static constexpr std::string_view name = "spgemm.twophase", family = "spgemm", inputs = "two sparse matrices in identity level order, one contracted label";
     static constexpr std::string_view summary = "Gustavson row-by-row with a dense accumulator and a stamp array; a symbolic pass sizes every output row exactly, the numeric pass fills the result in place";
     static constexpr std::string_view backward_of = "";

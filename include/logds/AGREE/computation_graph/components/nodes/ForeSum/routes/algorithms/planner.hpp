@@ -29,6 +29,7 @@ template <bool Dense> using Fmt = std::conditional_t<Dense, DenseFmt, CooFmt>;
 enum class PFamily { Batched, Ndvec, Star, Outer, Chain, Spgemm };
 template <PFamily F> struct PFam;
 template <> struct PFam<PFamily::Batched> {
+    static constexpr std::array equations = {EqId::BatchedMatmul};
     static constexpr std::string_view name = "batched";
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_batched(E, a, f); }
     static constexpr std::array library = {Term{"1"}, Term{"nnzN"}, Term{"liveN"}, Term{"cells"}, Term{"P4"}, Term{"H2"}, Term{"live"}, Term{"touch"}, Term{"nnzN*inv_thr"}, Term{"liveN*inv_thr"}, Term{"par"}, Term{"dflops"}, Term{"anumel"}};
@@ -36,6 +37,7 @@ template <> struct PFam<PFamily::Batched> {
     static constexpr Witness witness = Witness{"bij,bjk->bik", "S:2x16x16:0.2 D:2x16x8"};
 };
 template <> struct PFam<PFamily::Ndvec> {
+    static constexpr auto equations = kEqAll;   // any equation
     static constexpr std::string_view name = "ndvec";
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_ndvec(E, a, f); }
     static constexpr std::array library = {Term{"1"}, Term{"ndv_est"}, Term{"ndv_dense"}, Term{"out_cells"}, Term{"dflops"}, Term{"anumel"}};
@@ -43,6 +45,7 @@ template <> struct PFam<PFamily::Ndvec> {
     static constexpr Witness witness = Witness{"ij,jk->ik", "S:24x16:0.2 D:16x8"};
 };
 template <> struct PFam<PFamily::Star> {
+    static constexpr std::array equations = {EqId::Dot, EqId::Hadamard, EqId::Star2, EqId::Star3, EqId::Star4};
     static constexpr std::string_view name = "star";
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_star(E, a, f); }
     static constexpr std::array library = {Term{"1"}, Term{"nnz"}, Term{"red"}, Term{"tcells"}, Term{"nsh"}, Term{"dflops"}, Term{"anumel"}};
@@ -50,6 +53,7 @@ template <> struct PFam<PFamily::Star> {
     static constexpr Witness witness = Witness{"sa,sb,sc->s", "S:8x6:0.4 S:8x6:0.4 S:8x6:0.4"};
 };
 template <> struct PFam<PFamily::Outer> {
+    static constexpr std::array equations = {EqId::Outer, EqId::OuterMat};
     static constexpr std::string_view name = "outer";
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_outer(E, a, f); }
     static constexpr std::array library = {Term{"1"}, Term{"out_stored"}, Term{"out_cells"}, Term{"nA"}, Term{"nB"}, Term{"dflops"}, Term{"anumel"}};
@@ -57,6 +61,7 @@ template <> struct PFam<PFamily::Outer> {
     static constexpr Witness witness = Witness{"ab,cd->abcd", "S:6x6:0.3 S:6x6:0.3"};
 };
 template <> struct PFam<PFamily::Chain> {
+    static constexpr std::array equations = {EqId::Chain3};
     static constexpr std::string_view name = "chain";
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_rows(E, a, f); }
     static constexpr std::array library = {Term{"1"}, Term{"nnzN"}, Term{"rowsNZ"}, Term{"out_cells"}, Term{"out_stored"}, Term{"dflops"}, Term{"anumel"}};
@@ -64,6 +69,7 @@ template <> struct PFam<PFamily::Chain> {
     static constexpr Witness witness = Witness{"bi,ia,ac->bc", "S:16x12:0.2 D:12x8 D:8x6"};
 };
 template <> struct PFam<PFamily::Spgemm> {
+    static constexpr std::array equations = {EqId::Matmul, EqId::Dot};
     static constexpr std::string_view name = "spgemm";
     static bool probe(const Equation& E, const std::vector<Arg>& a, Feat& f) { return kernels::probe_spgemm(E, a, f); }
     static constexpr std::array library = {Term{"1"}, Term{"flops"}, Term{"out_nnz"}, Term{"rows_ne"}, Term{"out_cells"}, Term{"dflops"}, Term{"anumel"}};
@@ -116,6 +122,7 @@ template <PFamily F, int S, bool Dense> struct PlannerTraitsBase {
     static constexpr Witness witness = P::witness;
     static constexpr Format native = Sfx::native;
     static constexpr bool automatic = true, parallel = false, exploits_pattern = false;
+    static constexpr auto equations = P::equations;
     static constexpr std::array library = P::library;
     static constexpr std::array sources = D::sources;
     static constexpr Complexity complexity = {D::time, D::space};

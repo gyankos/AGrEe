@@ -7,6 +7,7 @@
 namespace logds::AGREE::coo::routes::algo {
 
 struct TapeTraits {
+    static constexpr auto equations = kEqAll;   // any equation
     static constexpr std::string_view name = "tape.compose", family = "tape";
     static constexpr std::string_view inputs = "any einsum without a repeated output label; every operand dense (a sparse one through its dense twin, else densified); up to 8 operands";
     static constexpr std::string_view summary = "compiled tape: private labels summed first (vector row reduce), operands left with one label sequence contracted by ONE fused Hadamard-reduce, the rest pairwise by a strided iterator (vectorised innermost axis, diagonals by summed strides) or, for a large GEMM-shaped pair, cache-sized packed tiles and an FMA micro-kernel";

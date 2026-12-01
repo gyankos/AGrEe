@@ -6,6 +6,7 @@
 namespace logds::AGREE::coo::routes::algo {
 
 struct ChainspTraits {   // chain X W1 W2 and its gradients: dense operands contracted into a small intermediate, ONE sparse x dense product over the stored entries
+    static constexpr std::array equations = {EqId::Star3, EqId::Star4, EqId::Chain3, EqId::Chain4, EqId::Triangle, EqId::Mttkrp, EqId::Ttmc};   // what its probe accepts (measured: dump_applicability)
     static constexpr std::string_view name = "chainsp.pairwise.dense", family = "chainsp";
     static constexpr std::string_view inputs = "one sparse operand (COO, any stored order) and >= 2 dense operands, explicit output";
     static constexpr std::string_view summary = "dense operands -> small dense intermediate T (GEMM), then v*T[row,:] scattered into the output row for every stored entry of the sparse operand (dense-first), or the sparse operand times one dense operand first and the rest densely (sparse-first); the sparse operand is never densified";

@@ -34,6 +34,11 @@ enum class EqId : std::uint32_t {
 };
 inline constexpr std::uint32_t kEqDeclared = static_cast<std::uint32_t>(EqId::Other) - 1;   // the last declared cid
 
+// ready-made declarations (an algorithm's `equations`): none of the declared structures (written for undeclared ones: gradients, ...), or all of them
+inline constexpr std::array<EqId, 0> kEqNone{};
+inline constexpr std::array kEqAll = {EqId::Matmul, EqId::BatchedMatmul, EqId::Outer, EqId::OuterMat, EqId::Dot, EqId::Hadamard, EqId::Star2, EqId::Star3, EqId::Star4, EqId::Chain3, EqId::Chain4, EqId::Triangle, EqId::Mttkrp, EqId::Ttmc};
+static_assert(kEqAll.size() == static_cast<std::size_t>(static_cast<std::uint32_t>(EqId::Other)) - 1);
+
 // the structure of each enumerator, indexed by the enumerator's value (None and Other have none)
 inline constexpr std::array<std::string_view, kEqDeclared> kEqText = {"ab,bc->ac", "abc,acd->abd", "a,b->ab", "ab,cd->abcd", "a,a->", "ab,ab->ab", "abc,abd->a", "abc,abd,abe->a", "abc,abd,abe,abf->a",
                                                                         "ab,bc,cd->ad", "ab,bc,cd,de->ae", "ab,bc,ca->", "abc,bd,cd->ad", "abc,bd,ce->ade"};

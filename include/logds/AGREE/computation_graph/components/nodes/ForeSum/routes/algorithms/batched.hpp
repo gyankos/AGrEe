@@ -8,6 +8,7 @@
 namespace logds::AGREE::coo::routes::algo {
 
 template <bool Mkl, bool Dense> struct BatchedTraits {   // C[b,p,:] = sum_q S[b,p,q] D[b,q,:] over the LIVE rows only; result RowSparse (live rows) or dense (calloc'd, live rows written)
+    static constexpr std::array equations = {EqId::BatchedMatmul};
     static constexpr std::string_view name = Mkl ? (Dense ? "batched.mkl.dense" : "batched.mkl.rowsparse") : (Dense ? "batched.own.dense" : "batched.own.rowsparse");
     static constexpr std::string_view family = "batched", inputs = "batched sparse S[b,m,k] (identity order) x dense D[b,k,n]; batch label shared";
     static constexpr std::string_view summary = Mkl ? "live rows compacted into one CSR, one MKL SpMM into a compact block (pattern arrays cached per pattern)" : "own row kernel over the live rows: register accumulator, SIMD over N, pattern arrays cached";
@@ -28,6 +29,7 @@ template <bool Mkl, bool Dense> struct BatchedTraits {   // C[b,p,:] = sum_q S[b
 };
 
 template <bool Mkl, bool Dense> struct BatchedStreamTraits {   // the same product consumed in bounded batches of live rows (bounded memory whatever the batch count)
+    static constexpr std::array equations = {EqId::BatchedMatmul};
     static constexpr std::string_view name = Mkl ? (Dense ? "batched.mkl.stream.dense" : "batched.mkl.stream.coo") : (Dense ? "batched.own.stream.dense" : "batched.own.stream.coo");
     static constexpr std::string_view family = "batched", inputs = "batched sparse S[b,m,k] x dense D[b,k,n]; result delivered after a streamed evaluation", summary = "bounded-memory variant of the batched product: live rows processed in blocks, the result assembled at the end";
     static constexpr std::string_view backward_of = "";
