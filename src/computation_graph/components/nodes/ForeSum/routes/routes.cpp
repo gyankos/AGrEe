@@ -2,6 +2,7 @@
 #include <stdexcept>
 #include <atomic>
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/routes.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/equation/equation_ids.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/ai/gateway.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/ai/experts/gbm.hpp"
 #include "logds/AGREE/hw/machine.hpp"
@@ -303,22 +304,7 @@ double header_work(const std::vector<Arg>& args) {
 }
 using experts::QClass;   // gateway.hpp
 // the structure class of a query, from the compiled equation only (label masks, no text): decides which default-path cost the size threshold refers to
-static QClass query_class(const Equation& E) {
-    const std::uint64_t o = E.out_mask;
-    if (E.nin == 2) {
-        const std::uint64_t a = E.in_mask[0], b = E.in_mask[1], sh = a & b;
-        if (!sh) return QClass::Outer;
-        if (sh & o) return QClass::Batched;                       // a shared label that stays in the output (batch labels)
-        return ((a & ~b) && (b & ~a)) ? QClass::Batched : QClass::Other;   // a contraction with a private label on each side (matmul "pq,qz->pz": the generator's batched family at rank 2); dot / matvec stay Other
-    }
-    if (E.nin == 3) {
-        const std::uint64_t a = E.in_mask[0], b = E.in_mask[1], c = E.in_mask[2];
-        const std::uint64_t once = (a & ~b & ~c) | (b & ~a & ~c) | (c & ~a & ~b);   // labels of exactly one operand
-        if (once & ~o) return QClass::Star;   // a summed label private to one operand
-        return once ? QClass::Chain3 : QClass::Triangle;
-    }
-    return QClass::Other;
-}
+static QClass query_class(const Equation& E) { return coo::eq_class(E); }   // the table of the declared equations (equation_ids.hpp), the rule (qclass.hpp) for the rest
 struct Cutoffs { bool by_class = true; double min_work = 0, min_out = 0, min_dflops = 0; double thr[static_cast<std::size_t>(QClass::kCount)] = {}; };
 static const Cutoffs& cutoffs() {
     thread_local std::uint64_t ver = 0; thread_local Cutoffs c;

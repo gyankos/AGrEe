@@ -11,9 +11,8 @@
 #include <string>
 #include <vector>
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/ai/DecisionModel.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/equation/qclass.hpp"
 namespace logds::AGREE::coo::routes::experts {
-enum class QClass : std::uint8_t { Other, Outer, Batched, Chain3, Star, Triangle, kCount };   // the structure class of a query (routes.cpp: query_class); Other has no gateway
-constexpr std::size_t kQClasses = static_cast<std::size_t>(QClass::kCount);
 struct GatewayX { float d, de, oc, ns, nd; };   // the query's inputs (see above)
 class Gateway {
 public:

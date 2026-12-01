@@ -189,10 +189,10 @@ bool tape_dims(const std::vector<Arg>& a, std::vector<std::vector<std::int64_t>>
 struct TapeCacheEntry { std::uint32_t id; std::vector<std::vector<std::int64_t>> dims; std::shared_ptr<const tape::Tape> t; };
 std::shared_ptr<const tape::Tape> tape_for(const Equation& E, const std::vector<std::vector<std::int64_t>>& dims) {   // compiled once per (interned equation, shapes), per thread
     thread_local std::vector<TapeCacheEntry> cache;
-    if (E.id != 0) for (const TapeCacheEntry& e : cache) if (e.id == E.id && e.dims == dims) return e.t;
+    if (E.cid != 0) for (const TapeCacheEntry& e : cache) if (e.id == E.cid && e.dims == dims) return e.t;
     auto t = std::make_shared<tape::Tape>();
     if (!tape::compile(E, dims, tape::Options{}, *t)) return nullptr;
-    if (E.id != 0) { if (cache.size() >= 64) cache.erase(cache.begin()); cache.push_back({E.id, dims, t}); }
+    if (E.cid != 0) { if (cache.size() >= 64) cache.erase(cache.begin()); cache.push_back({E.cid, dims, t}); }
     return t;
 }
 }  // namespace

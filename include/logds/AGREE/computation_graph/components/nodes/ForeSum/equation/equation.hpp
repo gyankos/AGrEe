@@ -26,12 +26,32 @@ struct Equation {
     std::array<std::uint64_t, kEqMaxOps> in_mask{};
     std::uint64_t out_mask = 0;
     std::array<char, kEqMaxLabels> chr{};      // id -> the letter
-    std::uint32_t id = 0;                      // interned id (0 = not interned, e.g. a constexpr value)
+    std::uint32_t id = 0;                      // interned id of the TEXT (0 = not interned, e.g. a constexpr value); two spellings of one structure have different ids
+    std::uint32_t cid = 0;                     // interned id of the CANONICAL form (0 = not interned): the same for every renaming of the letters, see same_structure
+    std::uint64_t skey = 0;                    // structure_hash(*this), set when the equation is compiled (constexpr): name-free, positional
     std::uint8_t text_len = 0;
     std::array<char, kEqMaxText + 1> text{};   // the equation as given (interning compares against it)
     constexpr bool in(int k, int l) const { return (in_mask[static_cast<std::size_t>(k)] >> l) & 1u; }
     constexpr bool kept(int l) const { return (out_mask >> l) & 1u; }
 };
+
+// ---- the canonical (name-free, positional) form -----------------------------------------------------------------------------------------------------------------------------------------
+// An equation is canonical once its letters are forgotten: label ids are numbered by first appearance, so the structure is (nin, ranks, label ids per axis, output label ids) - `chr` and `text` are only the
+// spelling. `ab,bc->ac` and `ij,jk->ik` are the same structure; an IMPLICIT output is resolved to label ids at parse time (ASCII order of the letters), so it is part of the structure, not of the spelling.
+// structure_hash is a 64-bit key of that form; same_structure is the exact test (the hash alone is never trusted as identity).
+constexpr std::uint64_t structure_hash(const Equation& E) {
+    std::uint64_t h = 0xcbf29ce484222325ull;
+    const auto mix = [&](std::uint64_t x) { h = (h ^ x) * 0x100000001B3ull; };
+    mix(E.nin); for (std::size_t k = 0; k < E.nin; ++k) { mix(E.rank[k]); for (int a = 0; a < E.rank[k]; ++a) mix(E.lab[k][static_cast<std::size_t>(a)]); }
+    mix(E.nout); for (int a = 0; a < E.nout; ++a) mix(E.out[static_cast<std::size_t>(a)]);
+    return h;
+}
+constexpr bool same_structure(const Equation& A, const Equation& B) {
+    if (A.nin != B.nin || A.nout != B.nout) return false;
+    for (std::size_t k = 0; k < A.nin; ++k) { if (A.rank[k] != B.rank[k]) return false; for (int a = 0; a < A.rank[k]; ++a) if (A.lab[k][static_cast<std::size_t>(a)] != B.lab[k][static_cast<std::size_t>(a)]) return false; }
+    for (int a = 0; a < A.nout; ++a) if (A.out[static_cast<std::size_t>(a)] != B.out[static_cast<std::size_t>(a)]) return false;
+    return true;
+}
 
 constexpr Equation parse_equation(std::string_view s) {
     Equation E;
@@ -77,7 +97,7 @@ constexpr Equation parse_equation(std::string_view s) {
             if (id_of[ch] != 255 && count[id_of[ch]] == 1) { E.out[E.nout++] = id_of[ch]; E.out_mask |= std::uint64_t{1} << id_of[ch]; }
         }
     }
-    E.valid = true;
+    E.valid = true; E.skey = structure_hash(E);
     return E;
 }
 constexpr Equation operator""_eq(const char* p, std::size_t n) { return parse_equation(std::string_view(p, n)); }
@@ -110,7 +130,7 @@ inline bool derive_equation(const Equation& parent, std::span<const LabelList> i
         if ((R.out_mask >> l) & 1u) R.has_repeat = true;
         R.out[R.nout++] = static_cast<std::uint8_t>(l); R.out_mask |= std::uint64_t{1} << l;
     }
-    R.nin = static_cast<std::uint8_t>(ins.size()); R.text_len = static_cast<std::uint8_t>(t); R.valid = true;
+    R.nin = static_cast<std::uint8_t>(ins.size()); R.text_len = static_cast<std::uint8_t>(t); R.valid = true; R.skey = structure_hash(R);
     return true;
 }
 // an ordered label list (ids of a compiled equation) with its mask: kernels build intermediate label orders with it instead of strings
@@ -123,14 +143,7 @@ struct LabSeq {
 };
 inline LabSeq labels_of_operand(const Equation& E, std::size_t k) { LabSeq L; for (int a = 0; a < E.rank[k]; ++a) L.add(E.lab[k][static_cast<std::size_t>(a)]); return L; }
 inline LabSeq labels_of_output(const Equation& E) { LabSeq L; for (int a = 0; a < E.nout; ++a) L.add(E.out[static_cast<std::size_t>(a)]); return L; }
-// a structural hash of the equation (ranks, label ids in first-appearance numbering, output): letters do not matter, two equations with the same structure share it
-inline std::uint64_t structure_hash(const Equation& E) {
-    std::uint64_t h = 0xcbf29ce484222325ull; const auto mix = [&](std::uint64_t x) { h = (h ^ x) * 0x100000001B3ull; };
-    mix(E.nin); for (std::size_t k = 0; k < E.nin; ++k) { mix(E.rank[k]); for (int a = 0; a < E.rank[k]; ++a) mix(E.lab[k][static_cast<std::size_t>(a)]); }
-    mix(E.nout); for (int a = 0; a < E.nout; ++a) mix(E.out[static_cast<std::size_t>(a)]);
-    return h;
-}
-// intern a derived Equation (the text it carries is the key): the interned copy has a stable address and an id, and is what routes / caches hold
+// intern a derived Equation (the text it carries is the key): the interned copy has a stable address, an id (of the text) and a cid (of the canonical form: every spelling of one structure shares it), and is what routes / caches hold
 const Equation* compile_equation(std::string_view text);
 inline const Equation* intern_equation(const Equation& R) { return compile_equation(std::string_view(R.text.data(), R.text_len)); }
 // The interned equation for `text`, or nullptr when it cannot be compiled (the caller then keeps the string path).
