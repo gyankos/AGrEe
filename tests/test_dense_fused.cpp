@@ -69,7 +69,11 @@ TEST_CASE("dense_fused: the auto engine runs dense star through the fused kernel
     reset_einsum_engine_stats();
     EinsumEngineScope scope(EinsumEngine::Auto);
     const NdVec got = einsum_engine_run("sbx,sby,sbz->s", ops, 0, nullptr);
+#ifdef LOGDS_PLAN_FALLBACK
+    REQUIRE(einsum_engine_stats().dense_fused == 0);   // the plan fallback (plan.general) took the query: the fused-star counter belongs to the old path
+#else
     REQUIRE(einsum_engine_stats().dense_fused == 1);
+#endif
     REQUIRE(got.shape() == ref.shape());
     double m = 0, e = 0; for (std::size_t i = 0; i < ref.size(); ++i) { m = std::max(m, (double)std::abs(ref.values().data()[i])); e = std::max(e, (double)std::abs(got.values().data()[i] - ref.values().data()[i])); }
     REQUIRE(e / m < 1e-5);
