@@ -134,7 +134,33 @@ TEST_CASE("plan Kernel step: sparse twins run through registered routes, same re
             if (o.format != rt::Format::Dense) o.convert(rt::Format::Dense);
             REQUIRE(o.dense.size() == ref.size());
             CHECK(compare(o.dense.data(), ref.values().data(), ref.size()) != Verdict::Differs);
+            pl::Ctx cx; REQUIRE(pl::Ctx::make(E, args, cx));
+            const pl::Program* pr = pl::GeneralPlan::plan_for(cx); REQUIRE(pr);
+            int nk = 0; for (int i = 0; i < pr->nsteps; ++i) nk += pr->steps[static_cast<std::size_t>(i)].kind == pl::StepKind::Kernel;
+            if (on) CHECK(nk > 0); else CHECK(nk == 0);   // the step really is chosen when the option is on (and never when off)
         }
+    }
+    pl::ProgramEnv::get().opt.kernels = saved;
+}
+
+// The last three operands of a dense chain3 query become ONE Kernel step (a fused chain3 route of the registry): same result as the reference, the step present only with the option on.
+TEST_CASE("plan Kernel step: chain3 fused kernel as a three-operand step", "[plan][plan_kernel][plan_chain3]") {
+    memory::set_budget_for_test(0);
+    std::mt19937 g(5); std::uniform_real_distribution<float> u(-1.f, 1.f);
+    const std::vector<std::vector<std::int64_t>> shapes = {{16, 12}, {12, 10}, {10, 14}};
+    std::vector<NdVec> ops; std::vector<coo::Arg> args;
+    for (const auto& sh : shapes) { IntShape s(sh.begin(), sh.end()); std::size_t n = 1; for (auto e : sh) n *= static_cast<std::size_t>(e); std::vector<float> v(n); for (auto& x : v) x = u(g); ops.push_back(NdVec(s, v)); }
+    for (const NdVec& o : ops) { coo::Arg a; a.dense = o.values().data(); a.dense_dims.assign(o.shape().begin(), o.shape().end()); args.push_back(a); }
+    const coo::Equation E = coo::parse_equation("ab,bc,cd->ad"); REQUIRE(E.valid);
+    const NdVec ref = NdVec::einsum(E, ops);
+    const bool saved = pl::ProgramEnv::get().opt.kernels;
+    for (const bool on : {false, true}) {
+        pl::ProgramEnv::get().opt.kernels = on;
+        rt::Output o; REQUIRE(pl::GeneralPlan::run(E, args, o)); REQUIRE(o.dense.size() == ref.size());
+        CHECK(compare(o.dense.data(), ref.values().data(), ref.size()) != Verdict::Differs);
+        pl::Ctx cx; REQUIRE(pl::Ctx::make(E, args, cx)); const pl::Program* pr = pl::GeneralPlan::plan_for(cx); REQUIRE(pr);
+        int k3 = 0; for (int i = 0; i < pr->nsteps; ++i) k3 += pr->steps[static_cast<std::size_t>(i)].kind == pl::StepKind::Kernel && pr->steps[static_cast<std::size_t>(i)].nin == 3;
+        if (on) CHECK(k3 == 1); else CHECK(k3 == 0);
     }
     pl::ProgramEnv::get().opt.kernels = saved;
 }

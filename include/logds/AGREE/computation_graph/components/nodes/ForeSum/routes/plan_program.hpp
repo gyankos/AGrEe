@@ -253,18 +253,22 @@ inline bool make_tile(const Desc& A, const Desc& B, const Desc& C, std::uint64_t
 // (`choose`: the experts / student / models of the registry) ranks the routes that apply to it; the best that is not the planner itself (legacy.* / plan.*: it would recurse) is the step. Plan-time only (the
 // plan is cached per signature); the run re-validates (a route that declines makes the program fail and the caller falls back).
 struct KernelPick { std::uint64_t route_id = 0; const Equation* sub = nullptr; double ns = 0; };
-inline bool kernel_pick(const Ctx& c, const Desc& A, const Desc& B, const Desc& C, KernelPick& kp) {
-    const auto sparse_original = [&](const Desc& D) { return D.slot < c.nin && (*c.args)[static_cast<std::size_t>(D.slot)].sparse != nullptr; };
-    if (!sparse_original(A) && !sparse_original(B)) return false;
-    const LabelList ins[2] = {{A.lab, A.rank}, {B.lab, B.rank}}; Equation R;
-    if (!derive_equation(*c.E, std::span<const LabelList>(ins, 2), LabelList{C.lab, C.rank}, R)) return false;
+inline bool kernel_pick(const Ctx& c, const Desc* D, int n, const Desc& C, KernelPick& kp) {
+    const auto sparse_original = [&](const Desc& L) { return L.slot < c.nin && (*c.args)[static_cast<std::size_t>(L.slot)].sparse != nullptr; };
+    LabelList ins[3]; if (n < 2 || n > 3) return false;
+    bool any_sparse = false; for (int i = 0; i < n; ++i) { ins[i] = LabelList{D[i].lab, D[i].rank}; any_sparse |= sparse_original(D[i]); }
+    if (n == 2 && !any_sparse) return false;   // a dense pair is the planner's own business (Gemm / TilePack / Strided)
+    Equation R;
+    if (!derive_equation(*c.E, std::span<const LabelList>(ins, static_cast<std::size_t>(n)), LabelList{C.lab, C.rank}, R)) return false;
     const Equation* sub = intern_equation(R); if (!sub) return false;
+    if (n == 3 && (any_sparse || sub->cid != static_cast<std::uint32_t>(EqId::Chain3))) return false;   // the three-operand step is the fused chain3 kernels (dense, canonical ab,bc,cd->ad)
     static const float dummy = 0.f;   // an intermediate does not exist at plan time: a dense operand of the right shape (the probes read headers, never the cells)
-    std::vector<Arg> ar; ar.reserve(2);
-    for (const Desc* D : {&A, &B}) {
-        if (sparse_original(*D)) { ar.push_back((*c.args)[static_cast<std::size_t>(D->slot)]); continue; }
-        Arg a; a.dense = (D->slot < c.nin) ? (*c.args)[static_cast<std::size_t>(D->slot)].dense : &dummy; if (D->slot < c.nin && !a.dense) a.dense = (*c.args)[static_cast<std::size_t>(D->slot)].twin;
-        a.dense_dims.assign(D->dim, D->dim + D->rank); ar.push_back(std::move(a));
+    std::vector<Arg> ar; ar.reserve(static_cast<std::size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        const Desc& L = D[i];
+        if (sparse_original(L)) { ar.push_back((*c.args)[static_cast<std::size_t>(L.slot)]); continue; }
+        Arg a; if (L.slot < c.nin) { a.dense = (*c.args)[static_cast<std::size_t>(L.slot)].dense; if (!a.dense) a.dense = (*c.args)[static_cast<std::size_t>(L.slot)].twin; } else a.dense = &dummy;
+        a.dense_dims.assign(L.dim, L.dim + L.rank); ar.push_back(std::move(a));
     }
     Request req; req.want = Format::Dense;
     for (const Candidate& cd : choose(*sub, ar, req)) {
@@ -436,6 +440,15 @@ template <class Order, class Rule> struct ProgramDecompose {
         // pass 3: pairwise
         while (na >= 2) {
             Desc act[kEqMaxOps]; for (int i = 0; i < na; ++i) act[i] = pool[static_cast<std::size_t>(active[i])];
+            if (opt.kernels && na == 3) {   // the last three operands as ONE fused chain3 kernel (a registered route; dense, canonical ab,bc,cd->ad)
+                detail::KernelPick k3;
+                if (detail::kernel_pick(c, act, 3, outL, k3)) {
+                    const int rs = new_slot(outL); if (rs < 0) return false;
+                    StepPay* sp3; if (!add_step(StepKind::Kernel, 3, act[0].slot, act[1].slot, rs, sp3)) return false;
+                    p.steps[static_cast<std::size_t>(p.nsteps - 1)].in[2] = static_cast<std::int8_t>(act[2].slot);
+                    sp3->route_id = k3.route_id; sp3->sub = k3.sub; sp3->kernel_ns = k3.ns; p.result = static_cast<std::int8_t>(rs); na = 0; break;
+                }
+            }
             int bi = 0, bj = 1; Order::next(act, na, out_mask, gdim, bi, bj);
             const bool final_step = na == 2;
             std::uint64_t ext = out_mask; for (int k = 0; k < na; ++k) if (k != bi && k != bj) ext |= act[k].mask;
@@ -449,7 +462,7 @@ template <class Order, class Rule> struct ProgramDecompose {
                 C = contiguous(seq, n, gdim);
             }
             const Pick pk = Rule::choose(A, Bj, C, inter, gdim, env);
-            detail::KernelPick kp; const bool kern = opt.kernels && detail::kernel_pick(c, A, Bj, C, kp);   // a registered route for a pair with a sparse original operand
+            detail::KernelPick kp; const bool kern = opt.kernels && detail::kernel_pick(c, std::array<Desc, 2>{A, Bj}.data(), 2, C, kp);   // a registered route for a pair with a sparse original operand
             int produced = -1; StepPay* sp;
             if (kern) {
                 const int cs = new_slot(C); if (cs < 0) return false; produced = cs;

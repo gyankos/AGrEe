@@ -49,4 +49,5 @@ First run on this VM: adding per-step and per-run fixed costs (`step_ns`, `run_n
 `StepKind::Kernel` runs a pair that has a sparse ORIGINAL operand through a registered route (SparseJoin, MklSpmm, RowSparse, ChainFused, ...), merging the two operands into one dense intermediate slot.
 The pair equation is derived from label ids, interned, and ranked by `routes::choose` (the equation index prefilters); `legacy.*` and `plan.*` routes are skipped to avoid recursion (`Route::planner`).
 Gated by `PlanOptions::kernels` (default off, part of the plan-cache signature). The route's predicted time is priced into `ProgramCost::of` (route models are fitted by tune_routes, not by CostCoeffs).
-Test: `[plan_kernel]` (sparse twin vs NdVec reference, option off and on). Still open: chain3 fused kernels as steps (same hook, equation Chain3), and an observable check that the step was actually chosen.
+Chain3: the last three operands of a dense `ab,bc,cd->ad` query become one three-operand Kernel step (a fused chain3 route chosen by the ranking; a sparse operand declines it).
+Tests: `[plan_kernel]` asserts the step is present with the option on (pairs with a sparse twin, and chain3 as nin=3) and absent when off, results within 16 eps of the NdVec reference.
