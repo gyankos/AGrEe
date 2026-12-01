@@ -27,9 +27,10 @@ To do, on a quiet machine:
 ## 2. Plan / fallback integration (open)
 - Chain3 Kernel step has no cost comparison against the plan's own steps (accepted whenever a route is ranked).
 - `own_pair_ns` ignores permutation passes (favours the plan's own step); refine after the coefficient refit.
-- Other fallback sites still on the old path: planner replay (einsum_engine.cpp ~line 176), operands > `csf::kMaxOps`, candidate-mask path (`lm != 0`), `NdVec::einsum` calls inside `sparse_dispatch.cpp` / `einsum_exec.cpp`.
-- Equivalence not yet tested for: the legacy engine candidate-mask path.
-- Declare exact `equations` for more algorithms (only dfused declares them; the rest are wildcards = safe); validate with `tests/test_route_index.cpp`; maybe a generator that derives declarations by probing.
+- DONE (correctness pass): under `LOGDS_PLAN_FALLBACK` the engine fallbacks are the plan: fused star / library path, planner replay, planner-ranked-first, operands > `csf::kMaxOps`, and the candidate-mask path (masked operands as COO views). `[plan_mask]` tests legacy-with-mask vs plan vs engine entry (200 random queries).
+- NOT replaced on purpose: the `NdVec::einsum` calls inside `sparse_dispatch.cpp` (tiled-dense densify) and `einsum_exec.cpp` (per-node pairwise): they are the legacy engine's own implementation, which stays as the old path.
+- DONE: exact `equations` on every algorithm (from `dump_applicability` + the full run; `star.mirror` is state-dependent and was caught by the full run). `[index]` tests: necessary condition on a wider grid (scales, twin on/off) and choose() identical with the index on/off (`set_equation_index`).
+- Still open: the kernel probes accept by structure on synthetic data; a route whose probe depends on state (mirror, params) can be missed by `dump_applicability`: keep the full-run test as the guard.
 - `PLAN_PHASES.md`: keep the Differences list and mimicry matrix in step with the above.
 
 ## 3. Ablation / experiments (last, regression check only)
@@ -39,15 +40,15 @@ To do, on a quiet machine:
 
 ## 4. Small items
 - Gate training labels.
-- Page-size / cache-line literals 4096 / 64 -> `sysconf` / fingerprint.
+- DONE: page rounding uses `os_page_size()` (`utilities/os_page.hpp`); the other sites already used sysconf. `kSimdAlign = 64` is the vector width, kept.
 - `run_1bc.sh` PYTHONPATH.
-- Stale "forward only" comment in `routes.cpp`.
-- ForeSum-picks column; `diagnose_1c` reuse.
+- DONE: stale "forward only" comment in `routes.cpp`.
+- ForeSum-picks column: NOT identified (no such column found; `tune_routes autotime --out` has `pick`, analyze_1bc has none) - needs the owner's definition; `diagnose_1c` reuse.
 - #291: n > 8 / Legacy path test.
 - Task-list cleanup.
 
 ## 5. Environment notes (this session)
 - Container was replaced once: `third_party/` restored by `scripts/bootstrap_deps.sh --with-mkl`; build dir `/tmp/cfg_pf` (`-DLOGDS_PLAN_FALLBACK=ON`, examples on), needs `LD_LIBRARY_PATH=<repo>/third_party/mkl_env/lib` and `MKL_THREADING_LAYER=GNU`.
 - Background jobs do not survive between replies: run long builds in foreground chunks (`timeout 590 ... cmake --build`).
-- Python env `/tmp/pt_env` (torch, numpy, scipy, tree-sitter) was lost and is NOT recreated yet (needed for the Python side: fitting scripts, `reprofile`, `bench_cores` works with system python + numpy).
+- `/tmp/pt_env` recreated (numpy, scipy, tree-sitter, tree-sitter-cpp, torch cpu); lightgbm is not installed (a wheel was attached by the owner earlier).
 - Push goes to remote `github` (repo moved to `gyankos/AGrEe`); `master` checkout is stale, work is on `feature/sparse-layouts`.

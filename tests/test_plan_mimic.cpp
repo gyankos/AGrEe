@@ -13,6 +13,7 @@
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/plan_general.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/dense/dense_fused.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/sparse_dispatch.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/einsum_engine.hpp"
 #include "logds/AGREE/computation_graph/operands/backends/std/nd_vec_tensor.hpp"
 #include "logds/AGREE/hw/memory_budget.hpp"
 using namespace logds::AGREE;
@@ -275,4 +276,54 @@ TEST_CASE("plan Kernel step: dense pairs at size, route chosen only when priced 
         std::printf("dense %-14s steps=%d kernel steps=%d\n", q.eq, pr->nsteps, nk);
     }
     pl::ProgramEnv::get().opt.kernels = saved;
+}
+
+// The candidate-mask path: NdVec::einsum(E, ops, mask) (the legacy engine, mask = operands it may treat as sparse), the plan with the masked operands as COO views, and the engine entry
+// (einsum_engine_run: the plan fallback when built with LOGDS_PLAN_FALLBACK, the legacy engine otherwise) must agree with the dense reference for every mask.
+TEST_CASE("candidate-mask path: legacy engine, plan with sparse views and the engine entry agree", "[plan][plan_mask]") {
+    memory::set_budget_for_test(0);
+    std::mt19937 g(77); std::uniform_real_distribution<float> u(-1.f, 1.f), z(0.f, 1.f);
+    const bool saved = pl::ProgramEnv::get().opt.kernels; pl::ProgramEnv::get().opt.kernels = true;
+    int ran = 0;
+    for (int it = 0; it < 200; ++it) {
+        const int nops = 2 + static_cast<int>(g() % 3), nlab = 2 + static_cast<int>(g() % 4);
+        std::int64_t ext[8]; for (int l = 0; l < nlab; ++l) ext[l] = 2 + static_cast<std::int64_t>(g() % 4);
+        std::string eq; std::vector<std::vector<std::int64_t>> shapes; std::uint32_t used = 0;
+        for (int k = 0; k < nops; ++k) {
+            std::uint32_t mine = 0; std::vector<std::int64_t> sh; const int r = 1 + static_cast<int>(g() % 3);
+            for (int a = 0; a < r; ++a) { const int l = static_cast<int>(g() % nlab); if (mine >> l & 1u) continue; mine |= 1u << l; eq += static_cast<char>('a' + l); sh.push_back(ext[l]); }
+            if (sh.empty()) { eq += 'a'; sh.push_back(ext[0]); mine |= 1u; }
+            used |= mine; shapes.push_back(sh); if (k + 1 < nops) eq += ',';
+        }
+        eq += "->"; for (int l = 0; l < nlab; ++l) if ((used >> l & 1u) && g() % 2 == 0) eq += static_cast<char>('a' + l);
+        INFO(eq);
+        const coo::Equation E = coo::parse_equation(eq); if (!E.valid) continue;
+        const std::uint32_t mask = static_cast<std::uint32_t>(g() % (1u << nops));
+        std::vector<NdVec> ops;
+        for (std::size_t i = 0; i < shapes.size(); ++i) {
+            IntShape s(shapes[i].begin(), shapes[i].end()); std::size_t n = 1; for (auto e : shapes[i]) n *= static_cast<std::size_t>(e);
+            std::vector<float> v(n); for (auto& x : v) x = (((mask >> i) & 1u) && z(g) < 0.7f) ? 0.f : u(g); ops.push_back(NdVec(s, v));
+        }
+        NdVec ref; try { ref = NdVec::einsum(E, ops, 0u); } catch (const std::exception&) { continue; }
+        {   // legacy engine with the mask
+            const NdVec y = NdVec::einsum(E, ops, mask); REQUIRE(y.size() == ref.size());
+            CHECK(compare(y.values().data(), ref.values().data(), ref.size()) != Verdict::Differs);
+        }
+        {   // the plan with the masked operands as COO views
+            std::vector<coo::Coo> views; views.reserve(ops.size()); std::vector<coo::Arg> args;
+            for (std::size_t i = 0; i < ops.size(); ++i) {
+                coo::Arg a; a.dense_dims.assign(ops[i].shape().begin(), ops[i].shape().end());
+                if ((mask >> i) & 1u) { views.push_back(coo::Coo::from_dense(ops[i].values().data(), a.dense_dims)); a.sparse = &views.back(); a.twin = ops[i].values().data(); } else a.dense = ops[i].values().data();
+                args.push_back(std::move(a));
+            }
+            rt::Output o; if (pl::GeneralPlan::run(E, args, o)) { if (o.format != rt::Format::Dense) o.convert(rt::Format::Dense); REQUIRE(o.dense.size() == ref.size()); CHECK(compare(o.dense.data(), ref.values().data(), ref.size()) != Verdict::Differs); ++ran; }
+        }
+        {   // the engine entry
+            EinsumEngineScope scope(EinsumEngine::Auto);
+            const NdVec y = einsum_engine_run(eq, ops, mask, nullptr); REQUIRE(y.size() == ref.size());
+            CHECK(compare(y.values().data(), ref.values().data(), ref.size()) != Verdict::Differs);
+        }
+    }
+    pl::ProgramEnv::get().opt.kernels = saved;
+    CHECK(ran > 100);
 }

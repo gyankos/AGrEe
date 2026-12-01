@@ -21,6 +21,9 @@
 #include <unordered_map>
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/dense/dense_simd.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/sparse_dispatch.hpp"
+#ifdef LOGDS_PLAN_FALLBACK
+namespace logds::AGREE { namespace { bool plan_args_run(std::string_view equation, const std::vector<coo::Arg>& args, NdVec& out); } }
+#endif
 namespace logds::AGREE {
 static bool debug_plan() { static const bool on = std::getenv("LOGDS_DEBUG_PLAN") != nullptr; return on; }   // read once
 namespace {
@@ -177,7 +180,11 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
     const auto t1 = clk::now();
     try {
         if (slot) { slot->out = coo::routes::Verdict::None; slot->out_route = 0; }
-        if (replayed && slot->verdict == coo::routes::Verdict::Planner) { coo::AutoOptions o; o.routes = false; out = coo::einsum_auto_dense(equation, args, nullptr, o); }   // the node's decision was the default planner: no registry decision
+        if (replayed && slot->verdict == coo::routes::Verdict::Planner) {
+#ifdef LOGDS_PLAN_FALLBACK
+            if (!plan_args_run(equation, args, out))
+#endif
+            { coo::AutoOptions o; o.routes = false; out = coo::einsum_auto_dense(equation, args, nullptr, o); } }   // the node's decision was the default planner: no registry decision
         else {
             bool delivered = false, ri_planner_first = false; std::uint64_t ri_qkey = 0; coo::routes::RouteKey ri_route = 0;
             if (delivery && (delivery->allowed & kAnySparse) && !(replayed && slot->verdict == coo::routes::Verdict::Planner))
@@ -198,6 +205,9 @@ bool einsum_auto_nd(std::string_view equation, const std::vector<NdVec>& ops, st
             if (!delivered && delivery && (delivery->allowed & kAnySparse) && ri_planner_first) {
                 // the registry ranked the planner first: run it WITHOUT asking the registry again, and feed its measured time back
                 const auto t0 = clk::now(); coo::AutoOptions o; o.routes = false; coo::PlanInfo pinfo;
+#ifdef LOGDS_PLAN_FALLBACK
+                if (!plan_args_run(equation, args, out))
+#endif
                 out = coo::einsum_auto_dense(equation, args, debug_plan() ? &pinfo : nullptr, o);
                 coo::routes::record(ri_qkey, ri_route, ms_since(t0));
                 if (debug_plan()) std::fprintf(stderr, "planner: %.*s strategy=%s est_sparse=%.3gms est_dense=%.3gms ran=%.3gms (registry predicted %.3gms) why=%s\n", static_cast<int>(equation.size()), equation.data(), coo::strategy_name(pinfo.strategy), pinfo.est_sparse_ns * 1e-6, pinfo.est_dense_ns * 1e-6, ms_since(t0), 0.0, pinfo.why.c_str());
@@ -263,19 +273,34 @@ bool dense_fused_run(std::string_view equation, const std::vector<NdVec>& ops, N
     return true;
 }
 #ifdef LOGDS_PLAN_FALLBACK
-// LOGDS_PLAN_FALLBACK (CMake option, off by default): the DENSE fallbacks (fused star kernels and the library path NdVec::einsum without a candidate mask) are replaced by the generalised plan
-// (plan.general: every policy of the dense program priced by the generic cost, with the registered-route Kernel steps on). A query the plan declines (more operands than it holds, diagonals ...) falls through to the old path.
-bool plan_fallback_run(std::string_view equation, const std::vector<NdVec>& ops, NdVec& out) {
-    const coo::Equation* Eq = coo::compile_equation(equation); if (!Eq || !Eq->valid || ops.empty()) return false;
-    std::vector<coo::Arg> args; args.reserve(ops.size());
-    for (const NdVec& o : ops) { if (!o.values().data()) return false; coo::Arg a; a.dense = o.values().data(); a.dense_dims.assign(o.shape().begin(), o.shape().end()); args.push_back(std::move(a)); }
+// LOGDS_PLAN_FALLBACK (CMake option, off by default): the fallbacks of the engine (the fused star / library path, the default planner replay and "planner ranked first", more operands than the sparse machinery
+// handles, the candidate-mask path) are replaced by the generalised plan (plan.general: every policy of the dense program priced by the generic cost, with the registered routes as Kernel steps for a pair
+// that has a sparse operand or that a route runs cheaper than the plan's own step). A query the plan declines (more operands than it holds, diagonals ...) falls through to the old path.
+bool plan_args_run(std::string_view equation, const std::vector<coo::Arg>& args, NdVec& out) {
+    const coo::Equation* Eq = coo::compile_equation(equation); if (!Eq || !Eq->valid || args.empty()) return false;
     coo::routes::Output r;
     auto& opt = coo::routes::plan::ProgramEnv::get().opt; const bool was = opt.kernels; opt.kernels = true;   // the plan may use ANY registered kernel for a pair / the chain3 triple when the route ranking prices it below its own steps
-    const bool ok = coo::routes::plan::GeneralPlan::run(*Eq, args, r); opt.kernels = was;
-    if (!ok || r.format != coo::routes::Format::Dense) return false;
+    bool ok = false; try { ok = coo::routes::plan::GeneralPlan::run(*Eq, args, r); } catch (const std::exception&) { ok = false; }
+    opt.kernels = was;
+    if (!ok) return false;
+    if (r.format != coo::routes::Format::Dense) r.convert(coo::routes::Format::Dense);
     out = NdVec::uninitialised(IntShape(r.dims.begin(), r.dims.end()));
     if (static_cast<std::size_t>(out.size()) != r.dense.size()) return false;
     std::memcpy(out.values().data_for_overwrite(), r.dense.data(), r.dense.size() * sizeof(float)); return true;
+}
+// dense operands; bit k of `mask` = the caller judged operand k sparse-able (the legacy engine's candidate mask): it gets a COO view with its dense array as twin
+bool plan_fallback_run(std::string_view equation, const std::vector<NdVec>& ops, std::uint32_t mask, NdVec& out) {
+    if (ops.empty() || ops.size() > 32) return false;
+    std::vector<coo::Coo> views; views.reserve(ops.size());
+    std::vector<coo::Arg> args; args.reserve(ops.size());
+    for (std::size_t k = 0; k < ops.size(); ++k) {
+        const NdVec& o = ops[k]; if (!o.values().data()) return false;
+        coo::Arg a; a.dense_dims.assign(o.shape().begin(), o.shape().end());
+        if ((mask >> k) & 1u) { views.push_back(coo::Coo::from_dense(o.values().data(), a.dense_dims)); a.sparse = &views.back(); a.twin = o.values().data(); }
+        else a.dense = o.values().data();
+        args.push_back(std::move(a));
+    }
+    return plan_args_run(equation, args, out);
 }
 #endif
 }  // namespace
@@ -301,6 +326,9 @@ NdVec einsum_engine_run(std::string_view equation, const std::vector<NdVec>& ope
     // more operands than the sparse machinery handles (csf::kMaxOps, the same cap the JIT keeps when it merges einsums): no decision, the library (NdVec::einsum, dense plan) runs
     if (operands.size() > static_cast<std::size_t>(csf::kMaxOps)) {
         if (any_resident) densify_resident();
+#ifdef LOGDS_PLAN_FALLBACK
+        { NdVec po; if (plan_fallback_run(equation, *ops, mask, po)) return po; }
+#endif
         return NdVec::einsum(equation, *ops, mask);
     }
     if (einsum_engine() == EinsumEngine::Auto) {
@@ -309,7 +337,7 @@ NdVec einsum_engine_run(std::string_view equation, const std::vector<NdVec>& ope
         if (einsum_auto_nd(equation, operands, mask, out, &lm, caches, delivery)) return out;
         if (any_resident) densify_resident();
 #ifdef LOGDS_PLAN_FALLBACK
-        if (lm == 0 && plan_fallback_run(equation, *ops, out)) return out;
+        if (plan_fallback_run(equation, *ops, lm, out)) return out;   // lm == 0: dense operands; else the candidate mask's operands as COO views
 #endif
         if (lm == 0 && dense_fused_run(equation, *ops, out, caches)) return out;   // the operands are dense: fused star kernels (backends/dense_fused.hpp) before the library path
         return NdVec::einsum(equation, *ops, lm);   // declined: the legacy engine, without re-scanning the operands the gate already judged
