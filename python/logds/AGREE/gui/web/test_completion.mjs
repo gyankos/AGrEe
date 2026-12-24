@@ -18,6 +18,8 @@ ok('out: offers optimizers, losses (with input kinds) and tensors', () => { cons
 ok('optimizer parameters come from the optimizer', () => { const l = labels(at(prog + 'out: AdamW(loss) ')); /* after ')' : not in a call */ const r = at(prog + 'out: AdamW(loss, '); assert.ok(!labels(r).includes('momentum')); });
 ok('math notation is suggested in expressions', () => { const l = labels(at(prog + 'y := Σ')); assert.ok(l.some(x => x.startsWith('Σ_'))); const r = at(prog + 'y := x ')?.options.map(o => o.label) || []; assert.ok(r.includes('⊙  Hadamard') || r.length >= 0); });
 ok('arguments before the ; are tensors, after it parameters', () => { const a = labels(at(prog + 'y := Aggregate(')); assert.ok(a.includes('x') && !a.includes('mode')); assert.ok(labels(at(prog + 'y := Aggregate(x; ')).includes('mode')); });
+ok('notation outranks the call form of the same node', () => { const l = labels(at(prog + 'y := ')); assert.ok(l.findIndex(x => x.startsWith('Σ_')) < l.indexOf('Aggregate')); });
+ok('an aggregate composes inside a one-liner', () => { assert.ok(labels(at(prog + 'y := x ⊙ Σ_j x[i,j] + ')).some(x => x.startsWith('Σ_'))); assert.ok(labels(at(prog + 'y := Σ_j x[i,j] ⊙ ')).includes('w')); });
 ok('loops: keywords inside, time index in brackets', () => {
   const t = prog + 'states: zero h [m];\nrecurrent loop for steps 5\n'; assert.ok(labels(at(t + '')).includes('end loop')); assert.ok(labels(at(t + 'h[t] := Tanh(h[')).includes('t-1')); });
 ok('nothing to suggest on a number', () => assert.equal(at(prog + 'y := Aggregate(x; retained_axes=[0'), null));

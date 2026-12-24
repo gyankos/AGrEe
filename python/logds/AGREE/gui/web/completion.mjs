@@ -78,8 +78,9 @@ export function complete(catalog, text, cursor, opts = {}) {
   const word = (WORD.exec(curLine) || [''])[0]; const from = cursor - word.length;
   let options = []; let fromPos = from;
   const tensors = [...st.names].map(([n, v]) => ({ label: n, type: 'variable', detail: `${v.kind}${v.shape ? ' ' + v.shape : ''}`, boost: 2 }));
-  const opers = [...entries.filter(e => e.kind === 'operator').map(e => ({ label: e.name, type: 'function', detail: 'operator', info: info(e), apply: e.name + '(', boost: 1 })),
-    ...SYMBOLS.map(([ins, lab, node]) => ({ label: lab, type: 'text', detail: node, apply: ins, boost: 0.5 }))];
+  const notated = new Set(SYMBOLS.flatMap(x => x[2].split(' / ')).flatMap(x => x.split(' ')));   // nodes that have a notation: their call form ranks below it
+  const opers = [...entries.filter(e => e.kind === 'operator').map(e => ({ label: e.name, type: 'function', detail: 'operator', info: info(e), apply: e.name + '(', boost: notated.has(e.name) ? -1 : 1 })),
+    ...SYMBOLS.map(([ins, lab, node]) => ({ label: lab, type: 'text', detail: node, apply: ins, boost: 5 }))];
 
   const call = callContext(curLine);
   if (st.inLoop && /\[[^\]]*$/.test(curLine) && !/\[[^\]]*\]\s*$/.test(curLine)) {                // time index (also inside a call): h[t], h[t-1]

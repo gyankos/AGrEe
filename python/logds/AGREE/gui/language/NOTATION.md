@@ -1,7 +1,7 @@
 # AGrEe expressions → graph nodes (the contract of the lowering)
 
 `name := expression` assigns; `=` compares; every sub-expression that is not the whole right-hand side becomes an implicit node `_n<k>` (numbered in evaluation order); a bare expression line is an implicit node too.
-Both spellings of every symbol are accepted (`Σ`/`\sum`, `⊙`/`\odot`, …). Operators whose notation is "the API" are written `Name(T1,…,Tn; param=value, …)`; parameters follow the `;`.
+Expression notation is the preferred form and composes freely in a one-liner (`loss := Σ (y - t)² + λ Σ_i w[i]²`); the call form is for operators whose notation is the API. Both spellings of every symbol are accepted (`Σ`/`\sum`, `⊙`/`\odot`, …). Operators whose notation is "the API" are written `Name(T1,…,Tn; param=value, …)`; parameters follow the `;`.
 
 | Written | Node | Parameters taken from the text |
 |---|---|---|
@@ -28,7 +28,7 @@ Both spellings of every symbol are accepted (`Σ`/`\sum`, `⊙`/`\odot`, …). O
 Axis labels come from the declared shapes (`in: static A [i,j]` names the axes `i`, `j`); an index list on a use may rename them positionally. A label that disagrees with the declared size is a compile error.
 
 **Time.** In a loop, `h[t]` is the producer of the state `h` and `h[t-k]` its value k steps back (`h[t-1]` is the previous step; a state also needs a `states:` entry for its initial value); `x[t]` reads slice t of a `sequence` input.
-`recurrent loop` = recurrence (BPTT), `fixpoint loop` = fixed point (implicit gradient); `tol`, `for steps N`, `warm-start`, `throw @not converged` map to the loop settings. `do steps` is read as "the step count is the length of the sequence input" (assumption, to be confirmed).
+`recurrent loop` = recurrence (BPTT), `fixpoint loop` = fixed point (implicit gradient); `tol`, `for steps N`, `warm-start`, `throw @not converged` map to the loop settings. `for steps N` sets the step count (default 1; N ≤ 0 means the length of the sequence inputs); `do steps` is `steps = 1`. A bare `sequence` input is accepted as well as `grad sequence`.
 
 **Out / training.** `out: AdamW(loss){lr=0.01}` minimises the listed tensors and updates every tensor declared in `par:` (not `gradless`); `out: huber(y, target){delta=0.5}` registers a loss on `y` with target `target` (`dense` / `coo` / `stream` sets its input format); a bare name returns that tensor. `training with N steps`, `logging every N steps`, `max norm x`, `grad clip contribution v node v`, `track: a, b` map to the YAML `training`, `grad_clip` and `record`.
 
