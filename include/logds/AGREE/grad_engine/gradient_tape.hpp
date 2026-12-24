@@ -5,6 +5,7 @@
 #include <array>
 #include <chrono>
 #include <exception>
+#include <optional>
 #include <unordered_set>
 #include <format>
 #include <iostream>
@@ -214,7 +215,8 @@ public:
         bump_step_epoch();   // everything cached about the previous step's tensors (operand_cache.hpp) is stale
         for (auto& [name, batch] : inputs_mapping)
             if (g_->tensors.contains(name)) { auto& t = *g_->tensors.at(name); t.set_data(batch); logds::sync::Guard<logds::sync::Mutex> lk(t.cache->mu); t.cache->pinned.reset(); }   // a dense rebind ends a sparse binding
-        if (layer_parallel_) {
+        if (g_->has_feedback()) forward_cyclic();
+        else if (layer_parallel_) {
             const auto& L = g_->layers();
             for (const auto& layer : L.nodes) run_layer(layer, [&](Digraph::Node n) { g_->op_of[n]->forward(); });
         } else {
@@ -262,7 +264,7 @@ public:
             g_->tensors.at(name)->set_data(batch);
         }
         const auto& topo = g_->topological_order();
-        for (auto node : topo) g_->op_of[node]->forward();
+        if (g_->has_feedback()) forward_cyclic(); else for (auto node : topo) g_->op_of[node]->forward();
         apply_sink_layouts();
         reset_graph_grads();  // after the forward sweep: see forward()
         std::map<std::string, A> outputs;
@@ -398,6 +400,17 @@ private:
 
     void run_backward(const std::map<std::string, A>* external) {
         auto& b = *b_;
+        if (g_->has_feedback()) {   // the condensation of the graph is a DAG: its components in reverse order; a component that iterates solves its own adjoint system
+            const auto& S = g_->stages();
+            for (std::size_t i = S.size(); i-- > 0;) {
+                if (!S[i].cyclic) { for (auto it = S[i].nodes.rbegin(); it != S[i].nodes.rend(); ++it) backward_node(*it, external); }
+                else if (g_->loop.mode == GraphState<A>::LoopMode::Recurrence) backward_recurrence(S[i], external);
+                else backward_fixed_point(S[i], external);
+            }
+            if (!external) registered_losses_.clear();
+            materialize_grads();
+            return;
+        }
         const auto& topo = g_->topological_order();
         if (layer_parallel_ && b.inplace()) {
             const auto& L = g_->layers();
@@ -508,6 +521,121 @@ private:
             op->backward(current);
         }
     }
+
+    // ---- cycles: forward and backward of the components that iterate (graph_state.hpp: LoopMode) ---------------------------------------------------------------------------------------
+    // Plain dense path only (no in-place JIT backend, no layer-parallel schedule): the sweeps below reuse backward_node as it is, so losses, external gradients and the operators' own formulas are untouched.
+    static double max_abs_of(const Backend<A>& b, const A& x) { double m = 0; for (float v : b.to_vector(x)) m = std::max(m, static_cast<double>(std::abs(v))); return m; }
+    static double max_abs_diff(const Backend<A>& b, const A& x, const A& y) { return max_abs_of(b, b.sub(x, y)); }
+    void require_plain_for_cycles() const {
+        if (layer_parallel_ || b_->inplace()) throw std::logic_error("Grafo con feedback: solo il percorso denso sequenziale (niente JIT in-place, niente layer paralleli).");
+    }
+    const A& state_value_checked(const typename GraphState<A>::Feedback& f) const {
+        const A& out = value_of(*g_->op_of[f.producer]->output(), "output del produttore del feedback");
+        if (b_->shape(out) != b_->shape(f.initial)) throw ShapeValidationError(std::format("Feedback '{}': l'output di '{}' ha forma {} ma lo stato iniziale {}", f.state->name, g_->name_of[f.producer], repr(b_->shape(out)), repr(b_->shape(f.initial))));
+        return out;
+    }
+    void forward_cyclic() {
+        require_plain_for_cycles();
+        const auto& b = *b_; const auto& L = g_->loop;
+        history_.clear();
+        for (const auto& st : g_->stages()) {
+            if (!st.cyclic) { for (auto n : st.nodes) g_->op_of[n]->forward(); continue; }
+            auto& hist = history_[&st - g_->stages().data()];   // recurrence: the states of every step (backward recomputes the activations from them)
+            for (auto i : st.fb) g_->feedbacks[i].state->set_data(g_->feedbacks[i].initial);
+            const int cap = L.mode == GraphState<A>::LoopMode::Recurrence ? L.steps : L.max_iter;
+            bool converged = false; int it = 0;
+            for (; it < cap; ++it) {
+                if (L.mode == GraphState<A>::LoopMode::Recurrence) { std::vector<A> s0; for (auto i : st.fb) s0.push_back(g_->feedbacks[i].state->data); hist.push_back(std::move(s0)); }
+                for (auto n : st.nodes) g_->op_of[n]->forward();
+                if (L.mode == GraphState<A>::LoopMode::Recurrence) {
+                    if (it + 1 < cap) for (auto i : st.fb) g_->feedbacks[i].state->set_data(state_value_checked(g_->feedbacks[i]));
+                    continue;
+                }
+                double delta = 0, scale = 0;
+                for (auto i : st.fb) { const A& nv = state_value_checked(g_->feedbacks[i]); delta = std::max(delta, max_abs_diff(b, nv, g_->feedbacks[i].state->data)); scale = std::max(scale, max_abs_of(b, nv)); g_->feedbacks[i].state->set_data(nv); }
+                if (delta <= L.tol * (1.0 + scale)) { converged = true; ++it; break; }
+            }
+            if (L.mode == GraphState<A>::LoopMode::FixedPoint && !converged && L.throw_if_not_converged)
+                throw std::runtime_error(std::format("Punto fisso non convergente dopo {} iterazioni (tol {}): il ciclo non e' una contrazione?", cap, L.tol));
+            last_iterations_ = it;
+        }
+    }
+    // Adjoint of a fixed point z = f(z, x): lambda = g + J^T lambda, one reverse sweep of the component per iteration (each sweep applies J^T through the operators' own backward); the gradients of
+    // everything outside the component (parameters, inputs, earlier nodes) are rolled back after every sweep but the last, so they receive exactly one contribution at the converged lambda.
+    // The clip policy is applied only to that last sweep (iterations run unclipped).
+    void backward_fixed_point(const typename GraphState<A>::Stage& st, const std::map<std::string, A>* external) {
+        require_plain_for_cycles();
+        const auto& b = *b_; const auto& L = g_->loop;
+        std::unordered_set<Tensor<A>*> inside, states;
+        for (auto n : st.nodes) inside.insert(g_->op_of[n]->output().get());
+        for (auto i : st.fb) states.insert(g_->feedbacks[i].state.get());
+        std::vector<Tensor<A>*> outside; { std::unordered_set<Tensor<A>*> seen;
+            for (auto n : st.nodes) for (auto& inp : g_->op_of[n]->inputs()) if (!inside.contains(inp.get()) && !states.contains(inp.get()) && seen.insert(inp.get()).second) outside.push_back(inp.get()); }
+        std::vector<A> base;   // what the consumers outside the component accumulated on each output (zeros if none)
+        for (auto n : st.nodes) { auto& o = *g_->op_of[n]->output(); base.push_back(o.has_grad() ? o.grad : b.zeros_like(value_of(o, "output del nodo"))); }
+        std::vector<A> fb; for (auto i : st.fb) fb.push_back(b.zeros_like(g_->feedbacks[i].initial));
+        const GradClip saved_clip = g_->grad_clip;
+        auto set_clip = [&](const GradClip& c) { g_->grad_clip = c; for (auto n : st.nodes) g_->op_of[n]->set_grad_clip(c); };
+        auto sweep = [&](bool last) {
+            std::vector<std::pair<Tensor<A>*, std::optional<A>>> snap;
+            if (!last) for (auto* t : outside) snap.emplace_back(t, t->has_grad() ? std::optional<A>(t->grad) : std::nullopt);
+            for (std::size_t k = 0; k < st.nodes.size(); ++k) {
+                A g = base[k];
+                for (std::size_t j = 0; j < st.fb.size(); ++j) if (g_->feedbacks[st.fb[j]].producer == st.nodes[k]) g = b.add(g, fb[j]);
+                g_->op_of[st.nodes[k]]->output()->set_grad(std::move(g));
+            }
+            for (auto i : st.fb) g_->feedbacks[i].state->set_grad(b.zeros_like(g_->feedbacks[i].initial));
+            for (auto it = st.nodes.rbegin(); it != st.nodes.rend(); ++it) backward_node(*it, external);
+            std::vector<A> out; for (auto i : st.fb) out.push_back(g_->feedbacks[i].state->has_grad() ? g_->feedbacks[i].state->grad : b.zeros_like(g_->feedbacks[i].initial));
+            for (auto& [t, g] : snap) { if (g) t->set_grad(*g); else t->zero_grad(b); }
+            return out;
+        };
+        set_clip(GradClip::off());
+        bool converged = false;
+        for (int k = 0; k < L.max_iter && !converged; ++k) {
+            auto nf = sweep(false);
+            double delta = 0, scale = 0;
+            for (std::size_t j = 0; j < nf.size(); ++j) { delta = std::max(delta, max_abs_diff(b, nf[j], fb[j])); scale = std::max(scale, max_abs_of(b, nf[j])); }
+            fb = std::move(nf);
+            converged = delta <= L.tol * (1.0 + scale);
+        }
+        if (!converged && L.throw_if_not_converged) { set_clip(saved_clip); throw std::runtime_error(std::format("Sistema aggiunto non convergente dopo {} iterazioni (tol {}): raggio spettrale di J >= 1?", L.max_iter, L.tol)); }
+        set_clip(saved_clip);
+        sweep(true);
+    }
+    // BPTT over the stored states: step t is recomputed from state_t (the activations are not kept), then one reverse sweep; the state's gradient is the cotangent of step t-1's producer. The losses and the
+    // external gradients belong to the LAST step's outputs only.
+    void backward_recurrence(const typename GraphState<A>::Stage& st, const std::map<std::string, A>* external) {
+        require_plain_for_cycles();
+        const auto& b = *b_;
+        const auto& hist = history_.at(static_cast<std::size_t>(&st - g_->stages().data()));
+        const int T = static_cast<int>(hist.size());
+        std::vector<A> base;
+        for (auto n : st.nodes) { auto& o = *g_->op_of[n]->output(); base.push_back(o.has_grad() ? o.grad : b.zeros_like(value_of(o, "output del nodo"))); }
+        std::vector<A> fb; for (auto i : st.fb) fb.push_back(b.zeros_like(g_->feedbacks[i].initial));
+        auto restore_step = [&](int t) { for (std::size_t j = 0; j < st.fb.size(); ++j) g_->feedbacks[st.fb[j]].state->set_data(hist[static_cast<std::size_t>(t)][j]); for (auto n : st.nodes) g_->op_of[n]->forward(); };
+        for (int t = T - 1; t >= 0; --t) {
+            restore_step(t);
+            for (std::size_t k = 0; k < st.nodes.size(); ++k) {
+                A g = t == T - 1 ? base[k] : b.zeros_like(base[k]);
+                for (std::size_t j = 0; j < st.fb.size(); ++j) if (g_->feedbacks[st.fb[j]].producer == st.nodes[k]) g = b.add(g, fb[j]);
+                g_->op_of[st.nodes[k]]->output()->set_grad(std::move(g));
+            }
+            for (auto i : st.fb) g_->feedbacks[i].state->set_grad(b.zeros_like(g_->feedbacks[i].initial));
+            auto losses = std::move(registered_losses_);   // a loss belongs to the last step only
+            if (t != T - 1) registered_losses_.clear(); else registered_losses_ = losses;
+            const std::map<std::string, A>* ext = t == T - 1 ? external : nullptr;
+            for (auto it = st.nodes.rbegin(); it != st.nodes.rend(); ++it) backward_node(*it, ext);
+            registered_losses_ = std::move(losses);
+            for (std::size_t j = 0; j < st.fb.size(); ++j) fb[j] = g_->feedbacks[st.fb[j]].state->has_grad() ? g_->feedbacks[st.fb[j]].state->grad : b.zeros_like(g_->feedbacks[st.fb[j]].initial);
+        }
+        restore_step(T - 1);   // leave the values of the last step in the nodes, as after forward()
+    }
+    std::map<std::size_t, std::vector<std::vector<A>>> history_;   // per component: the states of every step (recurrence)
+    int last_iterations_ = 0;
+public:
+    int last_iterations() const { return last_iterations_; }   // iterations (fixed point) / steps (recurrence) of the last forward
+private:
 
     // Every tensor of the graph exactly once (parameters, node outputs, inputs of nodes, tensors owned by fused kernels). The old reset visited a tensor
     // once per consumer, i.e. it cleared the same 1 MB activation gradient two or three times per step.

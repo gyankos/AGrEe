@@ -10,6 +10,8 @@
 #include <lemon/smart_graph.h>
 
 #include <algorithm>
+#include <cmath>
+#include <stdexcept>
 
 #include "logds/AGREE/computation_graph/components/nodes/op_node.hpp"
 #include "logds/AGREE/utilities/OrderedMap.hpp"
@@ -33,6 +35,19 @@ struct GraphState {
     std::vector<std::string> jit_log;
     // fused node name -> names of the original nodes it replaces (topological order, exit last); same order as op->expanded()
     std::unordered_map<std::string, std::vector<std::string>> expansion_names;                       // JIT: one line per fusion performed
+    // ---- cycles (feedback) --------------------------------------------------------------------------------------------------------------------------------
+    // A cycle is declared, never inferred: a STATE tensor (declare_state) is read by its consumers like an input and is bound to the output of a producer node (feedback()), which closes the loop. The
+    // binding adds an arc producer -> consumer marked `feedback_arc`; every DAG routine (topological order, layers) ignores those arcs, so the order of one iteration is still a topological one, and the
+    // strongly connected components of the FULL graph (lemon::stronglyConnectedComponents; lemon::connectedComponents is for undirected graphs only) say which parts iterate.
+    //   FixedPoint  the component is iterated until the state stops changing; backward solves the adjoint system of the same component (implicit differentiation, no history).
+    //   Recurrence  the component runs `steps` times, the state of step t being the producer's output of step t-1; backward is BPTT over the stored states (the activations are recomputed per step).
+    enum class LoopMode { FixedPoint, Recurrence };
+    struct LoopSpec { LoopMode mode = LoopMode::FixedPoint; int steps = 1; double tol = 1e-6; int max_iter = 200; bool throw_if_not_converged = true; };
+    struct Feedback { std::shared_ptr<Tensor<A>> state; Digraph::Node producer; A initial; };
+    Digraph::ArcMap<char> feedback_arc{graph};
+    std::vector<Feedback> feedbacks;
+    LoopSpec loop;
+    bool has_feedback() const { return !feedbacks.empty(); }
     GraphState() = default;
     GraphState(const GraphState&) = delete;
     GraphState& operator=(const GraphState&) = delete;
@@ -63,23 +78,24 @@ struct GraphState {
     // builds the order. The result is cached (keyed on node / arc counts, so adding operations invalidates it).
     // NOTE: networkx.topological_sort (Python) orders by generations; the two orders can differ, which only changes the float summation
     // order of a gradient that has three or more consumers.
-    bool acyclic() const { return lemon::dag(graph); }  // Lemon: O(V+E)
+    bool acyclic() const { return lemon::dag(graph); }  // Lemon: O(V+E); false when a feedback is declared (the full graph has the cycle)
     const std::vector<Digraph::Node>& topological_order() const {
         if (topo_valid_ && topo_nodes_ == graph.nodeNum() && topo_arcs_ == graph.arcNum()) return topo_cache_;
         const int n = graph.nodeNum();
         bool by_id = true;
-        for (Digraph::ArcIt a(graph); a != lemon::INVALID && by_id; ++a) by_id = graph.id(graph.source(a)) < graph.id(graph.target(a));
+        for (Digraph::ArcIt a(graph); a != lemon::INVALID && by_id; ++a) if (!feedback_arc[a]) by_id = graph.id(graph.source(a)) < graph.id(graph.target(a));
         topo_cache_.clear();
         topo_cache_.reserve(static_cast<std::size_t>(n));
         if (by_id) {
             for (int i = 0; i <= graph.maxNodeId(); ++i) topo_cache_.push_back(graph.nodeFromId(i));
         } else {
             std::vector<int> indeg(static_cast<std::size_t>(graph.maxNodeId() + 1), 0);
-            for (Digraph::ArcIt a(graph); a != lemon::INVALID; ++a) ++indeg[static_cast<std::size_t>(graph.id(graph.target(a)))];
+            for (Digraph::ArcIt a(graph); a != lemon::INVALID; ++a) if (!feedback_arc[a]) ++indeg[static_cast<std::size_t>(graph.id(graph.target(a)))];
             for (int i = 0; i <= graph.maxNodeId(); ++i)
                 if (indeg[static_cast<std::size_t>(i)] == 0) topo_cache_.push_back(graph.nodeFromId(i));
             for (std::size_t head = 0; head < topo_cache_.size(); ++head)  // the vector doubles as the Kahn queue
                 for (Digraph::OutArcIt a(graph, topo_cache_[head]); a != lemon::INVALID; ++a) {
+                    if (feedback_arc[a]) continue;
                     const auto c = graph.target(a);
                     if (--indeg[static_cast<std::size_t>(graph.id(c))] == 0) topo_cache_.push_back(c);
                 }
@@ -104,7 +120,7 @@ struct GraphState {
         int top = -1;
         for (auto v : topo_cache_) {  // order => predecessors are final before v
             int l = 0;
-            for (Digraph::InArcIt a(graph, v); a != lemon::INVALID; ++a) l = std::max(l, level[static_cast<std::size_t>(graph.id(graph.source(a)))] + 1);
+            for (Digraph::InArcIt a(graph, v); a != lemon::INVALID; ++a) if (!feedback_arc[a]) l = std::max(l, level[static_cast<std::size_t>(graph.id(graph.source(a)))] + 1);
             level[static_cast<std::size_t>(graph.id(v))] = l;
             top = std::max(top, l);
         }
@@ -124,7 +140,38 @@ struct GraphState {
         return layers_cache_;
     }
 
+    // The schedule: the strongly connected components of the full graph in topological order of the condensation (which is a DAG), each with its nodes in the order of one iteration. A component
+    // iterates (`cyclic`) when a feedback's producer is inside it. Cached with the order.
+    struct Stage { std::vector<Digraph::Node> nodes; bool cyclic = false; std::vector<std::size_t> fb; };
+    const std::vector<Stage>& stages() const {
+        const auto& order = topological_order();
+        if (stages_valid_ && stages_nodes_ == topo_nodes_ && stages_arcs_ == topo_arcs_ && stages_fb_ == feedbacks.size()) return stages_cache_;
+        Digraph::NodeMap<int> comp(graph);
+        const int nc = lemon::stronglyConnectedComponents(graph, comp);   // "no arc goes from a higher numbered component to a lower one": the numbering is a topological order
+        stages_cache_.assign(static_cast<std::size_t>(nc), {});
+        for (auto v : order) stages_cache_[static_cast<std::size_t>(comp[v])].nodes.push_back(v);
+        for (std::size_t i = 0; i < feedbacks.size(); ++i) { auto& st = stages_cache_[static_cast<std::size_t>(comp[feedbacks[i].producer])]; st.cyclic = true; st.fb.push_back(i); }
+        stages_nodes_ = topo_nodes_; stages_arcs_ = topo_arcs_; stages_fb_ = feedbacks.size(); stages_valid_ = true;
+        return stages_cache_;
+    }
+    // does `to` reach `from` along the forward (non-feedback) arcs, or are they the same node: the condition for a feedback arc to close a real cycle
+    bool reaches_forward(Digraph::Node from, Digraph::Node to) const {
+        if (from == to) return true;
+        std::vector<char> seen(static_cast<std::size_t>(graph.maxNodeId() + 1), 0); std::vector<Digraph::Node> st{from}; seen[static_cast<std::size_t>(graph.id(from))] = 1;
+        while (!st.empty()) {
+            const auto v = st.back(); st.pop_back();
+            for (Digraph::OutArcIt a(graph, v); a != lemon::INVALID; ++a) {
+                if (feedback_arc[a]) continue;
+                const auto c = graph.target(a); if (c == to) return true;
+                if (!seen[static_cast<std::size_t>(graph.id(c))]) { seen[static_cast<std::size_t>(graph.id(c))] = 1; st.push_back(c); }
+            }
+        }
+        return false;
+    }
+
 private:
+    mutable std::vector<Stage> stages_cache_;
+    mutable int stages_nodes_ = 0, stages_arcs_ = 0; mutable std::size_t stages_fb_ = 0; mutable bool stages_valid_ = false;
     mutable Layers layers_cache_;
     mutable int layers_nodes_ = 0, layers_arcs_ = 0;
     mutable bool layers_valid_ = false;

@@ -32,6 +32,42 @@ public:
         return *this;
     }
 
+    // ---- cycles -------------------------------------------------------------------------------------------------------------------------------------------
+    // declare_state: a tensor the consumers read like an input and the engine fills from the PREVIOUS iteration / step of a producer (feedback). `initial` is its value at iteration 0 (and fixes its shape).
+    // feedback: closes the loop: `state` := the output of operation `producer` of the previous iteration. Every consumer of `state` must reach `producer` along ordinary arcs (or be it): a feedback that
+    // closes no cycle is rejected. set_loop: fixed point (iterate to convergence) or recurrence (a fixed number of steps) - see graph_state.hpp.
+    TapeBuilder& declare_state(const std::string& name, A initial) {
+        Shape proto = to_shape(b_->shape(initial));
+        auto t = std::make_shared<Tensor<A>>(initial, name, true, std::move(proto), TensorKind::Input);
+        g_->tensors.set(name, t);
+        states_.emplace(name, std::move(initial));
+        return *this;
+    }
+    TapeBuilder& feedback(const std::string& state_name, const std::string& producer_op) {
+        const auto st = states_.find(state_name);
+        if (st == states_.end()) throw std::invalid_argument(std::format("'{}' non e' uno stato dichiarato (declare_state).", state_name));
+        if (!g_->node_by_name.contains(producer_op)) throw std::invalid_argument(std::format("Il nodo produttore '{}' non esiste.", producer_op));
+        for (auto& f : g_->feedbacks) if (f.state->name == state_name) throw std::invalid_argument(std::format("Lo stato '{}' ha gia' un feedback.", state_name));
+        const auto state = g_->tensors.at(state_name); const auto producer = g_->node_by_name.at(producer_op);
+        std::vector<Digraph::Node> consumers;
+        for (auto n : g_->nodes()) for (auto& inp : g_->op_of[n]->inputs()) if (inp.get() == state.get()) { consumers.push_back(n); break; }
+        if (consumers.empty()) throw std::invalid_argument(std::format("Nessuna operazione legge lo stato '{}'.", state_name));
+        for (auto c : consumers) {
+            if (!g_->reaches_forward(c, producer)) throw std::invalid_argument(std::format("Il feedback '{}' <- '{}' non chiude alcun ciclo (il consumatore '{}' non raggiunge il produttore).", state_name, producer_op, g_->name_of[c]));
+            if (lemon::findArc(g_->graph, producer, c) != lemon::INVALID) throw std::invalid_argument(std::format("'{}' legge gia' direttamente l'output di '{}': stato e dato diretto sullo stesso arco non sono supportati.", g_->name_of[c], producer_op));
+        }
+        for (auto c : consumers) {
+            auto arc = g_->graph.addArc(producer, c);
+            g_->feedback_arc[arc] = 1;
+            auto& slots = g_->feeds[arc];
+            const auto& in = g_->op_of[c]->inputs();
+            for (std::size_t i = 0; i < in.size(); ++i) if (in[i].get() == state.get()) slots.push_back(i);
+        }
+        g_->feedbacks.push_back({state, producer, st->second});
+        return *this;
+    }
+    TapeBuilder& set_loop(const typename GraphState<A>::LoopSpec& spec) { g_->loop = spec; return *this; }
+
     // Python: add_operation(op_type, op_name, input_tensor_names, parent_op_names=None, **kwargs)
     // DISCREPANCY[D24]: in Python the DAG edges came ONLY from `parent_op_names`; forgetting one gave a wrong
     // topological order (the child could run before its producer and read empty data) while the shape check still
@@ -87,6 +123,7 @@ public:
     // exact chain fusion + algebraic folding of scalar runs. The builder's own graph is left untouched, so build(false)
     // and build(true) can both be called (they share the parameter tensors, hence also their gradients).
     std::unique_ptr<GradientTape<A>> build(bool optimize = false) const {
+        if (optimize && g_->has_feedback()) throw std::invalid_argument("JIT su un grafo con feedback: la contrazione dentro una componente fortemente connessa non e' ancora supportata (build(false)).");
         auto tape = std::make_unique<GradientTape<A>>(optimize ? JitCompiler<A>::compile(g_, b_) : g_, b_, opts_);
         if (optimize) tape->set_layer_parallel(jit_options().layers);
         return tape;
@@ -99,6 +136,7 @@ private:
     }
 
     std::shared_ptr<GraphState<A>> g_;
+    std::map<std::string, A> states_;   // declared states and their initial values
     BackendPtr b_;
     std::shared_ptr<OpRegistry<A>> ops_;
     std::shared_ptr<OptimizerRegistry<A>> opts_;

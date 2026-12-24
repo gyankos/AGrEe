@@ -9,6 +9,16 @@ Standing rules of CLAUDE.md apply to everything below (numeric route identity, e
 - Equivalence tests pass (`[plan_random]`: 2400 dense runs, `[plan_random_sparse]`: 600 runs, `[plan_kernel*]`), full suite green with the macro on and MKL.
 - Probe tooling works: `tune_routes witnesses` (138 routes OK), `tune_routes cover`, `fit`, `estimate`.
 
+## 0b. Cycles in the gradient engine (started 2026-12-24)
+DONE (V1, plain dense sequential path): declared feedback (`TapeBuilder::declare_state` / `feedback` / `set_loop`), feedback arcs ignored by the DAG routines, SCC schedule (`GraphState::stages()`, `lemon::stronglyConnectedComponents`; `connectedComponents` is undirected-only), fixed-point forward + adjoint-iteration backward (implicit gradient, params rolled back per sweep, clipping only on the last sweep), recurrence forward + BPTT (activations recomputed per step, losses on the last step). Tests `[cycles]`: BPTT == the same recurrence unrolled as a DAG, fixed point == limit of the unrolled gradient and finite differences, non-convergence reported.
+OPEN:
+- Sequence inputs (time axis) and per-step outputs for the recurrence; the spec attributes (`kind: static|sequence`, per-arc `delay`) in the YAML graph loader; V1 has static inputs only and the whole component output is the LAST step.
+- Weakly connected components (`lemon::Undirector` + `connectedComponents`) to split independent subgraphs: not used yet.
+- JIT: refuses cyclic graphs (`build(true)` throws). Planned: fuse only singleton SCCs (existing convexity check on the condensation); whole-SCC fusion later (kernel carries its own loop).
+- Layer-parallel schedule, in-place (JIT) backend and Coo gradient paths are rejected for cyclic graphs (`require_plain_for_cycles`).
+- A feedback must close a real cycle and may not duplicate a direct arc (rejected at `feedback()`).
+- Warm start of the fixed point from the previous solution (cold start from `initial` now); gradient w.r.t. the initial state is not exposed; convergence diagnostics (spectral radius estimate) not reported.
+
 ## 1. SET ASIDE - timing / learning (blocked by the machine, not by the code)
 
 > Next: this needs a quieter machine, or more repetitions and a larger case set, before the decision comparison means anything. Your own machine, which has the shield and governor, is the natural place. `scripts/timing_session.sh` and `tune_routes cover` run the same procedure there. Or I can raise `--reps` and add scales here, which will cost more time and may still not be enough.
