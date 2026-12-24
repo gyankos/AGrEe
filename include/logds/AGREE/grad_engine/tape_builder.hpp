@@ -43,7 +43,10 @@ public:
         states_.emplace(name, std::move(initial));
         return *this;
     }
-    TapeBuilder& feedback(const std::string& state_name, const std::string& producer_op, int delay = -1) {   // delay: -1 = the mode of set_loop, 0 = fixed point, 1 = previous time step
+    // delay: -1 = the mode of set_loop, 0 = fixed point, d >= 1 = the producer's output of d steps ago (a recurrence); steps / tol / max_iter: settings of the component (-1 = those of set_loop)
+    struct FeedbackOptions { int delay = -1; int steps = -1; double tol = -1; int max_iter = -1; };
+    TapeBuilder& feedback(const std::string& state_name, const std::string& producer_op, int delay) { return feedback(state_name, producer_op, FeedbackOptions{delay}); }
+    TapeBuilder& feedback(const std::string& state_name, const std::string& producer_op, FeedbackOptions o = {}) {
         const auto st = states_.find(state_name);
         if (st == states_.end()) throw std::invalid_argument(std::format("'{}' non e' uno stato dichiarato (declare_state).", state_name));
         if (!g_->node_by_name.contains(producer_op)) throw std::invalid_argument(std::format("Il nodo produttore '{}' non esiste.", producer_op));
@@ -63,15 +66,16 @@ public:
             const auto& in = g_->op_of[c]->inputs();
             for (std::size_t i = 0; i < in.size(); ++i) if (in[i].get() == state.get()) slots.push_back(i);
         }
-        g_->feedbacks.push_back({state, producer, st->second, delay});
+        g_->feedbacks.push_back({state, producer, st->second, o.delay, o.steps, o.tol, o.max_iter});
         return *this;
     }
     // A sequence input: the tensor read by the operations has the shape of ONE time step; forward() receives the whole sequence (leading time axis) under the same name and step t reads slice t. Valid only for
     // the nodes of a recurrence (validate_loops). Without this declaration an input is static: the same tensor at every step. record_sequence: keep the output of a node of a recurrence at every step
     // (GradientTape::sequence), and backward_with_sequence_grads applies a gradient per step to it.
-    TapeBuilder& declare_sequence(const std::string& name, Shape slice_shape) {
+    TapeBuilder& declare_sequence(const std::string& name, Shape slice_shape, bool requires_grad = false) {   // requires_grad: the gradient w.r.t. the whole sequence (GradientTape::sequence_grad)
         register_input(name, std::move(slice_shape));
-        g_->sequences[name].slot = g_->tensors.at(name);
+        g_->tensors.at(name)->requires_grad = requires_grad;
+        g_->sequences[name].slot = g_->tensors.at(name); g_->sequences[name].requires_grad = requires_grad;
         return *this;
     }
     TapeBuilder& record_sequence(const std::string& node_name) { g_->recorded.insert(node_name); return *this; }

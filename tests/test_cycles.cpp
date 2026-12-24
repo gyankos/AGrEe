@@ -14,7 +14,7 @@ Net make_net(double wscale) {
 struct Out { double loss = 0; std::vector<float> gW, gU, gP, y; int iters = 0; };
 
 // h = tanh(state W + X U), state <- h ; y = h^2 (the sink) ; loss = sum(y)
-Out run_cyclic(const Net& n, GraphState<A>::LoopSpec spec, bool wrapped = false, bool jit = false, bool layers = false, std::vector<std::string>* log = nullptr, int delay = -1, bool loop_ip = true, bool* used = nullptr) {
+Out run_cyclic(const Net& n, GraphState<A>::LoopSpec spec, bool wrapped = false, bool jit = false, bool layers = false, std::vector<std::string>* log = nullptr, int delay = -1, bool loop_ip = true, bool* used = nullptr, int fb_steps = -1) {
     Builder bd(b); bd.set_grad_clip(GradClip::off());
     bd.register_input("X", Shape{"B", K});
     bd.register_parameter("W", b->from_vector(n.W, {N, N}), {.requires_grad = true}).register_parameter("U", b->from_vector(n.U, {K, N}), {.requires_grad = true});
@@ -33,7 +33,7 @@ Out run_cyclic(const Net& n, GraphState<A>::LoopSpec spec, bool wrapped = false,
       .add_operation("Tanh", "h", {"s"});
     if (wrapped) bd.add_operation("Tanh", "t1", {"h"}).add_operation("Sigmoid", "t2", {"t1"}).add_operation("Square", "y", {"t2"});
     else bd.add_operation("Square", "y", {"h"});
-    bd.feedback("hs", "h", delay).set_loop(spec);
+    bd.feedback("hs", "h", Builder::FeedbackOptions{delay, fb_steps}).set_loop(spec);
     auto tape = bd.build(jit); tape->set_verbose(false); tape->set_layer_parallel(layers); tape->set_loop_inplace(loop_ip);
     if (log) *log = tape->jit_report();
     const A x = b->from_vector(n.X, {B, K});
@@ -46,20 +46,19 @@ Out run_cyclic(const Net& n, GraphState<A>::LoopSpec spec, bool wrapped = false,
     return o;
 }
 // the recurrence of `steps` steps written as an acyclic graph (the reference of BPTT)
-Out run_unrolled(const Net& n, int steps) {
+Out run_unrolled(const Net& n, int steps, int d = 1) {
     Builder bd(b); bd.set_grad_clip(GradClip::off());
     bd.register_input("X", Shape{"B", K});
     bd.register_parameter("W", b->from_vector(n.W, {N, N}), {.requires_grad = true}).register_parameter("U", b->from_vector(n.U, {K, N}), {.requires_grad = true});
     bd.register_parameter("H0", b->from_vector(std::vector<float>(B * N, 0.f), {B, N}), {.requires_grad = false});
-    std::string prev = "H0";
     for (int t = 0; t < steps; ++t) {
+        const std::string prev = t >= d ? "h" + std::to_string(t - d) : "H0";
         const std::string a = "a" + std::to_string(t), u = "u" + std::to_string(t), s = "s" + std::to_string(t), h = "h" + std::to_string(t);
         bd.add_operation("EinsteinSum", a, {prev, "W"}, {.params = {{"equation", "bi,ij->bj"}}})
           .add_operation("EinsteinSum", u, {"X", "U"}, {.params = {{"equation", "bk,kj->bj"}}})
           .add_operation("CellWiseSum", s, {a, u}).add_operation("Tanh", h, {s});
-        prev = h;
     }
-    bd.add_operation("Square", "y", {prev});
+    bd.add_operation("Square", "y", {"h" + std::to_string(steps - 1)});
     auto tape = bd.build(false); tape->set_verbose(false);
     const A x = b->from_vector(n.X, {B, K});
     auto outs = tape->transform({{"X", x}});
@@ -232,10 +231,10 @@ TEST_CASE("cycles: the mode follows the arc's delay; no delay keeps the mode of 
 }
 
 // Sequence input: step t reads slice t of Xs [T,B,K]; the output h of every step is recorded and receives a gradient per step.
-struct SeqOut { std::vector<float> h, gW, gU; };
-SeqOut run_sequence(const Net& n, int T, const std::vector<float>& xs, bool jit = false) {
+struct SeqOut { std::vector<float> h, gW, gU, gX; };
+SeqOut run_sequence(const Net& n, int T, const std::vector<float>& xs, bool jit = false, bool grad_x = false) {
     Builder bd(b); bd.set_grad_clip(GradClip::off());
-    bd.declare_sequence("Xs", Shape{B, K});
+    bd.declare_sequence("Xs", Shape{B, K}, grad_x);
     bd.register_parameter("W", b->from_vector(n.W, {N, N}), {.requires_grad = true}).register_parameter("U", b->from_vector(n.U, {K, N}), {.requires_grad = true});
     bd.declare_state("hs", b->from_vector(std::vector<float>(B * N, 0.f), {B, N}));
     bd.add_operation("EinsteinSum", "a", {"hs", "W"}, {.params = {{"equation", "bi,ij->bj"}}}).add_operation("EinsteinSum", "u", {"Xs", "U"}, {.params = {{"equation", "bk,kj->bj"}}})
@@ -247,12 +246,16 @@ SeqOut run_sequence(const Net& n, int T, const std::vector<float>& xs, bool jit 
     CHECK(t->last_iterations() == T);
     t->backward_with_sequence_grads({{"h", b->from_vector(std::vector<float>(static_cast<std::size_t>(T * B * N), 1.f), {T, B, N})}});
     o.gW = b->to_vector(t->tensor("W").grad); o.gU = b->to_vector(t->tensor("U").grad);
+    if (grad_x) o.gX = b->to_vector(t->sequence_grad("Xs"));
     if (jit) { CHECK(t->loop_used_inplace()); b->set_inplace(false); }
     return o;
 }
-SeqOut run_sequence_unrolled(const Net& n, int T, const std::vector<float>& xs) {
+SeqOut run_sequence_unrolled(const Net& n, int T, const std::vector<float>& xs, bool grad_x = false) {
     Builder bd(b); bd.set_grad_clip(GradClip::off());
-    for (int t = 0; t < T; ++t) bd.register_input("X" + std::to_string(t), Shape{B, K});
+    for (int t = 0; t < T; ++t) {
+        if (grad_x) bd.register_parameter("X" + std::to_string(t), b->from_vector(std::vector<float>(xs.begin() + t * B * K, xs.begin() + (t + 1) * B * K), {B, K}), {.requires_grad = true});
+        else bd.register_input("X" + std::to_string(t), Shape{B, K});
+    }
     bd.register_parameter("W", b->from_vector(n.W, {N, N}), {.requires_grad = true}).register_parameter("U", b->from_vector(n.U, {K, N}), {.requires_grad = true});
     bd.register_parameter("H0", b->from_vector(std::vector<float>(B * N, 0.f), {B, N}), {.requires_grad = false});
     std::string prev = "H0";
@@ -271,6 +274,7 @@ SeqOut run_sequence_unrolled(const Net& n, int T, const std::vector<float>& xs) 
     for (int s = 0; s < T; ++s) ext.emplace("h" + std::to_string(s), b->from_vector(std::vector<float>(B * N, 1.f), {B, N}));
     t->backward_with_multiple_external_grads(ext);
     o.gW = b->to_vector(t->tensor("W").grad); o.gU = b->to_vector(t->tensor("U").grad);
+    if (grad_x) for (int s = 0; s < T; ++s) { const auto v = b->to_vector(t->tensor("X" + std::to_string(s)).grad); o.gX.insert(o.gX.end(), v.begin(), v.end()); }
     return o;
 }
 
@@ -284,6 +288,35 @@ TEST_CASE("cycles: sequence inputs (step t reads slice t) and per-step outputs e
         const SeqOut j = run_sequence(n, T, xs, true);   // in-place loop body
         CHECK(max_rel(j.h, u.h) < 1e-5); CHECK(max_rel(j.gW, u.gW) < 1e-4); CHECK(max_rel(j.gU, u.gU) < 1e-4);
     }
+}
+
+TEST_CASE("cycles: the gradient w.r.t. a sequence input equals the gradient of the unrolled inputs", "[cycles][sequence]") {
+    const Net n = make_net(0.4);
+    for (int T : {1, 4}) for (bool jit : {false, true}) {
+        INFO("T=" << T << (jit ? " jit" : ""));
+        NumpyLegacyRandn r; r.seed(31); const auto xs = randn(r, static_cast<std::size_t>(T * B * K), 1.0);
+        const SeqOut c = run_sequence(n, T, xs, jit, true), u = run_sequence_unrolled(n, T, xs, true);
+        REQUIRE(c.gX.size() == u.gX.size());
+        double gmax = 0; for (float v : u.gX) gmax = std::max(gmax, std::abs(static_cast<double>(v)));
+        CHECK(gmax > 1e-3);
+        CHECK(max_rel(c.gX, u.gX) < 1e-4); CHECK(max_rel(c.gW, u.gW) < 1e-4);
+    }
+}
+
+TEST_CASE("cycles: delay d reads the producer's output of d steps ago; per-component steps", "[cycles][delay]") {
+    const Net n = make_net(0.4);
+    for (int d : {2, 3}) {
+        INFO("delay " << d);
+        const Out c = run_cyclic(n, recurrence(6), false, false, false, nullptr, d), u = run_unrolled(n, 6, d);
+        CHECK(max_rel(c.y, u.y) < 1e-5); CHECK(max_rel(c.gW, u.gW) < 1e-4); CHECK(max_rel(c.gU, u.gU) < 1e-4);
+        bool used = false;
+        const Out j = run_cyclic(n, recurrence(6), false, true, false, nullptr, d, true, &used);   // in-place loop body
+        CHECK(used); CHECK(max_rel(j.y, u.y) < 1e-5); CHECK(max_rel(j.gW, u.gW) < 1e-4);
+        b->set_inplace(false);
+    }
+    // the component's own `steps` overrides the global setting
+    const Out a = run_cyclic(n, recurrence(1), false, false, false, nullptr, 1, true, nullptr, 5), u5 = run_unrolled(n, 5);
+    CHECK(a.iters == 5); CHECK(max_rel(a.y, u5.y) < 1e-5); CHECK(max_rel(a.gW, u5.gW) < 1e-4);
 }
 
 TEST_CASE("cycles: a node that depends on a sequence and feeds the loop runs inside the iteration; elsewhere it is rejected", "[cycles][sequence]") {
@@ -344,4 +377,58 @@ TEST_CASE("cycles: a feedback that closes no cycle is rejected; the components a
     CHECK_NOTHROW(bd.feedback("st", "t1"));  // self loop: t1 reads st = t1's previous output
     auto tape = bd.build(false);
     CHECK_NOTHROW(bd.build(true));           // the JIT works on the acyclic regions and leaves the loop alone
+}
+
+// ---- the YAML description -----------------------------------------------------------------------------------------------------------------------------------------------------------------
+#include <fstream>
+namespace {
+std::shared_ptr<ModelConfig> yaml_cfg(const std::string& body, const char* name) {
+    const std::string path = std::string("out_") + name + ".yaml";
+    { std::ofstream f(path); f << "backend: std\nparameters:\n  - {name: W, shape: [5, 5], init: {type: randn, seed: 3, scale: 0.4}}\n  - {name: U, shape: [4, 5], init: {type: randn, seed: 4, scale: 0.5}}\nlosses: []\n" << body; }
+    return ModelConfig::from_file(path);
+}
+const char* kBody = R"(
+inputs: [{name: Xs, shape: [B, 4], kind: sequence, requires_grad: true}]
+states: [{name: hs, shape: [3, 5]}]
+operations:
+  - {type: EinsteinSum, name: a, inputs: [hs, W], params: {equation: "bi,ij->bj"}}
+  - {type: EinsteinSum, name: u, inputs: [Xs, U], params: {equation: "bk,kj->bj"}}
+  - {type: CellWiseSum, name: s, inputs: [a, u]}
+  - {type: Tanh, name: h, inputs: [s]}
+feedback: [{state: hs, producer: h, delay: 1}]
+loop: {mode: Recurrence, steps: 0}
+record: [h]
+)";
+}  // namespace
+
+TEST_CASE("cycles: the YAML description (states, feedback, loop, sequence inputs, record) builds the same graph", "[cycles][config]") {
+    const auto cfg = yaml_cfg(kBody, "cyc0");
+    REQUIRE(cfg->inputs.size() == 1); CHECK(cfg->inputs[0].kind == InputKind::Sequence); CHECK(cfg->inputs[0].requires_grad);
+    REQUIRE(cfg->feedbacks.size() == 1); CHECK(cfg->feedbacks[0].delay == 1);
+    REQUIRE(cfg->loop); CHECK(cfg->loop->mode == LoopMode::Recurrence); CHECK(cfg->loop->steps == 0);
+    auto bld = std::make_shared<Builder>(b);
+    GraphLoader<A> gl(cfg, b, bld);
+    auto t = gl.load(); t->set_verbose(false);
+    Net n; n.W = b->to_vector(b->muls(b->randn({5, 5}, 3), 0.4)); n.U = b->to_vector(b->muls(b->randn({4, 5}, 4), 0.5));
+    const int T = 4;
+    NumpyLegacyRandn r; r.seed(41); const auto xs = randn(r, static_cast<std::size_t>(T * B * K), 1.0);
+    t->transform({{"Xs", b->from_vector(xs, {T, B, K})}});
+    t->backward_with_sequence_grads({{"h", b->from_vector(std::vector<float>(static_cast<std::size_t>(T * B * N), 1.f), {T, B, N})}});
+    const SeqOut u = run_sequence_unrolled(n, T, xs, true);
+    CHECK(max_rel(b->to_vector(t->sequence("h")), u.h) < 1e-5);
+    CHECK(max_rel(b->to_vector(t->tensor("W").grad), u.gW) < 1e-4);
+    CHECK(max_rel(b->to_vector(t->sequence_grad("Xs")), u.gX) < 1e-4);
+}
+
+TEST_CASE("cycles: the YAML description rejects inconsistent specs at load time", "[cycles][config]") {
+    CHECK_THROWS(yaml_cfg("inputs: [{name: X, shape: [B, 4], kind: banana}]\n", "cyc1"));          // unknown kind
+    CHECK_THROWS(yaml_cfg("inputs: [{name: X, shape: [B, 4], requires_grad: true}]\n", "cyc2"));   // requires_grad only for sequences
+    CHECK_THROWS(yaml_cfg("loop: {mode: Recurrence}\n", "cyc3"));                                  // a loop without feedback
+    CHECK_THROWS(yaml_cfg("feedback: [{state: hs, producer: h, delay: -3}]\n", "cyc4"));
+    CHECK_THROWS(yaml_cfg("feedback: [{state: hs, producer: h}]\nloop: {mode: sideways}\n", "cyc5"));
+    // a state / producer that does not exist is caught by the builder
+    auto cfg = yaml_cfg("inputs: [{name: X, shape: [B, 5]}]\nstates: [{name: hs, shape: [3, 5]}]\noperations: [{type: Tanh, name: h, inputs: [X]}]\nfeedback: [{state: nope, producer: h}]\n", "cyc6");
+    auto bld = std::make_shared<Builder>(b);
+    GraphLoader<A> gl(cfg, b, bld);
+    CHECK_THROWS_AS(gl.load(), std::invalid_argument);
 }

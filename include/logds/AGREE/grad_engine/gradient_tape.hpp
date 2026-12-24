@@ -407,6 +407,7 @@ private:
         if (g_->has_feedback()) {   // the condensation of the graph is a DAG: acyclic regions (layers / in-place as usual) and cyclic components (iterate, plain value semantics), in reverse order
             const auto& S = g_->stages();
             const auto& Sg = g_->segments();
+            for (auto& [nm, q] : g_->sequences) if (q.requires_grad) q.grad.assign(static_cast<std::size_t>(q.length * q.per_step), 0.f);
             for (std::size_t i = Sg.size(); i-- > 0;) {
                 const auto& seg = Sg[i];
                 if (!seg.cyclic) {
@@ -620,6 +621,13 @@ public:
         IntShape sh = recorded_shape_.at(node); sh.insert(sh.begin(), static_cast<std::int64_t>(it->second.size()) / std::max<std::int64_t>(1, [&] { std::int64_t n = 1; for (auto d : recorded_shape_.at(node)) n *= d; return n; }()));
         return b_->from_vector(it->second, sh);
     }
+    // The gradient w.r.t. a sequence input declared with requires_grad: [steps, ...slice].
+    A sequence_grad(const std::string& name) const {
+        const auto it = g_->sequences.find(name);
+        if (it == g_->sequences.end() || !it->second.requires_grad) throw std::invalid_argument(std::format("'{}' non e' una sequenza con requires_grad.", name));
+        IntShape sh = it->second.slice; sh.insert(sh.begin(), it->second.length);
+        return b_->from_vector(it->second.grad, sh);
+    }
     // Backward with an external gradient for every step of recorded nodes ([steps, ...] each) and, optionally, the usual external gradients (they apply to the last step).
     void backward_with_sequence_grads(const std::map<std::string, A>& seq, const std::map<std::string, A>& external = {}) {
         for (const auto& [n, g] : seq) if (!g_->recorded.contains(n)) throw std::invalid_argument(std::format("'{}' non e' un nodo registrato (record_sequence).", n));
@@ -629,7 +637,7 @@ public:
     }
 private:
     void forward_cyclic() {
-        const auto& b = *b_; const auto& L = g_->loop;
+        const auto& b = *b_;
         history_.clear(); recordings_.clear(); recorded_shape_.clear();
         const auto& S = g_->stages();
         for (const auto& seg : g_->segments()) {
@@ -639,12 +647,14 @@ private:
                 continue;
             }
             const auto& st = S[seg.stage];
+            const auto L = g_->spec_of(st);   // the settings of THIS component
             std::optional<InplaceOff> plain; if (!loop_inplace_) plain.emplace(b);
             const bool ip = b.inplace(); loop_used_inplace_ = ip;   // in-place buffers inside the component (when the backend is in that mode and loop_inplace_ is on)
             const bool rec = g_->mode_of(st) == GraphState<A>::LoopMode::Recurrence;
             auto& hist = history_[&st - g_->stages().data()];   // recurrence: the states of every step (backward recomputes the activations from them)
             for (auto i : st.fb) g_->feedbacks[i].state->set_data(g_->feedbacks[i].initial);
-            const int cap = rec ? g_->steps() : L.max_iter;
+            const int cap = rec ? g_->steps(L) : L.max_iter;
+            std::vector<std::vector<A>> outs(st.fb.size());   // delay > 1: the producer's outputs of the steps so far
             bool converged = false; int it = 0;
             for (; it < cap; ++it) {
                 if (rec) { std::vector<A> s0; for (auto i : st.fb) s0.push_back(ip ? own(g_->feedbacks[i].state->data) : g_->feedbacks[i].state->data); hist.push_back(std::move(s0)); set_slices(it); }
@@ -655,7 +665,12 @@ private:
                         const A& o = value_of(*g_->op_of[n]->output(), "output registrato");
                         auto& rv = recordings_[g_->name_of[n]]; const auto v = b.to_vector(o); rv.insert(rv.end(), v.begin(), v.end()); recorded_shape_[g_->name_of[n]] = b.shape(o);
                     }
-                    if (it + 1 < cap) for (auto i : st.fb) g_->feedbacks[i].state->set_data(state_value_checked(g_->feedbacks[i]));
+                    for (std::size_t j = 0; j < st.fb.size(); ++j) {
+                        auto& f = g_->feedbacks[st.fb[j]]; const int d = std::max(1, f.delay);
+                        if (d == 1) { if (it + 1 < cap) f.state->set_data(state_value_checked(f)); continue; }
+                        outs[j].push_back(own(state_value_checked(f)));
+                        if (it + 1 < cap) f.state->set_data(it + 1 < d ? f.initial : outs[j][static_cast<std::size_t>(it + 1 - d)]);
+                    }
                     continue;
                 }
                 double delta = 0, scale = 0;
@@ -671,7 +686,7 @@ private:
     // everything outside the component (parameters, inputs, earlier nodes) are rolled back after every sweep but the last, so they receive exactly one contribution at the converged lambda.
     // The clip policy is applied only to that last sweep (iterations run unclipped).
     void backward_fixed_point(const typename GraphState<A>::Stage& st, const std::map<std::string, A>* external) {
-        const auto& b = *b_; const auto& L = g_->loop;
+        const auto& b = *b_; const auto L = g_->spec_of(st);
         std::unordered_set<Tensor<A>*> inside, states;
         for (auto n : st.nodes) inside.insert(g_->op_of[n]->output().get());
         for (auto i : st.fb) states.insert(g_->feedbacks[i].state.get());
@@ -718,16 +733,18 @@ private:
         const int T = static_cast<int>(hist.size());
         std::vector<A> base;
         for (auto n : st.nodes) base.push_back(accumulated_grad(*g_->op_of[n]->output()));
-        std::vector<A> fb; for (auto i : st.fb) fb.push_back(b.zeros_like(g_->feedbacks[i].initial));
+        std::vector<std::map<int, A>> sg(st.fb.size());   // sg[j][t]: the gradient of state j at step t, a cotangent of the producer at step t - delay
+        auto delay_of = [&](std::size_t j) { return std::max(1, g_->feedbacks[st.fb[j]].delay); };
         auto restore_step = [&](int t) { set_slices(t); for (std::size_t j = 0; j < st.fb.size(); ++j) g_->feedbacks[st.fb[j]].state->set_data(hist[static_cast<std::size_t>(t)][j]); forward_stage(st); };
         for (int t = T - 1; t >= 0; --t) {
             restore_step(t);
             for (std::size_t k = 0; k < st.nodes.size(); ++k) {
                 A g = t == T - 1 ? base[k] : b.zeros_like(base[k]);
-                for (std::size_t j = 0; j < st.fb.size(); ++j) if (g_->feedbacks[st.fb[j]].producer == st.nodes[k]) g = b.add(g, fb[j]);
+                for (std::size_t j = 0; j < st.fb.size(); ++j) if (g_->feedbacks[st.fb[j]].producer == st.nodes[k]) if (auto e = sg[j].find(t + delay_of(j)); e != sg[j].end()) g = b.add(g, e->second);
                 put_dense_grad(*g_->op_of[st.nodes[k]]->output(), std::move(g));
             }
             for (auto i : st.fb) put_dense_grad(*g_->feedbacks[i].state, b.zeros_like(g_->feedbacks[i].initial));
+            for (auto& [nm, q] : g_->sequences) if (q.requires_grad) put_dense_grad(*q.slot, b.zeros_like(q.slot->data));   // the gradient of this step's slice
             auto losses = std::move(registered_losses_);   // a loss belongs to the last step only
             if (t != T - 1) registered_losses_.clear(); else registered_losses_ = losses;
             // external gradients: those of the call apply to the last step; a per-step gradient of a recorded node (backward_with_sequence_grads) applies to its own step
@@ -747,7 +764,14 @@ private:
             backward_stage(st, ext);
             registered_losses_ = std::move(losses);
             for (auto i : st.fb) dense_grad_of(*g_->feedbacks[i].state);
-            for (std::size_t j = 0; j < st.fb.size(); ++j) fb[j] = g_->feedbacks[st.fb[j]].state->has_grad() ? g_->feedbacks[st.fb[j]].state->grad : b.zeros_like(g_->feedbacks[st.fb[j]].initial);
+            for (std::size_t j = 0; j < st.fb.size(); ++j) {
+                sg[j].erase(t + delay_of(j));   // used by this step
+                if (t >= delay_of(j)) sg[j][t] = g_->feedbacks[st.fb[j]].state->has_grad() ? g_->feedbacks[st.fb[j]].state->grad : b.zeros_like(g_->feedbacks[st.fb[j]].initial);
+            }
+            for (auto& [nm, q] : g_->sequences) if (q.requires_grad) {
+                dense_grad_of(*q.slot);
+                if (q.slot->has_grad() && !q.slot->grad_stale) { const auto v = b.to_vector(q.slot->grad); std::transform(v.begin(), v.end(), q.grad.begin() + t * q.per_step, q.grad.begin() + t * q.per_step, std::plus<float>()); }
+            }
         }
         restore_step(T - 1);   // leave the values of the last step in the nodes, as after forward()
     }

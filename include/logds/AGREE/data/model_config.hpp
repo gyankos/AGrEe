@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "logds/AGREE/data/loop_types.hpp"
 #include "logds/AGREE/grad_engine/grad_clip.hpp"
 #include "logds/AGREE/utilities/params.hpp"
 #include "logds/AGREE/computation_graph/operands/structures/shape.hpp"
@@ -15,7 +16,9 @@ namespace logds::AGREE {
 
 struct InputSpec {
     std::string name;
-    Shape shape;
+    Shape shape;   // sequence: the shape of ONE step
+    InputKind kind = InputKind::Static;   // YAML `kind: static | sequence`
+    bool requires_grad = false;           // sequence only: the gradient w.r.t. the whole sequence
 };
 struct InitSpec {
     std::string type = "zeros";  // zeros | randn
@@ -27,6 +30,26 @@ struct ParamSpec {
     IntShape shape;
     InitSpec init;
     bool requires_grad = true;
+};
+// cycles (graph_state.hpp): a state is read like an input and refilled from a producer's output of an earlier iteration / step
+struct StateSpec {
+    std::string name;
+    IntShape shape;
+    InitSpec init;   // its value at the first iteration / step
+};
+struct FeedbackSpec {
+    std::string state, producer;
+    int delay = -1;       // -1 = the mode of `loop`, 0 = fixed point, d >= 1 = the output of d steps ago (recurrence)
+    int steps = -1;       // settings of the component this arc belongs to; -1 = those of `loop`
+    double tol = -1;
+    int max_iter = -1;
+};
+struct LoopConfig {
+    LoopMode mode = LoopMode::FixedPoint;
+    int steps = 1;            // recurrence; <= 0: the length of the sequence inputs
+    double tol = 1e-6;
+    int max_iter = 200;
+    bool throw_if_not_converged = true;
 };
 struct OpSpec {
     std::string type, name;
@@ -55,7 +78,11 @@ struct ModelConfig {
     std::string backend = "numcpp";
     std::vector<InputSpec> inputs;
     std::vector<ParamSpec> parameters;
+    std::vector<StateSpec> states;
     std::vector<OpSpec> operations;
+    std::vector<FeedbackSpec> feedbacks;
+    std::optional<LoopConfig> loop;     // YAML `loop:` (absent = the defaults of LoopConfig)
+    std::vector<std::string> record;    // nodes whose output is kept at every step (recurrence)
     std::vector<LossSpec> losses;
     OptimizerSpec optimizer;
     TrainingSpec training;

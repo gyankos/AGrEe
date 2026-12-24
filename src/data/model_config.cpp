@@ -1,4 +1,5 @@
 #include <magic_enum/magic_enum.hpp>
+#include <algorithm>
 #include <limits>
 #include "logds/AGREE/data/model_config.hpp"
 
@@ -7,6 +8,14 @@
 namespace logds::AGREE {
 
 namespace {
+// an enumerator written in YAML (case-insensitive, underscores ignored: fixed_point == FixedPoint), parsed once here
+template <class E>
+E enum_from_yaml(const YAML::Node& n, const std::string& what) {
+    std::string t = n.as<std::string>(); t.erase(std::remove(t.begin(), t.end(), '_'), t.end());
+    const auto v = magic_enum::enum_cast<E>(t, magic_enum::case_insensitive);
+    if (!v) throw std::invalid_argument(what + ": unknown value '" + n.as<std::string>() + "'");
+    return *v;
+}
 // one bound of the clipping policy: a positive number, or off / inf / .inf (no clipping on that side)
 double clip_bound(const YAML::Node& n, const char* what) {
     const std::string text = n.as<std::string>();
@@ -38,7 +47,13 @@ std::shared_ptr<ModelConfig> ModelConfig::from_file(const std::string& path) {
     YAML::Node y = YAML::LoadFile(path);
     auto c = std::make_shared<ModelConfig>();
     c->backend = y["backend"].as<std::string>(c->backend);
-    for (auto&& n : y["inputs"]) c->inputs.push_back({n["name"].as<std::string>(), yaml::shape_from_yaml(n["shape"])});
+    for (auto&& n : y["inputs"]) {
+        InputSpec in{n["name"].as<std::string>(), yaml::shape_from_yaml(n["shape"])};
+        if (n["kind"]) in.kind = enum_from_yaml<InputKind>(n["kind"], "input '" + in.name + "' kind");
+        in.requires_grad = n["requires_grad"].as<bool>(false);
+        if (in.requires_grad && in.kind != InputKind::Sequence) throw std::invalid_argument("input '" + in.name + "': requires_grad is only for kind: sequence");
+        c->inputs.push_back(std::move(in));
+    }
     for (auto&& n : y["parameters"]) {
         ParamSpec p;
         p.name = n["name"].as<std::string>();
@@ -51,6 +66,17 @@ std::shared_ptr<ModelConfig> ModelConfig::from_file(const std::string& path) {
         }
         c->parameters.push_back(std::move(p));
     }
+    for (auto&& n : y["states"]) {
+        StateSpec st;
+        st.name = n["name"].as<std::string>();
+        st.shape = yaml::int_shape_from_yaml(n["shape"]);
+        if (auto i = n["init"]) {
+            st.init.type = i["type"].as<std::string>("zeros");
+            if (i["seed"]) st.init.seed = i["seed"].as<std::uint32_t>();
+            st.init.scale = i["scale"].as<double>(1.0);
+        }
+        c->states.push_back(std::move(st));
+    }
     for (auto&& n : y["operations"]) {
         OpSpec o;
         o.type = n["type"].as<std::string>();
@@ -60,6 +86,23 @@ std::shared_ptr<ModelConfig> ModelConfig::from_file(const std::string& path) {
         o.params = yaml::bag_from_yaml(n["params"]);
         c->operations.push_back(std::move(o));
     }
+    for (auto&& n : y["feedback"]) {
+        FeedbackSpec f;
+        f.state = n["state"].as<std::string>(); f.producer = n["producer"].as<std::string>();
+        f.delay = n["delay"].as<int>(-1); f.steps = n["steps"].as<int>(-1); f.tol = n["tol"].as<double>(-1); f.max_iter = n["max_iter"].as<int>(-1);
+        if (f.delay < -1) throw std::invalid_argument("feedback '" + f.state + "': delay must be >= 0 (or absent)");
+        c->feedbacks.push_back(std::move(f));
+    }
+    if (auto l = y["loop"]) {
+        LoopConfig lc;
+        if (l["mode"]) lc.mode = enum_from_yaml<LoopMode>(l["mode"], "loop mode");
+        lc.steps = l["steps"].as<int>(lc.steps); lc.tol = l["tol"].as<double>(lc.tol); lc.max_iter = l["max_iter"].as<int>(lc.max_iter);
+        lc.throw_if_not_converged = l["throw_if_not_converged"].as<bool>(true);
+        if (!(lc.tol > 0) || lc.max_iter < 1) throw std::invalid_argument("loop: tol must be > 0 and max_iter >= 1");
+        c->loop = lc;
+    }
+    for (auto&& n : y["record"]) c->record.push_back(n.as<std::string>());
+    if (c->feedbacks.empty() && (c->loop || !c->states.empty() || !c->record.empty())) throw std::invalid_argument("states / loop / record declared without any feedback");
     for (auto&& n : y["losses"]) {
         LossSpec l;
         l.node = n["node"].as<std::string>();
