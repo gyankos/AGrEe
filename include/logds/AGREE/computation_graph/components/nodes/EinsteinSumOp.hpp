@@ -25,6 +25,7 @@ template <class A>
 class EinsteinSumOp final : public OpCRTP<EinsteinSumOp<A>, A> {
 public:
     static constexpr std::string_view kName = "EinsteinSum";
+    static constexpr std::array<std::pair<std::string_view, std::string_view>, 2> kChoices{std::pair<std::string_view, std::string_view>{"engine", "default|auto|legacy"}, std::pair<std::string_view, std::string_view>{"grad_pattern", "off|on"}};   // accepted spellings (catalog.hpp: the GUI's suggestions)
     static inline const OpParams kDefaults{
         {"equation", ""},
         {"engine", "default"},   // auto | legacy | default (the process-wide setting, einsum_engine.hpp)

@@ -16,6 +16,7 @@ template <class A>
 class ScalarAlgebraOp final : public OpCRTP<ScalarAlgebraOp<A>, A> {
 public:
     static constexpr std::string_view kName = "ScalarAlgebra";
+    static constexpr std::array<std::pair<std::string_view, std::string_view>, 1> kChoices{std::pair<std::string_view, std::string_view>{"mode", "ADD|SUB|MUL"}};   // accepted spellings (catalog.hpp: the GUI's suggestions)
     static inline const OpParams kDefaults{
         {"mode", "MUL"},
         {"scalar", 1.0},

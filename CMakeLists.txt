@@ -336,6 +336,9 @@ if(LOGDS_BUILD_EXAMPLES)
     set_target_properties(bench_mkl PROPERTIES BUILD_RPATH "${_mkl_root}/lib")
     logds_apply_cxx_standard(bench_mkl)
   endif()
+  add_executable(dump_catalog src/examples/dump_catalog.cpp)   # JSON catalog of operators / losses / optimizers for the language editor's suggestions
+  target_link_libraries(dump_catalog PRIVATE logds_agree)
+  logds_apply_cxx_standard(dump_catalog)
   enable_testing()
   foreach(t gradcheck test_jit integration_test)   # ports of the Python root scripts: plain executables, exit code = verdict
     add_test(NAME ${t} COMMAND ${t} WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")

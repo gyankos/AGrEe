@@ -18,6 +18,7 @@ template <class A>
 class FuzzyImplicationOp final : public OpCRTP<FuzzyImplicationOp<A>, A> {
 public:
     static constexpr std::string_view kName = "FuzzyImplication";
+    static constexpr std::array<std::pair<std::string_view, std::string_view>, 1> kChoices{std::pair<std::string_view, std::string_view>{"mode", "Lukasiewicz|Goedel"}};   // accepted spellings (catalog.hpp: the GUI's suggestions)
     static inline const OpParams kDefaults{
         {"mode", "Lukasiewicz"},
         {"exact_mask", true},

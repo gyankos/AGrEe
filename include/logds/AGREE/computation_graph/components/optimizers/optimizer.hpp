@@ -12,6 +12,7 @@
 
 #include "logds/AGREE/computation_graph/operands/backends.hpp"
 #include "logds/AGREE/utilities/params.hpp"
+#include "logds/AGREE/utilities/catalog.hpp"
 #include "logds/AGREE/design_patterns/registry.hpp"
 #include "logds/AGREE/computation_graph/operands/tensor.hpp"
 
@@ -125,6 +126,7 @@ using OptimizerRegistry = Factory<Optimizer<A>, std::string, std::vector<std::sh
 template <template <class> class Opt>
 struct AutoRegisterOptimizer {
     AutoRegisterOptimizer() {
+        for_each_tensor_type([]<class A>() { Catalog::instance().add_optimizer<Opt<A>>(); });
         for_each_tensor_type([]<class A>() {
             OptimizerRegistry<A>::instance().add(
                 std::string(Opt<A>::kName),

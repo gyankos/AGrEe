@@ -23,6 +23,7 @@ template <class A>
 class QuantifierAggregationOp final : public OpCRTP<QuantifierAggregationOp<A>, A> {
 public:
     static constexpr std::string_view kName = "LogicalQuantifier";
+    static constexpr std::array<std::pair<std::string_view, std::string_view>, 1> kChoices{std::pair<std::string_view, std::string_view>{"mode", "AllCount|AllExist"}};   // accepted spellings (catalog.hpp: the GUI's suggestions)
     static inline const OpParams kDefaults{
         {"mode", "AllCount"},
         {"reduce_axes", std::vector<std::int64_t>{0}},

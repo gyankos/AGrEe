@@ -15,6 +15,7 @@ template <class A>
 class FilterOp final : public OpCRTP<FilterOp<A>, A> {
 public:
     static constexpr std::string_view kName = "Filter";
+    static constexpr std::array<std::pair<std::string_view, std::string_view>, 1> kChoices{std::pair<std::string_view, std::string_view>{"mode", ">|>=|<|<=|=|!="}};   // accepted spellings (catalog.hpp: the GUI's suggestions)
     static inline const OpParams kDefaults{
         {"mode", ">"},
         {"constant", 0.0},

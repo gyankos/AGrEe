@@ -8,6 +8,7 @@
 
 #include "logds/AGREE/computation_graph/operands/backends.hpp"
 #include "logds/AGREE/utilities/params.hpp"
+#include "logds/AGREE/utilities/catalog.hpp"
 #include "logds/AGREE/computation_graph/components/losses/loss_coo.hpp"
 #include "logds/AGREE/design_patterns/registry.hpp"
 
@@ -67,6 +68,7 @@ using LossRegistry = Factory<LossFunction<A>, std::string, const LossParams&>;
 template <template <class> class L>
 struct AutoRegisterLoss {
     AutoRegisterLoss() {
+        for_each_tensor_type([]<class A>() { Catalog::instance().add_loss<L<A>>(); });
         for_each_tensor_type([]<class A>() {
             LossRegistry<A>::instance().add(std::string(L<A>::kName), [](const LossParams& p) -> std::unique_ptr<LossFunction<A>> {
                 return std::make_unique<L<A>>(p);

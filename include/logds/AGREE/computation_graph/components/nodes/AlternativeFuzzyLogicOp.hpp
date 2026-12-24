@@ -16,6 +16,7 @@ template <class A>
 class AlternativeFuzzyLogicOp final : public OpCRTP<AlternativeFuzzyLogicOp<A>, A> {
 public:
     static constexpr std::string_view kName = "AlternativeFuzzy";
+    static constexpr std::array<std::pair<std::string_view, std::string_view>, 2> kChoices{std::pair<std::string_view, std::string_view>{"t_norm", "Product|Goedel"}, std::pair<std::string_view, std::string_view>{"op_type", "AND|OR"}};   // accepted spellings (catalog.hpp: the GUI's suggestions)
     static inline const OpParams kDefaults{
         {"t_norm", "Product"},
         {"op_type", "AND"},

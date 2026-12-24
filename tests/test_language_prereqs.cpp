@@ -54,3 +54,22 @@ TEST_CASE("a loss input declared stream is parsed (case-insensitive) and runs wi
     REQUIRE(d.size() == s.size());
     for (std::size_t i = 0; i < d.size(); ++i) CHECK(d[i] == s[i]);
 }
+
+#include "logds/AGREE/utilities/catalog.hpp"
+TEST_CASE("the catalog lists every registered operator, loss and optimizer with its parameters and closed choices", "[language][catalog]") {
+    std::map<std::string, CatalogEntry> ops, losses, opts;
+    for (const auto& e : Catalog::instance().entries()) (e.kind == CatalogKind::Operator ? ops : e.kind == CatalogKind::Loss ? losses : opts)[e.name] = e;
+    CHECK(ops.size() >= 40); CHECK(losses.size() == 8); CHECK(opts.size() == 7);
+    const auto find = [](const CatalogEntry& e, std::string_view n) -> const ParamInfo* { for (const auto& p : e.params) if (p.name == n) return &p; return nullptr; };
+    REQUIRE(ops.count("Aggregate")); REQUIRE(ops.count("EinsteinSum")); REQUIRE(ops.count("Filter"));
+    REQUIRE(find(ops["Aggregate"], "mode")); CHECK(find(ops["Aggregate"], "mode")->choices == std::vector<std::string>{"SUM", "PRODUCT", "MAX", "MIN"});
+    REQUIRE(find(ops["EinsteinSum"], "equation")); CHECK(find(ops["EinsteinSum"], "equation")->required);
+    REQUIRE(find(ops["Filter"], "mode")); CHECK(find(ops["Filter"], "mode")->choices.size() == 6);
+    CHECK(find(ops["Aggregate"], "retained_axes")->type == ParamType::IntList);
+    REQUIRE(opts.count("AdamW")); CHECK(find(opts["AdamW"], "beta1")); CHECK(!find(opts["AdamW"], "momentum"));
+    REQUIRE(opts.count("RMSprop")); CHECK(find(opts["RMSprop"], "momentum"));
+    REQUIRE(losses.count("huber")); CHECK(losses["huber"].input == "coo"); CHECK(find(losses["huber"], "delta"));
+    CHECK(losses["cross_entropy"].input == "dense");
+    bool alias = false; for (const auto& [n, e] : ops) if (!e.aliases.empty()) alias = true;
+    CHECK(alias);                                                       // CellWiseSum / NAndCellWiseSum
+}

@@ -26,6 +26,7 @@ template <class A>
 class AxisAggregationOp final : public OpCRTP<AxisAggregationOp<A>, A> {
 public:
     static constexpr std::string_view kName = "Aggregate";
+    static constexpr std::array<std::pair<std::string_view, std::string_view>, 1> kChoices{std::pair<std::string_view, std::string_view>{"mode", "SUM|PRODUCT|MAX|MIN"}};   // accepted spellings (catalog.hpp: the GUI's suggestions)
     static inline const OpParams kDefaults{
         {"mode", "SUM"},
         {"retained_axes", std::vector<std::int64_t>{}},   // none: every axis is reduced (the language's default); list the axes to keep

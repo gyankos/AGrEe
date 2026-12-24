@@ -17,6 +17,7 @@ template <class A>
 class LogicalOp final : public OpCRTP<LogicalOp<A>, A> {
 public:
     static constexpr std::string_view kName = "Logical";
+    static constexpr std::array<std::pair<std::string_view, std::string_view>, 1> kChoices{std::pair<std::string_view, std::string_view>{"mode", "and|or|not"}};   // accepted spellings (catalog.hpp: the GUI's suggestions)
     static inline const OpParams kDefaults{
         {"mode", "and"},
     };

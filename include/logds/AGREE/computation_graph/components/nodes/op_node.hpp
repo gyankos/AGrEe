@@ -12,6 +12,7 @@
 #include "logds/AGREE/computation_graph/operands/backends.hpp"
 #include "logds/AGREE/grad_engine/grad_clip.hpp"
 #include "logds/AGREE/utilities/params.hpp"
+#include "logds/AGREE/utilities/catalog.hpp"
 #include "logds/AGREE/design_patterns/registry.hpp"
 #include "logds/AGREE/computation_graph/operands/tensor.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/sparse_ew.hpp"
@@ -454,6 +455,7 @@ using OpRegistry = Factory<OpNode<A>, std::string, std::string, std::vector<std:
 template <template <class> class Op>
 struct AutoRegisterOpAlias {
     explicit AutoRegisterOpAlias(const std::string& alias) {
+        for_each_tensor_type([&]<class A>() { Catalog::instance().alias(CatalogKind::Operator, Op<A>::kName, alias); });
         for_each_tensor_type([&]<class A>() {
             OpRegistry<A>::instance().add(
                 alias, [](std::string name, std::vector<std::shared_ptr<Tensor<A>>> in, std::shared_ptr<const Backend<A>> b,
@@ -465,6 +467,7 @@ struct AutoRegisterOpAlias {
 template <template <class> class Op>
 struct AutoRegisterOp {
     AutoRegisterOp() {
+        for_each_tensor_type([]<class A>() { Catalog::instance().add_operator<Op<A>>(); });
         for_each_tensor_type([]<class A>() {
             OpRegistry<A>::instance().add(
                 std::string(Op<A>::kName),
