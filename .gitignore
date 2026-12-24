@@ -1,3 +1,18 @@
+
+data_exp/
+experiments/
+results/
+build/
+cases/
+data/newexp/
+pyenv/
+__pycache__/
+*.py[cod]
+
+# C extensions
+*.so
+ __pycache__/
+*.pyc
 /experiments/
 /results/
 config/machine.conf

@@ -25,7 +25,10 @@ def test_machine_live_frames_follow_the_constants():
     assert len(l1) == 1 and l1[0]['new'] == int(C['l1_size_bytes']['value'])      # one frame sets it, from the generic default to the measured value
 
 def test_decision_graph():
-    j = json.loads(run(os.path.join(GUI, 'export_decision.py'), '--student', os.path.join(ROOT, 'data/results_exp3_foresum/student.txt'), '--gateway', os.path.join(ROOT, 'data/results_exp3_foresum/gateway.txt')))
+    student = os.path.join(ROOT, 'python/logds/AGREE/parities/student_parity.txt')            # the parity fixture (versioned); the trained models live outside the repo
+    j = json.loads(run(os.path.join(GUI, 'export_decision.py'), '--student', student))
     ids = {n['id'] for n in j['nodes']}; assert {'Gate', 'Gateway', 'Standardise', 'Experts', 'Pick', 'Route'} <= ids
     assert all(e['from'] in ids and e['to'] in ids for e in j['edges'])
-    assert next(n for n in j['nodes'] if n['id'] == 'Layer2')['params']['tau'] == 0.3
+    last = [n for n in j['nodes'] if n['id'].startswith('Layer')][-1]
+    tau = [float(l.split()[1]) for l in open(student) if l.startswith('tau')][0]
+    assert last['params']['tau'] == tau and last['params']['routes'] == last['params']['out']

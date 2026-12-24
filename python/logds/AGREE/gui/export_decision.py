@@ -1,7 +1,7 @@
 """export_decision.py - the whole decision model (gate -> gateway | student -> experts) as JSON for the GUI "Decision model" tab, in the vocabulary of the TikZ example: tensors (icon by rank, shape label),
 operators (boxes), edges (kind = arrow style, annotation = text above the arrow), with the hyperparameters on the operators.
 
-  /tmp/pt_env/bin/python -I python/logds/AGREE/gui/export_decision.py --student data/results_exp3_foresum/student.txt --gateway data/results_exp3_foresum/gateway.txt [--experts f.bin|f.txt] [--bwd-student ..] --out decision_graph.json
+  /tmp/pt_env/bin/python -I python/logds/AGREE/gui/export_decision.py --student student.txt [--gateway gateway.txt] [--experts f.bin|f.txt] [--bwd-student ..] --out decision_graph.json
 
 Everything shown is read from the model files (layer sizes, tau, route counts, the heads and router constants of a distilled student, the classes of the gateway, the trees of the experts) or from the defaults of the
 fitting scripts (the training hyperparameters: parsed from their argparse declarations with `ast`, never typed in here). The gate's cost model constants are not in a file of its own (embedded text): not shown.
