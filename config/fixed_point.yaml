@@ -2,7 +2,7 @@
 # (implicit differentiation, no history), so it needs the iteration to contract (spectral radius of J < 1; loop_report() shows the estimated rate).
 #   delay 0 (or mode FixedPoint with the delay absent) = iterate the same instant; tol / max_iter / warm_start are the stopping rule
 #   warm_start: a forward pass starts from the previous solution (and the adjoint from the previous adjoint): fewer iterations when the inputs change little between calls
-backend: std
+backend: std            # default; "numcpp" (and "torch" if compiled in) stay selectable
 
 inputs:
   - {name: X, shape: [B, 4]}               # static: the same tensor at every iteration

@@ -77,7 +77,7 @@ struct TrainingSpec {
 };
 
 struct ModelConfig {
-    std::string backend = "numcpp";
+    std::string backend = "std";   // the optimised backend; numcpp stays selectable (`backend: numcpp`, --backend numcpp)
     std::vector<InputSpec> inputs;
     std::vector<ParamSpec> parameters;
     std::vector<StateSpec> states;

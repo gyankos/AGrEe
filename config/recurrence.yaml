@@ -6,7 +6,7 @@
 #   record     nodes whose output is kept at every step: GradientTape::sequence("h") returns [steps, ...]
 # kind: sequence  = the tensor handed to forward() has a leading time axis and step t reads slice t (default: static, the same tensor at every step)
 # requires_grad on a sequence input / a state gives GradientTape::sequence_grad("Xs") / state_grad("hs").
-backend: std
+backend: std            # default; "numcpp" (and "torch" if compiled in) stay selectable
 
 inputs:
   - {name: Xs, shape: [B, 4], kind: sequence, requires_grad: false}    # one step is [B, 4]; B must equal the batch of the state

@@ -183,7 +183,7 @@ bool run_resume_demo(const std::shared_ptr<Backend<A>>& b, const std::string& ck
 }
 
 struct Options {
-    std::string backend = "numcpp", config, resume_override, ckpt = "model.ckpt.yaml", dot = "model.dot";
+    std::string backend = "std", config, resume_override, ckpt = "model.ckpt.yaml", dot = "model.dot";
     bool resume_demo = false;
 };
 

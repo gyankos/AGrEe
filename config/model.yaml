@@ -1,7 +1,7 @@
 # Graph + optimiser + training, loaded by GraphLoader and wired through the IoC container.
 # The loader calls exactly the methods used by hand in main.cpp:
 #   register_input / register_parameter / add_operation / create_optimizer / add_loss
-backend: numcpp            # numcpp | std | torch   (only compiled-in backends are accepted)
+backend: std               # std (default, the optimised backend) | numcpp | torch   (only compiled-in backends are accepted)
 
 inputs:
   - {name: X_Input, shape: [B, 2]}          # "B" is a symbolic (batch) dimension
