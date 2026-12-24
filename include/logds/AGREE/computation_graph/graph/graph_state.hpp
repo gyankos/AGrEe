@@ -149,11 +149,19 @@ struct GraphState {
         Digraph::NodeMap<int> comp(graph);
         const int nc = lemon::stronglyConnectedComponents(graph, comp);   // "no arc goes from a higher numbered component to a lower one": the numbering is a topological order
         stages_cache_.assign(static_cast<std::size_t>(nc), {});
-        for (auto v : order) stages_cache_[static_cast<std::size_t>(comp[v])].nodes.push_back(v);
+        for (auto v : order) {
+            auto& nodes = stages_cache_[static_cast<std::size_t>(comp[v])].nodes;
+            group_[v] = comp[v]; order_in_group_[v] = static_cast<int>(nodes.size());   // every node knows its group (strongly connected component) and its place in the group's topological order
+            nodes.push_back(v);
+        }
         for (std::size_t i = 0; i < feedbacks.size(); ++i) { auto& st = stages_cache_[static_cast<std::size_t>(comp[feedbacks[i].producer])]; st.cyclic = true; st.fb.push_back(i); }
         stages_nodes_ = topo_nodes_; stages_arcs_ = topo_arcs_; stages_fb_ = feedbacks.size(); stages_valid_ = true;
         return stages_cache_;
     }
+    // Group id of a node (the component it belongs to; groups are numbered in topological order of the condensation) and its position in the topological order of the group. A group of one node is an
+    // ordinary node; a group that holds a feedback producer iterates.
+    int group_of(Digraph::Node n) const { stages(); return group_[n]; }
+    int order_in_group(Digraph::Node n) const { stages(); return order_in_group_[n]; }
     // The schedule seen by the optimisations: a cyclic stage is a segment of its own (it iterates); the maximal runs of consecutive acyclic stages are the acyclic regions, each with its own layered
     // schedule (levels counted inside the region, its predecessors outside are already done). Layer parallelism and the in-place execution live inside the acyclic regions.
     struct Segment { bool cyclic = false; std::size_t stage = 0; Layers layers; std::vector<Digraph::Node> nodes; };
@@ -213,6 +221,7 @@ struct GraphState {
 private:
     mutable std::vector<Stage> stages_cache_;
     mutable int stages_nodes_ = 0, stages_arcs_ = 0; mutable std::size_t stages_fb_ = 0; mutable bool stages_valid_ = false;
+    mutable Digraph::NodeMap<int> group_{graph, -1}, order_in_group_{graph, -1};
     mutable std::vector<Segment> segments_cache_;
     mutable int segments_nodes_ = 0, segments_arcs_ = 0; mutable std::size_t segments_fb_ = 0; mutable bool segments_valid_ = false;
     mutable Layers layers_cache_;

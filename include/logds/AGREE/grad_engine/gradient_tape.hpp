@@ -537,6 +537,21 @@ private:
     // The cyclic components run on the plain value-semantic path: the sweeps below reuse backward_node as it is, so losses, external gradients and the operators' own formulas are untouched.
     static double max_abs_of(const Backend<A>& b, const A& x) { double m = 0; for (float v : b.to_vector(x)) m = std::max(m, static_cast<double>(std::abs(v))); return m; }
     static double max_abs_diff(const Backend<A>& b, const A& x, const A& y) { return max_abs_of(b, b.sub(x, y)); }
+    // Sparse gradients inside a loop: a Coo gradient delivered by a confined backward kernel is made dense before a sweep reads or overwrites it, and a rollback restores the Coo too.
+    static void dense_grad_of([[maybe_unused]] Tensor<A>& t) { if constexpr (LayoutOps<A>::kSparse) if (t.has_grad_coo()) sparse_ew::densify_grad(t); }
+    static void put_dense_grad(Tensor<A>& t, A g) { t.drop_grad_coo(); t.set_grad(std::move(g)); }
+    struct GradSnap { std::optional<A> dense; std::shared_ptr<coo::Coo> coo; };
+    GradSnap snap_grad(Tensor<A>& t) const {
+        GradSnap s;
+        if (t.has_grad()) s.dense = b_->add(t.grad, b_->zeros_like(t.grad));   // an independent copy: scatter_add mutates the buffer in place
+        if (t.has_grad_coo()) s.coo = std::make_shared<coo::Coo>(*t.cache->gcoo);
+        return s;
+    }
+    void restore_grad(Tensor<A>& t, const GradSnap& s) const {
+        t.drop_grad_coo();
+        if (s.dense) t.set_grad(b_->add(*s.dense, b_->zeros_like(*s.dense))); else t.zero_grad(*b_);
+        if (s.coo) { t.cache->gcoo = std::make_shared<coo::Coo>(*s.coo); t.grad_layout = Layout::Coo; }
+    }
     // In-place buffer reuse is a property of the backend: it is switched off while a cyclic component runs and restored after (the acyclic regions around it keep it).
     struct InplaceOff { const Backend<A>& be; bool prev; explicit InplaceOff(const Backend<A>& b) : be(b), prev(b.inplace()) { be.set_inplace(false); } ~InplaceOff() { be.set_inplace(prev); } };
     const A& state_value_checked(const typename GraphState<A>::Feedback& f) const {
@@ -587,22 +602,23 @@ private:
         std::vector<Tensor<A>*> outside; { std::unordered_set<Tensor<A>*> seen;
             for (auto n : st.nodes) for (auto& inp : g_->op_of[n]->inputs()) if (!inside.contains(inp.get()) && !states.contains(inp.get()) && seen.insert(inp.get()).second) outside.push_back(inp.get()); }
         std::vector<A> base;   // what the consumers outside the component accumulated on each output (zeros if none)
-        for (auto n : st.nodes) { auto& o = *g_->op_of[n]->output(); base.push_back(o.has_grad() ? o.grad : b.zeros_like(value_of(o, "output del nodo"))); }
+        for (auto n : st.nodes) { auto& o = *g_->op_of[n]->output(); dense_grad_of(o); base.push_back(o.has_grad() ? o.grad : b.zeros_like(value_of(o, "output del nodo"))); }
         std::vector<A> fb; for (auto i : st.fb) fb.push_back(b.zeros_like(g_->feedbacks[i].initial));
         const GradClip saved_clip = g_->grad_clip;
         auto set_clip = [&](const GradClip& c) { g_->grad_clip = c; for (auto n : st.nodes) g_->op_of[n]->set_grad_clip(c); };
         auto sweep = [&](bool last) {
-            std::vector<std::pair<Tensor<A>*, std::optional<A>>> snap;
-            if (!last) for (auto* t : outside) snap.emplace_back(t, t->has_grad() ? std::optional<A>(t->grad) : std::nullopt);
+            std::vector<std::pair<Tensor<A>*, GradSnap>> snap;
+            if (!last) for (auto* t : outside) snap.emplace_back(t, snap_grad(*t));
             for (std::size_t k = 0; k < st.nodes.size(); ++k) {
                 A g = base[k];
                 for (std::size_t j = 0; j < st.fb.size(); ++j) if (g_->feedbacks[st.fb[j]].producer == st.nodes[k]) g = b.add(g, fb[j]);
-                g_->op_of[st.nodes[k]]->output()->set_grad(std::move(g));
+                put_dense_grad(*g_->op_of[st.nodes[k]]->output(), std::move(g));
             }
-            for (auto i : st.fb) g_->feedbacks[i].state->set_grad(b.zeros_like(g_->feedbacks[i].initial));
+            for (auto i : st.fb) put_dense_grad(*g_->feedbacks[i].state, b.zeros_like(g_->feedbacks[i].initial));
             for (auto it = st.nodes.rbegin(); it != st.nodes.rend(); ++it) backward_node(*it, external);
+            for (auto i : st.fb) dense_grad_of(*g_->feedbacks[i].state);
             std::vector<A> out; for (auto i : st.fb) out.push_back(g_->feedbacks[i].state->has_grad() ? g_->feedbacks[i].state->grad : b.zeros_like(g_->feedbacks[i].initial));
-            for (auto& [t, g] : snap) { if (g) t->set_grad(*g); else t->zero_grad(b); }
+            for (auto& [t, sn] : snap) restore_grad(*t, sn);
             return out;
         };
         set_clip(GradClip::off());
@@ -625,7 +641,7 @@ private:
         const auto& hist = history_.at(static_cast<std::size_t>(&st - g_->stages().data()));
         const int T = static_cast<int>(hist.size());
         std::vector<A> base;
-        for (auto n : st.nodes) { auto& o = *g_->op_of[n]->output(); base.push_back(o.has_grad() ? o.grad : b.zeros_like(value_of(o, "output del nodo"))); }
+        for (auto n : st.nodes) { auto& o = *g_->op_of[n]->output(); dense_grad_of(o); base.push_back(o.has_grad() ? o.grad : b.zeros_like(value_of(o, "output del nodo"))); }
         std::vector<A> fb; for (auto i : st.fb) fb.push_back(b.zeros_like(g_->feedbacks[i].initial));
         auto restore_step = [&](int t) { for (std::size_t j = 0; j < st.fb.size(); ++j) g_->feedbacks[st.fb[j]].state->set_data(hist[static_cast<std::size_t>(t)][j]); for (auto n : st.nodes) g_->op_of[n]->forward(); };
         for (int t = T - 1; t >= 0; --t) {
@@ -633,14 +649,15 @@ private:
             for (std::size_t k = 0; k < st.nodes.size(); ++k) {
                 A g = t == T - 1 ? base[k] : b.zeros_like(base[k]);
                 for (std::size_t j = 0; j < st.fb.size(); ++j) if (g_->feedbacks[st.fb[j]].producer == st.nodes[k]) g = b.add(g, fb[j]);
-                g_->op_of[st.nodes[k]]->output()->set_grad(std::move(g));
+                put_dense_grad(*g_->op_of[st.nodes[k]]->output(), std::move(g));
             }
-            for (auto i : st.fb) g_->feedbacks[i].state->set_grad(b.zeros_like(g_->feedbacks[i].initial));
+            for (auto i : st.fb) put_dense_grad(*g_->feedbacks[i].state, b.zeros_like(g_->feedbacks[i].initial));
             auto losses = std::move(registered_losses_);   // a loss belongs to the last step only
             if (t != T - 1) registered_losses_.clear(); else registered_losses_ = losses;
             const std::map<std::string, A>* ext = t == T - 1 ? external : nullptr;
             for (auto it = st.nodes.rbegin(); it != st.nodes.rend(); ++it) backward_node(*it, ext);
             registered_losses_ = std::move(losses);
+            for (auto i : st.fb) dense_grad_of(*g_->feedbacks[i].state);
             for (std::size_t j = 0; j < st.fb.size(); ++j) fb[j] = g_->feedbacks[st.fb[j]].state->has_grad() ? g_->feedbacks[st.fb[j]].state->grad : b.zeros_like(g_->feedbacks[st.fb[j]].initial);
         }
         restore_step(T - 1);   // leave the values of the last step in the nodes, as after forward()

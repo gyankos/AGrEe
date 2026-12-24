@@ -119,6 +119,7 @@ public:
         return *this;
     }
     const GradClip& grad_clip() const { return g_->grad_clip; }
+    const GraphState<A>& graph() const { return *g_; }
     // Python: build(optimize=False). With optimize = true the graph goes through the JIT compiler (jit/JitCompiler.hpp):
     // exact chain fusion + algebraic folding of scalar runs. The builder's own graph is left untouched, so build(false)
     // and build(true) can both be called (they share the parameter tensors, hence also their gradients).

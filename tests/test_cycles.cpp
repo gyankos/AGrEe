@@ -141,6 +141,68 @@ TEST_CASE("cycles: the optimisations run in the acyclic regions around a loop (J
     }
 }
 
+// Sparse inputs: X (B x K) and a mask M (B x N) arrive as COO. y = h * M, so the gradient of the loop output h is confined to M's cells (a Coo gradient delivered to a node of the loop); the loop
+// body reads X through an einsum (a sparse operand). The result must equal the run in which the same values are passed dense.
+struct SparseOut { Out o; std::uint64_t sparse_fwd = 0, sparse_bwd = 0; std::vector<float> gM; };
+SparseOut run_sparse(const Net& n, GraphState<A>::LoopSpec spec, bool sparse, bool jit) {
+    std::mt19937 g(5); std::uniform_real_distribution<float> u(0.f, 1.f), w(-1.f, 1.f);
+    auto make = [&](std::size_t rows, std::size_t cols, double dens, std::vector<float>& dense) {
+        std::vector<std::uint64_t> keys; std::vector<float> vals; dense.assign(rows * cols, 0.f);
+        for (std::size_t i = 0; i < rows * cols; ++i) if (u(g) < dens) { dense[i] = w(g); keys.push_back(i); vals.push_back(dense[i]); }
+        return std::make_shared<coo::Coo>(coo::Coo::from_sorted_unique(coo::Dims{static_cast<std::int64_t>(rows), static_cast<std::int64_t>(cols)}, keys, vals));
+    };
+    std::vector<float> xd, md; auto xc = make(B, K, 0.3, xd); auto mc = make(B, N, 0.4, md);
+    Builder bd(b); bd.set_grad_clip(GradClip::off());
+    bd.register_input("X", Shape{B, K}); bd.register_input("M", Shape{B, N});
+    bd.register_parameter("W", b->from_vector(n.W, {N, N}), {.requires_grad = true}).register_parameter("U", b->from_vector(n.U, {K, N}), {.requires_grad = true});
+    bd.declare_state("hs", b->from_vector(std::vector<float>(B * N, 0.f), {B, N}));
+    bd.add_operation("EinsteinSum", "a", {"hs", "W"}, {.params = {{"equation", "bi,ij->bj"}}})
+      .add_operation("EinsteinSum", "u", {"X", "U"}, {.params = {{"equation", "bk,kj->bj"}}})
+      .add_operation("CellWiseSum", "s", {"a", "u"}).add_operation("ReLU", "h", {"s"})
+      .add_operation("HadamardProduct", "y", {"h", "M"});
+    bd.feedback("hs", "h").set_loop(spec);
+    auto t = bd.build(jit); t->set_verbose(false);
+    layout_stats().reset();
+    if (sparse) t->forward({}, {{"X", xc}, {"M", mc}}); else t->forward({{"X", b->from_vector(xd, {B, K})}, {"M", b->from_vector(md, {B, N})}});
+    SparseOut r; r.o.y = b->to_vector(t->tensor("y").value_of_data()); for (float v : r.o.y) r.o.loss += v;
+    t->backward_with_external_grad("y", b->from_vector(std::vector<float>(B * N, 1.f), {B, N}));
+    r.o.gW = b->to_vector(t->tensor("W").grad); r.o.gU = b->to_vector(t->tensor("U").grad);
+    r.sparse_fwd = layout_stats().sparse_fwd.load(); r.sparse_bwd = layout_stats().sparse_bwd.load();
+    b->set_inplace(false);
+    return r;
+}
+
+TEST_CASE("cycles: sparse inputs and Coo gradients inside the loop equal the dense execution", "[cycles][sparse]") {
+    const Net n = make_net(0.3);
+    for (bool jit : {false, true})
+        for (bool recurrent : {true, false}) {
+            INFO(std::string(recurrent ? "recurrence" : "fixed point") + (jit ? " jit" : ""));
+            const auto spec = recurrent ? recurrence(3) : fixed_point();
+            const SparseOut dense = run_sparse(n, spec, false, jit), sp = run_sparse(n, spec, true, jit);
+            CHECK(max_rel(sp.o.y, dense.o.y) < 1e-5); CHECK(max_rel(sp.o.gW, dense.o.gW) < 1e-4); CHECK(max_rel(sp.o.gU, dense.o.gU) < 1e-4);
+            CHECK(dense.sparse_fwd + dense.sparse_bwd == 0);
+            std::printf("  %s%s: sparse fwd %llu bwd %llu\n", recurrent ? "recurrence" : "fixed point", jit ? " jit" : "", (unsigned long long)sp.sparse_fwd, (unsigned long long)sp.sparse_bwd);
+        }
+}
+
+TEST_CASE("cycles: every node has a group id and its place in the group's topological order", "[cycles][graph]") {
+    Builder bd(b);
+    bd.register_input("X", Shape{B, N}); bd.declare_state("st", b->from_vector(std::vector<float>(B * N, 0.f), {B, N}));
+    bd.add_operation("Tanh", "pre", {"X"}).add_operation("CellWiseSum", "s", {"st", "pre"}).add_operation("Tanh", "h", {"s"}).add_operation("Sigmoid", "post", {"h"});
+    bd.feedback("st", "h");
+    auto t = bd.build(false);
+    const auto& G = bd.graph();
+    auto id = [&](const char* nm) { return G.node_by_name.at(nm); };
+    // the loop {s, h} is one group, in the order of one iteration; pre comes before it, post after it
+    CHECK(G.group_of(id("s")) == G.group_of(id("h")));
+    CHECK(G.order_in_group(id("s")) < G.order_in_group(id("h")));
+    CHECK(G.group_of(id("pre")) < G.group_of(id("s")));
+    CHECK(G.group_of(id("post")) > G.group_of(id("h")));
+    CHECK(G.group_of(id("pre")) != G.group_of(id("post")));
+    // the numbering of the groups is a topological order of the condensation: no arc goes to a lower group
+    for (Digraph::ArcIt a(G.graph); a != lemon::INVALID; ++a) if (!G.feedback_arc[a]) CHECK(G.group_of(G.graph.source(a)) <= G.group_of(G.graph.target(a)));
+}
+
 TEST_CASE("cycles: a feedback that closes no cycle is rejected; the components and the order", "[cycles][graph]") {
     Builder bd(b);
     bd.register_input("X", Shape{"B", N});
