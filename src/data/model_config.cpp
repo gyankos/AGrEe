@@ -70,6 +70,7 @@ std::shared_ptr<ModelConfig> ModelConfig::from_file(const std::string& path) {
         StateSpec st;
         st.name = n["name"].as<std::string>();
         st.shape = yaml::int_shape_from_yaml(n["shape"]);
+        st.requires_grad = n["requires_grad"].as<bool>(false);
         if (auto i = n["init"]) {
             st.init.type = i["type"].as<std::string>("zeros");
             if (i["seed"]) st.init.seed = i["seed"].as<std::uint32_t>();
@@ -98,6 +99,7 @@ std::shared_ptr<ModelConfig> ModelConfig::from_file(const std::string& path) {
         if (l["mode"]) lc.mode = enum_from_yaml<LoopMode>(l["mode"], "loop mode");
         lc.steps = l["steps"].as<int>(lc.steps); lc.tol = l["tol"].as<double>(lc.tol); lc.max_iter = l["max_iter"].as<int>(lc.max_iter);
         lc.throw_if_not_converged = l["throw_if_not_converged"].as<bool>(true);
+        lc.warm_start = l["warm_start"].as<bool>(false);
         if (!(lc.tol > 0) || lc.max_iter < 1) throw std::invalid_argument("loop: tol must be > 0 and max_iter >= 1");
         c->loop = lc;
     }

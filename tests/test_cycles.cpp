@@ -2,6 +2,9 @@
 // recurrence: T steps, BPTT. Checked against central finite differences and against the same recurrence written out as an acyclic graph.
 #include "jit_harness.hpp"
 #include <random>
+#include <fstream>
+#include <filesystem>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 namespace {
 constexpr std::int64_t B = 3, K = 4, N = 5;
@@ -11,14 +14,14 @@ Net make_net(double wscale) {
     n.W = randn(r, N * N, wscale); n.U = randn(r, K * N, 0.5); n.X = randn(r, B * K, 1.0);
     return n;
 }
-struct Out { double loss = 0; std::vector<float> gW, gU, gP, y; int iters = 0; };
+struct Out { double loss = 0; std::vector<float> gW, gU, gP, gH, y; int iters = 0; };
 
 // h = tanh(state W + X U), state <- h ; y = h^2 (the sink) ; loss = sum(y)
-Out run_cyclic(const Net& n, GraphState<A>::LoopSpec spec, bool wrapped = false, bool jit = false, bool layers = false, std::vector<std::string>* log = nullptr, int delay = -1, bool loop_ip = true, bool* used = nullptr, int fb_steps = -1) {
+Out run_cyclic(const Net& n, GraphState<A>::LoopSpec spec, bool wrapped = false, bool jit = false, bool layers = false, std::vector<std::string>* log = nullptr, int delay = -1, bool loop_ip = true, bool* used = nullptr, int fb_steps = -1, float h0 = 0.f, bool h0_grad = false) {
     Builder bd(b); bd.set_grad_clip(GradClip::off());
     bd.register_input("X", Shape{"B", K});
     bd.register_parameter("W", b->from_vector(n.W, {N, N}), {.requires_grad = true}).register_parameter("U", b->from_vector(n.U, {K, N}), {.requires_grad = true});
-    bd.declare_state("hs", b->from_vector(std::vector<float>(B * N, 0.f), {B, N}));
+    bd.declare_state("hs", b->from_vector(std::vector<float>(B * N, h0), {B, N}), h0_grad);
     std::string xin = "X";
     if (wrapped) {   // an acyclic region BEFORE the loop: x2 = tanh((X P1) P2) (fusable), and one AFTER it: y = square(sigmoid(tanh(h)))
         bd.register_parameter("P1", b->from_vector(n.U, {K, N}), {.requires_grad = true}).register_parameter("P2", b->from_vector(n.U, {N, K}), {.requires_grad = true});
@@ -43,14 +46,15 @@ Out run_cyclic(const Net& n, GraphState<A>::LoopSpec spec, bool wrapped = false,
     tape->backward_with_multiple_external_grads(ext);
     o.gW = b->to_vector(tape->tensor("W").grad); o.gU = b->to_vector(tape->tensor("U").grad);
     if (wrapped) o.gP = b->to_vector(tape->tensor("P1").grad);
+    if (h0_grad) o.gH = b->to_vector(tape->state_grad("hs"));
     return o;
 }
 // the recurrence of `steps` steps written as an acyclic graph (the reference of BPTT)
-Out run_unrolled(const Net& n, int steps, int d = 1) {
+Out run_unrolled(const Net& n, int steps, int d = 1, float h0 = 0.f, bool h0_grad = false) {
     Builder bd(b); bd.set_grad_clip(GradClip::off());
     bd.register_input("X", Shape{"B", K});
     bd.register_parameter("W", b->from_vector(n.W, {N, N}), {.requires_grad = true}).register_parameter("U", b->from_vector(n.U, {K, N}), {.requires_grad = true});
-    bd.register_parameter("H0", b->from_vector(std::vector<float>(B * N, 0.f), {B, N}), {.requires_grad = false});
+    bd.register_parameter("H0", b->from_vector(std::vector<float>(B * N, h0), {B, N}), {.requires_grad = h0_grad});
     for (int t = 0; t < steps; ++t) {
         const std::string prev = t >= d ? "h" + std::to_string(t - d) : "H0";
         const std::string a = "a" + std::to_string(t), u = "u" + std::to_string(t), s = "s" + std::to_string(t), h = "h" + std::to_string(t);
@@ -66,6 +70,7 @@ Out run_unrolled(const Net& n, int steps, int d = 1) {
     std::map<std::string, A> ext; ext.emplace("y", b->from_vector(std::vector<float>(o.y.size(), 1.f), b->shape(outs.at("y"))));
     tape->backward_with_multiple_external_grads(ext);
     o.gW = b->to_vector(tape->tensor("W").grad); o.gU = b->to_vector(tape->tensor("U").grad);
+    if (h0_grad) o.gH = b->to_vector(tape->tensor("H0").grad);
     return o;
 }
 double max_rel(const std::vector<float>& a, const std::vector<float>& c) {
@@ -380,7 +385,6 @@ TEST_CASE("cycles: a feedback that closes no cycle is rejected; the components a
 }
 
 // ---- the YAML description -----------------------------------------------------------------------------------------------------------------------------------------------------------------
-#include <fstream>
 namespace {
 std::shared_ptr<ModelConfig> yaml_cfg(const std::string& body, const char* name) {
     const std::string path = std::string("out_") + name + ".yaml";
@@ -431,4 +435,95 @@ TEST_CASE("cycles: the YAML description rejects inconsistent specs at load time"
     auto bld = std::make_shared<Builder>(b);
     GraphLoader<A> gl(cfg, b, bld);
     CHECK_THROWS_AS(gl.load(), std::invalid_argument);
+}
+
+// ---- the gradient w.r.t. the initial state, warm start, diagnostics, the example files --------------------------------------------------------------------------------------------------
+TEST_CASE("cycles: the gradient w.r.t. the initial state equals the gradient of the unrolled start tensor", "[cycles][init]") {
+    const Net n = make_net(0.4);
+    for (int d : {1, 2}) {
+        INFO("delay " << d);
+        const Out c = run_cyclic(n, recurrence(5), false, false, false, nullptr, d, true, nullptr, -1, 0.3f, true), u = run_unrolled(n, 5, d, 0.3f, true);
+        double gmax = 0; for (float v : u.gH) gmax = std::max(gmax, std::abs(static_cast<double>(v)));
+        CHECK(gmax > 1e-3);
+        CHECK(max_rel(c.gH, u.gH) < 1e-4); CHECK(max_rel(c.gW, u.gW) < 1e-4);
+    }
+    const Out f = run_cyclic(n, fixed_point(), false, false, false, nullptr, -1, true, nullptr, -1, 0.3f, true);   // a fixed point does not depend on its start
+    for (float v : f.gH) CHECK(v == 0.f);
+    bool threw = false; try { run_cyclic(n, recurrence(3), false, false, false, nullptr, -1, true, nullptr, -1, 0.f, false).gH.at(0); } catch (const std::out_of_range&) { threw = true; }
+    CHECK(threw);   // no gradient requested: nothing is produced
+}
+
+namespace {
+// z = z W + x U (linear, W = c I): the iteration contracts at rate |c| exactly
+std::unique_ptr<GradientTape<A>> make_linear(double c, GraphState<A>::LoopSpec spec, const Net& n) {
+    std::vector<float> w(N * N, 0.f); for (std::int64_t i = 0; i < N; ++i) w[static_cast<std::size_t>(i * N + i)] = static_cast<float>(c);
+    Builder bd(b); bd.set_grad_clip(GradClip::off());
+    bd.register_input("X", Shape{B, K});
+    bd.register_parameter("W", b->from_vector(w, {N, N}), {.requires_grad = true}).register_parameter("U", b->from_vector(n.U, {K, N}), {.requires_grad = true});
+    bd.declare_state("zs", b->from_vector(std::vector<float>(B * N, 0.f), {B, N}));
+    bd.add_operation("EinsteinSum", "a", {"zs", "W"}, {.params = {{"equation", "bi,ij->bj"}}}).add_operation("EinsteinSum", "u", {"X", "U"}, {.params = {{"equation", "bk,kj->bj"}}})
+      .add_operation("CellWiseSum", "s", {"a", "u"}).add_operation("Square", "y", {"s"});
+    bd.feedback("zs", "s").set_loop(spec);
+    auto t = bd.build(false); t->set_verbose(false); return t;
+}
+}  // namespace
+
+TEST_CASE("cycles: the report gives the iterations and the estimated contraction rate; a divergence says so", "[cycles][report]") {
+    const Net n = make_net(0.3);
+    const A x = b->from_vector(n.X, {B, K});
+    auto t = make_linear(0.5, fixed_point(), n);
+    t->transform({{"X", x}});
+    t->backward_with_multiple_external_grads({{"y", b->from_vector(std::vector<float>(B * N, 1.f), {B, N})}});
+    const auto rep = t->loop_report();
+    REQUIRE(rep.size() == 1);
+    CHECK(rep[0].mode == LoopMode::FixedPoint); CHECK(rep[0].converged); CHECK(rep[0].backward_converged);
+    CHECK(rep[0].iterations > 5); CHECK(rep[0].backward_iterations > 5);
+    CHECK(std::abs(rep[0].rate - 0.5) < 1e-2); CHECK(std::abs(rep[0].backward_rate - 0.5) < 1e-2);
+    auto d = make_linear(1.5, [] { auto s = fixed_point(); s.max_iter = 40; return s; }(), n);
+    CHECK_THROWS_WITH(d->transform({{"X", x}}), Catch::Matchers::ContainsSubstring("diverge"));
+}
+
+TEST_CASE("cycles: warm start begins from the previous solution and gives the same fixed point and gradients", "[cycles][warm]") {
+    const Net n = make_net(0.3);
+    auto spec = fixed_point(); spec.warm_start = true;
+    auto warm = make_linear(0.5, spec, n); auto cold = make_linear(0.5, fixed_point(), n);
+    std::vector<float> x1 = n.X, x2 = n.X; for (auto& v : x2) v *= 1.01f;
+    auto step = [&](GradientTape<A>& t, const std::vector<float>& x) {
+        t.transform({{"X", b->from_vector(x, {B, K})}});
+        t.backward_with_multiple_external_grads({{"y", b->from_vector(std::vector<float>(B * N, 1.f), {B, N})}});
+    };
+    step(*warm, x1); const auto first = warm->loop_report()[0];
+    step(*warm, x2); const auto second = warm->loop_report()[0];
+    step(*cold, x2); const auto reference = cold->loop_report()[0];
+    CHECK_FALSE(first.warm_started); CHECK(second.warm_started);
+    CHECK(second.iterations < first.iterations); CHECK(second.backward_iterations < first.backward_iterations);
+    CHECK(max_rel(b->to_vector(warm->tensor("y").value_of_data()), b->to_vector(cold->tensor("y").value_of_data())) < 1e-5);
+    CHECK(max_rel(b->to_vector(warm->tensor("W").grad), b->to_vector(cold->tensor("W").grad)) < 1e-4);
+    CHECK(max_rel(b->to_vector(warm->tensor("U").grad), b->to_vector(cold->tensor("U").grad)) < 1e-4);
+    warm->reset_warm_start(); step(*warm, x2);
+    CHECK_FALSE(warm->loop_report()[0].warm_started); CHECK(warm->loop_report()[0].iterations == reference.iterations);
+}
+
+TEST_CASE("cycles: the example files under config/ load and run", "[cycles][config]") {
+    const auto dir = std::filesystem::path(__FILE__).parent_path().parent_path() / "config";
+    {
+        auto bld = std::make_shared<Builder>(b);
+        GraphLoader<A> gl(ModelConfig::from_file((dir / "recurrence.yaml").string()), b, bld);
+        auto t = gl.load(); t->set_verbose(false);
+        NumpyLegacyRandn r; r.seed(51); const auto xs = randn(r, static_cast<std::size_t>(5 * B * K), 1.0);
+        t->transform({{"Xs", b->from_vector(xs, {5, B, K})}});
+        CHECK(b->shape(t->sequence("h")) == IntShape{5, B, N});
+        t->backward_with_sequence_grads({{"h", b->from_vector(std::vector<float>(static_cast<std::size_t>(5 * B * N), 1.f), {5, B, N})}});
+        CHECK(b->shape(t->state_grad("hs")) == IntShape{B, N});
+    }
+    {
+        auto bld = std::make_shared<Builder>(b);
+        GraphLoader<A> gl(ModelConfig::from_file((dir / "fixed_point.yaml").string()), b, bld);
+        auto t = gl.load(); t->set_verbose(false);
+        const Net n = make_net(0.3);
+        t->transform({{"X", b->from_vector(n.X, {B, K})}});
+        t->backward_with_multiple_external_grads({{"y", b->from_vector(std::vector<float>(B * N, 1.f), {B, N})}});
+        const auto rep = t->loop_report();
+        REQUIRE(rep.size() == 1); CHECK(rep[0].converged); CHECK(rep[0].rate < 1.0);
+    }
 }

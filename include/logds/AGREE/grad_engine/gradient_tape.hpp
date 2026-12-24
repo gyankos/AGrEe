@@ -635,10 +635,34 @@ public:
         try { run_backward(external.empty() ? nullptr : &external); } catch (...) { seq_grads_.clear(); throw; }
         seq_grads_.clear();
     }
+    // What the last forward / backward of every iterating component did: iterations, last change and the estimated contraction rate (ratio of the last two changes: a fixed point converges
+    // geometrically at the spectral radius of the Jacobian, so rate >= 1 means the iteration does not contract). The adjoint iteration has its own figures (same radius for the transposed map).
+    struct LoopInfo {
+        std::size_t group = 0; LoopMode mode = LoopMode::FixedPoint;
+        int iterations = 0; double delta = 0, rate = 0; bool converged = true; bool warm_started = false;
+        int backward_iterations = 0; double backward_delta = 0, backward_rate = 0; bool backward_converged = true;
+    };
+    std::vector<LoopInfo> loop_report() const { std::vector<LoopInfo> v; for (const auto& [k, i] : info_) v.push_back(i); return v; }
+    // The gradient w.r.t. the initial value of a state declared with requires_grad: a recurrence sums the gradients of the steps that read it (the first `delay` steps); a fixed point does not depend on it (zero).
+    A state_grad(const std::string& name) const {
+        const auto it = state_grads_.find(name);
+        if (it == state_grads_.end()) throw std::invalid_argument(std::format("'{}' non e' uno stato con requires_grad (o il backward non e' stato eseguito).", name));
+        return it->second;
+    }
+    // forget the stored solutions of the fixed points (warm start)
+    void reset_warm_start() { warm_states_.clear(); warm_adj_.clear(); }
 private:
+    std::map<std::size_t, LoopInfo> info_;
+    std::map<std::string, A> state_grads_;
+    std::map<std::size_t, std::vector<A>> warm_states_, warm_adj_;   // per component: the last converged states / adjoint
+    bool same_shapes(const std::vector<A>& v, const std::vector<std::size_t>& fb) const {
+        if (v.size() != fb.size()) return false;
+        for (std::size_t j = 0; j < v.size(); ++j) if (b_->shape(v[j]) != b_->shape(g_->feedbacks[fb[j]].initial)) return false;
+        return true;
+    }
     void forward_cyclic() {
         const auto& b = *b_;
-        history_.clear(); recordings_.clear(); recorded_shape_.clear();
+        history_.clear(); recordings_.clear(); recorded_shape_.clear(); info_.clear(); state_grads_.clear();
         const auto& S = g_->stages();
         for (const auto& seg : g_->segments()) {
             if (!seg.cyclic) {
@@ -652,10 +676,14 @@ private:
             const bool ip = b.inplace(); loop_used_inplace_ = ip;   // in-place buffers inside the component (when the backend is in that mode and loop_inplace_ is on)
             const bool rec = g_->mode_of(st) == GraphState<A>::LoopMode::Recurrence;
             auto& hist = history_[&st - g_->stages().data()];   // recurrence: the states of every step (backward recomputes the activations from them)
-            for (auto i : st.fb) g_->feedbacks[i].state->set_data(g_->feedbacks[i].initial);
+            const std::size_t gi = static_cast<std::size_t>(&st - g_->stages().data());
+            LoopInfo& info = info_[gi]; info.group = gi; info.mode = rec ? LoopMode::Recurrence : LoopMode::FixedPoint;
+            const auto ws = warm_states_.find(gi);
+            if (!rec && L.warm_start && ws != warm_states_.end() && same_shapes(ws->second, st.fb)) { for (std::size_t j = 0; j < st.fb.size(); ++j) g_->feedbacks[st.fb[j]].state->set_data(ws->second[j]); info.warm_started = true; }
+            else for (auto i : st.fb) g_->feedbacks[i].state->set_data(g_->feedbacks[i].initial);
             const int cap = rec ? g_->steps(L) : L.max_iter;
             std::vector<std::vector<A>> outs(st.fb.size());   // delay > 1: the producer's outputs of the steps so far
-            bool converged = false; int it = 0;
+            bool converged = false; int it = 0; double delta = 0, prev_delta = 0;
             for (; it < cap; ++it) {
                 if (rec) { std::vector<A> s0; for (auto i : st.fb) s0.push_back(ip ? own(g_->feedbacks[i].state->data) : g_->feedbacks[i].state->data); hist.push_back(std::move(s0)); set_slices(it); }
                 std::vector<A> prev; if (!rec && ip) for (auto i : st.fb) prev.push_back(own(g_->feedbacks[i].state->data));   // the state may share the producer's buffer, which the forward below rewrites
@@ -673,12 +701,14 @@ private:
                     }
                     continue;
                 }
-                double delta = 0, scale = 0;
+                prev_delta = delta; delta = 0; double scale = 0;
                 for (std::size_t j = 0; j < st.fb.size(); ++j) { const auto i = st.fb[j]; const A& nv = state_value_checked(g_->feedbacks[i]); delta = std::max(delta, max_abs_diff(b, nv, ip ? prev[j] : g_->feedbacks[i].state->data)); scale = std::max(scale, max_abs_of(b, nv)); g_->feedbacks[i].state->set_data(nv); }
                 if (delta <= L.tol * (1.0 + scale)) { converged = true; ++it; break; }
             }
+            info.iterations = it; info.delta = rec ? 0 : delta; info.rate = (!rec && prev_delta > 0) ? delta / prev_delta : 0; info.converged = rec || converged;
+            if (!rec && L.warm_start && converged) { std::vector<A> keep; for (auto i : st.fb) keep.push_back(own(g_->feedbacks[i].state->data)); warm_states_[gi] = std::move(keep); }
             if (!rec && !converged && L.throw_if_not_converged)
-                throw std::runtime_error(std::format("Punto fisso non convergente dopo {} iterazioni (tol {}): il ciclo non e' una contrazione?", cap, L.tol));
+                throw std::runtime_error(std::format("Punto fisso non convergente dopo {} iterazioni (tol {}, ultima variazione {}, tasso stimato {}{}): il ciclo non e' una contrazione?", cap, L.tol, delta, info.rate, info.rate >= 1 ? ", >= 1: diverge" : ""));
             last_iterations_ = it;
         }
     }
@@ -694,7 +724,10 @@ private:
             for (auto n : st.nodes) for (auto& inp : g_->op_of[n]->inputs()) if (!inside.contains(inp.get()) && !states.contains(inp.get()) && seen.insert(inp.get()).second) outside.push_back(inp.get()); }
         std::vector<A> base;   // what the consumers outside the component accumulated on each output (zeros if none)
         for (auto n : st.nodes) base.push_back(accumulated_grad(*g_->op_of[n]->output()));
+        const std::size_t gi = static_cast<std::size_t>(&st - g_->stages().data());
         std::vector<A> fb; for (auto i : st.fb) fb.push_back(b.zeros_like(g_->feedbacks[i].initial));
+        if (L.warm_start) if (const auto w = warm_adj_.find(gi); w != warm_adj_.end() && same_shapes(w->second, st.fb)) fb = w->second;
+        for (auto i : st.fb) if (g_->feedbacks[i].trainable) state_grads_[g_->feedbacks[i].state->name] = b.zeros_like(g_->feedbacks[i].initial);   // a fixed point does not depend on its start
         const GradClip saved_clip = g_->grad_clip;
         auto set_clip = [&](const GradClip& c) { g_->grad_clip = c; for (auto n : st.nodes) g_->op_of[n]->set_grad_clip(c); };
         auto sweep = [&](bool last) {
@@ -713,15 +746,17 @@ private:
             return out;
         };
         set_clip(GradClip::off());
-        bool converged = false;
-        for (int k = 0; k < L.max_iter && !converged; ++k) {
+        bool converged = false; int k = 0; double delta = 0, prev_delta = 0;
+        for (; k < L.max_iter && !converged; ++k) {
             auto nf = sweep(false);
-            double delta = 0, scale = 0;
+            prev_delta = delta; delta = 0; double scale = 0;
             for (std::size_t j = 0; j < nf.size(); ++j) { delta = std::max(delta, max_abs_diff(b, nf[j], fb[j])); scale = std::max(scale, max_abs_of(b, nf[j])); }
             fb = std::move(nf);
             converged = delta <= L.tol * (1.0 + scale);
         }
-        if (!converged && L.throw_if_not_converged) { set_clip(saved_clip); throw std::runtime_error(std::format("Sistema aggiunto non convergente dopo {} iterazioni (tol {}): raggio spettrale di J >= 1?", L.max_iter, L.tol)); }
+        auto& info = info_[gi]; info.group = gi; info.backward_iterations = k; info.backward_delta = delta; info.backward_rate = prev_delta > 0 ? delta / prev_delta : 0; info.backward_converged = converged;
+        if (!converged && L.throw_if_not_converged) { set_clip(saved_clip); throw std::runtime_error(std::format("Sistema aggiunto non convergente dopo {} iterazioni (tol {}, ultima variazione {}, tasso stimato {}): raggio spettrale di J >= 1?", L.max_iter, L.tol, delta, info.backward_rate)); }
+        if (L.warm_start && converged) warm_adj_[gi] = fb;
         set_clip(saved_clip);
         sweep(true);
     }
@@ -733,6 +768,7 @@ private:
         const int T = static_cast<int>(hist.size());
         std::vector<A> base;
         for (auto n : st.nodes) base.push_back(accumulated_grad(*g_->op_of[n]->output()));
+        std::vector<std::optional<A>> init_grad(st.fb.size());   // the gradient w.r.t. the initial value: the steps t < delay read it
         std::vector<std::map<int, A>> sg(st.fb.size());   // sg[j][t]: the gradient of state j at step t, a cotangent of the producer at step t - delay
         auto delay_of = [&](std::size_t j) { return std::max(1, g_->feedbacks[st.fb[j]].delay); };
         auto restore_step = [&](int t) { set_slices(t); for (std::size_t j = 0; j < st.fb.size(); ++j) g_->feedbacks[st.fb[j]].state->set_data(hist[static_cast<std::size_t>(t)][j]); forward_stage(st); };
@@ -766,6 +802,7 @@ private:
             for (auto i : st.fb) dense_grad_of(*g_->feedbacks[i].state);
             for (std::size_t j = 0; j < st.fb.size(); ++j) {
                 sg[j].erase(t + delay_of(j));   // used by this step
+                if (t < delay_of(j) && g_->feedbacks[st.fb[j]].trainable && g_->feedbacks[st.fb[j]].state->has_grad()) init_grad[j] = init_grad[j] ? b.add(*init_grad[j], g_->feedbacks[st.fb[j]].state->grad) : own(g_->feedbacks[st.fb[j]].state->grad);
                 if (t >= delay_of(j)) sg[j][t] = g_->feedbacks[st.fb[j]].state->has_grad() ? g_->feedbacks[st.fb[j]].state->grad : b.zeros_like(g_->feedbacks[st.fb[j]].initial);
             }
             for (auto& [nm, q] : g_->sequences) if (q.requires_grad) {
@@ -773,6 +810,7 @@ private:
                 if (q.slot->has_grad() && !q.slot->grad_stale) { const auto v = b.to_vector(q.slot->grad); std::transform(v.begin(), v.end(), q.grad.begin() + t * q.per_step, q.grad.begin() + t * q.per_step, std::plus<float>()); }
             }
         }
+        for (std::size_t j = 0; j < st.fb.size(); ++j) if (g_->feedbacks[st.fb[j]].trainable) state_grads_[g_->feedbacks[st.fb[j]].state->name] = init_grad[j] ? *init_grad[j] : b.zeros_like(g_->feedbacks[st.fb[j]].initial);
         restore_step(T - 1);   // leave the values of the last step in the nodes, as after forward()
     }
     std::map<std::size_t, std::vector<std::vector<A>>> history_;   // per component: the states of every step (recurrence)

@@ -1,0 +1,32 @@
+# A recurrent cell (Elman RNN) over a sequence: h_t = tanh(h_{t-1} W + x_t U), run for as many steps as the sequence is long.
+# Loaded by GraphLoader like config/model.yaml; the cycle is declared, never inferred:
+#   states     tensors read like inputs and refilled by the engine from a producer's output of an earlier step; `init` is the value at the first step
+#   feedback   closes the loop: state := output of `producer` of `delay` steps ago (delay 1 = previous step)
+#   loop       mode Recurrence (a fixed number of steps; steps <= 0 = the length of the sequence inputs) | FixedPoint
+#   record     nodes whose output is kept at every step: GradientTape::sequence("h") returns [steps, ...]
+# kind: sequence  = the tensor handed to forward() has a leading time axis and step t reads slice t (default: static, the same tensor at every step)
+# requires_grad on a sequence input / a state gives GradientTape::sequence_grad("Xs") / state_grad("hs").
+backend: std
+
+inputs:
+  - {name: Xs, shape: [B, 4], kind: sequence, requires_grad: false}    # one step is [B, 4]; B must equal the batch of the state
+
+parameters:
+  - {name: W, shape: [5, 5], init: {type: randn, seed: 3, scale: 0.4}}
+  - {name: U, shape: [4, 5], init: {type: randn, seed: 4, scale: 0.5}}
+
+states:
+  - {name: hs, shape: [3, 5], init: {type: zeros}, requires_grad: true}   # requires_grad: the gradient w.r.t. the initial state
+
+operations:
+  - {type: EinsteinSum, name: a, inputs: [hs, W], params: {equation: "bi,ij->bj"}}
+  - {type: EinsteinSum, name: u, inputs: [Xs, U], params: {equation: "bk,kj->bj"}}   # depends on the sequence and feeds the loop: it runs inside every step
+  - {type: CellWiseSum, name: s, inputs: [a, u]}
+  - {type: Tanh,        name: h, inputs: [s]}
+
+feedback:
+  - {state: hs, producer: h, delay: 1}      # optional per component: steps, tol, max_iter
+
+loop: {mode: Recurrence, steps: 0}
+record: [h]
+losses: []

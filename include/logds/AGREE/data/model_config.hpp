@@ -36,6 +36,7 @@ struct StateSpec {
     std::string name;
     IntShape shape;
     InitSpec init;   // its value at the first iteration / step
+    bool requires_grad = false;   // the gradient w.r.t. the initial value (GradientTape::state_grad)
 };
 struct FeedbackSpec {
     std::string state, producer;
@@ -50,6 +51,7 @@ struct LoopConfig {
     double tol = 1e-6;
     int max_iter = 200;
     bool throw_if_not_converged = true;
+    bool warm_start = false;  // fixed point: start from the previous solution
 };
 struct OpSpec {
     std::string type, name;

@@ -47,12 +47,14 @@ struct GraphState {
     //   FixedPoint  the component is iterated until the state stops changing; backward solves the adjoint system of the same component (implicit differentiation, no history).
     //   Recurrence  the component runs `steps` times, the state of step t being the producer's output of step t-1; backward is BPTT over the stored states (the activations are recomputed per step).
     using LoopMode = ::logds::AGREE::LoopMode;
-    struct LoopSpec { LoopMode mode = LoopMode::FixedPoint; int steps = 1; double tol = 1e-6; int max_iter = 200; bool throw_if_not_converged = true; };
+    // warm_start (fixed point): a forward pass starts from the solution of the previous one (and the adjoint from the previous adjoint) instead of the initial state: fewer iterations when the inputs change
+    // little between calls; the result is the same fixed point within `tol`, not bit for bit.
+    struct LoopSpec { LoopMode mode = LoopMode::FixedPoint; int steps = 1; double tol = 1e-6; int max_iter = 200; bool throw_if_not_converged = true; bool warm_start = false; };
     // delay: -1 = take the mode of `loop` (the original set-up), 0 = the arc is a fixed-point iteration (the state is the producer's output of the previous iteration of the SAME instant), 1 = the arc reads
     // the previous time step (a recurrence). The mode of a component follows its arcs; a component whose arcs disagree is rejected (validate_loops).
     // steps / tol / max_iter: settings of the component this arc belongs to (-1 = those of `loop`); arcs of one component that set different values are rejected. delay > 1: the state at step t is the producer's
     // output of step t - delay (the first `delay` steps read `initial`).
-    struct Feedback { std::shared_ptr<Tensor<A>> state; Digraph::Node producer; A initial; int delay = -1; int steps = -1; double tol = -1; int max_iter = -1; };
+    struct Feedback { std::shared_ptr<Tensor<A>> state; Digraph::Node producer; A initial; int delay = -1; int steps = -1; double tol = -1; int max_iter = -1; bool trainable = false; /* the gradient w.r.t. `initial` is computed (state_grad) */ };
     // A SEQUENCE input is read as a slice of a tensor with a leading time axis: step t of a recurrence reads slice t (the default, a plain input, is the same tensor at every step). The tensor registered under
     // the name has the SLICE's shape; forward() receives the whole sequence under that name. record: nodes whose output of every step is kept (a sequence output).
     struct Sequence { std::shared_ptr<Tensor<A>> slot; std::vector<float> data; IntShape slice; std::int64_t length = 0, per_step = 0; bool requires_grad = false; std::vector<float> grad; };

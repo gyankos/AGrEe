@@ -26,14 +26,14 @@ public:
             if (i.type != "randn" && i.type != "zeros") throw std::invalid_argument(std::format("Inizializzazione '{}' sconosciuta per '{}'", i.type, name));
             return i.type == "randn" ? b_->muls(b_->randn(shape, i.seed), i.scale) : b_->zeros(shape);
         };
-        for (auto& st : cfg_->states) builder_->declare_state(st.name, init_of(st.init, st.shape, st.name));
+        for (auto& st : cfg_->states) builder_->declare_state(st.name, init_of(st.init, st.shape, st.name), st.requires_grad);
         for (auto& p : cfg_->parameters) {
             A data = init_of(p.init, p.shape, p.name);
             builder_->register_parameter(p.name, std::move(data), {.requires_grad = p.requires_grad});
         }
         for (auto& o : cfg_->operations) builder_->add_operation(o.type, o.name, o.inputs, {.parents = o.parents, .params = o.params});
         for (auto& f : cfg_->feedbacks) builder_->feedback(f.state, f.producer, typename Builder::FeedbackOptions{f.delay, f.steps, f.tol, f.max_iter});
-        if (cfg_->loop) builder_->set_loop({.mode = cfg_->loop->mode, .steps = cfg_->loop->steps, .tol = cfg_->loop->tol, .max_iter = cfg_->loop->max_iter, .throw_if_not_converged = cfg_->loop->throw_if_not_converged});
+        if (cfg_->loop) builder_->set_loop({.mode = cfg_->loop->mode, .steps = cfg_->loop->steps, .tol = cfg_->loop->tol, .max_iter = cfg_->loop->max_iter, .throw_if_not_converged = cfg_->loop->throw_if_not_converged, .warm_start = cfg_->loop->warm_start});
         for (auto& r : cfg_->record) builder_->record_sequence(r);
         return builder_->build();
     }

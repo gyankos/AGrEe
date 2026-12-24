@@ -1,0 +1,28 @@
+# A fixed point (an implicit layer): z = tanh(z W + x U), iterated until it stops changing; the gradient solves the adjoint system z_bar = g + J^T z_bar
+# (implicit differentiation, no history), so it needs the iteration to contract (spectral radius of J < 1; loop_report() shows the estimated rate).
+#   delay 0 (or mode FixedPoint with the delay absent) = iterate the same instant; tol / max_iter / warm_start are the stopping rule
+#   warm_start: a forward pass starts from the previous solution (and the adjoint from the previous adjoint): fewer iterations when the inputs change little between calls
+backend: std
+
+inputs:
+  - {name: X, shape: [B, 4]}               # static: the same tensor at every iteration
+
+parameters:
+  - {name: W, shape: [5, 5], init: {type: randn, seed: 3, scale: 0.3}}
+  - {name: U, shape: [4, 5], init: {type: randn, seed: 4, scale: 0.5}}
+
+states:
+  - {name: zs, shape: [3, 5], init: {type: zeros}}
+
+operations:
+  - {type: EinsteinSum, name: a, inputs: [zs, W], params: {equation: "bi,ij->bj"}}
+  - {type: EinsteinSum, name: u, inputs: [X, U],  params: {equation: "bk,kj->bj"}}
+  - {type: CellWiseSum, name: s, inputs: [a, u]}
+  - {type: Tanh,        name: z, inputs: [s]}
+  - {type: Square,      name: y, inputs: [z]}      # a node after the loop: it reads the fixed point
+
+feedback:
+  - {state: zs, producer: z, delay: 0}
+
+loop: {mode: FixedPoint, tol: 1.0e-7, max_iter: 500, throw_if_not_converged: true, warm_start: true}
+losses: []

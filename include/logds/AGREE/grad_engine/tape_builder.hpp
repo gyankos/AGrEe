@@ -36,7 +36,8 @@ public:
     // declare_state: a tensor the consumers read like an input and the engine fills from the PREVIOUS iteration / step of a producer (feedback). `initial` is its value at iteration 0 (and fixes its shape).
     // feedback: closes the loop: `state` := the output of operation `producer` of the previous iteration. Every consumer of `state` must reach `producer` along ordinary arcs (or be it): a feedback that
     // closes no cycle is rejected. set_loop: fixed point (iterate to convergence) or recurrence (a fixed number of steps) - see graph_state.hpp.
-    TapeBuilder& declare_state(const std::string& name, A initial) {
+    TapeBuilder& declare_state(const std::string& name, A initial, bool requires_grad = false) {   // requires_grad: GradientTape::state_grad = the gradient w.r.t. `initial` (a recurrence; a fixed point does not depend on it: zero)
+        if (requires_grad) trainable_states_.insert(name);
         Shape proto = to_shape(b_->shape(initial));
         auto t = std::make_shared<Tensor<A>>(initial, name, true, std::move(proto), TensorKind::Input);
         g_->tensors.set(name, t);
@@ -66,7 +67,7 @@ public:
             const auto& in = g_->op_of[c]->inputs();
             for (std::size_t i = 0; i < in.size(); ++i) if (in[i].get() == state.get()) slots.push_back(i);
         }
-        g_->feedbacks.push_back({state, producer, st->second, o.delay, o.steps, o.tol, o.max_iter});
+        g_->feedbacks.push_back({state, producer, st->second, o.delay, o.steps, o.tol, o.max_iter, trainable_states_.contains(state_name)});
         return *this;
     }
     // A sequence input: the tensor read by the operations has the shape of ONE time step; forward() receives the whole sequence (leading time axis) under the same name and step t reads slice t. Valid only for
@@ -150,7 +151,8 @@ private:
     }
 
     std::shared_ptr<GraphState<A>> g_;
-    std::map<std::string, A> states_;   // declared states and their initial values
+    std::map<std::string, A> states_;
+    std::set<std::string> trainable_states_;   // declared states and their initial values
     BackendPtr b_;
     std::shared_ptr<OpRegistry<A>> ops_;
     std::shared_ptr<OptimizerRegistry<A>> opts_;
