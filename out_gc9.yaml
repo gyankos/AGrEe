@@ -1,0 +1,6 @@
+backend: std
+inputs: []
+parameters: []
+operations: []
+losses: []
+grad_clip: on

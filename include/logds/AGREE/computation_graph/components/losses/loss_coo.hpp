@@ -11,7 +11,9 @@
 namespace logds::AGREE::loss_coo {
 
 // Declared input format of a loss: what it reads its prediction in. Coo = it has a kernel that reads a Coo prediction / target and emits a Coo gradient.
-enum class LossInput : std::uint8_t { Dense, Coo };
+// Stream = the prediction may be delivered as a stream (a result that is re-generated on read instead of stored). No loss has a streaming kernel yet: a declared Stream is validated and the
+// value is materialised before the loss runs (the same numbers as Dense).
+enum class LossInput : std::uint8_t { Dense, Coo, Stream };
 
 inline bool identity_order(const coo::Coo& c) {
     const auto o = c.order();

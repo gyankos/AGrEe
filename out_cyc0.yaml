@@ -1,0 +1,16 @@
+backend: std
+parameters:
+  - {name: W, shape: [5, 5], init: {type: randn, seed: 3, scale: 0.4}}
+  - {name: U, shape: [4, 5], init: {type: randn, seed: 4, scale: 0.5}}
+losses: []
+
+inputs: [{name: Xs, shape: [B, 4], kind: sequence, requires_grad: true}]
+states: [{name: hs, shape: [3, 5]}]
+operations:
+  - {type: EinsteinSum, name: a, inputs: [hs, W], params: {equation: "bi,ij->bj"}}
+  - {type: EinsteinSum, name: u, inputs: [Xs, U], params: {equation: "bk,kj->bj"}}
+  - {type: CellWiseSum, name: s, inputs: [a, u]}
+  - {type: Tanh, name: h, inputs: [s]}
+feedback: [{state: hs, producer: h, delay: 1}]
+loop: {mode: Recurrence, steps: 0}
+record: [h]

@@ -1,4 +1,4 @@
-// AxisAggregationOp.hpp - Aggregate: Keeps the axes in `retained_axes` fixed and collapses all the others (SUM / PRODUCT / MAX / MIN).
+// AxisAggregationOp.hpp - Aggregate: Keeps the axes in `retained_axes` fixed and collapses all the others (SUM / PRODUCT / MAX / MIN); without `retained_axes` every axis is collapsed (a scalar).
 #pragma once
 #include <magic_enum/magic_enum.hpp>
 #include "logds/AGREE/computation_graph/components/nodes/op_node.hpp"
@@ -28,7 +28,7 @@ public:
     static constexpr std::string_view kName = "Aggregate";
     static inline const OpParams kDefaults{
         {"mode", "SUM"},
-        {"retained_axes", std::vector<std::int64_t>{0}},
+        {"retained_axes", std::vector<std::int64_t>{}},   // none: every axis is reduced (the language's default); list the axes to keep
     };
     using Base = OpCRTP<AxisAggregationOp<A>, A>;
     using typename Base::BackendPtr;
@@ -45,13 +45,13 @@ public:
     AxisAggregationOp(std::string name, std::vector<TensorPtr> inputs, BackendPtr backend, const OpParams& p = {})
         : Base(std::move(name), std::move(inputs), std::move(backend), p),
           mode_(parse_mode(this->params_.get_string("mode", "SUM"))),
-          retained_(this->params_.get_ints("retained_axes", {0})) {}
+          retained_(this->params_.get_ints("retained_axes", {})) {}
 
     static Shape static_shape_inference([[maybe_unused]] const std::vector<Shape>& s, [[maybe_unused]] const OpParams& P) {
         detail::require_arity(s, 1, "Aggregate");
         const Shape& sh = s[0];
         std::vector<bool> keep(sh.size(), false);
-        for (auto a : P.get_ints("retained_axes", {0})) keep[detail::axis_of(a, sh.size(), "Aggregate")] = true;
+        for (auto a : P.get_ints("retained_axes", {})) keep[detail::axis_of(a, sh.size(), "Aggregate")] = true;
         Shape out;
         for (std::size_t i = 0; i < sh.size(); ++i)
             if (keep[i]) out.push_back(sh[i]);

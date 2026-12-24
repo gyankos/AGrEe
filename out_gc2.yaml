@@ -1,0 +1,6 @@
+backend: std
+inputs: []
+parameters: []
+operations: []
+losses: []
+grad_clip: {contribution: 3.5, node: 7}

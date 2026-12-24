@@ -1,0 +1,9 @@
+backend: std
+parameters:
+  - {name: W, shape: [5, 5], init: {type: randn, seed: 3, scale: 0.4}}
+  - {name: U, shape: [4, 5], init: {type: randn, seed: 4, scale: 0.5}}
+losses: []
+inputs: [{name: X, shape: [B, 5]}]
+states: [{name: hs, shape: [3, 5]}]
+operations: [{type: Tanh, name: h, inputs: [X]}]
+feedback: [{state: nope, producer: h}]

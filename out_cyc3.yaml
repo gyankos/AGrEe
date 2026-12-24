@@ -1,0 +1,6 @@
+backend: std
+parameters:
+  - {name: W, shape: [5, 5], init: {type: randn, seed: 3, scale: 0.4}}
+  - {name: U, shape: [4, 5], init: {type: randn, seed: 4, scale: 0.5}}
+losses: []
+loop: {mode: Recurrence}
