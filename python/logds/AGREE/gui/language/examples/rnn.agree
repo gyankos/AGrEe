@@ -1,0 +1,15 @@
+program rnn:
+in: static x [T,m]; 
+par: rand with seed 3 scale 0.1 W [h,h]
+     rand U [h,m]
+     zero b [h];
+states: zero h [h];
+recurrent loop for steps 5
+  h[t] := tanh(W h[t-1] + U x[t] + b)
+end loop
+y := Σ_j W[i,j] h[j]
+loss := Σ (y - target)²
+out: AdamW(loss){lr=0.01, weight_decay=0.1}
+  huber(y, target){delta=0.5}
+training with 200 steps logging every 10 steps max norm 1.0 grad clip contribution 1.0 node off
+track: y, loss

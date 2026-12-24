@@ -1,0 +1,10 @@
+program fp:
+in: static x [n];
+par: zero W [n,n];
+states: zero z [n];
+fixpoint warm-start loop tol 1e-6 for steps 100
+  z[t] := tanh(W z[t-1] + x)
+end loop throw @not converged
+\sum_j W[i,j] z[j]
+out: dense mae(z, x)
+training with 5 steps
