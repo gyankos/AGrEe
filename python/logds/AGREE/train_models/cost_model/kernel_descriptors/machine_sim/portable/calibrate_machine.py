@@ -5,7 +5,7 @@ Every constant is written with its provenance (os = sysfs / sysconf, measured = 
 What is measured: latency ladder (cache sizes by knee, plateau latencies, DRAM latency), memory-level parallelism (fill buffers), DRAM bandwidth, TLB reach and latencies, L1 associativity
 (only if sysfs lacks it), FMA latency / throughput, core clock, reorder window and scheduler (waiting-uop) window. What is NOT measured (generic defaults in the simulator, reported as such): L2 / LLC associativity when sysfs
 lacks them, prefetcher geometry, page-walk cache size, number of page walkers, nested-walk factor."""
-import argparse, contextlib, glob, json, math, os, platform, shutil, statistics, subprocess, sys, tempfile
+import argparse, contextlib, glob, json, math, os, platform, shutil, statistics, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -111,7 +111,7 @@ def line_bytes():
 
 def main():
     sys.path.insert(0, HERE); from pinning import pinned
-    ap = argparse.ArgumentParser(); ap.add_argument('--out', default='machine_constants.json'); ap.add_argument('--core', default='auto', help="'auto' (bench_cores: fastest physical core, cpu 0 avoided) or a logical cpu number"); ap.add_argument('--quick', action='store_true')
+    ap = argparse.ArgumentParser(); ap.add_argument('--out', default='machine_constants.json'); ap.add_argument('--events', default=None, help='append one JSON line per stored constant (name, value, prov, method) while the probes run: the GUI follows it'); ap.add_argument('--core', default='auto', help="'auto' (bench_cores: fastest physical core, cpu 0 avoided) or a logical cpu number"); ap.add_argument('--quick', action='store_true')
     ap.add_argument('--governor', action='store_true', default=None, help='performance governor on the core and its SMT siblings for the run (sudo; or GOVERNOR=1)')
     ap.add_argument('--shield', action='store_true', default=None, help='isolate the core and its SMT siblings for the run (bench_cores.shield, needs sudo)'); 
     ap.add_argument('--build', default=None, help='CMake build directory of the project (default $LOGDS_BUILD or /tmp/cfg_new); its compiler builds and defines the probes'); a = ap.parse_args()
@@ -123,7 +123,11 @@ def run(a, pin):
     core = pin.core
     exe, compiler = probe_binary(build_dir(a.build)); M = Machine(exe, compiler, core, pin.prefix); C = {}; T = {}; ENV = environment(core); ENV.update(selected_by=pin.how, shielded=pin.shielded, governor_set=pin.governor, siblings_idle=[s for s in pin.siblings if s != core])
     for w in ENV['warnings']: print('WARNING:', w)
-    def put(name, value, prov, method): C[name] = dict(value=value, prov=prov, method=method); print(f'  {name:22s} {value!s:>14s}  [{prov}] {method}', flush=True)
+    ev = open(a.events, 'a') if getattr(a, 'events', None) else None; seq = [0]
+    def put(name, value, prov, method):
+        C[name] = dict(value=value, prov=prov, method=method)
+        if ev: seq[0] += 1; ev.write(json.dumps(dict(seq=seq[0], t=time.time(), name=name, value=value, prov=prov, method=method)) + '\n'); ev.flush()   # GUI: the Machine tab follows this file
+        print(f'  {name:22s} {value!s:>14s}  [{prov}] {method}', flush=True)
     print(f"calibrating on core {core}; probe_machine: {M.compiler.get('buildinfo')} ({M.compiler.get('target')}), build {M.compiler['build']}")
     vb = M.run('vbytes'); put('vector_bytes', int(vb), 'measured', 'bytes of one Highway vector (the widest the CPU supports, run-time dispatch)') if vb else None
     put('line', line_bytes(), 'os', 'sysfs coherency_line_size (64 if absent)'); put('page_size', os.sysconf('SC_PAGESIZE'), 'os', 'sysconf')

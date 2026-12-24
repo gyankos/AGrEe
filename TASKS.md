@@ -61,3 +61,8 @@ To do, on a quiet machine:
 - Background jobs do not survive between replies: run long builds in foreground chunks (`timeout 590 ... cmake --build`).
 - `/tmp/pt_env` recreated (numpy, scipy, tree-sitter, tree-sitter-cpp, torch cpu); lightgbm is not installed (a wheel was attached by the owner earlier).
 - Push goes to remote `github` (repo moved to `gyankos/AGrEe`); `master` checkout is stale, work is on `feature/sparse-layouts`.
+
+## GUI: data exports for the two extra tabs (done) and what remains
+* Decision-model tab: `python/logds/AGREE/gui/export_decision.py` -> nodes (tensor icons by rank, operators with hyperparameters) and edges (kind = arrow style) of gate -> gateway | student -> experts -> pick. Missing: the gate's cost-model constants (embedded text), the gateway weights per route, the real experts file (only the test one is in the repo).
+* Machine tab: `gui/export_machine.py snapshot|replay|follow` -> the hw.py attribute paths (same object calibration builds), provenance (measured / derived / fitted / default), constants and probe per parameter; `calibrate_machine.py --events FILE` appends one JSON line per stored constant while the probes run, `follow` turns each into a frame (the parameters that changed, old -> new) for the live view. The renderer follows the visualiser sample (boxes, packets along the access path).
+* Not yet: the renderer (TikZ-style layered layout for the decision tab, SVG boxes for the machine tab), the live socket, a probe-start marker (frames come when a constant is stored, not when a probe starts).
