@@ -123,7 +123,6 @@ public:
     // exact chain fusion + algebraic folding of scalar runs. The builder's own graph is left untouched, so build(false)
     // and build(true) can both be called (they share the parameter tensors, hence also their gradients).
     std::unique_ptr<GradientTape<A>> build(bool optimize = false) const {
-        if (optimize && g_->has_feedback()) throw std::invalid_argument("JIT su un grafo con feedback: la contrazione dentro una componente fortemente connessa non e' ancora supportata (build(false)).");
         auto tape = std::make_unique<GradientTape<A>>(optimize ? JitCompiler<A>::compile(g_, b_) : g_, b_, opts_);
         if (optimize) tape->set_layer_parallel(jit_options().layers);
         return tape;

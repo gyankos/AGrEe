@@ -154,6 +154,47 @@ struct GraphState {
         stages_nodes_ = topo_nodes_; stages_arcs_ = topo_arcs_; stages_fb_ = feedbacks.size(); stages_valid_ = true;
         return stages_cache_;
     }
+    // The schedule seen by the optimisations: a cyclic stage is a segment of its own (it iterates); the maximal runs of consecutive acyclic stages are the acyclic regions, each with its own layered
+    // schedule (levels counted inside the region, its predecessors outside are already done). Layer parallelism and the in-place execution live inside the acyclic regions.
+    struct Segment { bool cyclic = false; std::size_t stage = 0; Layers layers; std::vector<Digraph::Node> nodes; };
+    const std::vector<Segment>& segments() const {
+        const auto& S = stages();
+        if (segments_valid_ && segments_nodes_ == topo_nodes_ && segments_arcs_ == topo_arcs_ && segments_fb_ == feedbacks.size()) return segments_cache_;
+        segments_cache_.clear();
+        std::vector<int> level(static_cast<std::size_t>(graph.maxNodeId() + 1), 0);
+        std::vector<char> in_region(static_cast<std::size_t>(graph.maxNodeId() + 1), 0);
+        for (std::size_t i = 0; i < S.size();) {
+            Segment seg; seg.cyclic = S[i].cyclic; seg.stage = i;
+            if (S[i].cyclic) { seg.nodes = S[i].nodes; segments_cache_.push_back(std::move(seg)); ++i; continue; }
+            for (; i < S.size() && !S[i].cyclic; ++i) for (auto v : S[i].nodes) { seg.nodes.push_back(v); in_region[static_cast<std::size_t>(graph.id(v))] = 1; }
+            int top = -1;
+            for (auto v : seg.nodes) {
+                int l = 0;
+                for (Digraph::InArcIt a(graph, v); a != lemon::INVALID; ++a) { const auto u = static_cast<std::size_t>(graph.id(graph.source(a))); if (in_region[u] && !feedback_arc[a]) l = std::max(l, level[u] + 1); }
+                level[static_cast<std::size_t>(graph.id(v))] = l; top = std::max(top, l);
+            }
+            seg.layers.nodes.assign(static_cast<std::size_t>(top + 1), {});
+            for (auto v : seg.nodes) seg.layers.nodes[static_cast<std::size_t>(level[static_cast<std::size_t>(graph.id(v))])].push_back(v);
+            seg.layers.conflict_free.assign(seg.layers.nodes.size(), 1);
+            for (std::size_t l = 0; l < seg.layers.nodes.size(); ++l) {
+                std::vector<const void*> seen;
+                for (auto v : seg.layers.nodes[l]) for (auto& t : op_of[v]->inputs()) seen.push_back(t.get());
+                std::sort(seen.begin(), seen.end());
+                if (std::adjacent_find(seen.begin(), seen.end()) != seen.end()) seg.layers.conflict_free[l] = 0;
+            }
+            for (auto v : seg.nodes) in_region[static_cast<std::size_t>(graph.id(v))] = 0;
+            segments_cache_.push_back(std::move(seg));
+        }
+        segments_nodes_ = topo_nodes_; segments_arcs_ = topo_arcs_; segments_fb_ = feedbacks.size(); segments_valid_ = true;
+        return segments_cache_;
+    }
+    // ids of the nodes inside a cyclic stage (what the optimisations must leave alone)
+    std::vector<char> cyclic_node_mask() const {
+        std::vector<char> m(static_cast<std::size_t>(graph.maxNodeId() + 1), 0);
+        if (feedbacks.empty()) return m;
+        for (const auto& st : stages()) if (st.cyclic) for (auto v : st.nodes) m[static_cast<std::size_t>(graph.id(v))] = 1;
+        return m;
+    }
     // does `to` reach `from` along the forward (non-feedback) arcs, or are they the same node: the condition for a feedback arc to close a real cycle
     bool reaches_forward(Digraph::Node from, Digraph::Node to) const {
         if (from == to) return true;
@@ -172,6 +213,8 @@ struct GraphState {
 private:
     mutable std::vector<Stage> stages_cache_;
     mutable int stages_nodes_ = 0, stages_arcs_ = 0; mutable std::size_t stages_fb_ = 0; mutable bool stages_valid_ = false;
+    mutable std::vector<Segment> segments_cache_;
+    mutable int segments_nodes_ = 0, segments_arcs_ = 0; mutable std::size_t segments_fb_ = 0; mutable bool segments_valid_ = false;
     mutable Layers layers_cache_;
     mutable int layers_nodes_ = 0, layers_arcs_ = 0;
     mutable bool layers_valid_ = false;

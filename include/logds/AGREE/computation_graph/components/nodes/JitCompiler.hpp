@@ -31,6 +31,7 @@
 //   * clusters are identified by node (not by tensor name), contraction is rejected if it would create a cycle, and
 //     if the rebuilt graph is not acyclic the compiler returns the original graph unchanged.
 #pragma once
+#include <limits>
 #include <cstdlib>
 #include <queue>
 #include <unordered_map>
@@ -132,7 +133,11 @@ private:
                 }
         }
         assigned_.assign(static_cast<std::size_t>(g_.graph.maxNodeId() + 1), -1);
+        // Nodes inside a cyclic stage (a strongly connected component that iterates) are never contracted: the optimisation works inside the acyclic regions around them.
+        const auto cyc = g_.cyclic_node_mask();
+        for (std::size_t i = 0; i < cyc.size(); ++i) if (cyc[i]) assigned_[i] = kExcluded;
     }
+    static constexpr int kExcluded = std::numeric_limits<int>::max();   // "assigned" for every pass, but to no cluster
 
     std::string type_of(Node n) const { return std::string(g_.op_of[n]->type_name()); }
     const std::vector<Node>& consumers(Node n) const {
@@ -506,7 +511,9 @@ private:
             const auto& rin = G.op_of[it->second[0]]->inputs();
             return std::count_if(rin.begin(), rin.end(), [&](const auto& t) { return t.get() == op.output().get(); }) == 1;
         };   // constant_of: zero-operand einsums (replaced by a constant tensor, not by an operand)
+        const auto cyc = G.cyclic_node_mask();   // nodes inside an iterating component stay as they are
         for (Node n : G.nodes()) {
+            if (cyc[static_cast<std::size_t>(G.graph.id(n))]) continue;
             const auto& op = *G.op_of[n];
             if (op.inputs().empty() && readers.contains(op.output().get())) {   // no operand: "->" (empty product 1), an empty CellWiseSum (0), an empty HadamardProduct (1)
                 const std::string_view t = op.type_name();
@@ -593,6 +600,7 @@ private:
                 if (auto p = ng->producer_of.find(t.get()); p != ng->producer_of.end()) add_parent(nn, p->second);
         for (Node n : G.nodes())
             for (auto a : G.in_arcs(n)) {
+                if (G.feedback_arc[a]) continue;   // re-created below
                 const int sid = G.graph.id(G.graph.source(a));
                 if (elide.contains(sid)) continue;   // its readers now read its operand: the data edge covers it
                 if (elide.contains(G.graph.id(n))) {
@@ -612,9 +620,25 @@ private:
                     if (op->inputs()[i].get() == out) slots.push_back(i);
             }
         }
-        if (!ng->acyclic()) return g;
+        carry_feedback(G, *ng, new_of);
+        if (!body_acyclic(*ng)) return g;
         return ng;
     }
+
+    // The feedback arcs, the states and the loop settings go to the rebuilt graph (the producers and consumers of a feedback are in a cyclic stage: never contracted, so they have a new node).
+    template <class Map>
+    static void carry_feedback(const GraphState<A>& G, GraphState<A>& ng, const Map& new_of) {
+        for (Digraph::ArcIt a(G.graph); a != lemon::INVALID; ++a) {
+            if (!G.feedback_arc[a]) continue;
+            auto arc = ng.graph.addArc(new_of.at(G.graph.id(G.graph.source(a))), new_of.at(G.graph.id(G.graph.target(a))));
+            ng.feedback_arc[arc] = 1;
+            ng.feeds[arc] = G.feeds[a];
+        }
+        for (const auto& f : G.feedbacks) ng.feedbacks.push_back({f.state, new_of.at(G.graph.id(f.producer)), f.initial});
+        ng.loop = G.loop;
+    }
+    // One iteration is a DAG: the order that skips the feedback arcs must cover every node.
+    static bool body_acyclic(const GraphState<A>& g) { return g.topological_order().size() == static_cast<std::size_t>(g.graph.nodeNum()); }
 
     void find_merges() {
         auto free_node = [&](Node n) { return assigned_[static_cast<std::size_t>(g_.graph.id(n))] < 0; };
@@ -780,7 +804,8 @@ private:
         std::vector<std::pair<Node, OpPtr>> created;   // new node, operator
         for (Node n : nodes_) {
             const int id = g_.graph.id(n);
-            const int ci = assigned_[static_cast<std::size_t>(id)];
+            int ci = assigned_[static_cast<std::size_t>(id)];
+            if (ci == kExcluded) ci = -1;
             if (ci >= 0 && clusters_[static_cast<std::size_t>(ci)].members.back() != n) continue;  // absorbed (not the exit)
             OpPtr op = ci >= 0 ? kernel[static_cast<std::size_t>(ci)] : g_.op_of[n];
             Node nn = ng->graph.addNode();
@@ -809,7 +834,7 @@ private:
             for (auto& t : op->inputs())
                 if (auto p = ng->producer_of.find(t.get()); p != ng->producer_of.end()) add_parent(nn, p->second);
         for (Node n : nodes_)
-            for (auto a : g_.in_arcs(n)) add_parent(new_of.at(g_.graph.id(n)), new_of.at(g_.graph.id(g_.graph.source(a))));
+            for (auto a : g_.in_arcs(n)) if (!g_.feedback_arc[a]) add_parent(new_of.at(g_.graph.id(n)), new_of.at(g_.graph.id(g_.graph.source(a))));
         for (auto& [nn, op] : created) {
             for (Node p : parents_of[ng->graph.id(nn)]) {
                 auto arc = ng->graph.addArc(p, nn);
@@ -819,7 +844,8 @@ private:
                     if (op->inputs()[i].get() == out) slots.push_back(i);
             }
         }
-        if (!ng->acyclic()) {  // the only place where a cycle can appear: contracting clusters
+        carry_feedback(g_, *ng, new_of);
+        if (!body_acyclic(*ng)) {  // the only place where a cycle can appear: contracting clusters
             original->jit_log = {"jit: contrazione rifiutata (ciclo), grafo lasciato invariato"};
             return original;
         }

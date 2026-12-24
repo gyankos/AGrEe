@@ -400,12 +400,23 @@ private:
 
     void run_backward(const std::map<std::string, A>* external) {
         auto& b = *b_;
-        if (g_->has_feedback()) {   // the condensation of the graph is a DAG: its components in reverse order; a component that iterates solves its own adjoint system
+        if (g_->has_feedback()) {   // the condensation of the graph is a DAG: acyclic regions (layers / in-place as usual) and cyclic components (iterate, plain value semantics), in reverse order
             const auto& S = g_->stages();
-            for (std::size_t i = S.size(); i-- > 0;) {
-                if (!S[i].cyclic) { for (auto it = S[i].nodes.rbegin(); it != S[i].nodes.rend(); ++it) backward_node(*it, external); }
-                else if (g_->loop.mode == GraphState<A>::LoopMode::Recurrence) backward_recurrence(S[i], external);
-                else backward_fixed_point(S[i], external);
+            const auto& Sg = g_->segments();
+            for (std::size_t i = Sg.size(); i-- > 0;) {
+                const auto& seg = Sg[i];
+                if (!seg.cyclic) {
+                    if (layer_parallel_ && b.inplace()) {
+                        for (std::size_t l = seg.layers.nodes.size(); l-- > 0;) {
+                            if (seg.layers.conflict_free[l] && seg.layers.nodes[l].size() > 1) run_layer(seg.layers.nodes[l], [&](Digraph::Node n) { backward_node(n, external); });
+                            else for (auto n : seg.layers.nodes[l]) backward_node(n, external);
+                        }
+                    } else for (auto it = seg.nodes.rbegin(); it != seg.nodes.rend(); ++it) backward_node(*it, external);
+                    continue;
+                }
+                InplaceOff plain(b);   // the iteration re-runs operators and rolls gradients back: value semantics inside the component
+                if (g_->loop.mode == GraphState<A>::LoopMode::Recurrence) backward_recurrence(S[seg.stage], external);
+                else backward_fixed_point(S[seg.stage], external);
             }
             if (!external) registered_losses_.clear();
             materialize_grads();
@@ -523,23 +534,28 @@ private:
     }
 
     // ---- cycles: forward and backward of the components that iterate (graph_state.hpp: LoopMode) ---------------------------------------------------------------------------------------
-    // Plain dense path only (no in-place JIT backend, no layer-parallel schedule): the sweeps below reuse backward_node as it is, so losses, external gradients and the operators' own formulas are untouched.
+    // The cyclic components run on the plain value-semantic path: the sweeps below reuse backward_node as it is, so losses, external gradients and the operators' own formulas are untouched.
     static double max_abs_of(const Backend<A>& b, const A& x) { double m = 0; for (float v : b.to_vector(x)) m = std::max(m, static_cast<double>(std::abs(v))); return m; }
     static double max_abs_diff(const Backend<A>& b, const A& x, const A& y) { return max_abs_of(b, b.sub(x, y)); }
-    void require_plain_for_cycles() const {
-        if (layer_parallel_ || b_->inplace()) throw std::logic_error("Grafo con feedback: solo il percorso denso sequenziale (niente JIT in-place, niente layer paralleli).");
-    }
+    // In-place buffer reuse is a property of the backend: it is switched off while a cyclic component runs and restored after (the acyclic regions around it keep it).
+    struct InplaceOff { const Backend<A>& be; bool prev; explicit InplaceOff(const Backend<A>& b) : be(b), prev(b.inplace()) { be.set_inplace(false); } ~InplaceOff() { be.set_inplace(prev); } };
     const A& state_value_checked(const typename GraphState<A>::Feedback& f) const {
         const A& out = value_of(*g_->op_of[f.producer]->output(), "output del produttore del feedback");
         if (b_->shape(out) != b_->shape(f.initial)) throw ShapeValidationError(std::format("Feedback '{}': l'output di '{}' ha forma {} ma lo stato iniziale {}", f.state->name, g_->name_of[f.producer], repr(b_->shape(out)), repr(b_->shape(f.initial))));
         return out;
     }
     void forward_cyclic() {
-        require_plain_for_cycles();
         const auto& b = *b_; const auto& L = g_->loop;
         history_.clear();
-        for (const auto& st : g_->stages()) {
-            if (!st.cyclic) { for (auto n : st.nodes) g_->op_of[n]->forward(); continue; }
+        const auto& S = g_->stages();
+        for (const auto& seg : g_->segments()) {
+            if (!seg.cyclic) {
+                if (layer_parallel_) { for (const auto& layer : seg.layers.nodes) run_layer(layer, [&](Digraph::Node n) { g_->op_of[n]->forward(); }); }
+                else for (auto n : seg.nodes) g_->op_of[n]->forward();
+                continue;
+            }
+            const auto& st = S[seg.stage];
+            InplaceOff plain(b);
             auto& hist = history_[&st - g_->stages().data()];   // recurrence: the states of every step (backward recomputes the activations from them)
             for (auto i : st.fb) g_->feedbacks[i].state->set_data(g_->feedbacks[i].initial);
             const int cap = L.mode == GraphState<A>::LoopMode::Recurrence ? L.steps : L.max_iter;
@@ -564,7 +580,6 @@ private:
     // everything outside the component (parameters, inputs, earlier nodes) are rolled back after every sweep but the last, so they receive exactly one contribution at the converged lambda.
     // The clip policy is applied only to that last sweep (iterations run unclipped).
     void backward_fixed_point(const typename GraphState<A>::Stage& st, const std::map<std::string, A>* external) {
-        require_plain_for_cycles();
         const auto& b = *b_; const auto& L = g_->loop;
         std::unordered_set<Tensor<A>*> inside, states;
         for (auto n : st.nodes) inside.insert(g_->op_of[n]->output().get());
@@ -606,7 +621,6 @@ private:
     // BPTT over the stored states: step t is recomputed from state_t (the activations are not kept), then one reverse sweep; the state's gradient is the cotangent of step t-1's producer. The losses and the
     // external gradients belong to the LAST step's outputs only.
     void backward_recurrence(const typename GraphState<A>::Stage& st, const std::map<std::string, A>* external) {
-        require_plain_for_cycles();
         const auto& b = *b_;
         const auto& hist = history_.at(static_cast<std::size_t>(&st - g_->stages().data()));
         const int T = static_cast<int>(hist.size());

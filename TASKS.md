@@ -14,8 +14,7 @@ DONE (V1, plain dense sequential path): declared feedback (`TapeBuilder::declare
 OPEN:
 - Sequence inputs (time axis) and per-step outputs for the recurrence; the spec attributes (`kind: static|sequence`, per-arc `delay`) in the YAML graph loader; V1 has static inputs only and the whole component output is the LAST step.
 - Weakly connected components (`lemon::Undirector` + `connectedComponents`) to split independent subgraphs: not used yet.
-- JIT: refuses cyclic graphs (`build(true)` throws). Planned: fuse only singleton SCCs (existing convexity check on the condensation); whole-SCC fusion later (kernel carries its own loop).
-- Layer-parallel schedule, in-place (JIT) backend and Coo gradient paths are rejected for cyclic graphs (`require_plain_for_cycles`).
+- JIT / layers / in-place on cyclic graphs: DONE for the acyclic regions (`GraphState::segments()`, `cyclic_node_mask()`): nodes inside an iterating component are never contracted or elided, the feedback arcs/states/loop are carried to the rebuilt graph, layers and in-place run in the regions, in-place is switched off while a cyclic component runs. OPEN: fusing INSIDE the loop body (whole-SCC kernel with its own loop); Coo/sparse gradient paths inside the loop (untested).
 - A feedback must close a real cycle and may not duplicate a direct arc (rejected at `feedback()`).
 - Warm start of the fixed point from the previous solution (cold start from `initial` now); gradient w.r.t. the initial state is not exposed; convergence diagnostics (spectral radius estimate) not reported.
 
