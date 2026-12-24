@@ -14,7 +14,7 @@ Net make_net(double wscale) {
 struct Out { double loss = 0; std::vector<float> gW, gU, gP, y; int iters = 0; };
 
 // h = tanh(state W + X U), state <- h ; y = h^2 (the sink) ; loss = sum(y)
-Out run_cyclic(const Net& n, GraphState<A>::LoopSpec spec, bool wrapped = false, bool jit = false, bool layers = false, std::vector<std::string>* log = nullptr, int delay = -1) {
+Out run_cyclic(const Net& n, GraphState<A>::LoopSpec spec, bool wrapped = false, bool jit = false, bool layers = false, std::vector<std::string>* log = nullptr, int delay = -1, bool loop_ip = true, bool* used = nullptr) {
     Builder bd(b); bd.set_grad_clip(GradClip::off());
     bd.register_input("X", Shape{"B", K});
     bd.register_parameter("W", b->from_vector(n.W, {N, N}), {.requires_grad = true}).register_parameter("U", b->from_vector(n.U, {K, N}), {.requires_grad = true});
@@ -34,11 +34,11 @@ Out run_cyclic(const Net& n, GraphState<A>::LoopSpec spec, bool wrapped = false,
     if (wrapped) bd.add_operation("Tanh", "t1", {"h"}).add_operation("Sigmoid", "t2", {"t1"}).add_operation("Square", "y", {"t2"});
     else bd.add_operation("Square", "y", {"h"});
     bd.feedback("hs", "h", delay).set_loop(spec);
-    auto tape = bd.build(jit); tape->set_verbose(false); tape->set_layer_parallel(layers);
+    auto tape = bd.build(jit); tape->set_verbose(false); tape->set_layer_parallel(layers); tape->set_loop_inplace(loop_ip);
     if (log) *log = tape->jit_report();
     const A x = b->from_vector(n.X, {B, K});
     auto outs = tape->transform({{"X", x}});
-    Out o; o.y = b->to_vector(outs.at("y")); for (float v : o.y) o.loss += v; o.iters = tape->last_iterations();
+    Out o; o.y = b->to_vector(outs.at("y")); for (float v : o.y) o.loss += v; o.iters = tape->last_iterations(); if (used) *used = tape->loop_used_inplace();
     std::map<std::string, A> ext; ext.emplace("y", b->from_vector(std::vector<float>(o.y.size(), 1.f), b->shape(outs.at("y"))));
     tape->backward_with_multiple_external_grads(ext);
     o.gW = b->to_vector(tape->tensor("W").grad); o.gU = b->to_vector(tape->tensor("U").grad);
@@ -137,6 +137,15 @@ TEST_CASE("cycles: the optimisations run in the acyclic regions around a loop (J
             CHECK(max_rel(o->y, plain.y) < 1e-5); CHECK(max_rel(o->gW, plain.gW) < 1e-4);
             CHECK(max_rel(o->gU, plain.gU) < 1e-4); CHECK(max_rel(o->gP, plain.gP) < 1e-4);
         }
+        // the loop body itself in-place (the default under JIT) and on the value-semantic reference path: same results; layers on as well
+        bool used_on = false, used_off = true;
+        const Out ip_on = run_cyclic(n, spec, true, true, true, nullptr, -1, true, &used_on);
+        const Out ip_off = run_cyclic(n, spec, true, true, true, nullptr, -1, false, &used_off);
+        CHECK(used_on); CHECK_FALSE(used_off);
+        for (const Out* o : {&ip_on, &ip_off}) {
+            CHECK(max_rel(o->y, plain.y) < 1e-5); CHECK(max_rel(o->gW, plain.gW) < 1e-4);
+            CHECK(max_rel(o->gU, plain.gU) < 1e-4); CHECK(max_rel(o->gP, plain.gP) < 1e-4);
+        }
         b->set_inplace(false);     // the backend is shared by the tests
     }
 }
@@ -224,7 +233,7 @@ TEST_CASE("cycles: the mode follows the arc's delay; no delay keeps the mode of 
 
 // Sequence input: step t reads slice t of Xs [T,B,K]; the output h of every step is recorded and receives a gradient per step.
 struct SeqOut { std::vector<float> h, gW, gU; };
-SeqOut run_sequence(const Net& n, int T, const std::vector<float>& xs) {
+SeqOut run_sequence(const Net& n, int T, const std::vector<float>& xs, bool jit = false) {
     Builder bd(b); bd.set_grad_clip(GradClip::off());
     bd.declare_sequence("Xs", Shape{B, K});
     bd.register_parameter("W", b->from_vector(n.W, {N, N}), {.requires_grad = true}).register_parameter("U", b->from_vector(n.U, {K, N}), {.requires_grad = true});
@@ -232,12 +241,13 @@ SeqOut run_sequence(const Net& n, int T, const std::vector<float>& xs) {
     bd.add_operation("EinsteinSum", "a", {"hs", "W"}, {.params = {{"equation", "bi,ij->bj"}}}).add_operation("EinsteinSum", "u", {"Xs", "U"}, {.params = {{"equation", "bk,kj->bj"}}})
       .add_operation("CellWiseSum", "s", {"a", "u"}).add_operation("Tanh", "h", {"s"}).add_operation("Square", "y", {"h"});
     auto spec = recurrence(0); bd.feedback("hs", "h").set_loop(spec).record_sequence("h");   // steps from the sequence
-    auto t = bd.build(false); t->set_verbose(false);
+    auto t = bd.build(jit); t->set_verbose(false);
     t->transform({{"Xs", b->from_vector(xs, {T, B, K})}});
     SeqOut o; o.h = b->to_vector(t->sequence("h"));
     CHECK(t->last_iterations() == T);
     t->backward_with_sequence_grads({{"h", b->from_vector(std::vector<float>(static_cast<std::size_t>(T * B * N), 1.f), {T, B, N})}});
     o.gW = b->to_vector(t->tensor("W").grad); o.gU = b->to_vector(t->tensor("U").grad);
+    if (jit) { CHECK(t->loop_used_inplace()); b->set_inplace(false); }
     return o;
 }
 SeqOut run_sequence_unrolled(const Net& n, int T, const std::vector<float>& xs) {
@@ -271,6 +281,8 @@ TEST_CASE("cycles: sequence inputs (step t reads slice t) and per-step outputs e
         NumpyLegacyRandn r; r.seed(21); const auto xs = randn(r, static_cast<std::size_t>(T * B * K), 1.0);
         const SeqOut c = run_sequence(n, T, xs), u = run_sequence_unrolled(n, T, xs);
         CHECK(max_rel(c.h, u.h) < 1e-5); CHECK(max_rel(c.gW, u.gW) < 1e-4); CHECK(max_rel(c.gU, u.gU) < 1e-4);
+        const SeqOut j = run_sequence(n, T, xs, true);   // in-place loop body
+        CHECK(max_rel(j.h, u.h) < 1e-5); CHECK(max_rel(j.gW, u.gW) < 1e-4); CHECK(max_rel(j.gU, u.gU) < 1e-4);
     }
 }
 
@@ -293,6 +305,33 @@ TEST_CASE("cycles: a node that depends on a sequence and feeds the loop runs ins
     {   // a node of the per-step prefix that is also read outside the loop
         Builder bd(b); base(bd); bd.add_operation("Sigmoid", "also", {"pre"});
         CHECK_THROWS_AS(bd.build(false), std::invalid_argument);
+    }
+}
+
+// A loop body with two independent branches (one level holds two nodes): h = tanh(hs W1 + hs W2), so the levels are {a1,a2} -> {s} -> {h}.
+Out run_branches(const Net& n, bool recurrent, bool jit, bool layers) {
+    Builder bd(b); bd.set_grad_clip(GradClip::off());
+    bd.register_parameter("W", b->from_vector(n.W, {N, N}), {.requires_grad = true}).register_parameter("U", b->from_vector(n.W, {N, N}), {.requires_grad = true});
+    bd.declare_state("hs", b->from_vector(std::vector<float>(B * N, 0.5f), {B, N}));
+    bd.add_operation("EinsteinSum", "a1", {"hs", "W"}, {.params = {{"equation", "bi,ij->bj"}}}).add_operation("EinsteinSum", "a2", {"hs", "U"}, {.params = {{"equation", "bi,ij->bj"}}})
+      .add_operation("CellWiseSum", "s", {"a1", "a2"}).add_operation("Tanh", "h", {"s"}).add_operation("Square", "y", {"h"});
+    bd.feedback("hs", "h").set_loop(recurrent ? recurrence(4) : fixed_point());
+    auto t = bd.build(jit); t->set_verbose(false); t->set_layer_parallel(layers);
+    auto outs = t->transform({});
+    Out o; o.y = b->to_vector(outs.at("y"));
+    std::map<std::string, A> ext; ext.emplace("y", b->from_vector(std::vector<float>(o.y.size(), 1.f), b->shape(outs.at("y"))));
+    t->backward_with_multiple_external_grads(ext);
+    o.gW = b->to_vector(t->tensor("W").grad); o.gU = b->to_vector(t->tensor("U").grad);
+    b->set_inplace(false);
+    return o;
+}
+TEST_CASE("cycles: independent nodes of one level of the loop body run concurrently and change nothing", "[cycles][layers]") {
+    const Net n = make_net(0.3);
+    for (bool recurrent : {true, false}) {
+        INFO(std::string(recurrent ? "recurrence" : "fixed point"));
+        const Out plain = run_branches(n, recurrent, false, false);
+        const Out par = run_branches(n, recurrent, true, true);   // JIT (in-place) + layer parallelism inside the loop
+        CHECK(max_rel(par.y, plain.y) < 1e-5); CHECK(max_rel(par.gW, plain.gW) < 1e-4); CHECK(max_rel(par.gU, plain.gU) < 1e-4);
     }
 }
 

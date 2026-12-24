@@ -13,6 +13,7 @@
 #include <cmath>
 #include <format>
 #include <map>
+#include <unordered_map>
 #include <set>
 #include <stdexcept>
 
@@ -152,7 +153,7 @@ struct GraphState {
 
     // The schedule: the strongly connected components of the full graph in topological order of the condensation (which is a DAG), each with its nodes in the order of one iteration. A component
     // iterates (`cyclic`) when a feedback's producer is inside it. Cached with the order.
-    struct Stage { std::vector<Digraph::Node> nodes; bool cyclic = false; std::vector<std::size_t> fb; };
+    struct Stage { std::vector<Digraph::Node> nodes; bool cyclic = false; std::vector<std::size_t> fb; Layers layers; /* cyclic stages: the levels of one iteration (feedback arcs ignored) */ };
     const std::vector<Stage>& stages() const {
         const auto& order = topological_order();
         if (stages_valid_ && stages_nodes_ == topo_nodes_ && stages_arcs_ == topo_arcs_ && stages_fb_ == feedbacks.size()) return stages_cache_;
@@ -168,6 +169,23 @@ struct GraphState {
         std::erase_if(stages_cache_, [](const Stage& st) { return st.nodes.empty(); });
         for (std::size_t gi = 0; gi < stages_cache_.size(); ++gi)
             for (std::size_t k = 0; k < stages_cache_[gi].nodes.size(); ++k) { group_[stages_cache_[gi].nodes[k]] = static_cast<int>(gi); order_in_group_[stages_cache_[gi].nodes[k]] = static_cast<int>(k); }   // every node knows its group (strongly connected component) and its place in the group's topological order
+        for (auto& st : stages_cache_) if (st.cyclic) {   // the levels of one iteration: independent nodes of a level may run concurrently
+            std::unordered_map<int, int> level; int top = 0;
+            for (auto v : st.nodes) {
+                int l = 0;
+                for (Digraph::InArcIt a(graph, v); a != lemon::INVALID; ++a) if (!feedback_arc[a]) { auto it = level.find(graph.id(graph.source(a))); if (it != level.end()) l = std::max(l, it->second + 1); }
+                level[graph.id(v)] = l; top = std::max(top, l);
+            }
+            st.layers.nodes.assign(static_cast<std::size_t>(top + 1), {});
+            for (auto v : st.nodes) st.layers.nodes[static_cast<std::size_t>(level[graph.id(v)])].push_back(v);
+            st.layers.conflict_free.assign(st.layers.nodes.size(), 1);
+            for (std::size_t l = 0; l < st.layers.nodes.size(); ++l) {
+                std::vector<const void*> seen;
+                for (auto v : st.layers.nodes[l]) for (auto& t : op_of[v]->inputs()) seen.push_back(t.get());
+                std::sort(seen.begin(), seen.end());
+                if (std::adjacent_find(seen.begin(), seen.end()) != seen.end()) st.layers.conflict_free[l] = 0;
+            }
+        }
         stages_nodes_ = topo_nodes_; stages_arcs_ = topo_arcs_; stages_fb_ = feedbacks.size(); stages_valid_ = true;
         return stages_cache_;
     }
