@@ -634,8 +634,8 @@ private:
             ng.feedback_arc[arc] = 1;
             ng.feeds[arc] = G.feeds[a];
         }
-        for (const auto& f : G.feedbacks) ng.feedbacks.push_back({f.state, new_of.at(G.graph.id(f.producer)), f.initial});
-        ng.loop = G.loop;
+        for (const auto& f : G.feedbacks) { auto nf = f; nf.producer = new_of.at(G.graph.id(f.producer)); ng.feedbacks.push_back(std::move(nf)); }
+        ng.loop = G.loop; ng.sequences = G.sequences; ng.recorded = G.recorded;
     }
     // One iteration is a DAG: the order that skips the feedback arcs must cover every node.
     static bool body_acyclic(const GraphState<A>& g) { return g.topological_order().size() == static_cast<std::size_t>(g.graph.nodeNum()); }

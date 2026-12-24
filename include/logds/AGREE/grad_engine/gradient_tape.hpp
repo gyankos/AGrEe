@@ -76,7 +76,8 @@ public:
         for (auto& [name, data_batch] : inputs_mapping) {
             if (!g_->tensors.contains(name)) continue;
             const Shape& proto = g_->tensors.at(name)->shape_prototype;
-            const IntShape real = b_->shape(data_batch);
+            IntShape real = b_->shape(data_batch);
+            if (g_->sequences.contains(name)) { if (real.empty()) throw ShapeValidationError(std::format("La sequenza '{}' deve avere un asse temporale in testa.", name)); real.erase(real.begin()); }   // checked on one step
             if (proto.size() != real.size())
                 throw ShapeValidationError(std::format("Rango fallito per l'input '{}': Atteso {}, Ricevuto {}", name, repr(proto), repr(real)));
             for (std::size_t i = 0; i < proto.size(); ++i) {
@@ -213,8 +214,10 @@ public:
     void forward(const InputMap& inputs_mapping) {
         negotiate_layouts();
         bump_step_epoch();   // everything cached about the previous step's tensors (operand_cache.hpp) is stale
-        for (auto& [name, batch] : inputs_mapping)
+        for (auto& [name, batch] : inputs_mapping) {
+            if (g_->sequences.contains(name)) { bind_sequence(name, batch); continue; }
             if (g_->tensors.contains(name)) { auto& t = *g_->tensors.at(name); t.set_data(batch); logds::sync::Guard<logds::sync::Mutex> lk(t.cache->mu); t.cache->pinned.reset(); }   // a dense rebind ends a sparse binding
+        }
         if (g_->has_feedback()) forward_cyclic();
         else if (layer_parallel_) {
             const auto& L = g_->layers();
@@ -261,6 +264,7 @@ public:
         bump_step_epoch();
         for (auto& [name, batch] : inputs) {
             if (!g_->tensors.contains(name)) throw std::invalid_argument(std::format("L'input '{}' non esiste nel registro del grafo.", name));
+            if (g_->sequences.contains(name)) { bind_sequence(name, batch); continue; }
             g_->tensors.at(name)->set_data(batch);
         }
         const auto& topo = g_->topological_order();
@@ -415,7 +419,7 @@ private:
                     continue;
                 }
                 InplaceOff plain(b);   // the iteration re-runs operators and rolls gradients back: value semantics inside the component
-                if (g_->loop.mode == GraphState<A>::LoopMode::Recurrence) backward_recurrence(S[seg.stage], external);
+                if (g_->mode_of(S[seg.stage]) == GraphState<A>::LoopMode::Recurrence) backward_recurrence(S[seg.stage], external);
                 else backward_fixed_point(S[seg.stage], external);
             }
             if (!external) registered_losses_.clear();
@@ -559,9 +563,45 @@ private:
         if (b_->shape(out) != b_->shape(f.initial)) throw ShapeValidationError(std::format("Feedback '{}': l'output di '{}' ha forma {} ma lo stato iniziale {}", f.state->name, g_->name_of[f.producer], repr(b_->shape(out)), repr(b_->shape(f.initial))));
         return out;
     }
+    // ---- sequences: step t of a recurrence reads slice t of every sequence input ------------------------------------------------------------------------------------------------------
+    void bind_sequence(const std::string& name, const A& full) {
+        auto& q = g_->sequences.at(name);
+        const IntShape sh = b_->shape(full);
+        if (sh.empty()) throw ShapeValidationError(std::format("La sequenza '{}' deve avere un asse temporale in testa.", name));
+        q.length = sh[0]; q.slice.assign(sh.begin() + 1, sh.end()); q.per_step = 1;
+        for (auto d : q.slice) q.per_step *= d;
+        q.data = b_->to_vector(full);
+        set_slice(q, 0);
+    }
+    void set_slice(typename GraphState<A>::Sequence& q, std::int64_t t) const {
+        if (t >= q.length) throw std::out_of_range("Passo oltre la lunghezza della sequenza in ingresso.");
+        const auto first = q.data.begin() + t * q.per_step;
+        q.slot->set_data(b_->from_vector(std::vector<float>(first, first + q.per_step), q.slice));
+    }
+    void set_slices(std::int64_t t) { for (auto& [n, q] : g_->sequences) set_slice(q, t); }
+    // sequence outputs (record_sequence) of the last forward; per-step gradients for them (backward_with_sequence_grads)
+    std::map<std::string, std::vector<float>> recordings_;
+    std::map<std::string, IntShape> recorded_shape_;
+    std::map<std::string, A> seq_grads_;
+public:
+    // The output of a recorded node at every step: [steps, ...shape of one step].
+    A sequence(const std::string& node) const {
+        const auto it = recordings_.find(node);
+        if (it == recordings_.end()) throw std::invalid_argument(std::format("Il nodo '{}' non e' registrato (record_sequence) o il forward non e' stato eseguito.", node));
+        IntShape sh = recorded_shape_.at(node); sh.insert(sh.begin(), static_cast<std::int64_t>(it->second.size()) / std::max<std::int64_t>(1, [&] { std::int64_t n = 1; for (auto d : recorded_shape_.at(node)) n *= d; return n; }()));
+        return b_->from_vector(it->second, sh);
+    }
+    // Backward with an external gradient for every step of recorded nodes ([steps, ...] each) and, optionally, the usual external gradients (they apply to the last step).
+    void backward_with_sequence_grads(const std::map<std::string, A>& seq, const std::map<std::string, A>& external = {}) {
+        for (const auto& [n, g] : seq) if (!g_->recorded.contains(n)) throw std::invalid_argument(std::format("'{}' non e' un nodo registrato (record_sequence).", n));
+        seq_grads_ = seq;
+        try { run_backward(external.empty() ? nullptr : &external); } catch (...) { seq_grads_.clear(); throw; }
+        seq_grads_.clear();
+    }
+private:
     void forward_cyclic() {
         const auto& b = *b_; const auto& L = g_->loop;
-        history_.clear();
+        history_.clear(); recordings_.clear(); recorded_shape_.clear();
         const auto& S = g_->stages();
         for (const auto& seg : g_->segments()) {
             if (!seg.cyclic) {
@@ -571,14 +611,19 @@ private:
             }
             const auto& st = S[seg.stage];
             InplaceOff plain(b);
+            const bool rec = g_->mode_of(st) == GraphState<A>::LoopMode::Recurrence;
             auto& hist = history_[&st - g_->stages().data()];   // recurrence: the states of every step (backward recomputes the activations from them)
             for (auto i : st.fb) g_->feedbacks[i].state->set_data(g_->feedbacks[i].initial);
-            const int cap = L.mode == GraphState<A>::LoopMode::Recurrence ? L.steps : L.max_iter;
+            const int cap = rec ? g_->steps() : L.max_iter;
             bool converged = false; int it = 0;
             for (; it < cap; ++it) {
-                if (L.mode == GraphState<A>::LoopMode::Recurrence) { std::vector<A> s0; for (auto i : st.fb) s0.push_back(g_->feedbacks[i].state->data); hist.push_back(std::move(s0)); }
+                if (rec) { std::vector<A> s0; for (auto i : st.fb) s0.push_back(g_->feedbacks[i].state->data); hist.push_back(std::move(s0)); set_slices(it); }
                 for (auto n : st.nodes) g_->op_of[n]->forward();
-                if (L.mode == GraphState<A>::LoopMode::Recurrence) {
+                if (rec) {
+                    for (auto n : st.nodes) if (g_->recorded.contains(g_->name_of[n])) {
+                        const A& o = value_of(*g_->op_of[n]->output(), "output registrato");
+                        auto& rv = recordings_[g_->name_of[n]]; const auto v = b.to_vector(o); rv.insert(rv.end(), v.begin(), v.end()); recorded_shape_[g_->name_of[n]] = b.shape(o);
+                    }
                     if (it + 1 < cap) for (auto i : st.fb) g_->feedbacks[i].state->set_data(state_value_checked(g_->feedbacks[i]));
                     continue;
                 }
@@ -586,7 +631,7 @@ private:
                 for (auto i : st.fb) { const A& nv = state_value_checked(g_->feedbacks[i]); delta = std::max(delta, max_abs_diff(b, nv, g_->feedbacks[i].state->data)); scale = std::max(scale, max_abs_of(b, nv)); g_->feedbacks[i].state->set_data(nv); }
                 if (delta <= L.tol * (1.0 + scale)) { converged = true; ++it; break; }
             }
-            if (L.mode == GraphState<A>::LoopMode::FixedPoint && !converged && L.throw_if_not_converged)
+            if (!rec && !converged && L.throw_if_not_converged)
                 throw std::runtime_error(std::format("Punto fisso non convergente dopo {} iterazioni (tol {}): il ciclo non e' una contrazione?", cap, L.tol));
             last_iterations_ = it;
         }
@@ -643,7 +688,7 @@ private:
         std::vector<A> base;
         for (auto n : st.nodes) { auto& o = *g_->op_of[n]->output(); dense_grad_of(o); base.push_back(o.has_grad() ? o.grad : b.zeros_like(value_of(o, "output del nodo"))); }
         std::vector<A> fb; for (auto i : st.fb) fb.push_back(b.zeros_like(g_->feedbacks[i].initial));
-        auto restore_step = [&](int t) { for (std::size_t j = 0; j < st.fb.size(); ++j) g_->feedbacks[st.fb[j]].state->set_data(hist[static_cast<std::size_t>(t)][j]); for (auto n : st.nodes) g_->op_of[n]->forward(); };
+        auto restore_step = [&](int t) { set_slices(t); for (std::size_t j = 0; j < st.fb.size(); ++j) g_->feedbacks[st.fb[j]].state->set_data(hist[static_cast<std::size_t>(t)][j]); for (auto n : st.nodes) g_->op_of[n]->forward(); };
         for (int t = T - 1; t >= 0; --t) {
             restore_step(t);
             for (std::size_t k = 0; k < st.nodes.size(); ++k) {
@@ -654,7 +699,20 @@ private:
             for (auto i : st.fb) put_dense_grad(*g_->feedbacks[i].state, b.zeros_like(g_->feedbacks[i].initial));
             auto losses = std::move(registered_losses_);   // a loss belongs to the last step only
             if (t != T - 1) registered_losses_.clear(); else registered_losses_ = losses;
-            const std::map<std::string, A>* ext = t == T - 1 ? external : nullptr;
+            // external gradients: those of the call apply to the last step; a per-step gradient of a recorded node (backward_with_sequence_grads) applies to its own step
+            std::map<std::string, A> step_ext;
+            if (t == T - 1 && external) step_ext = *external;
+            for (const auto& [name, full] : seq_grads_) {
+                const auto nit = g_->node_by_name.find(name);
+                if (nit == g_->node_by_name.end() || std::find(st.nodes.begin(), st.nodes.end(), nit->second) == st.nodes.end()) continue;
+                const IntShape& sh = recorded_shape_.at(name);
+                std::int64_t per = 1; for (auto d : sh) per *= d;
+                const auto all = b.to_vector(full);
+                if (static_cast<std::int64_t>(all.size()) != per * T) throw ShapeValidationError(std::format("Il gradiente per passo di '{}' ha {} elementi, attesi {} ({} passi)", name, all.size(), per * T, T));
+                A gt = b.from_vector(std::vector<float>(all.begin() + t * per, all.begin() + (t + 1) * per), sh);
+                if (auto e = step_ext.find(name); e != step_ext.end()) e->second = b.add(e->second, gt); else step_ext.emplace(name, std::move(gt));
+            }
+            const std::map<std::string, A>* ext = step_ext.empty() ? nullptr : &step_ext;
             for (auto it = st.nodes.rbegin(); it != st.nodes.rend(); ++it) backward_node(*it, ext);
             registered_losses_ = std::move(losses);
             for (auto i : st.fb) dense_grad_of(*g_->feedbacks[i].state);

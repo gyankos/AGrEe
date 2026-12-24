@@ -43,7 +43,7 @@ public:
         states_.emplace(name, std::move(initial));
         return *this;
     }
-    TapeBuilder& feedback(const std::string& state_name, const std::string& producer_op) {
+    TapeBuilder& feedback(const std::string& state_name, const std::string& producer_op, int delay = -1) {   // delay: -1 = the mode of set_loop, 0 = fixed point, 1 = previous time step
         const auto st = states_.find(state_name);
         if (st == states_.end()) throw std::invalid_argument(std::format("'{}' non e' uno stato dichiarato (declare_state).", state_name));
         if (!g_->node_by_name.contains(producer_op)) throw std::invalid_argument(std::format("Il nodo produttore '{}' non esiste.", producer_op));
@@ -63,9 +63,18 @@ public:
             const auto& in = g_->op_of[c]->inputs();
             for (std::size_t i = 0; i < in.size(); ++i) if (in[i].get() == state.get()) slots.push_back(i);
         }
-        g_->feedbacks.push_back({state, producer, st->second});
+        g_->feedbacks.push_back({state, producer, st->second, delay});
         return *this;
     }
+    // A sequence input: the tensor read by the operations has the shape of ONE time step; forward() receives the whole sequence (leading time axis) under the same name and step t reads slice t. Valid only for
+    // the nodes of a recurrence (validate_loops). Without this declaration an input is static: the same tensor at every step. record_sequence: keep the output of a node of a recurrence at every step
+    // (GradientTape::sequence), and backward_with_sequence_grads applies a gradient per step to it.
+    TapeBuilder& declare_sequence(const std::string& name, Shape slice_shape) {
+        register_input(name, std::move(slice_shape));
+        g_->sequences[name].slot = g_->tensors.at(name);
+        return *this;
+    }
+    TapeBuilder& record_sequence(const std::string& node_name) { g_->recorded.insert(node_name); return *this; }
     TapeBuilder& set_loop(const typename GraphState<A>::LoopSpec& spec) { g_->loop = spec; return *this; }
 
     // Python: add_operation(op_type, op_name, input_tensor_names, parent_op_names=None, **kwargs)
@@ -124,6 +133,7 @@ public:
     // exact chain fusion + algebraic folding of scalar runs. The builder's own graph is left untouched, so build(false)
     // and build(true) can both be called (they share the parameter tensors, hence also their gradients).
     std::unique_ptr<GradientTape<A>> build(bool optimize = false) const {
+        g_->validate_loops();
         auto tape = std::make_unique<GradientTape<A>>(optimize ? JitCompiler<A>::compile(g_, b_) : g_, b_, opts_);
         if (optimize) tape->set_layer_parallel(jit_options().layers);
         return tape;

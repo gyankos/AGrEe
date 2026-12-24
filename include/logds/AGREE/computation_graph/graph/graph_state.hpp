@@ -11,6 +11,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <format>
+#include <map>
+#include <set>
 #include <stdexcept>
 
 #include "logds/AGREE/computation_graph/components/nodes/op_node.hpp"
@@ -43,7 +46,14 @@ struct GraphState {
     //   Recurrence  the component runs `steps` times, the state of step t being the producer's output of step t-1; backward is BPTT over the stored states (the activations are recomputed per step).
     enum class LoopMode { FixedPoint, Recurrence };
     struct LoopSpec { LoopMode mode = LoopMode::FixedPoint; int steps = 1; double tol = 1e-6; int max_iter = 200; bool throw_if_not_converged = true; };
-    struct Feedback { std::shared_ptr<Tensor<A>> state; Digraph::Node producer; A initial; };
+    // delay: -1 = take the mode of `loop` (the original set-up), 0 = the arc is a fixed-point iteration (the state is the producer's output of the previous iteration of the SAME instant), 1 = the arc reads
+    // the previous time step (a recurrence). The mode of a component follows its arcs; a component whose arcs disagree is rejected (validate_loops).
+    struct Feedback { std::shared_ptr<Tensor<A>> state; Digraph::Node producer; A initial; int delay = -1; };
+    // A SEQUENCE input is read as a slice of a tensor with a leading time axis: step t of a recurrence reads slice t (the default, a plain input, is the same tensor at every step). The tensor registered under
+    // the name has the SLICE's shape; forward() receives the whole sequence under that name. record: nodes whose output of every step is kept (a sequence output).
+    struct Sequence { std::shared_ptr<Tensor<A>> slot; std::vector<float> data; IntShape slice; std::int64_t length = 0, per_step = 0; };
+    std::map<std::string, Sequence> sequences;
+    std::set<std::string> recorded;
     Digraph::ArcMap<char> feedback_arc{graph};
     std::vector<Feedback> feedbacks;
     LoopSpec loop;
@@ -149,14 +159,81 @@ struct GraphState {
         Digraph::NodeMap<int> comp(graph);
         const int nc = lemon::stronglyConnectedComponents(graph, comp);   // "no arc goes from a higher numbered component to a lower one": the numbering is a topological order
         stages_cache_.assign(static_cast<std::size_t>(nc), {});
-        for (auto v : order) {
-            auto& nodes = stages_cache_[static_cast<std::size_t>(comp[v])].nodes;
-            group_[v] = comp[v]; order_in_group_[v] = static_cast<int>(nodes.size());   // every node knows its group (strongly connected component) and its place in the group's topological order
-            nodes.push_back(v);
-        }
+        std::vector<int> pos(static_cast<std::size_t>(graph.maxNodeId() + 1), 0);   // place in the order of one iteration
+        for (std::size_t i = 0; i < order.size(); ++i) pos[static_cast<std::size_t>(graph.id(order[i]))] = static_cast<int>(i);
+        for (auto v : order) stages_cache_[static_cast<std::size_t>(comp[v])].nodes.push_back(v);
         for (std::size_t i = 0; i < feedbacks.size(); ++i) { auto& st = stages_cache_[static_cast<std::size_t>(comp[feedbacks[i].producer])]; st.cyclic = true; st.fb.push_back(i); }
+        if (!sequences.empty()) join_sequence_prefix(comp, pos);
+        // drop the stages emptied by the merge, then number the groups and the places inside them
+        std::erase_if(stages_cache_, [](const Stage& st) { return st.nodes.empty(); });
+        for (std::size_t gi = 0; gi < stages_cache_.size(); ++gi)
+            for (std::size_t k = 0; k < stages_cache_[gi].nodes.size(); ++k) { group_[stages_cache_[gi].nodes[k]] = static_cast<int>(gi); order_in_group_[stages_cache_[gi].nodes[k]] = static_cast<int>(k); }   // every node knows its group (strongly connected component) and its place in the group's topological order
         stages_nodes_ = topo_nodes_; stages_arcs_ = topo_arcs_; stages_fb_ = feedbacks.size(); stages_valid_ = true;
         return stages_cache_;
+    }
+    // A node that depends on a sequence input and feeds a component changes at every step, so it runs INSIDE the iteration of that component, before the nodes of the cycle: it joins the component (and
+    // so has its group id). Such a node may be read only by nodes of the same component (or by other such nodes); the component must be the one unique destination of all of them.
+    void join_sequence_prefix(const Digraph::NodeMap<int>& comp, const std::vector<int>& pos) const {
+        const std::size_t N = static_cast<std::size_t>(graph.maxNodeId() + 1);
+        std::vector<char> fwd(N, 0), bwd(N, 0);
+        std::vector<Digraph::Node> st;
+        for (auto n : nodes()) for (auto& t : op_of[n]->inputs()) for (const auto& [nm, q] : sequences) if (t.get() == q.slot.get() && !fwd[static_cast<std::size_t>(graph.id(n))]) { fwd[static_cast<std::size_t>(graph.id(n))] = 1; st.push_back(n); }
+        while (!st.empty()) { auto v = st.back(); st.pop_back(); for (Digraph::OutArcIt a(graph, v); a != lemon::INVALID; ++a) { auto c = graph.target(a); if (!feedback_arc[a] && !fwd[static_cast<std::size_t>(graph.id(c))]) { fwd[static_cast<std::size_t>(graph.id(c))] = 1; st.push_back(c); } } }
+        for (const auto& s : stages_cache_) if (s.cyclic) for (auto v : s.nodes) { bwd[static_cast<std::size_t>(graph.id(v))] = 1; st.push_back(v); }
+        while (!st.empty()) { auto v = st.back(); st.pop_back(); for (Digraph::InArcIt a(graph, v); a != lemon::INVALID; ++a) { auto p = graph.source(a); if (!feedback_arc[a] && !bwd[static_cast<std::size_t>(graph.id(p))]) { bwd[static_cast<std::size_t>(graph.id(p))] = 1; st.push_back(p); } } }
+        std::vector<int> dest(N, -1);   // stage the node joins
+        std::vector<Digraph::Node> prefix;
+        for (auto it = topological_order().rbegin(); it != topological_order().rend(); ++it) {   // consumers first
+            const auto v = *it; const auto id = static_cast<std::size_t>(graph.id(v));
+            if (!fwd[id] || !bwd[id] || stages_cache_[static_cast<std::size_t>(comp[v])].cyclic) continue;
+            int d = -1;
+            for (Digraph::OutArcIt a(graph, v); a != lemon::INVALID; ++a) {
+                if (feedback_arc[a]) continue;
+                const auto c = graph.target(a); const auto cid = static_cast<std::size_t>(graph.id(c));
+                int cd = stages_cache_[static_cast<std::size_t>(comp[c])].cyclic ? comp[c] : dest[cid];
+                if (cd < 0) throw std::invalid_argument(std::format("'{}' dipende da una sequenza in ingresso ma e' letto anche fuori dalla ricorrenza (da '{}').", name_of[v], name_of[c]));
+                if (d >= 0 && d != cd) throw std::invalid_argument(std::format("'{}' dipende da una sequenza in ingresso e alimenta piu' di una ricorrenza.", name_of[v]));
+                d = cd;
+            }
+            dest[id] = d; prefix.push_back(v);
+        }
+        for (auto v : prefix) {
+            const int from = comp[v], to = dest[static_cast<std::size_t>(graph.id(v))];
+            auto& src = stages_cache_[static_cast<std::size_t>(from)].nodes; src.erase(std::find(src.begin(), src.end(), v));
+            stages_cache_[static_cast<std::size_t>(to)].nodes.push_back(v);
+        }
+        for (auto& s : stages_cache_) if (s.cyclic) std::sort(s.nodes.begin(), s.nodes.end(), [&](auto a, auto b) { return pos[static_cast<std::size_t>(graph.id(a))] < pos[static_cast<std::size_t>(graph.id(b))]; });
+    }
+    // mode of an iterating component: by its arcs' delays (an arc without one follows `loop.mode`); arcs that disagree -> error
+    LoopMode mode_of(const Stage& st) const {
+        bool rec = false, fp = false;
+        for (auto i : st.fb) { const int d = feedbacks[i].delay; ((d < 0 ? loop.mode == LoopMode::Recurrence : d >= 1) ? rec : fp) = true; }
+        if (rec && fp) throw std::invalid_argument("Una componente ciclica mescola archi a ritardo 0 (punto fisso) e ritardo 1 (ricorrenza).");
+        return rec ? LoopMode::Recurrence : LoopMode::FixedPoint;
+    }
+    // number of steps of a recurrence: loop.steps, or (steps <= 0) the length of the sequence inputs, which must all agree
+    int steps() const {
+        if (loop.steps > 0) return loop.steps;
+        std::int64_t T = -1;
+        for (const auto& [n, q] : sequences) { if (q.length <= 0) throw std::invalid_argument(std::format("La sequenza '{}' non e' stata fornita.", n)); if (T >= 0 && T != q.length) throw std::invalid_argument("Le sequenze in ingresso hanno lunghezze diverse."); T = q.length; }
+        if (T < 0) throw std::invalid_argument("Ricorrenza con steps <= 0 e nessuna sequenza in ingresso.");
+        return static_cast<int>(T);
+    }
+    // The checks that make a spec consistent (run by the builder): the mode of every component is well defined, a sequence input is read only by nodes of a recurrence, a recorded node sits in one.
+    void validate_loops() const {
+        if (!has_feedback()) { if (!sequences.empty() || !recorded.empty()) throw std::invalid_argument("Sequenze in ingresso / uscita registrate in un grafo senza feedback."); return; }
+        const auto& S = stages();
+        std::vector<char> in_rec(static_cast<std::size_t>(graph.maxNodeId() + 1), 0);
+        for (const auto& st : S) if (st.cyclic && mode_of(st) == LoopMode::Recurrence) for (auto v : st.nodes) in_rec[static_cast<std::size_t>(graph.id(v))] = 1;
+        for (const auto& f : feedbacks) if (f.delay > 1) throw std::invalid_argument("Ritardo > 1 non supportato.");
+        for (const auto& [name, q] : sequences)
+            for (auto v : nodes()) for (auto& t : op_of[v]->inputs())
+                if (t.get() == q.slot.get() && !in_rec[static_cast<std::size_t>(graph.id(v))]) throw std::invalid_argument(std::format("La sequenza '{}' e' letta da '{}', che non sta in una ricorrenza.", name, name_of[v]));
+        for (const auto& r : recorded) {
+            const auto it = node_by_name.find(r);
+            if (it == node_by_name.end()) throw std::invalid_argument(std::format("Il nodo registrato '{}' non esiste.", r));
+            if (!in_rec[static_cast<std::size_t>(graph.id(it->second))]) throw std::invalid_argument(std::format("Il nodo registrato '{}' non sta in una ricorrenza.", r));
+        }
     }
     // Group id of a node (the component it belongs to; groups are numbered in topological order of the condensation) and its position in the topological order of the group. A group of one node is an
     // ordinary node; a group that holds a feedback producer iterates.

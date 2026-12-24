@@ -14,7 +14,7 @@ Net make_net(double wscale) {
 struct Out { double loss = 0; std::vector<float> gW, gU, gP, y; int iters = 0; };
 
 // h = tanh(state W + X U), state <- h ; y = h^2 (the sink) ; loss = sum(y)
-Out run_cyclic(const Net& n, GraphState<A>::LoopSpec spec, bool wrapped = false, bool jit = false, bool layers = false, std::vector<std::string>* log = nullptr) {
+Out run_cyclic(const Net& n, GraphState<A>::LoopSpec spec, bool wrapped = false, bool jit = false, bool layers = false, std::vector<std::string>* log = nullptr, int delay = -1) {
     Builder bd(b); bd.set_grad_clip(GradClip::off());
     bd.register_input("X", Shape{"B", K});
     bd.register_parameter("W", b->from_vector(n.W, {N, N}), {.requires_grad = true}).register_parameter("U", b->from_vector(n.U, {K, N}), {.requires_grad = true});
@@ -33,7 +33,7 @@ Out run_cyclic(const Net& n, GraphState<A>::LoopSpec spec, bool wrapped = false,
       .add_operation("Tanh", "h", {"s"});
     if (wrapped) bd.add_operation("Tanh", "t1", {"h"}).add_operation("Sigmoid", "t2", {"t1"}).add_operation("Square", "y", {"t2"});
     else bd.add_operation("Square", "y", {"h"});
-    bd.feedback("hs", "h").set_loop(spec);
+    bd.feedback("hs", "h", delay).set_loop(spec);
     auto tape = bd.build(jit); tape->set_verbose(false); tape->set_layer_parallel(layers);
     if (log) *log = tape->jit_report();
     const A x = b->from_vector(n.X, {B, K});
@@ -201,6 +201,99 @@ TEST_CASE("cycles: every node has a group id and its place in the group's topolo
     CHECK(G.group_of(id("pre")) != G.group_of(id("post")));
     // the numbering of the groups is a topological order of the condensation: no arc goes to a lower group
     for (Digraph::ArcIt a(G.graph); a != lemon::INVALID; ++a) if (!G.feedback_arc[a]) CHECK(G.group_of(G.graph.source(a)) <= G.group_of(G.graph.target(a)));
+}
+
+TEST_CASE("cycles: the mode follows the arc's delay; no delay keeps the mode of set_loop; a mixed component is rejected", "[cycles][delay]") {
+    const Net n = make_net(0.3);
+    // an arc with delay 1 inside a loop whose settings say FixedPoint is a recurrence of `steps` steps, and the other way round
+    const Out a = run_cyclic(n, [] { auto s = recurrence(4); s.mode = GraphState<A>::LoopMode::FixedPoint; return s; }(), false, false, false, nullptr, 1);
+    const Out a0 = run_cyclic(n, recurrence(4));
+    CHECK(max_rel(a.y, a0.y) < 1e-6); CHECK(max_rel(a.gW, a0.gW) < 1e-6); CHECK(a.iters == 4);
+    auto tight = recurrence(4); tight.tol = 1e-7; tight.max_iter = 500;
+    const Out f = run_cyclic(n, tight, false, false, false, nullptr, 0);   // delay 0: a fixed point although the settings say recurrence
+    const Out f0 = run_cyclic(n, fixed_point());
+    CHECK(max_rel(f.y, f0.y) < 1e-6); CHECK(max_rel(f.gW, f0.gW) < 1e-6);
+    // two states of ONE component with different delays
+    Builder bd(b);
+    bd.register_input("X", Shape{B, N}); bd.register_parameter("W", b->from_vector(n.W, {N, N}), {.requires_grad = true});
+    bd.declare_state("s1", b->from_vector(std::vector<float>(B * N, 0.f), {B, N})).declare_state("s2", b->from_vector(std::vector<float>(B * N, 0.f), {B, N}));
+    bd.add_operation("EinsteinSum", "a", {"s1", "W"}, {.params = {{"equation", "bi,ij->bj"}}}).add_operation("Tanh", "c", {"s2"}).add_operation("CellWiseSum", "s", {"a", "c"}).add_operation("Tanh", "h", {"s"});
+    bd.feedback("s1", "h", 1).feedback("s2", "h", 0);
+    CHECK_THROWS_AS(bd.build(false), std::invalid_argument);
+}
+
+// Sequence input: step t reads slice t of Xs [T,B,K]; the output h of every step is recorded and receives a gradient per step.
+struct SeqOut { std::vector<float> h, gW, gU; };
+SeqOut run_sequence(const Net& n, int T, const std::vector<float>& xs) {
+    Builder bd(b); bd.set_grad_clip(GradClip::off());
+    bd.declare_sequence("Xs", Shape{B, K});
+    bd.register_parameter("W", b->from_vector(n.W, {N, N}), {.requires_grad = true}).register_parameter("U", b->from_vector(n.U, {K, N}), {.requires_grad = true});
+    bd.declare_state("hs", b->from_vector(std::vector<float>(B * N, 0.f), {B, N}));
+    bd.add_operation("EinsteinSum", "a", {"hs", "W"}, {.params = {{"equation", "bi,ij->bj"}}}).add_operation("EinsteinSum", "u", {"Xs", "U"}, {.params = {{"equation", "bk,kj->bj"}}})
+      .add_operation("CellWiseSum", "s", {"a", "u"}).add_operation("Tanh", "h", {"s"}).add_operation("Square", "y", {"h"});
+    auto spec = recurrence(0); bd.feedback("hs", "h").set_loop(spec).record_sequence("h");   // steps from the sequence
+    auto t = bd.build(false); t->set_verbose(false);
+    t->transform({{"Xs", b->from_vector(xs, {T, B, K})}});
+    SeqOut o; o.h = b->to_vector(t->sequence("h"));
+    CHECK(t->last_iterations() == T);
+    t->backward_with_sequence_grads({{"h", b->from_vector(std::vector<float>(static_cast<std::size_t>(T * B * N), 1.f), {T, B, N})}});
+    o.gW = b->to_vector(t->tensor("W").grad); o.gU = b->to_vector(t->tensor("U").grad);
+    return o;
+}
+SeqOut run_sequence_unrolled(const Net& n, int T, const std::vector<float>& xs) {
+    Builder bd(b); bd.set_grad_clip(GradClip::off());
+    for (int t = 0; t < T; ++t) bd.register_input("X" + std::to_string(t), Shape{B, K});
+    bd.register_parameter("W", b->from_vector(n.W, {N, N}), {.requires_grad = true}).register_parameter("U", b->from_vector(n.U, {K, N}), {.requires_grad = true});
+    bd.register_parameter("H0", b->from_vector(std::vector<float>(B * N, 0.f), {B, N}), {.requires_grad = false});
+    std::string prev = "H0";
+    for (int t = 0; t < T; ++t) {
+        const std::string i = std::to_string(t);
+        bd.add_operation("EinsteinSum", "a" + i, {prev, "W"}, {.params = {{"equation", "bi,ij->bj"}}}).add_operation("EinsteinSum", "u" + i, {"X" + i, "U"}, {.params = {{"equation", "bk,kj->bj"}}})
+          .add_operation("CellWiseSum", "s" + i, {"a" + i, "u" + i}).add_operation("Tanh", "h" + i, {"s" + i});
+        prev = "h" + i;
+    }
+    auto t = bd.build(false); t->set_verbose(false);
+    std::map<std::string, A> in; for (int s = 0; s < T; ++s) in.emplace("X" + std::to_string(s), b->from_vector(std::vector<float>(xs.begin() + s * B * K, xs.begin() + (s + 1) * B * K), {B, K}));
+    t->transform(in);
+    SeqOut o;
+    for (int s = 0; s < T; ++s) { const auto v = b->to_vector(t->tensor("h" + std::to_string(s)).value_of_data()); o.h.insert(o.h.end(), v.begin(), v.end()); }
+    std::map<std::string, A> ext;
+    for (int s = 0; s < T; ++s) ext.emplace("h" + std::to_string(s), b->from_vector(std::vector<float>(B * N, 1.f), {B, N}));
+    t->backward_with_multiple_external_grads(ext);
+    o.gW = b->to_vector(t->tensor("W").grad); o.gU = b->to_vector(t->tensor("U").grad);
+    return o;
+}
+
+TEST_CASE("cycles: sequence inputs (step t reads slice t) and per-step outputs equal the unrolled graph", "[cycles][sequence]") {
+    const Net n = make_net(0.4);
+    for (int T : {1, 3, 6}) {
+        INFO("T=" << T);
+        NumpyLegacyRandn r; r.seed(21); const auto xs = randn(r, static_cast<std::size_t>(T * B * K), 1.0);
+        const SeqOut c = run_sequence(n, T, xs), u = run_sequence_unrolled(n, T, xs);
+        CHECK(max_rel(c.h, u.h) < 1e-5); CHECK(max_rel(c.gW, u.gW) < 1e-4); CHECK(max_rel(c.gU, u.gU) < 1e-4);
+    }
+}
+
+TEST_CASE("cycles: a node that depends on a sequence and feeds the loop runs inside the iteration; elsewhere it is rejected", "[cycles][sequence]") {
+    auto base = [&](Builder& bd) {
+        bd.declare_sequence("Xs", Shape{B, N}); bd.declare_state("st", b->from_vector(std::vector<float>(B * N, 0.f), {B, N}));
+        bd.add_operation("Tanh", "pre", {"Xs"}).add_operation("CellWiseSum", "s", {"st", "pre"}).add_operation("Tanh", "h", {"s"});
+        bd.feedback("st", "h", 1);
+    };
+    {   // 'pre' reads the sequence and feeds only the recurrence: it joins the group of the loop, before the cycle's nodes
+        Builder bd(b); base(bd); auto t = bd.build(false);
+        const auto& G = bd.graph();
+        CHECK(G.group_of(G.node_by_name.at("pre")) == G.group_of(G.node_by_name.at("h")));
+        CHECK(G.order_in_group(G.node_by_name.at("pre")) < G.order_in_group(G.node_by_name.at("s")));
+    }
+    {   // a node that reads the sequence and feeds nothing of the loop
+        Builder bd(b); base(bd); bd.add_operation("Sigmoid", "junk", {"Xs"});
+        CHECK_THROWS_AS(bd.build(false), std::invalid_argument);
+    }
+    {   // a node of the per-step prefix that is also read outside the loop
+        Builder bd(b); base(bd); bd.add_operation("Sigmoid", "also", {"pre"});
+        CHECK_THROWS_AS(bd.build(false), std::invalid_argument);
+    }
 }
 
 TEST_CASE("cycles: a feedback that closes no cycle is rejected; the components and the order", "[cycles][graph]") {
