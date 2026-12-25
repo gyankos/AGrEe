@@ -53,6 +53,17 @@ A route depends on one of these constants only, the size of the last-level cache
 
 Outside the page: `python route_machine.py machine_constants.json --out refined.conf`, then `LOGDS_MACHINE=refined.conf`.
 
+### Kernels: predicted against measured
+
+Below the fit, *Time the kernels* runs the cases of `probe_kernel_cost` (a target of the CMake build), derives a probe program of each kernel from its C++ source (`extract.py`, `lowering.py`) and
+prices it twice: on the simulated machine (`hw.py`) and from the probe tables alone (`pricer.py`). Nothing is fitted to the timings. *quick* takes three cases of each kernel instead of all 152.
+*Predict again* and *Open timings…* keep the measured times and redo only the predictions, so that a refined constant, or a change to the model, is judged on the same measurements.
+*Save log / JSON / CSV* export every case: measured and predicted times, the cycles of every loop, the constants used and what the program of the kernel leaves out. The same without the page:
+
+    python -I train_models/cost_model/kernel_descriptors/pair_hw.py --probe BUILD/probe_kernel_cost --constants machine_constants.json --out DIR [--quick] [--measured DIR/pairing.json]
+
+Compare on this computer's constants (*Run the probes* first): the example constants are of another one. The Python that runs it needs `tree_sitter` and `tree_sitter_cpp` (`--python`).
+
 ## Decision model tab: training it
 
 *Train* runs `train_models/agree_pipeline.py`, the project's checkpointed pipeline:

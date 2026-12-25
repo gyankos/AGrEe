@@ -101,6 +101,17 @@ try:
         with page.expect_download() as d:
             page.click("text=Save constants")
         saved = json.loads(pathlib.Path(d.value.path()).read_text()); ok("and saved in the project's format", saved["constants"]["mshr_entries"]["value"] == 6 and saved["probed"]["mshr_entries"]["value"] == 24 and "meta" in saved)
+        # the kernels: measured against predicted, and the export
+        box = ".fit.kernels"; ok("example constants are named as another computer's", "another computer" in page.inner_text(box), page.inner_text(box))
+        page.click(box + " >> text=Time the kernels"); page.wait_for_function("agree.machine.paired && !agree.machine.pairing", timeout=600000)
+        ok("every probed kernel is paired with its prediction", page.evaluate("Object.keys(agree.machine.paired.summary).length") >= 11 and page.evaluate("agree.machine.paired.summary.all.hw_ns.n") >= 25, page.inner_text(box))
+        page.click(box + " tr.pick >> text=dot_rows_rand"); ok("case by case, with what the program leaves out", "leaves out" in page.inner_text(box) and "20000" in page.inner_text(box), page.inner_text(box))
+        first = page.evaluate("agree.machine.paired.cases[0]"); page.click(box + " >> text=Predict again"); page.wait_for_function("!agree.machine.pairing", timeout=300000); again = page.evaluate("agree.machine.paired.cases[0]")
+        ok("predicting again keeps the measured times and uses the constants as they are now", again["measured_ns"] == first["measured_ns"], (first, again)); shot("19b_kernels")
+        for button, name in (("Save log", "pairing.log"), ("Save JSON", "pairing.json"), ("Save CSV", "pairing.csv")):
+            with page.expect_download() as d:
+                page.click(box + " >> text=" + button)
+            got = pathlib.Path(d.value.path()).read_text(); ok("the export " + name, "dot_rows" in got and len(got) > 500, got[:200])
         # the refined machine in the route decision
         page.select_option('select[aria-label="constant"]', "llc_size_bytes"); page.fill('input[aria-label="value of the constant"]', str(4 << 20)); page.evaluate("agree.machine.report = null"); page.evaluate("agree.machine.refine('llc_size_bytes', 4194304)"); page.wait_for_selector('input[aria-label="llc_cells"]:checked', timeout=60000)
         page.check(".fit >> text=Runs use these values"); page.wait_for_function("agree.machine.routeFile", timeout=20000); conf = pathlib.Path(page.evaluate("agree.machine.routeFile")).read_text(); ok("the refined cache size reaches the machine file of the runs", "param llc_cells 1048576\n" in conf and "param plan.l3_bytes 4194304" in conf); shot("21_route_machine")

@@ -25,14 +25,14 @@ export class Machine {
     this.work = q('select', {}, ...WORK.map(([v, t]) => q('option', { value: v, textContent: t }))); this.work.setAttribute('aria-label', 'access pattern');
     this.runButton = q('button', { textContent: 'Auto', onclick: () => this.toggle() }); this.source = q('span', { className: 'hint' }); this.slider = q('input', { type: 'range', min: 0, max: 0, value: 0 }); this.slider.setAttribute('aria-label', 'constants applied'); this.slider.oninput = () => { this.apply(+this.slider.value); }; this.when = q('div', { className: 'when' });
     this.play = q('button', { textContent: 'Replay the calibration', onclick: () => this.replay() }); this.liveButton = q('button', { textContent: 'Run the probes', onclick: () => this.probes() }); this.quick = q('input', { type: 'checkbox', checked: true });
-    this.cards = q('div', { className: 'mcards' }); this.svg = el('svg', { viewBox: '0 0 900 420', preserveAspectRatio: 'xMidYMid meet', role: 'img', 'aria-label': 'the probed machine' }); this.trace = q('div', { className: 'trace' }); this.fitBox = q('div', { className: 'fit' }); this.saveButton = q('button', { textContent: 'Save constants', onclick: () => this.download('/api/constants', 'machine_constants.json') }); this.rows = this.before = null; this.report = null; this.side = q('aside');
+    this.cards = q('div', { className: 'mcards' }); this.svg = el('svg', { viewBox: '0 0 900 420', preserveAspectRatio: 'xMidYMid meet', role: 'img', 'aria-label': 'the probed machine' }); this.trace = q('div', { className: 'trace' }); this.fitBox = q('div', { className: 'fit' }); this.pairBox = q('div', { className: 'fit kernels' }); this.paired = null; this.saveButton = q('button', { textContent: 'Save constants', onclick: () => this.download('/api/constants', 'machine_constants.json') }); this.rows = this.before = null; this.report = null; this.side = q('aside');
     this.root.append(q('div', { className: 'mwork' }, q('div', { className: 'row' }, this.work, q('button', { className: 'primary', textContent: 'Step', onclick: () => this.step(1) }), this.runButton, q('button', { textContent: 'Flush', onclick: () => this.flush() }), q('span', { className: 'grow' }), this.source, this.saveButton, q('button', { textContent: 'Open constants…', onclick: () => this.choose(p => this.load(p)) })),
-      q('div', { className: 'row' }, this.play, this.slider, this.liveButton, q('label', {}, this.quick, ' quick')), this.when, this.cards, q('div', { className: 'mcanvas' }, this.svg), this.fitBox, this.trace), this.side); this.build();
+      q('div', { className: 'row' }, this.play, this.slider, this.liveButton, q('label', {}, this.quick, ' quick')), this.when, this.cards, q('div', { className: 'mcanvas' }, this.svg), this.fitBox, this.pairBox, this.trace), this.side); this.build();
   }
   reset() { this.s = { it: 0, cyc: 0, L1: 0, L2: 0, LLC: 0, DRAM: 0, walk: 0, hit: 0, pf: 0, miss: 0 }; this.occ = [0, 0, 0]; }
   async open() { if (!this.loaded) await this.load('example'); }
   async load(path) {
-    const a = await this.ask({ cmd: 'load', constants: path }); if (!a.ok) { this.source.textContent = a.error; return; } this.loaded = true; this.rows = this.before = this.report = null; this.take(a);
+    const a = await this.ask({ cmd: 'load', constants: path }); if (!a.ok) { this.source.textContent = a.error; return; } this.loaded = true; this.from = path; this.rows = this.before = this.report = null; this.take(a); this.kernels();
   }
   take(a) {
     this.set(a.graph); this.constants = a.constants; this.addable = a.addable; this.frames = a.frames; this.slider.max = a.frames.length; this.slider.value = a.frames.length; this.reset(); this.trace.replaceChildren(); this.fit();
@@ -93,6 +93,42 @@ export class Machine {
     const go = () => { const n = Number(val.value), c = this.constants[pick.value]; if (val.value.trim() === '' || (typeof (c?.value ?? 0) === 'number' && !Number.isFinite(n) && typeof this.addable.find(a => a.name === pick.value)?.default !== 'string')) { was.textContent = 'A number is needed.'; return; } this.refine(pick.value, Number.isFinite(n) ? n : val.value.trim()); }; val.onkeydown = e => { if (e.key === 'Enter') go(); };
     if (names.length) { out.push(h('div', { className: 'row' }, h('span', { textContent: 'Refine' }), pick, val, h('button', { textContent: this.report ? 'Try it' : 'Set', disabled: busy, onclick: go }), back, was)); show(); } out.push(this.routeBox = h('div')); this.fitBox.replaceChildren(...out); if (this.constants) this.route();
   }
+  // ---- every probed kernel: its measured time against the prediction on the simulated machine and by the pricer (pair_hw.py); the export is what the model is improved from
+  kernels(status) {
+    const busy = !!this.pairing, x = v => v === null || v === undefined ? '' : `${v.toFixed(2)}×`, ns = v => v ? Number(v.toPrecision(4)).toLocaleString('en') : '';
+    const save = (label, file) => h('button', { textContent: label, disabled: busy || !this.paired, onclick: () => this.download('/api/pairing?file=' + file, file) });
+    const out = [h('div', { className: 'row' }, h('strong', { textContent: 'Kernels: predicted against measured' }), h('span', { className: 'grow' }),
+      h('button', { textContent: busy ? 'Stop' : 'Time the kernels', onclick: () => busy ? this.pairing.abort() : this.pair(null) }),
+      h('button', { textContent: 'Predict again', title: 'the same measured times, the constants as they are now', disabled: busy || !this.paired, onclick: () => this.pair(this.paired.report) }),
+      h('button', { textContent: 'Open timings…', disabled: busy, onclick: () => this.choose(p => this.pair(p)) }), save('Save log', 'pairing.log'), save('Save JSON', 'pairing.json'), save('Save CSV', 'pairing.csv'))];
+    out.push(this.pairStatus = h('div', { className: 'hint', textContent: status ?? (busy ? 'Working…' : this.paired ? 'Predicted time ÷ measured time: 1.00× is exact. Nothing is fitted to these timings.' : 'Times the ForeSum kernels of probe_kernel_cost, derives a probe program of each from its source, and prices it on the constants shown above.') }));
+    if (this.from === 'example') out.push(h('div', { className: 'hint warn', textContent: 'The constants shown are the example’s, of another computer: run the probes (or open this computer’s constants) before comparing times taken here.' }));
+    if (this.paired) {
+      const t = h('table', { className: 'pairs' }, h('tr', {}, ...['Kernel', 'Cases', 'Simulator: median error', 'predicted ÷ measured', 'Pricer: median error', 'predicted ÷ measured'].map(v => h('th', { textContent: v }))));
+      for (const [name, s] of Object.entries(this.paired.summary).sort(([a], [b]) => (b === 'all') - (a === 'all') || a.localeCompare(b))) {
+        const pct = m => m.n ? `${(100 * m.median_abs_err).toFixed(1)}%` : '', row = h('tr', { className: name === 'all' ? 'all' : 'pick' }, h('td', { textContent: name === 'all' ? 'All kernels' : name }), h('td', { textContent: s.hw_ns.n }), h('td', { textContent: pct(s.hw_ns) }), h('td', { textContent: x(s.hw_ns.median_ratio) }), h('td', { textContent: pct(s.pricer_ns) }), h('td', { textContent: x(s.pricer_ns.median_ratio) }));
+        if (name !== 'all') row.onclick = () => { this.kernel = this.kernel === name ? null : name; this.kernels(); };
+        t.append(row);
+      }
+      out.push(h('div', { className: 'fitrows' }, t));
+      const shown = this.paired.cases.filter(c => c.kernel === this.kernel);
+      if (shown.length) {
+        const c = h('table', { className: 'cases' }, h('tr', {}, ...[`${this.kernel}: arguments`, 'Data in', 'Measured ns', 'Simulator ns', '÷ measured', 'Pricer ns', '÷ measured'].map(v => h('th', { textContent: v }))));
+        for (const r of shown) c.append(h('tr', {}, h('td', { textContent: r.args.join(' ') }), h('td', { textContent: r.level ?? '' }), h('td', { textContent: ns(r.measured_ns) }), h('td', { textContent: r.error ?? ns(r.hw_ns) }), h('td', { textContent: r.hw_ns ? x(r.hw_ns / r.measured_ns) : '' }), h('td', { textContent: ns(r.pricer_ns) }), h('td', { textContent: r.pricer_ns ? x(r.pricer_ns / r.measured_ns) : '' })));
+        out.push(h('div', { className: 'fitrows' }, c), h('p', { className: 'hint', textContent: 'What this kernel’s probe program leaves out: ' + ([...new Set(shown.flatMap(r => r.notes || []))].join('; ') || 'nothing recorded') + '.' }));
+      }
+    }
+    this.pairBox.replaceChildren(...out);
+  }
+  async pair(report) {                                                   // report: reuse its measured times
+    this.stop(); this.pairing = new AbortController(); this.kernels(); let done = null; this.log(report ? `kernels: predicting again for the timings of ${report}` : 'kernels: timing');
+    try {
+      const r = await fetch('/api/pair', { method: 'POST', body: JSON.stringify({ report, quick: this.quick.checked }), signal: this.pairing.signal }), reader = r.body.pipeThrough(new TextDecoderStream()).getReader(); let rest = '';
+      for (;;) { const { done: end, value } = await reader.read(); if (end) break; rest += value; const l = rest.split('\n'); rest = l.pop(); for (const v of l) { const e = JSON.parse(v); if (e.event === 'done') done = e; else if (e.event === 'line') { this.pairStatus.textContent = e.text; this.log(e.text, / FAILED /.test(e.text)); } else if (e.text) this.log(e.text); } }
+    } catch (e) { if (e.name !== 'AbortError') done = { ok: false, error: String(e) }; }
+    this.pairing = null; if (done?.ok) this.paired = done; this.kernels(done ? (done.ok ? undefined : done.error) : 'Stopped.'); if (done && !done.ok) this.log(done.error, true);
+  }
+
   // ---- the same constants in the route decision: a copy of its machine file, used by the runs when asked (route_machine.py)
   async route() {
     const box = this.routeBox, a = await this.ask({ cmd: 'route_machine' }); if (!a.ok || box !== this.routeBox) return; const read = a.rows.filter(r => r.use), rest = a.rows.filter(r => !r.use), big = v => v === null ? 'absent' : Number(v.toPrecision(6)).toLocaleString('en');

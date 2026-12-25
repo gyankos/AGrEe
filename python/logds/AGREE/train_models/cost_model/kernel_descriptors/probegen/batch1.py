@@ -7,11 +7,7 @@ import os as _os, sys as _sys; _sys.path.insert(0, _os.path.dirname(_os.path.dir
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0, HERE)
 import numpy as np
 PROBE = '/tmp/cfg_new/probe_kernel_cost'; KD = HERE
-GRIDS = {'1': [('dot_blocked', [20000, n, rows, sh]) for n in (16, 64, 256) for rows in (256, 8192, 65536) for sh in (1, 4)] + \
-       [('dot_cells', [20000, n, W, r]) for n in (16, 64, 256) for W in (1024, 32768, 262144) for r in (0, 1)] + \
-       [('outer', [a, b]) for a, b in ((64, 64), (256, 1024), (1024, 1024), (4096, 1024), (1024, 16384), (256, 65536), (2048, 4096), (16384, 256), (8, 262144), (65536, 16))],
-         '2': [('star_bwd', [m, S, B, ny]) for m in (1, 3) for S, B in ((64, 64), (256, 256), (1024, 1024)) for ny in (16, 64, 256) if S * B * ny * 4 <= 400 << 20] +
-              [('chain_tile', [A, B, C, D, z]) for A, B, C, D in ((64, 128, 128, 64), (256, 256, 256, 64), (1024, 64, 256, 256), (64, 1024, 1024, 128), (4096, 32, 64, 32), (256, 512, 64, 512), (16, 256, 1024, 16)) for z in (0, 50)]}
+from probe_cases import GRIDS
 SET = sys.argv[2]; GRID = GRIDS[SET]; sys.argv = sys.argv[:2] + sys.argv[3:]
 if sys.argv[1] == 'run':
     with open(sys.argv[2], 'w', newline='') as f:
