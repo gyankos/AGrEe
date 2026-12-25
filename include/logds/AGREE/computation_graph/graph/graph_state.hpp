@@ -60,6 +60,7 @@ struct GraphState {
     struct Sequence { std::shared_ptr<Tensor<A>> slot; std::vector<float> data; IntShape slice; std::int64_t length = 0, per_step = 0; bool requires_grad = false; std::vector<float> grad; };
     std::map<std::string, Sequence> sequences;
     std::set<std::string> recorded;
+    std::set<std::string> kept;   // nodes whose value or gradient is read from outside (losses, outputs, tracked tensors): the JIT never absorbs them
     Digraph::ArcMap<char> feedback_arc{graph};
     std::vector<Feedback> feedbacks;
     LoopSpec loop;

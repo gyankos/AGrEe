@@ -132,6 +132,8 @@ private:
                     if (std::find(w.begin(), w.end(), p->second) == w.end()) w.push_back(p->second);
                 }
         }
+        // a node that is read from outside has one more reader, which is in no cluster: every pass then leaves it alone (they all require the readers to be inside)
+        for (auto n : nodes_) if (g_.kept.contains(g_.name_of[n])) if (auto c = consumers_.find(g_.graph.id(n)); c != consumers_.end()) c->second.push_back(Node(lemon::INVALID));
         assigned_.assign(static_cast<std::size_t>(g_.graph.maxNodeId() + 1), -1);
         // Nodes inside a cyclic stage (a strongly connected component that iterates) are never contracted: the optimisation works inside the acyclic regions around them.
         const auto cyc = g_.cyclic_node_mask();
@@ -513,7 +515,7 @@ private:
         };   // constant_of: zero-operand einsums (replaced by a constant tensor, not by an operand)
         const auto cyc = G.cyclic_node_mask();   // nodes inside an iterating component stay as they are
         for (Node n : G.nodes()) {
-            if (cyc[static_cast<std::size_t>(G.graph.id(n))]) continue;
+            if (cyc[static_cast<std::size_t>(G.graph.id(n))] || G.kept.contains(G.name_of[n])) continue;
             const auto& op = *G.op_of[n];
             if (op.inputs().empty() && readers.contains(op.output().get())) {   // no operand: "->" (empty product 1), an empty CellWiseSum (0), an empty HadamardProduct (1)
                 const std::string_view t = op.type_name();
@@ -568,7 +570,7 @@ private:
         ng->grad_clip = G.grad_clip;
         ng->tensors = G.tensors;
         ng->tracked = G.tracked;
-        ng->absorbed = G.absorbed;
+        ng->absorbed = G.absorbed; ng->kept = G.kept;
         ng->expansion_names = G.expansion_names;
         ng->jit_log = std::move(log);
         std::unordered_map<int, Node> new_of;
@@ -750,7 +752,7 @@ private:
         ng->grad_clip = g_.grad_clip;
         ng->tensors = g_.tensors;
         ng->tracked = g_.tracked;
-        ng->absorbed = g_.absorbed;
+        ng->absorbed = g_.absorbed; ng->kept = g_.kept;
         ng->expansion_names = g_.expansion_names;
 
         // phase 2: kernels

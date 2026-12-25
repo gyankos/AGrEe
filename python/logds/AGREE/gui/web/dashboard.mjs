@@ -33,7 +33,7 @@ export class Dashboard {
     e.norms.forEach((v, i) => put('gradient norm/' + (e.optimizers?.[i] ?? 'optimizer'), v));
     for (const [n, t] of Object.entries(e.tracked)) (r.tensors[n] ??= []).push({ step: e.step, shape: t.shape, data: t.data }); this.later();
   }
-  later() { if (!this.queued) { this.queued = true; requestAnimationFrame(() => { this.queued = false; this.draw(); }); } }
+  later() { if (!this.queued) { this.queued = true; setTimeout(() => { this.queued = false; const t = performance.now(); this.draw(); this.pause = Math.min(1500, 4 * (performance.now() - t)); }, this.runs.some(r => r.live) ? Math.max(120, this.pause || 0) : 0); } }   // while a run is live, drawing never takes more than a fifth of the time
 
   // ---- controls
   controls() {
@@ -81,7 +81,7 @@ export class Dashboard {
     const yt = log ? (hi - lo >= 1 ? ticks(Math.ceil(lo), Math.floor(hi), 4).filter(Number.isInteger) : ticks(lo, hi, 3)) : ticks(lo, hi, 4);
     for (const v of yt) { const y = T + (H - T - B) * (1 - (v - lo) / (hi - lo)); const t = el('text', { x: L - 6, y: y + 4, 'text-anchor': 'end' }); t.textContent = fmt(log ? 10 ** v : v); svg.append(el('line', { x1: L, x2: W - R, y1: y, y2: y, class: 'gridline' }), t); }
     for (const v of ticks(a, b, Math.max(2, Math.floor(W / 110)))) { if (this.o.axis === 'step' && !Number.isInteger(v)) continue; const t = el('text', { x: X(v), y: H - 7, 'text-anchor': X(v) > W - 30 ? 'end' : 'middle' }); t.textContent = this.xText(v); svg.append(t); } svg.append(el('line', { x1: L, x2: W - R, y1: H - B, y2: H - B, class: 'axis' }));
-    const path = (s, ys) => { let d = '', on = false; ys.forEach((v, i) => { if (v === null) { on = false; return; } d += `${on ? 'L' : 'M'}${X(s.xs[i]).toFixed(1)},${Y(v).toFixed(1)}`; on = true; }); return d; };
+    const path = (s, ys) => { let d = '', on = false; const every = Math.max(1, Math.floor(ys.length / (2 * W))); ys.forEach((v, i) => { if (i % every && i + 1 !== ys.length) return; if (v === null) { on = false; return; } d += `${on ? 'L' : 'M'}${X(s.xs[i]).toFixed(1)},${Y(v).toFixed(1)}`; on = true; }); return d; };
     for (const s of series) { const c = `var(--s${s.r.slot})`; if (this.o.weight > 0) svg.append(el('path', { d: path(s, s.raw), class: 'raw', stroke: c })); svg.append(el('path', { d: path(s, s.y), class: 'curve', stroke: c })); if (s.xs.length === 1 && s.y[0] !== null) svg.append(el('circle', { cx: X(s.xs[0]), cy: Y(s.y[0]), r: 4, fill: c })); }
     const cross = el('line', { y1: T, y2: H - B, class: 'cross', visibility: 'hidden' }), dots = el('g'); svg.append(cross, dots); const ch = { tag, series, X, Y, a, b, cross, dots }; this.charts.push(ch);
     svg.onpointermove = e => { const x = e.clientX - svg.getBoundingClientRect().left; this.hover(a + (b - a) * Math.min(1, Math.max(0, (x - L) / (W - L - R))), { ch, e }); }; svg.onpointerleave = () => { this.at = null; this.tip.hidden = true; for (const c of this.charts) { c.cross.setAttribute('visibility', 'hidden'); c.dots.replaceChildren(); } }; return card;

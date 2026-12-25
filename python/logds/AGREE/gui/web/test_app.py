@@ -1,5 +1,5 @@
 """Drives the editor in a browser: python test_app.py AGREE_SERVICE [SCREENSHOT_DIR]. Needs playwright and a Chrome; checks that the two editors follow each other and that errors show in both."""
-import pathlib, subprocess, sys
+import json, pathlib, subprocess, sys, tempfile
 from playwright.sync_api import sync_playwright
 
 here = pathlib.Path(__file__).resolve().parent; service = sys.argv[1]; shots = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else None
@@ -55,7 +55,7 @@ try:
         write(start); page.click('[data-tab=graph]')
         for n in ("X", "target"):
             page.evaluate("n => agree.graph.select({name:n})", n); page.click("text=Random values"); page.wait_for_timeout(400)
-        page.click("#run"); page.wait_for_function("document.querySelector('#run').textContent === 'Run' && document.querySelector('#log').textContent.includes('run finished')", timeout=20000)
+        page.click("#run"); page.wait_for_function("document.querySelector('#run').textContent === 'Run' && document.querySelector('#log').textContent.includes('run finished')", timeout=20000); page.wait_for_timeout(1200)
         ok("the dashboard draws the loss, the gradient norm and the histograms", page.locator("#pane-dashboard .card").count() == 4, page.locator("#pane-dashboard .card").count()); page.click("#run"); page.wait_for_function("document.querySelector('#run').textContent === 'Run' && agree.dashboard.runs.length === 2 && !agree.dashboard.runs[1].live", timeout=20000); page.wait_for_timeout(300)
         page.locator("#pane-dashboard .card svg").first.hover(); page.wait_for_timeout(100); ok("a second run is compared with the first, and hovering reads both", page.locator(".chart-tip tr").count() == 3, page.inner_text(".chart-tip")); ok("in every card at once", page.locator('.cross[visibility="visible"]').count() == 2); shot("9_dashboard")
         with page.expect_download() as d:
@@ -66,6 +66,31 @@ try:
         page.hover('#compiled g.node[data-name="hidden"]'); page.wait_for_selector("#preview canvas"); shot("4_compiled"); page.wait_for_timeout(100); ok("hovering a tracked tensor shows its values", "step 199" in page.inner_text("#preview"), page.inner_text("#preview"))
         page.click('#compiled g.node[data-name="hidden"]'); ok("clicking keeps it open with the cell table", page.locator("#preview .boxed th").all_inner_texts() == ["Dimension 0", "Dimension 1", "Cell value"]); page.locator("#preview input[type=range]").fill("0"); ok("and the values of another step", "step 0" in page.inner_text("#preview")); shot("11_pinned"); page.click("#preview >> text=Close")
         page.hover('#compiled g.node[data-name="X"]'); ok("hovering a constant shows its values", "constant" in page.inner_text("#preview")); page.click('[data-tab=log]'); shot("5_log")
+        # tensors: a run needs every input; a file for each, chosen in a selector; what the run returns
+        folder = pathlib.Path(tempfile.mkdtemp()); page.evaluate("agree.open('new.agree', 'program n:\\n')"); page.wait_for_timeout(500); (folder / "x.csv").write_text("0,0,1\n1,1,-2\n2,0,0.5\n"); (folder / "bad.csv").write_text("0,0,0,1\n"); write("program files:\nin: static X [b,2];\npar: rand with seed 1 W [2,3];\nlin := X W\ny := tanh(lin)\nloss := Σ y²\nout: AdamW(loss){lr=0.01}\n     lin\ntraining with 5 steps\n")
+        page.click("#run"); page.wait_for_timeout(300); ok("a run without values asks for the tensors", page.get_attribute("body", "data-tab") == "tensors" and "X: no values" in page.inner_text("#status"), page.inner_text("#status"))
+        path = page.locator('input[aria-label="file of X"]'); path.fill(str(folder / "bad.csv")); path.press("Enter"); page.locator("#pane-tensors h2").first.click(); page.wait_for_timeout(600); ok("a file that does not fit is refused with its reason", "line 1" in page.inner_text("#pane-tensors"), page.inner_text("#pane-tensors"))
+        page.locator("#pane-tensors >> text=Choose").first.click(); page.wait_for_selector("#files .file"); page.click('#files .file:has-text("x.csv")'); page.wait_for_timeout(700); ok("a file chosen in the selector", "[3, 2], 3 cells" in page.inner_text("#pane-tensors") and model()["tensors"] == {"X": str(folder / "x.csv")}, page.inner_text("#pane-tensors")); shot("13_tensors")
+        page.select_option('select[aria-label="return a tensor"]', "y"); page.wait_for_timeout(500); ok("any tensor can be returned", "     y\n" in text() and model()["outputs"] == ["lin", "y"], text())
+        page.click("#run"); page.wait_for_function("!agree.state.running && Object.keys(agree.state.returned).length === 2", timeout=20000); page.click("[data-tab=tensors]"); page.wait_for_timeout(300); page.locator('#pane-tensors tr:has(th:text-is("lin")) >> text=View').click(); ok("and is seen after the run", "lin [3, 3]" in page.inner_text("#preview"), page.inner_text("#preview")); shot("14_returned"); page.click("#preview >> text=Close")
+        # testing: the forward pass with the trained parameters
+        trained = page.evaluate("agree.state.returned.lin.data"); runs = page.evaluate("agree.dashboard.runs.length"); page.uncheck("#train"); page.click("#run"); page.wait_for_function("!agree.state.running && document.querySelector('#status').textContent.startsWith('test')", timeout=20000)
+        ok("testing uses the trained model and trains nothing", page.evaluate("agree.state.returned.lin.data") == trained and page.evaluate("agree.dashboard.runs.length") == runs)
+        page.click("[data-tab=tensors]"); page.select_option('select[aria-label="parameters start from"]', ""); page.click("#run"); page.wait_for_timeout(1500); ok("or the first values", page.evaluate("agree.state.returned.lin.data") != trained)
+        page.check("#train"); write(text().replace("5 steps", "1000000 steps")); page.click("#run"); page.wait_for_timeout(1500); page.click("#run"); page.wait_for_function("!agree.state.running", timeout=20000); ok("a stopped training keeps its model", page.evaluate("agree.tensors.trained.step") > 0 and "its model is kept" in page.evaluate("document.querySelector('#log').textContent"), page.evaluate("document.querySelector('#log').lastChild.textContent"))
+        # hardware and decision model
+        page.click("[data-tab=hardware]"); page.wait_for_function("Object.keys(agree.machine.values).length > 100", timeout=20000); page.wait_for_timeout(300); ok("the machine shows hw.py's parameters", "48 KiB 12w" in page.inner_text(".mcanvas"), page.inner_text(".mcanvas"))
+        for _ in range(12):
+            page.click("#pane-hardware >> text=Step"); page.wait_for_timeout(60)
+        ok("accesses run through the simulator", page.locator(".trace > div").count() >= 10); shot("15_hardware"); page.evaluate("agree.machine.apply(3)"); ok("the calibration replays constant by constant", "Sets" in page.inner_text(".when") or "No parameter changes" in page.inner_text(".when")); shot("16_replay")
+        report = here.parents[1] / "train_models/cost_model/kernel_descriptors/machine_sim/portable/example_output/dev_vm_validation_report.json"
+        page.evaluate("p => agree.machine.measure(p)", str(report)); page.wait_for_function("agree.machine.rows !== null && !agree.machine.fitting", timeout=170000); ok("the fit against measured times", "All patterns not used by the probes" in page.inner_text(".fit"))
+        page.select_option('select[aria-label="constant"]', "mshr_entries"); page.fill('input[aria-label="value of the constant"]', "6"); page.click(".fit >> text=Try it"); page.wait_for_function("agree.machine.before !== null && !agree.machine.fitting", timeout=170000)
+        ok("a refined constant is compared with the same times", "now)" in page.inner_text(".fit") and page.evaluate("agree.machine.values['mem.mshrs.max_entries']") == 6, page.inner_text(".fit")); shot("19_fit")
+        with page.expect_download() as d:
+            page.click("text=Save constants")
+        saved = json.loads(pathlib.Path(d.value.path()).read_text()); ok("and saved in the project's format", saved["constants"]["mshr_entries"]["value"] == 6 and saved["probed"]["mshr_entries"]["value"] == 24 and "meta" in saved)
+        page.click("[data-tab=decision]"); page.wait_for_selector(".tikz .dnode", timeout=20000); ok("the decision model", page.locator(".tikz .dnode").count() > 15); page.click('.dnode[aria-label*="Router"]'); ok("with its hyperparameters", "delta" in page.inner_text("#pane-decision aside")); shot("17_decision")
         # a YAML file
         page.click('[data-tab=both]'); page.set_input_files("#file", str(here.parents[4] / "config" / "recurrence.yaml")); page.wait_for_timeout(900)
         ok("a YAML file opens as a program and as a graph", "  hs[t] := tanh(hs[t-1] W + Xs[t] U)" in text() and page.locator(".edge.feedback").count() == 1 and page.inner_text("#status") == "No errors", text() + page.inner_text("#problems")); shot("6_yaml")

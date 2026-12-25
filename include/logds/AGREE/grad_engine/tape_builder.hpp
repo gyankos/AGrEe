@@ -79,6 +79,7 @@ public:
         g_->sequences[name].slot = g_->tensors.at(name); g_->sequences[name].requires_grad = requires_grad;
         return *this;
     }
+    TapeBuilder& keep(const std::string& node_name) { g_->kept.insert(node_name); return *this; }   // stays readable by name after build(true)
     TapeBuilder& record_sequence(const std::string& node_name) { g_->recorded.insert(node_name); return *this; }
     TapeBuilder& set_loop(const typename GraphState<A>::LoopSpec& spec) { g_->loop = spec; return *this; }
 

@@ -89,13 +89,20 @@ public:
 
     // Geometric preprocessing (dry run): binds the symbolic dimensions to the real input shapes and propagates
     // the shapes through the DAG BEFORE any computation, so shape errors cannot happen during training.
-    void check_compliance_before_forward(const InputMap& inputs_mapping) const {
+    void check_compliance_before_forward(const InputMap& inputs_mapping, const SparseInputMap& sparse) const {
+        std::map<std::string, IntShape> shapes;
+        for (auto& [n, v] : inputs_mapping) shapes.emplace(n, b_->shape(v));
+        for (auto& [n, c] : sparse) shapes[n] = IntShape(c->dims.begin(), c->dims.end());
+        check_compliance_of_shapes(shapes);
+    }
+    void check_compliance_before_forward(const InputMap& inputs_mapping) const { check_compliance_before_forward(inputs_mapping, SparseInputMap{}); }
+    void check_compliance_of_shapes(const std::map<std::string, IntShape>& inputs_mapping) const {
         if (verbose_) std::cout << "[Inizializzazione] Esecuzione del Preprocessing Geometrico (Compliance Check)..." << std::endl;
         std::map<std::string, std::int64_t> symbol_env;
-        for (auto& [name, data_batch] : inputs_mapping) {
+        for (auto& [name, real_shape] : inputs_mapping) {
             if (!g_->tensors.contains(name)) continue;
             const Shape& proto = g_->tensors.at(name)->shape_prototype;
-            IntShape real = b_->shape(data_batch);
+            IntShape real = real_shape;
             if (g_->sequences.contains(name)) { if (real.empty()) throw ShapeValidationError(std::format("La sequenza '{}' deve avere un asse temporale in testa.", name)); real.erase(real.begin()); }   // checked on one step
             if (proto.size() != real.size())
                 throw ShapeValidationError(std::format("Rango fallito per l'input '{}': Atteso {}, Ricevuto {}", name, repr(proto), repr(real)));

@@ -177,7 +177,7 @@ LoadedModel<A> load_checkpoint(const std::string& path, TapeBuilder<A>& builder,
 // checkpoint written by another optimiser type is rejected (Python would fail with an obscure KeyError / ValueError or,
 // when the buffer counts happen to match, silently load another algorithm's buffers).
 template <class A>
-std::size_t restore_checkpoint(const std::string& path, GradientTape<A>& tape, Optimizer<A>* optimizer = nullptr, std::ostream& log = std::cout) {
+std::size_t restore_checkpoint(const std::string& path, GradientTape<A>& tape, const std::vector<std::pair<std::string, Optimizer<A>*>>& optimizers, std::ostream& log = std::cout) {
     using namespace yaml;
     YAML::Node root = YAML::LoadFile(path);
     if (root["format"].as<std::string>("") != "mini-checkpoint/2") throw std::runtime_error("Formato di checkpoint non riconosciuto: " + path);
@@ -196,8 +196,11 @@ std::size_t restore_checkpoint(const std::string& path, GradientTape<A>& tape, O
             throw ShapeValidationError(std::format("Il parametro '{}' ha forma {} nel checkpoint ma {} nel grafo.", name, repr(saved), repr(b.shape(dst.data))));
         dst.set_data(b.from_vector(t["data"].as<std::vector<float>>(), saved));
     }
-    if (optimizer && root["optimizer"]) {
-        auto o = root["optimizer"];
+    for (auto& [id, optimizer] : optimizers) {                    // one: the file's only optimizer; several: by name
+        YAML::Node o;
+        if (root["optimizer"]) { if (optimizers.size() == 1) o.reset(root["optimizer"]); }
+        else for (auto&& n : root["optimizers"]) if (n["id"].as<std::string>("") == id) o.reset(n);
+        if (!o || !o.IsMap()) { if (root["optimizer"] || root["optimizers"]) throw std::invalid_argument(std::format("Il checkpoint non contiene l'ottimizzatore '{}'.", id)); continue; }
         if (o["name"].as<std::string>() != std::string(optimizer->type_name()))
             throw std::invalid_argument(std::format("Il checkpoint contiene lo stato di '{}' ma l'ottimizzatore fornito e' '{}'.", o["name"].as<std::string>(), optimizer->type_name()));
         std::map<std::string, A> slots;
@@ -205,11 +208,16 @@ std::size_t restore_checkpoint(const std::string& path, GradientTape<A>& tape, O
         std::map<std::string, double> scalars;
         for (auto&& kv : o["scalars"]) scalars.emplace(kv.first.as<std::string>(), kv.second.as<double>());
         optimizer->load_state(slots, scalars);
-        log << "[CHECKPOINT] Stato dell'ottimizzatore '" << optimizer->type_name() << "' ripristinato.\n";
+        log << "[CHECKPOINT] Stato dell'ottimizzatore '" << id << "' ripristinato.\n";
     }
     const auto step = root["step"].as<std::size_t>(0);
     log << "[CHECKPOINT] Caricamento completato. Ripristinato dall'epoca: " << step << "\n";
     return step;
+}
+
+template <class A>
+std::size_t restore_checkpoint(const std::string& path, GradientTape<A>& tape, Optimizer<A>* optimizer = nullptr, std::ostream& log = std::cout) {
+    return restore_checkpoint<A>(path, tape, optimizer ? std::vector<std::pair<std::string, Optimizer<A>*>>{{std::string(optimizer->type_name()), optimizer}} : std::vector<std::pair<std::string, Optimizer<A>*>>{}, log);
 }
 
 // Python: save_learned_model(filepath, tape, epoch, validation_metrics)  /  load_learned_model(filepath, backend)

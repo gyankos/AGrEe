@@ -14,7 +14,7 @@ public:
     GraphLoader(std::shared_ptr<ModelConfig> cfg, std::shared_ptr<Backend<A>> backend, std::shared_ptr<TapeBuilder<A>> builder)
         : cfg_(std::move(cfg)), b_(std::move(backend)), builder_(std::move(builder)) {}
 
-    std::unique_ptr<GradientTape<A>> load() {
+    std::unique_ptr<GradientTape<A>> load(bool optimize = false) {
         if (cfg_->grad_clip) builder_->set_grad_clip(*cfg_->grad_clip);   // before the operators: each one captures the policy when it is added
         for (auto& in : cfg_->inputs) {
             switch (in.kind) {
@@ -27,6 +27,7 @@ public:
             return i.type == "randn" ? b_->muls(b_->randn(shape, i.seed), i.scale) : b_->zeros(shape);
         };
         auto first_value = [&](const InitSpec& i, const IntShape& shape, const std::string& name) {      // the values of the data section, else the initialisation
+            if (const TensorValue* t = external(name, Shape(shape.begin(), shape.end()))) return b_->from_vector(t->values(), shape);
             const auto d = cfg_->data.find(name); if (d == cfg_->data.end()) return init_of(i, shape, name);
             std::vector<float> flat; for (auto& row : d->second) for (double v : row) flat.push_back(static_cast<float>(v));
             std::int64_t n = 1; for (auto k : shape) n *= k;
@@ -42,9 +43,35 @@ public:
         for (auto& f : cfg_->feedbacks) builder_->feedback(f.state, f.producer, typename Builder::FeedbackOptions{f.delay, f.steps, f.tol, f.max_iter});
         if (cfg_->loop) builder_->set_loop({.mode = cfg_->loop->mode, .steps = cfg_->loop->steps, .tol = cfg_->loop->tol, .max_iter = cfg_->loop->max_iter, .throw_if_not_converged = cfg_->loop->throw_if_not_converged, .warm_start = cfg_->loop->warm_start});
         for (auto& r : cfg_->record) builder_->record_sequence(r);
-        return builder_->build();
+        // what is named outside the graph stays observable when the JIT fuses it
+        for (auto& l : cfg_->losses) builder_->keep(l.node);
+        for (auto& o : cfg_->optimizers) for (auto& n : o.minimize) builder_->keep(n);
+        for (auto* v : {&cfg_->outputs, &cfg_->tracked}) for (auto& n : *v) builder_->keep(n);
+        if (!cfg_->training.watch.empty()) builder_->keep(cfg_->training.watch);
+        return builder_->build(optimize);
     }
+    // the value a tensor was given by the caller or by a file (nullptr: neither); a file is read once
+    const TensorValue* external(const std::string& name, const Shape& declared) const {
+        auto t = cfg_->tensors.find(name);
+        if (t == cfg_->tensors.end()) { auto f = cfg_->files.find(name); if (f == cfg_->files.end()) return nullptr; t = cfg_->tensors.emplace(name, load_tensor_file(f->second, declared)).first; }
+        const auto& got = t->second.shape; bool ok = got.size() == declared.size(); for (std::size_t i = 0; ok && i < got.size(); ++i) if (auto* n = std::get_if<std::int64_t>(&declared[i])) ok = *n == got[i];
+        if (!ok) throw std::invalid_argument(std::format("Tensore '{}': forma {} incompatibile con quella dichiarata {}", name, repr(got), repr(declared)));
+        return &t->second;
+    }
+    Shape declared_shape(const std::string& name) const {      // an input with its time axis; a loss target that is no input has any matrix shape
+        for (auto& in : cfg_->inputs) if (in.name == name) { Shape s = in.shape; if (in.kind == InputKind::Sequence) s.insert(s.begin(), Dim{std::string("T")}); return s; }
+        if (auto t = cfg_->tensors.find(name); t != cfg_->tensors.end()) return Shape(t->second.shape.begin(), t->second.shape.end());
+        return Shape{std::string("rows"), std::string("columns")};
+    }
+    // the sparse form of a static input that came as one, for backends that read it as it is (else nullptr)
+    std::shared_ptr<coo::Coo> sparse(const std::string& name) const {
+        if constexpr (std::is_same_v<A, NdVec>)
+            for (auto& in : cfg_->inputs) if (in.name == name && in.kind == InputKind::Static) if (const TensorValue* t = external(name, in.shape)) return t->sparse;
+        return nullptr;
+    }
+    bool has_value(const std::string& name) const { return cfg_->tensors.count(name) || cfg_->files.count(name) || cfg_->data.count(name); }
     A matrix(const std::string& name) const {
+        if (const TensorValue* t = external(name, declared_shape(name))) return b_->from_vector(t->values(), t->shape);
         auto it = cfg_->data.find(name);
         if (it == cfg_->data.end()) throw std::invalid_argument(std::format("Dato '{}' non presente nella sezione data del YAML", name));
         std::vector<float> flat;

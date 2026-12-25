@@ -4,6 +4,8 @@
 //   main --backend std|numcpp|torch       # same suite on another backend
 //   main --config config/model.yaml       # graph + optimiser + training described in YAML, wired via IoC
 //   main --config f.agree [--dim h=4 ...] [--data d.yaml]   # the same from a program; the values of the inputs come from the `data` section of a YAML file
+//        ... --tensor X=x.npy --tensor A=a.csv --outputs DIR   # or from tensor files (tensor_file.hpp); the tensors named in `out:` are written to DIR as .npy
+//        ... --save m.yaml                    # train and save the model;   ... --resume m.yaml --test   # its forward pass only
 //   main --resume-demo [--backend ...]    # train / save / load / continue and prove it is bit-identical
 //   main --no-progress                    # never draw the indicators progress bar (plain log lines instead)
 #include <fstream>
@@ -190,6 +192,9 @@ struct Options {
     std::string backend = "std", config, resume_override, data, ckpt = "model.ckpt.yaml", dot = "model.dot";
     bool resume_demo = false;
     std::map<std::string, std::int64_t> dims;
+    std::map<std::string, std::string> files;
+    std::string outputs_dir, save;
+    bool test = false;
 };
 
 int main(int argc, char** argv) {
@@ -203,6 +208,10 @@ int main(int argc, char** argv) {
         if (a == "--backend") o.backend = next();
         else if (a == "--config") o.config = next();
         else if (a == "--data") o.data = next();
+        else if (a == "--tensor") { const std::string d = next(); const auto e = d.find('='); if (e == std::string::npos) throw std::invalid_argument("--tensor nome=file"); o.files[d.substr(0, e)] = d.substr(e + 1); }
+        else if (a == "--test") o.test = true;
+        else if (a == "--save") o.save = next();
+        else if (a == "--outputs") o.outputs_dir = next();
         else if (a == "--dim") { const std::string d = next(); const auto e = d.find('='); if (e == std::string::npos) throw std::invalid_argument("--dim nome=dimensione"); o.dims[d.substr(0, e)] = std::stoll(d.substr(e + 1)); }
         else if (a == "--resume") o.resume_override = next();
         else if (a == "--checkpoint") o.ckpt = next();
@@ -211,7 +220,7 @@ int main(int argc, char** argv) {
         else if (a == "--no-progress") Progress::set_enabled(false);
         else {
             std::cerr << "Uso: main [--backend " << available_backends()
-                      << "] [--config f.yaml|f.agree] [--dim h=4] [--data d.yaml] [--resume ckpt] [--resume-demo] [--checkpoint f] [--dot f] [--no-progress]\n";
+                      << "] [--config f.yaml|f.agree] [--dim h=4] [--data d.yaml] [--tensor X=file] [--outputs DIR] [--save ckpt] [--test] [--resume ckpt] [--resume-demo] [--checkpoint f] [--dot f] [--no-progress]\n";
             return 2;
         }
     }
@@ -224,6 +233,10 @@ int main(int argc, char** argv) {
             cfg = ModelConfig::from_file(o.config);
 #endif
             if (!o.data.empty()) for (auto& [k, v] : ModelConfig::from_file(o.data)->data) cfg->data[k] = v;
+            for (auto& [k, v] : o.files) cfg->files[k] = v;
+            if (!o.outputs_dir.empty()) cfg->outputs_dir = o.outputs_dir;
+            if (!o.save.empty()) cfg->save = o.save;
+            if (o.test) cfg->training.train = false;
             if (!o.resume_override.empty()) cfg->resume = o.resume_override;
             o.backend = cfg->backend;
         }

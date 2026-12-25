@@ -8,6 +8,9 @@ import { setDiagnostics } from '@codemirror/lint';
 import { instance as graphviz } from '@viz-js/viz';
 import { complete } from './completion.mjs';
 import { GraphEditor } from './graph.mjs';
+import { Tensors } from './tensors.mjs';
+import { Machine } from './machine.mjs';
+import { Decision } from './decision.mjs';
 import { Dashboard } from './dashboard.mjs';
 import { showPreview, hidePreview, pinPreview } from './preview.mjs';
 
@@ -24,14 +27,14 @@ out: AdamW(loss){lr=0.05}
 training with 200 steps logging every 10 steps
 track: hidden, y
 `;
-const state = { model: null, yaml: '', diagnostics: [], lines: {}, catalog: { entries: [] }, compiledFor: null, history: {}, constants: {}, running: null, axes: {}, unsized: [] };   // axes: sizes of the named axes (part of the model; kept here too because a program may need them before it compiles)
+const state = { model: null, yaml: '', diagnostics: [], lines: {}, catalog: { entries: [] }, compiledFor: null, history: {}, constants: {}, running: null, axes: {}, unsized: [], returned: {} };   // axes: sizes of the named axes (part of the model; kept here too because a program may need them before it compiles)
 
 // ---- the service
-async function ask(request) {
+async function ask(request, quiet = false) {
   const r = await fetch('/api', { method: 'POST', body: JSON.stringify(request) });
-  const a = await r.json(); if (a.error) log(a.error, true); return a;
+  const a = await r.json(); if (a.error && !quiet) log(a.error, true); return a;
 }
-function log(text, bad = false) { const li = document.createElement('li'); li.textContent = `${new Date().toLocaleTimeString()}  ${text}`; if (bad) li.className = 'bad'; $('log').append(li); li.scrollIntoView({ block: 'nearest' }); }
+function log(text, bad = false) { const li = document.createElement('li'); li.textContent = `${new Date().toLocaleTimeString()}  ${text}`; if (bad) li.className = 'bad'; $('log').append(li); while ($('log').children.length > 3000) $('log').firstChild.remove(); if ($('log').offsetParent) li.scrollIntoView({ block: 'nearest' }); }
 
 // ---- program editor: highlighting, LaTeX spellings, sub/superscripts drawn in place (the source shows while the cursor is on them), suggestions
 const SPELLINGS = { sum: 'Σ', prod: 'Π', forall: '∀', exists: '∃', wedge: '∧', vee: '∨', neg: '¬', lnot: '¬', implies: '⇒', Rightarrow: '⇒', otimes: '⊗', oplus: '⊕', odot: '⊙', cdot: '·', sqrt: '√', ge: '≥', le: '≤', ne: '≠', alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', lambda: 'λ', mu: 'μ', sigma: 'σ', theta: 'θ', eta: 'η', phi: 'φ', psi: 'ψ', omega: 'ω' };
@@ -86,7 +89,7 @@ function setProgram(text) {
 
 // ---- synchronisation: the newest request wins
 let serial = 0;
-const beyondText = m => m && { backend: m.backend, axes: state.axes, data: m.data, checkpoint: m.checkpoint, dot: m.dot, training: m.training, inputs: (m.inputs || []).map(i => ({ name: i.name, shape: [] })) };   // what of the model a program does not say
+const beyondText = m => m && { backend: m.backend, axes: state.axes, data: m.data, tensors: m.tensors, outputs_dir: m.outputs_dir, checkpoint: m.checkpoint, dot: m.dot, training: m.training, inputs: (m.inputs || []).map(i => ({ name: i.name, shape: [] })) };   // what of the model a program does not say
 function setAxes(axes) { state.axes = axes; state.unsized = state.unsized.filter(n => !(n in axes)); return programChanged(); }
 async function programChanged() {
   const mine = ++serial, a = await ask({ cmd: 'program', text: editor.state.doc.toString(), base: beyondText(state.model), dims: state.axes }); if (mine !== serial) return;
@@ -107,7 +110,11 @@ async function modelChanged(model, opened = false) {
 function stale(is) { $('pane-graph').classList.toggle('stale', is); }
 const graph = new GraphEditor({ svg: $('graph'), inspector: $('inspector'), palette: $('operators'), filter: $('filter'), catalog: () => state.catalog, axes: () => state.axes, unsized: () => state.unsized, setAxes, change: m => modelChanged(m), graphviz });
 
+const tensors = new Tensors({ root: $('pane-tensors'), files: $('files'), preview: $('preview'), model: () => state.model, results: () => state.returned, ask, edit: f => { const m = structuredClone(state.model); f(m); modelChanged(m); }, cells: n => { tab('graph'); graph.reveal(n); } });
 const dashboard = new Dashboard($('pane-dashboard'), log);
+
+const about = async r => (await fetch('/api/machine', { method: 'POST', body: JSON.stringify(r) })).json(), choose = done => tensors.choose(done, '', true);
+const machine = new Machine({ root: $('pane-hardware'), ask: about, choose, log }), decision = new Decision({ root: $('pane-decision'), ask: about, choose, graphviz });
 
 // ---- problems: in the program, in the graph, in the bar under both, in the log
 let logged = '';
@@ -122,7 +129,7 @@ function problems(list, error) {
   const s = $('status'); s.textContent = list.length ? `${list.length} error${list.length > 1 ? 's' : ''}` : 'No errors'; s.className = list.length ? 'bad' : '';
   $('run').disabled = !state.running && (list.length > 0 || !state.model); $('save-yaml').disabled = list.length > 0;
   const key = list.map(d => d.message).join('\n'); if (key !== logged && key) for (const d of list) log(`${at(d) ? 'line ' + at(d) + ': ' : ''}${d.message}`, true); logged = key;
-  $('title').textContent = state.model?.name || 'AGrEe'; if (document.body.dataset.tab === 'compiled') compiled();
+  $('title').textContent = state.model?.name || 'AGrEe'; if (document.body.dataset.tab === 'compiled') compiled(); tensors.draw();
 }
 
 // ---- compiled graph: Graphviz of what the JIT built; hovering a constant or a tracked tensor shows its values
@@ -135,7 +142,7 @@ async function compiled() {
   const h = document.createElement('h3'); h.textContent = a.report.length ? 'What the JIT merged' : 'The JIT merged nothing'; const ul = document.createElement('ul'); for (const l of a.report) { const li = document.createElement('li'); li.textContent = l; ul.append(li); }
   $('report').replaceChildren(h, ul); markValues(); log(`compiled: ${a.report.length} fusions`);
 }
-const valuesOf = n => state.history[n] ? { steps: state.history[n] } : state.constants[n] ? { constant: state.constants[n] } : null;
+const valuesOf = n => state.history[n] ? { steps: state.history[n] } : state.returned[n] ? { constant: state.returned[n] } : state.constants[n] ? { constant: state.constants[n] } : null;
 function markValues() {
   for (const g of $('compiled').querySelectorAll('g.node')) {
     const name = g.querySelector('title')?.textContent; g.querySelector('title')?.remove(); if (name) g.dataset.name = name;
@@ -145,34 +152,34 @@ function markValues() {
 
 // ---- run
 async function run() {
-  if (state.running) { state.running.abort(); return; }
-  const missing = (state.model.inputs || []).filter(i => !state.model.data?.[i.name]).map(i => i.name); if (missing.length) { log(`no values for ${missing.join(', ')}: select it in the graph and give its cells on the right`, true); graph.reveal(missing[0]); $('status').textContent = `${missing[0]} has no values`; $('status').className = 'bad'; return; }
-  const stop = state.running = new AbortController(); $('run').textContent = 'Stop'; state.history = {}; log('run started'); const live = dashboard.start(state.model.name || 'model'); tab('dashboard');
+  if (state.running) { $('run').disabled = true; $('run').textContent = 'Stopping'; await fetch('/api/stop', { method: 'POST', body: '{}' }); return; }   // the run ends after its current step, with its model and outputs
+  const train = $('train').checked, missing = tensors.missing(state.model, train); if (missing.length) { log(`no values for ${missing.join(', ')}: choose a file for each`, true); tab('tensors'); $('status').textContent = `${missing.join(', ')}: no values yet`; $('status').className = 'bad'; return; }
+  const stop = state.running = new AbortController(); $('run').textContent = 'Stop'; state.history = {}; state.returned = {}; const t = tensors.trained, from = { ...t, start: t.start !== 'auto' ? t.start : !train && t.step !== undefined ? 'last' : '' }; log(train ? 'training started' : `testing started: forward pass only, ${from.start ? 'with a saved model' : 'with the first values of the parameters'}`); const live = train ? dashboard.start(state.model.name || 'model') : null; if (train) tab('dashboard');
   try {
-    const r = await fetch('/api/run', { method: 'POST', body: JSON.stringify({ model: state.model, id: 1 }), signal: stop.signal }); const reader = r.body.pipeThrough(new TextDecoderStream()).getReader(); let rest = '';
+    const r = await fetch('/api/run', { method: 'POST', body: JSON.stringify({ model: state.model, id: 1, train, start: from.start, more: from.more }), signal: stop.signal }); const reader = r.body.pipeThrough(new TextDecoderStream()).getReader(); let rest = '';
     for (;;) {
       const { done, value } = await reader.read(); if (done) break; rest += value; const lines = rest.split('\n'); rest = lines.pop();
       for (const l of lines) {
         const e = JSON.parse(l);
         if (e.event === 'step') {
-          dashboard.step(live, e); for (const [n, t] of Object.entries(e.tracked)) (state.history[n] ??= []).push({ step: e.step, ...t });
-          const vals = Object.entries(e.values).map(([n, v]) => `${n} ${v === null ? 'not finite' : v.toPrecision(5)}`).join('  '); log(`step ${e.step}  ${vals}  gradient norm ${e.norms.map(x => x.toPrecision(4)).join(' / ')}`); $('status').textContent = `step ${e.step}  ${vals}`;
-        } else { log(e.ok ? 'run finished' : e.error, !e.ok); if (!e.ok) { $('status').textContent = e.error; $('status').className = 'bad'; } }
+          if (live) dashboard.step(live, e); for (const [n, t] of Object.entries(e.tracked)) (state.history[n] ??= []).push({ step: e.step, ...t });
+          const vals = Object.entries(e.values).map(([n, v]) => `${n} ${v === null ? 'not finite' : v.toPrecision(5)}`).join('  '); log(train ? `step ${e.step}  ${vals}  gradient norm ${e.norms.map(x => x.toPrecision(4)).join(' / ')}` : `forward pass  ${vals}`); $('status').textContent = train ? `step ${e.step}  ${vals}` : `test  ${vals}`; $('status').className = '';
+        } else { state.returned = e.outputs || {}; for (const [n, t] of Object.entries(state.returned)) log(`returned ${n} [${t.shape.join(', ')}]${state.model.outputs_dir ? ' in ' + state.model.outputs_dir : ''}`); if (e.saved_step !== undefined) { tensors.trained.step = e.saved_step; } log(e.ok ? (e.stopped ? 'run stopped, its model is kept' : 'run finished') : e.error, !e.ok); if (e.ok && !train) tab('tensors'); if (!e.ok) { $('status').textContent = e.error; $('status').className = 'bad'; } }
       }
     }
   } catch (e) { log(e.name === 'AbortError' ? 'run stopped' : String(e), e.name !== 'AbortError'); }
-  live.live = false; dashboard.later(); state.running = null; $('run').textContent = 'Run'; markValues();
+  if (live) live.live = false; dashboard.later(); state.running = null; $('run').textContent = 'Run'; $('run').disabled = false; tensors.draw(); markValues();
 }
 
 // ---- files and tabs
 function save(name, text) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); }
-async function open(name, text) { log(`opened ${name}`); graph.forget(); state.model = null; state.axes = {}; state.history = {}; if (name.endsWith('.agree')) { setProgram(text); await programChanged(); } else await modelChanged(text, true); graph.fit(); }
-function tab(name) { document.body.dataset.tab = name; for (const b of $('tabs').children) b.setAttribute('aria-selected', b.dataset.tab === name); hidePreview($('preview'), true); if (name === 'compiled') compiled(); if (name === 'dashboard') dashboard.later(); if (name === 'both' || name === 'graph') graph.fit(); editor.requestMeasure(); }
+async function open(name, text) { log(`opened ${name}`); graph.forget(); state.model = null; state.axes = {}; state.returned = {}; tensors.trained = { start: 'auto', file: '', more: true }; state.history = {}; if (name.endsWith('.agree')) { setProgram(text); await programChanged(); } else await modelChanged(text, true); graph.fit(); }
+function tab(name) { document.body.dataset.tab = name; for (const b of $('tabs').children) b.setAttribute('aria-selected', b.dataset.tab === name); hidePreview($('preview'), true); if (name === 'compiled') compiled(); if (name === 'dashboard') dashboard.later(); if (name === 'tensors') tensors.again(); if (name === 'hardware') machine.open(); if (name === 'decision') decision.open(); if (name === 'both' || name === 'graph') graph.fit(); editor.requestMeasure(); }
 $('tabs').onclick = e => { if (e.target.dataset.tab) tab(e.target.dataset.tab); };
 $('open').onclick = () => $('file').click(); $('file').onchange = async e => { const f = e.target.files[0]; if (f) await open(f.name, await f.text()); e.target.value = ''; };
 $('save-program').onclick = () => save((state.model?.name || 'model') + '.agree', editor.state.doc.toString()); $('save-yaml').onclick = () => save((state.model?.name || 'model') + '.yaml', state.yaml);
 $('run').onclick = run; $('arrange').onclick = () => graph.arrange(); $('fit').onclick = () => graph.fit();
-Object.assign(window, { agree: { state, editor, graph, dashboard, open } });          // for the tests and the console
+Object.assign(window, { agree: { state, editor, graph, dashboard, tensors, machine, decision, open } });          // for the tests and the console
 
 tab('both'); state.catalog = await ask({ cmd: 'catalog' }); graph.fillPalette();
-const file = await (await fetch('/api/opened')).json(); await open(file.name || 'demo.agree', file.text || START);
+const file = await (await fetch('/api/opened')).json(); tensors.folder = file.folder || ''; await open(file.name || 'demo.agree', file.text || START);

@@ -5,8 +5,10 @@
 #include <fstream>
 #include <sstream>
 #include "logds/AGREE/computation_graph/components/losses/loss_value.hpp"
+#include "logds/AGREE/computation_graph/operands/data/npy_io.hpp"
 #include "logds/AGREE/grad_engine/config.hpp"
 #include "logds/AGREE/language/program.hpp"
+#include <yaml-cpp/yaml.h>
 
 using namespace logds::AGREE;
 using lang::compile;
@@ -269,4 +271,70 @@ TEST_CASE("a file with one operation per node opens as composed expressions", "[
     auto plain = ModelConfig::from_file(config_dir() + "model.yaml"); lang::camel_names(*plain); plain->training.steps = 50; plain->training.watch.clear(); auto folded = std::make_shared<ModelConfig>(*plain); lang::fold_names(*folded);
     CHECK(lang::to_program(*folded).source.find("SigmoidOutput := σ(SharedLinear WSigmoid + ZeroBias2D)") != std::string::npos);
     CHECK(train(plain, {}).values == train(folded, {}).values);
+}
+
+namespace {
+std::map<std::string, std::vector<float>> returned(std::shared_ptr<ModelConfig> c) {
+    std::map<std::string, std::vector<float>> r; std::ostringstream os; c->training.progress = false;
+    dispatch_backend("std", [&]<class B>() { B b; for (auto& [n, v] : run_from_config<B>(c, os)) r[n] = b.to_vector(v); });
+    return r;
+}
+}  // namespace
+
+TEST_CASE("any tensor can be returned, also one in the middle of the graph and also when the JIT fuses around it", "[language]") {
+    const std::string src = "program o:\nin: static X [b,2];\npar: rand with seed 1 W [2,3]\n     zero B [1,3];\nlin := X W + B\nh := tanh(lin)\nloss := Σ (h - 0.5)²\nout: AdamW(loss){lr=0.05}\n     lin\n     h\n     W\ntraining with 20 steps\n";
+    auto p = compile(src); INFO(diag(p)); REQUIRE(p.ok()); CHECK(p.config->outputs == std::vector<std::string>{"lin", "h", "W"}); p.config->data["X"] = kX;
+    auto jit = std::make_shared<ModelConfig>(*p.config); jit->training.jit = true; jit->outputs_dir = "out/returned";
+    const auto a = returned(p.config), b = returned(jit); REQUIRE(a.size() == 3); CHECK(a == b);
+    for (std::size_t i = 0; i < a.at("h").size(); ++i) CHECK(std::fabs(a.at("h")[i] - std::tanh(a.at("lin")[i])) < 1e-6f);        // both from the same, final parameters
+    const auto file = load_tensor_file("out/returned/lin.npy", Shape{"b", 3}); CHECK(file.shape == IntShape{3, 3}); CHECK(file.values() == a.at("lin"));
+}
+
+TEST_CASE("training the compiled graph gives the parameters of the plain one", "[language]") {
+    auto same = [&](std::shared_ptr<ModelConfig> c) { auto j = std::make_shared<ModelConfig>(*c); j->training.jit = true; CHECK(train(c, {}).values == train(j, {}).values); };
+    auto m = ModelConfig::from_file(config_dir() + "model.yaml"); m->training.steps = 60; same(m);
+    auto p = compile(kTwo + "out: fast := AdamW(lossA){lr=0.05}\n     slow := AdamW(lossB){lr=0.001}\ntraining with 30 steps\n"); p.config->data["X"] = kX; same(p.config);
+    auto r = lang::load_model(std::string(LOGDS_LANG_EXAMPLES) + "/rnn.agree", {{"h", 4}, {"m", 3}}); r->training.steps = 20;
+    r->data["x"] = {{1, 0, .5}, {0, 1, .2}, {.3, .3, 0}, {1, 1, 1}, {0, .5, 0}}; r->data["target"] = {{.1, -.2, .3, .05}}; same(r);
+}
+
+TEST_CASE("inputs from tensor files: dense and sparse .npy, coordinate CSV, or the calling program", "[language]") {
+    namespace fs = std::filesystem; fs::create_directories("out/files"); const std::string d = "out/files/";
+    const std::vector<float> x = {1, 0, 0, -2.5f, 0, 3, 0, 0};                       // [4,2]
+    save_tensor_file(d + "x.npy", {4, 2}, x); save_tensor_file(d + "x.csv", {4, 2}, x);
+    { const std::vector<std::int64_t> ij = {0, 0, 1, 1, 2, 1}; const std::vector<float> v = {1, -2.5f, 3}; coo::save_coo(d + "xs", coo::Coo::from_triplets({4, 2}, ij.data(), v.data(), 3)); }
+    for (std::string f : {"x.npy", "xs", "xs.vals.npy"}) { INFO(f); const auto t = load_tensor_file(d + f, Shape{"b", 2}); CHECK(t.shape == IntShape{4, 2}); CHECK(t.values() == x); }
+    CHECK(load_tensor_file(d + "x.csv", Shape{4, 2}).values() == x); CHECK(load_tensor_file(d + "x.csv", Shape{"b", 2}).shape == IntShape{3, 2});       // a CSV shows only the cells it has
+    CHECK_THROWS(load_tensor_file(d + "x.npy", Shape{4, 3})); CHECK_THROWS(load_tensor_file(d + "x.csv", Shape{2, 2})); CHECK_THROWS(load_tensor_file(d + "none.npy", Shape{4, 2}));
+    { std::ofstream(d + "bad.csv") << "0,0,1\n1,oops,2\n"; } try { load_tensor_file(d + "bad.csv", Shape{4, 2}); FAIL("accepted"); } catch (const std::invalid_argument& e) { CHECK(std::string(e.what()).find("line 2") != std::string::npos); }
+
+    auto p = compile("program f:\nin: static X [4,2];\npar: rand with seed 1 W [2,3];\nY := X W\nloss := Σ Y²\nout: AdamW(loss){lr=0.01}\n     Y\ntraining with 5 steps\n"); REQUIRE(p.ok());
+    auto with = [&](auto&& f) { auto c = std::make_shared<ModelConfig>(*p.config); f(*c); return returned(c).at("Y"); };
+    const auto y = with([&](ModelConfig& c) { c.data["X"] = {{1, 0}, {0, -2.5}, {0, 3}, {0, 0}}; });
+    CHECK(y == with([&](ModelConfig& c) { c.files["X"] = d + "x.npy"; })); CHECK(y == with([&](ModelConfig& c) { c.tensors["X"] = TensorValue{{4, 2}, x, nullptr}; }));
+    for (std::string f : {"xs", "x.csv"}) { const auto s = with([&](ModelConfig& c) { c.files["X"] = d + f; }); for (std::size_t i = 0; i < y.size(); ++i) CHECK(std::fabs(s[i] - y[i]) < 1e-5f); }     // the sparse kernels sum in another order
+    auto c = std::make_shared<ModelConfig>(*p.config); c->files["X"] = "x.npy"; { std::ofstream(d + "m.yaml") << c->to_yaml(); } auto l = ModelConfig::from_file(d + "m.yaml"); CHECK(returned(l).at("Y") == y);                  // a path in a YAML file is relative to it
+    auto z = std::make_shared<ModelConfig>(*p.config); z->files["X"] = d + "x.npy"; save_tensor_file(d + "w.npy", {2, 3}, {0, 0, 0, 0, 0, 0}); z->files["W"] = d + "w.npy"; z->optimizers.clear(); CHECK(returned(z).at("Y") == std::vector<float>(12, 0.f));     // first values of a parameter
+}
+
+TEST_CASE("testing runs the saved model forward and changes nothing; a stopped run leaves a model to continue from", "[language]") {
+    auto p = compile(kTwo + "out: AdamW(lossA, lossB){lr=0.05}\n     lossA\n     W\ntraining with 40 steps\n"); INFO(diag(p)); REQUIRE(p.ok()); p.config->data["X"] = kX; std::filesystem::create_directories("out");
+    auto with = [&](auto&& f) { auto c = std::make_shared<ModelConfig>(*p.config); f(*c); return c; };
+    const auto trained = returned(with([&](ModelConfig& c) { c.save = "out/model.yaml"; }));
+    for (bool jit : {false, true}) { const auto t = returned(with([&](ModelConfig& c) { c.training.train = false; c.training.jit = jit; c.resume = "out/model.yaml"; })); CHECK(t == trained); }
+    const auto fresh = returned(with([&](ModelConfig& c) { c.training.train = false; })), again = returned(with([&](ModelConfig& c) { c.training.train = false; })); CHECK(fresh == again); CHECK(fresh.at("W") != trained.at("W")); CHECK(fresh.at("lossA")[0] > trained.at("lossA")[0]);
+
+    // stopped after 15 steps, the model is saved there; continuing gives the uninterrupted run
+    auto c = with([&](ModelConfig& c) { c.save = "out/stopped.yaml"; c.training.progress = false; }); int n = 0; std::ostringstream os;
+    dispatch_backend("std", [&]<class B>() { run_from_config<B>(c, os, nullptr, [&] { return n++ == 15; }); });
+    CHECK(YAML::LoadFile("out/stopped.yaml")["step"].as<int>() == 15); CHECK(returned(with([&](ModelConfig& c) { c.resume = "out/stopped.yaml"; })) == trained);
+
+    // dumped while training
+    auto every = with([&](ModelConfig& c) { c.save = "out/every.yaml"; c.training.save_every = 10; }); std::vector<int> seen; every->training.progress = false;
+    dispatch_backend("std", [&]<class B>() { using A = typename B::tensor_type; run_from_config<B>(every, os, [&](std::size_t s, GradientTape<A>&, const std::vector<double>&) { if (s == 25) seen.push_back(YAML::LoadFile("out/every.yaml")["step"].as<int>()); }); }); CHECK(seen == std::vector<int>{20});
+
+    // a recurrence saves and loads too, and a model without one of the parameters is refused
+    auto r = lang::load_model(std::string(LOGDS_LANG_EXAMPLES) + "/rnn.agree", {{"h", 4}, {"m", 3}}); r->training.steps = 10; r->outputs = {"y"}; r->data["x"] = {{1, 0, .5}, {0, 1, .2}, {.3, .3, 0}, {1, 1, 1}, {0, .5, 0}}; r->data["target"] = {{.1, -.2, .3, .05}};
+    auto s = std::make_shared<ModelConfig>(*r); s->save = "out/rnn.yaml"; const auto y = returned(s); auto t = std::make_shared<ModelConfig>(*r); t->training.train = false; t->resume = "out/rnn.yaml"; CHECK(returned(t) == y);
+    CHECK_THROWS(returned(with([&](ModelConfig& c) { c.training.train = false; c.resume = "out/rnn.yaml"; })));
 }

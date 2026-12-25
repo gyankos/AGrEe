@@ -16,6 +16,8 @@ ok('Σ body is the product, + stays outside', () => { const t = tree('Y := Σ_j 
 ok('∧ binds tighter than ∨', () => { const t = tree('Y := a ∧_P b ∨_G c'); assert.match(t, /\(orExpr \(andExpr [^]*∨ \(sub _ \(ident G\)\) \(andExpr/); });
 ok('time index with offset', () => assert.match(tree('h[t] := W h[t-1]'), /\(indexItem \(ident t\) - 1\)/));
 ok('both spellings', () => { assert.deepEqual(parse('program p:\nY := \\sum_j A[i,j] \\odot B[j,k]\n').errs, []); assert.deepEqual(parse('program p:\nY := Σ_j A[i,j] ⊙ B[j,k]\n').errs, []); });
-ok('underscored names', () => assert.deepEqual(parse('program p:\nw_1 := weight_decay\n').errs, []));
+ok('a name has no underscore; `_` starts a subscript', () => { assert.ok(parse('program p:\nw_1 := x\n').errs.length > 0); assert.deepEqual(parse('program p:\nm := max_i A[i,j]\n').errs, []); });
+ok('the names of the engine keep theirs', () => assert.deepEqual(parse('program p:\ny := Clip(x; min_val=-1)\nout: slow := AdamW(y){weight_decay=0.1}\n     cross_entropy(y, t1)\n').errs, []));
+ok('a minus between two terms is a subtraction', () => assert.match(tree('Y := a - b'), /\(addExpr \(mulExpr [^]*\) - \(mulExpr/));
 for (const bad of ['program b:\nloss := (x +\n', 'program b:\nloss := x ++ y\n', 'prog b:\n', 'program b:\nin: static x [n]\n']) ok('rejects ' + JSON.stringify(bad.slice(9, 30)), () => assert.ok(parse(bad).errs.length > 0));
 console.log(n, 'checks passed');

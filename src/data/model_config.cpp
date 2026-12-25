@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <filesystem>
 #include <limits>
 #include <set>
 #include <nlohmann/json.hpp>
@@ -71,7 +72,12 @@ OptimizerSpec optimizer_from_yaml(const YAML::Node& o) {
     return s;
 }
 }  // namespace
-std::shared_ptr<ModelConfig> ModelConfig::from_file(const std::string& path) { return from_node(YAML::LoadFile(path)); }
+std::shared_ptr<ModelConfig> ModelConfig::from_file(const std::string& path) {
+    auto c = from_node(YAML::LoadFile(path));
+    const auto dir = std::filesystem::path(path).parent_path();                // the files of a model are found next to it
+    for (auto& [_, f] : c->files) if (std::filesystem::path(f).is_relative()) f = (dir / f).string();
+    return c;
+}
 std::shared_ptr<ModelConfig> ModelConfig::from_yaml(const std::string& text) { return from_node(YAML::Load(text)); }
 
 namespace {
@@ -164,10 +170,15 @@ std::shared_ptr<ModelConfig> from_node(YAML::Node y) {
         c->training.max_norm = t["max_norm"].as<double>(c->training.max_norm);
         c->training.watch = t["watch"].as<std::string>("");
         c->training.progress = t["progress"].as<bool>(true);
+        c->training.jit = t["jit"].as<bool>(false);
+        c->training.train = t["train"].as<bool>(true);
     }
     for (auto&& kv : y["data"]) c->data.emplace(kv.first.as<std::string>(), kv.second.as<std::vector<std::vector<double>>>());
+    for (auto&& kv : y["tensors"]) c->files.emplace(kv.first.as<std::string>(), kv.second.as<std::string>());
+    c->outputs_dir = y["outputs_dir"].as<std::string>("");
     c->save = y["checkpoint"]["save"].as<std::string>("");
     c->resume = y["checkpoint"]["resume"].as<std::string>("");
+    c->training.save_every = y["checkpoint"]["every"].as<std::size_t>(0);
     c->dot = y["dot"].as<std::string>("");
     return c;
 }
@@ -238,10 +249,13 @@ J document(const ModelConfig& c) {
         auto side = [](double v) -> J { if (std::isinf(v)) return "off"; return v; };
         y["grad_clip"] = J::object({{"contribution", side(c.grad_clip->contribution)}, {"node", side(c.grad_clip->node)}});
     }
-    { const TrainingSpec& t = c.training; J n; n["steps"] = t.steps; n["max_norm"] = t.max_norm; if (t.log_every) n["log_every"] = t.log_every; if (!t.watch.empty()) n["watch"] = t.watch; if (!t.progress) n["progress"] = false; y["training"] = n; }
+    { const TrainingSpec& t = c.training; J n; n["steps"] = t.steps; n["max_norm"] = t.max_norm; if (t.log_every) n["log_every"] = t.log_every; if (!t.watch.empty()) n["watch"] = t.watch; if (!t.progress) n["progress"] = false; if (t.jit) n["jit"] = true; if (!t.train) n["train"] = false; y["training"] = n; }
+    if (!c.files.empty()) y["tensors"] = c.files;
+    if (!c.outputs_dir.empty()) y["outputs_dir"] = c.outputs_dir;
     for (auto& [k, v] : c.data) y["data"][k] = v;
     if (!c.save.empty()) y["checkpoint"]["save"] = c.save;
     if (!c.resume.empty()) y["checkpoint"]["resume"] = c.resume;
+    if (c.training.save_every) y["checkpoint"]["every"] = c.training.save_every;
     if (!c.dot.empty()) y["dot"] = c.dot;
     return y;
 }

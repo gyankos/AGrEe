@@ -3,22 +3,46 @@
     python -I server.py --service BUILD/agree_service [--port 8765] [FILE.agree|FILE.yaml]
 
 The page (web/index.html, web/dist/app.js) sends JSON requests to /api; one long-lived agree_service answers them (program <-> model <-> YAML, checks, compilation). /api/run starts a process
-of its own for every run, so that a training run never blocks editing, and streams its lines (one per logged step). Listens on 127.0.0.1 only.
+of its own for every run, so that a training run never blocks editing, and streams its lines (one per logged step). /api/machine asks machine_service.py (the simulated machine of the Hardware tab and
+the decision model); /api/probes runs the calibration and streams what every probe sets. Listens on 127.0.0.1 only.
 """
-import argparse, json, mimetypes, pathlib, subprocess, threading
+import argparse, json, mimetypes, os, pathlib, select, socket, subprocess, sys, tempfile, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 WEB = pathlib.Path(__file__).resolve().parent / "web"
+SPARSE = (".dims.npy", ".vals.npy", ".keys.npy", ".coords.npy")
+
+
+def folder(path, base, every=False):
+    """The sub-folders and tensor files of a folder, for the file selector (a browser does not reveal the path of a file it opens). The files of one sparse tensor are one entry."""
+    d = pathlib.Path(path).expanduser() if path else base
+    d = (d if d.is_absolute() else base / d).resolve()
+    if not d.is_dir():
+        d = d.parent if d.parent.is_dir() else base
+    dirs, files = [], {}
+    for f in sorted(d.iterdir(), key=lambda f: f.name.lower()):
+        if f.name.startswith("."):
+            continue
+        try:
+            if f.is_dir():
+                dirs.append(f.name)
+            elif f.name.endswith(SPARSE) and not every:
+                files.setdefault(str(d / f.name[: -len(next(e for e in SPARSE if f.name.endswith(e)))]), "sparse")
+            elif every or f.suffix in (".npy", ".csv", ".txt"):
+                files[str(f)] = "" if every else {"npy": "dense", "csv": "cells", "txt": "cells"}[f.suffix[1:]]
+        except OSError:
+            continue
+    return {"folder": str(d), "parent": str(d.parent), "folders": dirs, "files": [{"path": p, "name": pathlib.Path(p).name, "kind": k} for p, k in files.items()]}
 
 
 class Service:
-    """The long-lived agree_service process: one line in, one line out."""
+    """A long-lived process that answers one JSON line with one JSON line (agree_service, machine_service.py)."""
 
-    def __init__(self, binary):
-        self.binary, self.lock, self.proc = binary, threading.Lock(), None
+    def __init__(self, *command):
+        self.command, self.lock, self.proc = command, threading.Lock(), None
 
     def start(self):
-        return subprocess.Popen([self.binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", bufsize=1)
+        return subprocess.Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", bufsize=1)
 
     def ask(self, request):
         with self.lock:
@@ -31,11 +55,64 @@ class Service:
                 line = ""
             if not line:                       # the process died on this request: the next one starts a new process
                 code = self.proc.wait(); self.proc = None
-                return json.dumps({"ok": False, "error": f"agree_service stopped (exit code {code}) on this request"})
+                return json.dumps({"ok": False, "error": f"{pathlib.Path(self.command[-1]).name} stopped (exit code {code}) on this request"})
             return line
 
 
-def handler(service, opened):
+def probes(command, machine, send):
+    """Runs calibrate_machine.py and sends one frame for every constant it stores, at the moment it stores it (its --events file)."""
+    out = pathlib.Path(tempfile.mkdtemp(prefix="agree_probes_")); events, constants, log = out / "events.jsonl", out / "machine_constants.json", out / "calibration.log"; events.touch()
+    send({"event": "begin", **json.loads(machine.ask({"cmd": "begin"}))})
+    with open(log, "w") as f:
+        p = subprocess.Popen([*command, "--events", str(events), "--out", str(constants)], stdout=f, stderr=subprocess.STDOUT, cwd=out)
+    try:
+        with open(events, encoding="utf-8") as f:
+            rest, over = "", False
+            while True:
+                new = f.read(); rest += new
+                while "\n" in rest:
+                    line, rest = rest.split("\n", 1); send({**json.loads(machine.ask({"cmd": "event", "event": json.loads(line)})), "event": "frame"})
+                if over and not new:
+                    break
+                over = p.poll() is not None
+                if not over:
+                    send(None); time.sleep(0.3)
+        tail = log.read_text(errors="replace").strip().splitlines()[-1:] or ["no output"]
+        send({"event": "done", "ok": True, "constants": str(constants)} if p.returncode == 0 and constants.exists() else {"event": "done", "ok": False, "error": f"calibrate_machine.py: {tail[0]}"})
+    finally:
+        if p.poll() is None:
+            p.terminate()
+            try:
+                p.wait(10)
+            except subprocess.TimeoutExpired:
+                p.kill()
+
+
+def fit(command, machine, work, report, quick, send):
+    """validate_machine.py with the constants as they are now. report None: the access patterns are timed on this computer; else the times of that report are used again and only the simulator runs."""
+    constants, out, log = work / "constants.json", work / ("fit.json" if report else "measured.json"), work / "fit.log"
+    a = json.loads(machine.ask({"cmd": "write", "path": str(constants)}))
+    if not a["ok"]:
+        return send({"event": "done", "ok": False, "error": a["error"]})
+    p = subprocess.Popen([*command, "--constants", str(constants), "--out", str(out), *(["--replay", str(report)] if report else []), *(["--quick"] if quick else [])], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, cwd=work, env={**os.environ, "PYTHONUNBUFFERED": "1"})
+    try:
+        last, lines = "", []
+        for line in p.stdout:
+            lines.append(line); last = line.strip() or last
+            send({"event": "line", "text": line.rstrip()})
+        log.write_text("".join(lines))
+        if p.wait() or not out.exists():
+            return send({"event": "done", "ok": False, "error": f"validate_machine.py: {last}"})
+        send({"event": "done", "ok": True, "rows": json.loads(out.read_text())["rows"], "report": str(report or out)})
+    finally:
+        if p.poll() is None:
+            p.terminate(); p.wait()
+
+
+def handler(service, opened, base, machine, calibrate, trained):
+    work = trained.parent; validate = [*calibrate[:2], str(pathlib.Path(calibrate[2]).with_name("validate_machine.py")), *calibrate[3:]]
+    running = {}                                # the process of the current run: /api/stop asks it to finish in order
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -57,6 +134,22 @@ def handler(service, opened):
             path = self.path.split("?")[0]
             if path == "/api/opened":
                 return self.reply(json.dumps(opened))
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            if path == "/api/trained":              # the model the last training run left, as a file to keep
+                if not trained.exists():
+                    return self.reply("{}", status=404)
+                return self.reply(trained.read_bytes(), "application/yaml")
+            if path == "/api/constants":            # what the Hardware tab saves
+                f = work / "constants.json"; machine.ask({"cmd": "write", "path": str(f)})
+                return self.reply(f.read_bytes())
+            if path == "/api/measured":
+                f = pathlib.Path(query.get("report", [str(work / "measured.json")])[0])
+                return self.reply(f.read_bytes()) if f.name == "measured.json" and f.parent == work and f.exists() else self.reply("{}", status=404)
+            if path == "/api/files":
+                try:
+                    return self.reply(json.dumps(folder(query.get("in", [""])[0], base, "all" in query)))
+                except OSError as e:
+                    return self.reply(json.dumps({"error": str(e)}))
             f = (WEB / (path.lstrip("/") or "index.html")).resolve()
             if WEB not in f.parents or not f.is_file():
                 return self.reply("not found", "text/plain", 404)
@@ -67,19 +160,41 @@ def handler(service, opened):
             if not self.local():
                 return self.reply("{}", status=403)
             request = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
-            if self.path != "/api/run":
+            if self.path == "/api/machine":
+                return self.reply(machine.ask(request))
+            if self.path == "/api/stop":
+                if running.get("p"):
+                    running["p"].terminate()
+                return self.reply('{"ok": true}')
+            if self.path not in ("/api/run", "/api/probes", "/api/fit"):
                 return self.reply(service.ask(request))
             self.send_response(200); self.send_header("Content-Type", "application/x-ndjson; charset=utf-8"); self.send_header("Connection", "close"); self.end_headers()
             self.close_connection = True
-            p = service.start()
+            if self.path in ("/api/probes", "/api/fit"):
+                def send(x):                       # None: only checks that the page is still there
+                    self.wfile.write(b"" if x is None else (json.dumps(x) + "\n").encode()); self.wfile.flush()
+                    if x is None and select.select([self.connection], [], [], 0)[0] and not self.connection.recv(1, socket.MSG_PEEK):
+                        raise ConnectionResetError
+                try:
+                    if self.path == "/api/fit":
+                        fit(validate, machine, work, request.get("report"), request.get("quick"), send)
+                        return
+                    probes(calibrate + (["--quick"] if request.get("quick") else []), machine, send)
+                except OSError:
+                    pass
+                return
+            use = request.pop("start", "")                       # where the parameters come from: "" = the model's own first values, "last" = the last training run, else a file
+            if use:
+                request["resume_from"] = str(trained) if use == "last" else use
+            p = running["p"] = service.start()
             try:
-                p.stdin.write(json.dumps({**request, "cmd": "run"}) + "\n"); p.stdin.close()
+                p.stdin.write(json.dumps({**request, "cmd": "run", "save_to": str(trained)}) + "\n"); p.stdin.close()
                 for line in p.stdout:
                     self.wfile.write(line.encode()); self.wfile.flush()
             except OSError:                    # the page closed the stream: Stop
                 pass
             finally:
-                p.kill(); p.wait()
+                p.kill(); p.wait(); running.pop("p", None)
 
     return Handler
 
@@ -87,11 +202,15 @@ def handler(service, opened):
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument("--service", required=True, help="the agree_service executable of the CMake build"); a.add_argument("--port", type=int, default=8765); a.add_argument("file", nargs="?")
+    a.add_argument("--build", help="CMake build directory with probe_machine, for the hardware probes (default: the folder of --service)")
     o = a.parse_args()
-    opened = {}
+    opened, base = {}, pathlib.Path.cwd()
     if o.file:
-        opened = {"name": pathlib.Path(o.file).name, "text": pathlib.Path(o.file).read_text(encoding="utf-8")}
-    s = ThreadingHTTPServer(("127.0.0.1", o.port), handler(Service(str(pathlib.Path(o.service).resolve())), opened)); s.daemon_threads = True
+        base = pathlib.Path(o.file).resolve().parent
+        opened = {"name": pathlib.Path(o.file).name, "text": pathlib.Path(o.file).read_text(encoding="utf-8"), "folder": str(base)}
+    here, binary = pathlib.Path(__file__).resolve().parent, str(pathlib.Path(o.service).resolve())
+    calibrate = [sys.executable, "-I", str(here.parent / "train_models/cost_model/kernel_descriptors/machine_sim/portable/calibrate_machine.py"), "--build", str(pathlib.Path(o.build or pathlib.Path(binary).parent).resolve())]
+    s = ThreadingHTTPServer(("127.0.0.1", o.port), handler(Service(binary), opened, base, Service(sys.executable, "-I", str(here / "machine_service.py")), calibrate, pathlib.Path(tempfile.mkdtemp(prefix="agree_model_")) / "trained.yaml")); s.daemon_threads = True
     print(f"AGrEe editor: http://127.0.0.1:{s.server_address[1]}", flush=True)
     try:
         s.serve_forever()

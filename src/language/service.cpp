@@ -8,6 +8,10 @@
 //   {"cmd":"run","model":{...},"jit":bool}   -> one {"event":"step",...} per logged step with the tracked tensors, then the answer
 //   {"cmd":"catalog"}
 // A diagnostic is {line, column, message, node}: `line` for the program, `node` for the graph; both are given whenever both are known.
+#include <atomic>
+#include <chrono>
+#include <csignal>
+#include <filesystem>
 #include <iostream>
 #include <nlohmann/json.hpp>
 #include "logds/AGREE/computation_graph/components/losses/loss_value.hpp"
@@ -114,18 +118,31 @@ J compiled(const std::string& text) {
     auto c = ModelConfig::from_yaml(text); J a; std::string err;
     if (!dispatch_backend(c->backend, [&]<class B>() {
             using A = typename B::tensor_type; auto b = std::make_shared<B>(); auto builder = std::make_shared<TapeBuilder<A>>(b);
-            GraphLoader<A> loader(c, b, builder); (void)loader.load(); auto tape = builder->build(true);
+            GraphLoader<A> loader(c, b, builder); auto tape = loader.load(true);
             a["dot"] = tape->to_dot(c->name.empty() ? "model" : c->name); a["report"] = tape->jit_report(); a["constants"] = J::object();
             for (auto& p : c->parameters) if (!p.requires_grad) a["constants"][p.name] = tensor_json<A>(*b, tape->tensor(p.name).data);
-            for (auto& [n, _] : c->data) a["constants"][n] = tensor_json<A>(*b, loader.matrix(n));
+            std::set<std::string> given; for (auto& [n, _] : c->data) given.insert(n);
+            for (auto& [n, _] : c->files) given.insert(n);
+            for (auto& p : c->parameters) given.erase(p.name);
+            for (auto& s : c->states) given.erase(s.name);
+            for (auto& n : given) a["constants"][n] = tensor_json<A>(*b, loader.matrix(n));
         })) err = "backend '" + c->backend + "' is not compiled in";
     if (!err.empty()) a["error"] = err;
     a["ok"] = err.empty(); return a;
 }
 
-J run(const std::string& text, const J& id) {
-    auto c = ModelConfig::from_yaml(text); c->training.progress = false; J a; std::ostringstream log;
+std::atomic<bool> stop_asked{false};
+// request: train (default true; false = the forward pass only), resume_from (a saved model: its parameters are used), more (continue: `steps` further steps), save_to (the trained model)
+J run(const std::string& text, const J& r) {
+    const J id = r.value("id", J());
+    auto c = ModelConfig::from_yaml(text); c->training.progress = false; c->training.jit = true; J a;
+    c->training.train = r.value("train", c->training.train);
+    if (r.contains("resume_from")) c->resume = r["resume_from"].get<std::string>();
+    const std::string own = c->save, keep = r.value("save_to", ""); if (!keep.empty()) c->save = keep;
+    if (!c->training.train) c->save.clear(); else if (!c->training.save_every) c->training.save_every = std::max<std::size_t>(1, c->training.steps / 10);
+    if (c->training.train && r.value("more", false) && !c->resume.empty()) c->training.steps += YAML::LoadFile(c->resume)["step"].as<std::size_t>(0); std::ostringstream log;
     const std::size_t every = std::max<std::size_t>(1, c->training.log_every ? c->training.log_every : 1), last = c->training.steps;
+    std::chrono::steady_clock::time_point reported{};
     std::set<std::string> values; for (auto& o : c->optimizers) values.insert(o.minimize.begin(), o.minimize.end());
     for (auto& l : c->losses) values.erase(l.node);              // a prediction: its loss is reported, not the sum of its cells
     J names = J::array(); for (auto& o : c->optimizers) names.push_back(o.id()); if (names.empty()) names.push_back("AdamW");
@@ -134,12 +151,17 @@ J run(const std::string& text, const J& id) {
         struct Curve { std::string label; const LossSpec* spec; std::shared_ptr<const LossFunction<A>> fn; std::vector<float> target; };
         std::vector<Curve> curves;
         for (auto& l : c->losses) {
+            if (l.target && !c->files.count(*l.target) && !c->data.count(*l.target)) continue;                // testing without the target: no loss value
             Curve k{l.type + "(" + l.node + (l.target ? ", " + *l.target : "") + ")", &l, LossRegistry<A>::instance().create(l.type, l.params), {}};
-            if (l.target) if (auto d = c->data.find(*l.target); d != c->data.end()) for (auto& row : d->second) for (double v : row) k.target.push_back(static_cast<float>(v));
+            if (l.target) if (auto d = c->data.find(*l.target); d != c->data.end() && !c->files.count(*l.target)) for (auto& row : d->second) for (double v : row) k.target.push_back(static_cast<float>(v));
+            if (l.target) if (auto f = c->files.find(*l.target); f != c->files.end()) k.target = load_tensor_file(f->second, GraphLoader<A>(c, std::make_shared<B>(), nullptr).declared_shape(*l.target)).values();
             if (k.fn) curves.push_back(std::move(k));
         }
-        run_from_config<B>(c, log, [&](std::size_t step, GradientTape<A>& tape, const std::vector<double>& norms) {
+        const auto returned = run_from_config<B>(c, log, [&](std::size_t step, GradientTape<A>& tape, const std::vector<double>& norms) {
             if (step % every && step + 1 != last) return;
+            const auto now = std::chrono::steady_clock::now();              // `logging every` is obeyed; without it the page gets at most ten reports a second
+            if (!c->training.log_every && step && step + 1 != last && now - reported < std::chrono::milliseconds(100)) return;
+            reported = now;
             J e{{"id", id}, {"event", "step"}, {"step", step}, {"norms", norms}, {"optimizers", names}, {"values", J::object()}, {"tracked", J::object()}};
             const auto& b = *tape.backend();
             for (auto& n : values) { const double v = b.sum_all(value_of(tape.tensor(n))); if (std::isfinite(v)) e["values"][n] = v; else e["values"][n] = nullptr; }
@@ -150,7 +172,11 @@ J run(const std::string& text, const J& id) {
             }
             for (auto& n : c->tracked) e["tracked"][n] = tensor_json<A>(b, value_of(tape.tensor(n)));
             reply(e);
-        });
+        }, [] { return stop_asked.load(); });
+        if (c->training.train && !keep.empty() && !own.empty() && own != keep) std::filesystem::copy_file(keep, own, std::filesystem::copy_options::overwrite_existing);
+        if (c->training.train && !c->save.empty()) a["saved_step"] = YAML::LoadFile(c->save)["step"].as<std::size_t>(0);
+        a["stopped"] = stop_asked.load(); a["trained"] = c->training.train;
+        B b; a["outputs"] = J::object(); for (auto& [n, v] : returned) a["outputs"][n] = tensor_json<A>(b, v);
     });
     a["log"] = log.str(); a["ok"] = ok; if (!ok) a["error"] = "backend '" + c->backend + "' is not compiled in"; return a;
 }
@@ -165,14 +191,26 @@ J catalog() {
     a["ok"] = true; return a;
 }
 
+// what a file holds, before it is used: its shape and cells, or why it does not fit
+J tensor_file(const J& r) {
+    Shape declared; for (auto& d : r.at("shape")) { if (d.is_string()) declared.emplace_back(d.get<std::string>()); else declared.emplace_back(d.get<std::int64_t>()); }
+    const TensorValue t = load_tensor_file(r.at("path").get<std::string>(), declared);
+    J a; a["shape"] = t.shape; a["sparse"] = t.sparse != nullptr; if (t.sparse) a["nonzeros"] = t.sparse->nnz(); a["ok"] = true;
+    std::vector<float> x; std::size_t n = 1; for (auto d : t.shape) n *= static_cast<std::size_t>(d);
+    if (n <= (std::size_t{1} << 24)) x = t.values();           // a preview only: a larger sparse tensor is not made dense for it
+    a["cut"] = n > kPreview; if (x.size() > kPreview) x.resize(kPreview);
+    J data = J::array(); for (float f : x) { if (std::isfinite(f)) data.push_back(f); else data.push_back(nullptr); } a["data"] = data; return a;
+}
+
 J answer(const J& r) {
     const std::string cmd = r.value("cmd", "");
     auto model = [&] { return r.contains("model") ? r["model"].dump() : r.value("text", ""); };
     if (cmd == "program") { std::shared_ptr<ModelConfig> base; if (r.contains("base") && r["base"].is_object()) base = ModelConfig::from_yaml(r["base"].dump()); return from_program(r.value("text", ""), dims_of(r), base.get()); }
     if (cmd == "model" || cmd == "yaml") return from_model(model(), cmd == "yaml");
     if (cmd == "compile") return compiled(model());
-    if (cmd == "run") return run(model(), r.value("id", J()));
+    if (cmd == "run") return run(model(), r);
     if (cmd == "catalog") return catalog();
+    if (cmd == "tensor") return tensor_file(r);
     throw std::invalid_argument("unknown request '" + cmd + "'");
 }
 
@@ -198,6 +236,7 @@ int main(int argc, char** argv) {
         if (!mode.empty()) return convert(mode, file, dims);
     } catch (const std::exception& e) { std::cerr << e.what() << "\n"; return 1; }
     answers(); std::cout.rdbuf(std::cerr.rdbuf());
+    std::signal(SIGTERM, [](int) { stop_asked = true; });        // a run ends after the current step; without a run the next end of input ends the process
     for (std::string line; std::getline(std::cin, line);) {
         if (line.empty()) continue;
         J r, a;

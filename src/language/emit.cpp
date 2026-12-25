@@ -409,6 +409,7 @@ std::map<std::string, std::string> camel_names(ModelConfig& c) {
         for (auto& o : c.operations) if (!(implicit_name(o.name) && uses[o.name] <= 1 && !named.count(o.name))) f(o.name);
         for (auto& l : c.losses) if (l.target) f(*l.target);
         for (auto& [k, _] : c.data) f(k);
+        for (auto& [k, _] : c.files) f(k);
     };
     each([&](const std::string& n) { if (good(n)) pick(n); });
     each([&](const std::string& n) { pick(n); });
@@ -427,6 +428,8 @@ std::map<std::string, std::string> camel_names(ModelConfig& c) {
     all(c.outputs); all(c.tracked); all(c.record); ren(c.training.watch);
     std::map<std::string, std::vector<std::vector<double>>> data; for (auto& [k, v] : c.data) { std::string n = k; ren(n); data.emplace(n, std::move(v)); }
     c.data = std::move(data);
+    { std::map<std::string, std::string> f; for (auto& [k, v] : c.files) { std::string n = k; ren(n); f.emplace(n, v); } c.files = std::move(f); }
+    { std::map<std::string, TensorValue> f; for (auto& [k, v] : c.tensors) { std::string n = k; ren(n); f.emplace(n, std::move(v)); } c.tensors = std::move(f); }
     if (!c.name.empty()) { c.name = camel(c.name); if (reserved().count(c.name)) c.name += "Model"; }
     for (auto it = to.begin(); it != to.end();) it = it->first == it->second ? to.erase(it) : std::next(it);
     return to;
@@ -464,11 +467,11 @@ Emitted to_program(const ModelConfig& c) { return Emitter(c).run(); }
 
 void carry_over(const ModelConfig& from, ModelConfig& to) {
     for (auto& [k, v] : from.axes) to.axes.emplace(k, v);          // the sizes given with the program win
-    to.backend = from.backend; to.data = from.data; to.save = from.save; to.resume = from.resume; to.dot = from.dot;
+    to.backend = from.backend; to.data = from.data; to.files = from.files; to.tensors = from.tensors; to.outputs_dir = from.outputs_dir; to.training.jit = from.training.jit; to.training.train = from.training.train; to.training.save_every = from.training.save_every; to.save = from.save; to.resume = from.resume; to.dot = from.dot;
     to.training.watch = from.training.watch; to.training.progress = from.training.progress;
     std::set<std::string> inputs; for (auto& i : from.inputs) inputs.insert(i.name);       // a loss target declared by the program only to have a name stays data, not an input of the graph
     std::set<std::string> read; for (auto& o : to.operations) read.insert(o.inputs.begin(), o.inputs.end());
-    std::erase_if(to.inputs, [&](const InputSpec& i) { return !inputs.count(i.name) && !read.count(i.name) && from.data.count(i.name) && std::any_of(to.losses.begin(), to.losses.end(), [&](const LossSpec& l) { return l.target == i.name; }); });
+    std::erase_if(to.inputs, [&](const InputSpec& i) { return !inputs.count(i.name) && !read.count(i.name) && (from.data.count(i.name) || from.files.count(i.name)) && std::any_of(to.losses.begin(), to.losses.end(), [&](const LossSpec& l) { return l.target == i.name; }); });
 }
 
 std::shared_ptr<ModelConfig> load_model(const std::string& path, const std::map<std::string, std::int64_t>& dims) {

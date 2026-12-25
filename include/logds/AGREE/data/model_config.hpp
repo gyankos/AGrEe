@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "logds/AGREE/data/loop_types.hpp"
+#include "logds/AGREE/data/tensor_file.hpp"
 #include "logds/AGREE/grad_engine/grad_clip.hpp"
 #include "logds/AGREE/utilities/params.hpp"
 #include "logds/AGREE/computation_graph/operands/structures/shape.hpp"
@@ -84,6 +85,9 @@ struct TrainingSpec {
     double max_norm = 0.5;
     std::string watch;     // tensor whose sum is printed in the log line
     bool progress = true;  // draw an indicators progress bar (only on a TTY)
+    bool train = true;     // false: only the forward pass (testing), with the parameters of `resume` when given: no loss gradient, no optimizer, no parameter changes
+    std::size_t save_every = 0;   // YAML `checkpoint: {save, every}`: the model being trained is written to `save` every so many steps (and at the end)
+    bool jit = false;      // run the graph the JIT compiled (the nodes named by losses, optimizers, outputs, track and watch are never fused away)
 };
 
 struct ModelConfig {
@@ -98,12 +102,17 @@ struct ModelConfig {
     std::optional<LoopConfig> loop;     // YAML `loop:` (absent = the defaults of LoopConfig)
     std::vector<std::string> record;    // nodes whose output is kept at every step (recurrence)
     std::vector<LossSpec> losses;
-    std::vector<std::string> outputs;    // YAML `outputs`, program `out: name`: tensors returned
+    std::vector<std::string> outputs;    // YAML `outputs`, program `out: name`: the tensors a run returns: ANY tensor of the graph, not only the nodes nobody reads
     std::vector<std::string> tracked;    // YAML `track`, program `track:`: tensors whose values are logged across steps
     std::vector<OptimizerSpec> optimizers;   // YAML `optimizer: {...}` (one) or `optimizers: [...]`, each {name: slow, type: AdamW, params, minimize} (or {name: AdamW}: the type is the name); the names are distinct; none and no loss = a forward-only model
     TrainingSpec training;
     std::optional<GradClip> grad_clip;   // YAML `grad_clip`: absent = the tape's default policy (GradClip{}: contribution 2, node 5)
     std::map<std::string, std::vector<std::vector<double>>> data;  // named matrices (inputs and targets)
+    // Where the cells of an input (or the first values of a parameter / state) come from, first match wins: `tensors` (given by the calling program), `files` (read when the model is loaded into a
+    // tape), `data` (written in the YAML), and for parameters and states `init`.
+    std::map<std::string, TensorValue> tensors;    // filled by a C++ caller: cfg->tensors["X"] = {.shape = {8, 2}, .dense = ...}
+    std::map<std::string, std::string> files;      // YAML `tensors: {X: path}`: .npy, .csv or a sparse .dims/.vals/.keys set (tensor_file.hpp); relative to the YAML file
+    std::string outputs_dir;                       // YAML `outputs_dir`: every tensor of `outputs` is also written there as NAME.npy
     std::string save, resume, dot;
 
     static std::shared_ptr<ModelConfig> from_file(const std::string& path);

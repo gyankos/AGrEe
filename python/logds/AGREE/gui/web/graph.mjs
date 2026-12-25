@@ -102,7 +102,7 @@ export class GraphEditor {
     if (s.edge) this.edit(m => { if (s.edge.feedback) { m.feedback = m.feedback.filter(f => f.state !== s.edge.to); } else m.operations.find(o => o.name === s.edge.to).inputs.splice(s.edge.slot, 1); this.tidy(m); });
     else { this.pos.delete(s.name); this.edit(m => { const n = s.name; for (const l of ['inputs', 'parameters', 'states', 'operations']) if (m[l]) m[l] = m[l].filter(x => x.name !== n);
       for (const o of m.operations || []) o.inputs = (o.inputs || []).filter(i => i !== n); if (m.losses) m.losses = m.losses.filter(l => l.node !== n && l.target !== n); m.feedback = (m.feedback || []).filter(f => f.state !== n && f.producer !== n);
-      for (const k of ['track', 'outputs', 'record']) if (m[k]) m[k] = m[k].filter(x => x !== n); this.setOptimizers(m, this.optimizers(m).map(o => ({ ...o, minimize: (o.minimize || []).filter(x => x !== n) })).filter(o => o.minimize.length)); if (m.data) delete m.data[n]; this.tidy(m); }); }
+      for (const k of ['track', 'outputs', 'record']) if (m[k]) m[k] = m[k].filter(x => x !== n); this.setOptimizers(m, this.optimizers(m).map(o => ({ ...o, minimize: (o.minimize || []).filter(x => x !== n) })).filter(o => o.minimize.length)); if (m.data) delete m.data[n]; if (m.tensors) delete m.tensors[n]; this.tidy(m); }); }
   }
   tidy(m) { if (!m.feedback?.length) { delete m.feedback; delete m.loop; delete m.record; } }
   renameNode(a, b) {
@@ -110,7 +110,7 @@ export class GraphEditor {
     this.rename({ [a]: b }); this.selected = { name: b };
     this.edit(m => { const r = x => x === a ? b : x; for (const l of ['inputs', 'parameters', 'states', 'operations']) for (const x of m[l] || []) { x.name = r(x.name); if (l === 'operations') { x.inputs = (x.inputs || []).map(r); if (x.parents) x.parents = x.parents.map(r); } }
       for (const l of m.losses || []) { l.node = r(l.node); if (l.target) l.target = r(l.target); } for (const f of m.feedback || []) { f.state = r(f.state); f.producer = r(f.producer); } for (const k of ['track', 'outputs', 'record']) if (m[k]) m[k] = m[k].map(r);
-      for (const o of this.optimizers(m)) if (o.minimize) o.minimize = o.minimize.map(r); if (m.data?.[a]) { m.data[b] = m.data[a]; delete m.data[a]; } });
+      for (const o of this.optimizers(m)) if (o.minimize) o.minimize = o.minimize.map(r); for (const k of ['data', 'tensors']) if (m[k]?.[a]) { m[k][b] = m[k][a]; delete m[k][a]; } });
   }
 
   // ---- palette
@@ -193,10 +193,10 @@ export class GraphEditor {
     const open = known.map((d, i) => d === null ? i : -1).filter(i => i >= 0); if (flat && open.length) { if (open.length > 1 && known[known.length - 1] === null) known[known.length - 1] = rows[0].length; const left = known.map((d, i) => d === null ? i : -1).filter(i => i >= 0), rest = known.reduce((a, d) => a * (d ?? 1), 1); left.forEach((i, k) => { known[i] = k ? 1 : flat.length / rest; }); }
     return { shape: known, data: flat };
   }
-  setCells(n, shape, data) { const w = shape.length > 1 ? shape.slice(1).reduce((a, b) => a * b, 1) : Math.max(1, data.length), rows = []; for (let i = 0; i < data.length; i += w) rows.push(data.slice(i, i + w)); this.edit(m => { (m.data ??= {})[n.name] = rows; }); }
+  setCells(n, shape, data) { const w = shape.length > 1 ? shape.slice(1).reduce((a, b) => a * b, 1) : Math.max(1, data.length), rows = []; for (let i = 0; i < data.length; i += w) rows.push(data.slice(i, i + w)); this.edit(m => { (m.data ??= {})[n.name] = rows; if (m.tensors) delete m.tensors[n.name]; }); }
   inspectCells(n, out) {
     const t = this.tensorOf(n), msg = h('p', { className: 'message' }), sized = () => t.shape.map(d => d ?? 4), fill = f => { const s = sized(); this.setCells(n, s, Array.from({ length: s.reduce((a, b) => a * b, 1) }, f)); };
-    out.push(h('h3', { textContent: n.kind === 'input' || n.kind === 'const' ? 'Cells' : 'First values' }));
+    out.push(h('h3', { textContent: n.kind === 'input' || n.kind === 'const' ? 'Cells' : 'First values' })); const file = this.model.tensors?.[n.name]; if (file) { out.push(h('p', { textContent: `Read from ${file}. Cells given here replace the file.` })); }
     if (t.data) {
       const total = t.shape.reduce((a, b) => a * b, 1);
       if (total !== t.data.length || t.shape.some(d => !Number.isInteger(d))) out.push(h('p', { className: 'message', textContent: `${t.data.length} cells do not fill [${t.shape.map(d => Number.isInteger(d) ? d : '?').join(', ')}].` }));
