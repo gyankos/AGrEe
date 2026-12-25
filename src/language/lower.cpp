@@ -76,7 +76,7 @@ private:
     std::map<std::string, Const> consts_;           // tensors written out with numbers only: their cells are known here
     std::map<std::string, IntShape> shapes_;        // tensors whose shape is known here
     std::map<double, std::string> scalar_consts_;   // one constant per number that a tensor literal needs as a tensor
-    std::set<std::string> axis_names_, summed_;     // names that are axis labels in an index list; the labels of the enclosing Σ
+    std::set<std::string> axis_names_, summed_, assigned_;     // names that are axis labels in an index list; the labels of the enclosing Σ and of the left-hand side
     std::string eq_name_;                           // `w = ...` where w is not declared: the diagnostic says `:=`
     bool no_const_name_ = false;
     int counter_ = 0;
@@ -299,27 +299,98 @@ private:
         return stack(c, std::move(stacked), hint);
     }
     static P::IdentContext* bare(P::IndexItemContext* it) { return it->ident() && !it->PLUS() && !it->MINUS() ? it->ident() : nullptr; }
-    // A[i,j] names axes; A[1,0], A[v], A[v+1], A[h,0] select cells: any item that is not a bare name, or names that all are declared values (and neither an axis name nor under a Σ)
-    bool selects(P::IndexListContext* il) const {
-        bool values = true;
-        for (auto* it : il->indexItem()) {
-            auto* n = bare(it); if (!n) return true;
-            const std::string name = n->getText(); values = values && (env_.count(name) || failed_.count(name)) && !axis_names_.count(name) && !summed_.count(name);     // failed_: only its cause is reported
+    // In T[...] a bare name is an axis label; anything else (1, v+1), and a declared tensor that is no axis name and no index of the statement, is a VALUE that selects along the axis
+    bool is_value(P::IndexItemContext* it) const {
+        auto* n = bare(it); if (!n) return true;
+        const std::string name = n->getText();
+        return (env_.count(name) || failed_.count(name)) && !axis_names_.count(name) && !summed_.count(name) && !assigned_.count(name);     // failed_: only its cause is reported
+    }
+    Val item(P::IndexListContext* il, P::IndexItemContext* it) {
+        if (it->expr()) return expr(it->expr(), nullptr);
+        if (it->ident()) {
+            Val x = lookup(il, it->ident()->getText());
+            if (it->INT()) { const double k = (it->MINUS() ? -1.0 : 1.0) * std::stod(it->INT()->getText()); if (x.scalar) x.s += k; else x = shift(x, k, nullptr); }
+            return x;
         }
-        return values;
+        Val x; x.scalar = true; x.s = std::stod(it->INT()->getText()); return x;
+    }
+    // a value known here: the positions it gives (a number: one, a constant vector: one per element)
+    std::optional<std::vector<double>> known_positions(const Val& v) const {
+        if (v.scalar) return std::vector<double>{v.s};
+        if (auto k = consts_.find(v.node); k != consts_.end() && k->second.shape.size() <= 1) return k->second.cells;
+        return std::nullopt;
+    }
+    void check_position(antlr4::ParserRuleContext* c, double x, std::size_t axis, const std::optional<IntShape>& shape) {
+        if (x < 0 || x != std::floor(x) || (shape && axis < shape->size() && x >= static_cast<double>((*shape)[axis]))) fail(c, std::format("{} is not a position of axis {}", x, axis));
+    }
+    // fixed positions of single axes: a Slice of one cell and a Squeeze per axis (index maps: a sparse tensor stays sparse, and no size is needed)
+    Val drop_axes(Val v, const std::vector<std::pair<std::size_t, double>>& fixed) {
+        std::optional<IntShape> shape = shape_of(v);
+        for (auto it = fixed.rbegin(); it != fixed.rend(); ++it) {           // the last axis first: the earlier ones keep their numbers
+            const auto d = static_cast<std::int64_t>(it->first), x = static_cast<std::int64_t>(it->second);
+            Val one = make("Slice", {v.node}, {{"dim", d}, {"start", x}, {"end", x + 1}}, v.labels, nullptr);
+            std::optional<Labels> labels = v.labels; if (labels) labels->erase(labels->begin() + d);
+            v = make("Squeeze", {one.node}, {{"axis", d}}, labels, nullptr);
+            if (shape) { shape->erase(shape->begin() + d); shapes_[v.node] = *shape; }
+        }
+        return v;
+    }
+    // A[i,0], A[i,h,k], A[0,v,k]: the names keep their axes, every value fixes one axis (a vector of m values: m axes)
+    Val mixed(P::IndexListContext* il, const Val& src) {
+        if (!src.labels) fail(il, "the number of axes of this tensor is not known here: give it a name with index labels first");
+        const std::size_t rank = src.labels->size(); const auto src_shape = shape_of(src);
+        struct Part { Val v; std::size_t axis, width; std::optional<std::vector<double>> known; };
+        std::vector<Part> parts; std::vector<std::size_t> kept; Labels labels; std::size_t axis = 0;
+        for (auto* it : il->indexItem()) {
+            if (!is_value(it)) { kept.push_back(axis++); labels.push_back(it->ident()->getText()); continue; }
+            Part p{item(il, it), axis, 1, std::nullopt};
+            p.known = known_positions(p.v);
+            if (p.known) p.width = p.known->size();
+            else if (auto sh = shape_of(p.v); sh && sh->size() == 1) p.width = static_cast<std::size_t>((*sh)[0]);
+            else if ((sh && sh->size() > 1) || (p.v.labels && !p.v.labels->empty())) fail(il, "next to axis names a value is a number, a scalar or a vector of known length (one position per axis)");
+            axis += p.width; parts.push_back(std::move(p));
+        }
+        if (axis != rank) fail(il, std::format("the index covers {} axes, the tensor has {} (a value covers one axis, a vector one per element)", axis, rank));
+        const bool all_known = std::all_of(parts.begin(), parts.end(), [](const Part& p) { return p.known.has_value(); });
+        Val r;
+        if (all_known) {
+            std::vector<std::pair<std::size_t, double>> fixed;
+            for (auto& p : parts) for (std::size_t j = 0; j < p.width; ++j) { check_position(il, (*p.known)[j], p.axis + j, src_shape); fixed.emplace_back(p.axis + j, (*p.known)[j]); }
+            r = drop_axes(src, fixed);
+        } else {                                                              // positions known at run time: their axes are moved to the front and gathered
+            IntShape perm; std::vector<Val> coords;
+            for (auto& p : parts) for (std::size_t j = 0; j < p.width; ++j) perm.push_back(static_cast<std::int64_t>(p.axis + j));
+            const std::size_t n = perm.size(); bool leading = true; for (std::size_t j = 0; j < n; ++j) leading = leading && perm[j] == static_cast<std::int64_t>(j);
+            for (auto a : kept) perm.push_back(static_cast<std::int64_t>(a));
+            Val from = src;
+            if (!leading) { from = make("Permute", {src.node}, {{"permutation", perm}}, Labels(rank, ""), nullptr); if (src_shape) { IntShape s; for (auto a : perm) s.push_back((*src_shape)[static_cast<std::size_t>(a)]); shapes_[from.node] = s; } }
+            Val idx;
+            if (parts.size() == 1) idx = parts[0].width == 1 && !(shape_of(parts[0].v) && shape_of(parts[0].v)->size() == 1) ? stack(il, {parts[0].v}, nullptr) : parts[0].v;
+            else {
+                for (auto& p : parts) {
+                    const auto sh = p.known ? std::nullopt : shape_of(p.v);
+                    if (p.known) for (double x : *p.known) { Val c; c.scalar = true; c.s = x; coords.push_back(c); }
+                    else if (sh && sh->size() == 1) for (std::size_t j = 0; j < p.width; ++j) { const IntShape one{1}; Val at = constant(one, {static_cast<double>(j)}, nullptr); Val e = make("GatherNd", {p.v.node, at.node}, {}, Labels{}, nullptr); shapes_[e.node] = IntShape{}; coords.push_back(e); }
+                    else coords.push_back(p.v);
+                }
+                idx = stack(il, std::move(coords), nullptr);
+            }
+            Val g = make("GatherNd", {from.node, idx.node}, {}, labels, nullptr);
+            if (src_shape) { IntShape s; for (auto a : kept) s.push_back((*src_shape)[a]); shapes_[g.node] = s; }
+            r = g;
+        }
+        r.labels = labels; r.indexed = true; return r;
     }
     Val select(P::IndexListContext* il, const Val& src) {     // GatherNd: the coordinates address the leading axes
         std::vector<Val> items;
-        for (auto* it : il->indexItem()) {
-            if (it->expr()) items.push_back(expr(it->expr(), nullptr));
-            else if (it->ident()) {
-                Val x = lookup(il, it->ident()->getText());
-                if (it->INT()) { const double k = (it->MINUS() ? -1.0 : 1.0) * std::stod(it->INT()->getText()); if (x.scalar) x.s += k; else x = shift(x, k, nullptr); }
-                items.push_back(x);
-            } else { Val x; x.scalar = true; x.s = std::stod(it->INT()->getText()); items.push_back(x); }
-        }
+        for (auto* it : il->indexItem()) items.push_back(item(il, it));
         const auto src_shape = shape_of(src);
         Val idx;
+        if (src.labels) {
+            std::vector<std::pair<std::size_t, double>> fixed; bool all_known = true;
+            for (auto& x : items) { const auto k = known_positions(x); if (!k || (!x.scalar && items.size() > 1 && k->size() != 1)) { all_known = false; break; } for (double p : *k) fixed.emplace_back(fixed.size(), p); }
+            if (all_known && fixed.size() < src.labels->size()) { for (auto& [d, p] : fixed) check_position(il, p, d, src_shape); return drop_axes(src, fixed); }
+        }
         const auto one = items.size() == 1 && !items[0].scalar ? shape_of(items[0]) : std::nullopt;
         const bool is_index = items.size() == 1 && !items[0].scalar && !(one && one->empty()) && !(items[0].labels && items[0].labels->empty());
         if (is_index) idx = items[0];                                    // a tensor of coordinates [k] (one cell) or [n, k] (n cells)
@@ -327,10 +398,7 @@ private:
             bool numbers = true;
             for (std::size_t d = 0; d < items.size(); ++d) {
                 const Val& x = items[d];
-                if (x.scalar) {
-                    if (x.s < 0 || x.s != std::floor(x.s) || (src_shape && d < src_shape->size() && x.s >= static_cast<double>((*src_shape)[d]))) fail(il, std::format("{} is not a position of axis {}", x.s, d));
-                    continue;
-                }
+                if (x.scalar) { check_position(il, x.s, d, src_shape); continue; }
                 numbers = false;
                 const auto s = shape_of(x);
                 if ((s && !s->empty()) || (x.labels && !x.labels->empty())) fail(il, "several coordinates are numbers or scalars; a tensor of coordinates stands alone: A[v]");
@@ -352,7 +420,7 @@ private:
     // ------------------------------------------------------------------------------------------------------------ body and loops
     void body(P::BodyContext* b) {
         for (auto* st : b->statement()) guard([&] {
-            line_ = static_cast<int>(st->getStart()->getLine()); statement_.clear(); eq_name_.clear(); summed_.clear();
+            line_ = static_cast<int>(st->getStart()->getLine()); statement_.clear(); eq_name_.clear(); summed_.clear(); assigned_.clear();
             if (st->expr()) { const std::string t = st->expr()->getText(); const auto p = t.find('='); if (p != std::string::npos && p && t[p - 1] != '<' && t[p - 1] != '>' && t[p - 1] != '!') eq_name_ = t.substr(0, p); if (!env_.count(eq_name_)) statement_ = eq_name_; }
             if (st->assignment()) statement_ = st->assignment()->lhs()->ident()->getText();
             if (st->loop()) loop(st->loop());
@@ -409,7 +477,7 @@ private:
         for (auto* il : lhs->indexList()) {
             if (is_time(il)) { timed = true; continue; }
             Labels ls; for (auto* it : il->indexItem()) { if (!bare(it)) fail(il, "an index of the left-hand side must be a name"); ls.push_back(it->ident()->getText()); }
-            out_labels = ls;
+            out_labels = ls; assigned_ = std::set<std::string>(ls.begin(), ls.end());
         }
         if (timed) {
             if (loops_.empty()) fail(lhs, "a time index needs an enclosing loop");
@@ -793,7 +861,9 @@ private:
             else if (ints.size() == 1) { if (colon_first) p.set("end", static_cast<std::int64_t>(std::stoll(ints[0]->getText()))); else p.set("start", static_cast<std::int64_t>(std::stoll(ints[0]->getText()))); }
             return make("Slice", {v.node}, p, v.labels, nullptr);
         }
-        if (selects(il)) return select(il, v);
+        const auto items = il->indexItem();      // returned by value: one copy, so that begin and end belong together
+        const auto values = std::count_if(items.begin(), items.end(), [&](P::IndexItemContext* it) { return is_value(it); });
+        if (values) return static_cast<std::size_t>(values) == items.size() ? select(il, v) : mixed(il, v);
         Labels ls;
         for (auto* it : il->indexItem()) ls.push_back(it->ident()->getText());
         if (v.labels && v.labels->size() != ls.size()) fail(il, std::format("{} axis labels for a tensor of {} axes", ls.size(), v.labels->size()));

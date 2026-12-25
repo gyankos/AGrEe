@@ -336,9 +336,10 @@ Tensors forward(const ModelConfig& base, const Weights& weights, const Tensors& 
     c->outputs = computed; drop_unavailable(*c);                           // without a target: what reads it (the losses) is left out
     c->outputs.clear(); for (auto& n : computed) c->tracked.push_back(n);
     std::ostringstream log; std::optional<EinsumEngineScope> scope; engine_scope(scope, engine);
+    Trainer<NdVec>::SparseOutputs keep;                                    // asking for them: a result an operator delivers sparse stays sparse
     run_from_config<StdBackend>(c, log, [&](std::size_t, GradientTape<NdVec>& tape, const std::vector<double>&) {
         for (auto& n : computed) r[n] = snapshot(tape, n);
-    });
+    }, nullptr, &keep);
     return r;
 }
 }  // namespace

@@ -403,3 +403,15 @@ TEST_CASE("tensors written out, values as indices and as operator lists", "[lang
         auto bad = compile(std::string("program t:\n") + body); INFO(body); CHECK(!bad.ok()); CHECK(diag(bad).find(what) != std::string::npos);
     }
 }
+
+TEST_CASE("sums over tensors of any rank, and index lists that mix axis names and values", "[language]") {
+    const std::string head = "program t:\nin: static A [i,j,k] static B [j,k,t,q] static C [q,n] static h int;\n";
+    auto p = compile(head + "Z := \\sum_{j} A[i,j,k] B[j,k,t,q] C[q,5]\n"); INFO(diag(p)); REQUIRE(p.ok());
+    CHECK(find_op(*p.config, "Z")->params.get_string("equation", "") == "ijk,jktq,q->iktq");
+    auto types = [](const ModelConfig& c) { std::vector<std::string> r; for (auto& o : c.operations) r.push_back(o.type); return r; };
+    CHECK(types(*p.config) == std::vector<std::string>{"Slice", "Squeeze", "EinsteinSum"}); round_trip(*p.config);
+    p = compile(head + "y := A[i,h,k]\n"); INFO(diag(p)); REQUIRE(p.ok()); CHECK(types(*p.config) == std::vector<std::string>{"Permute", "Reshape", "GatherNd"});
+    for (auto [body, what] : {std::pair{"y := A[i,0]\n", "covers 2 axes"}, {"y := C[q,-1]\n", "not a position"}}) {
+        auto bad = compile(head + body); INFO(body); INFO(diag(bad)); CHECK(!bad.ok()); CHECK(diag(bad).find(what) != std::string::npos);
+    }
+}

@@ -12,6 +12,7 @@ Expression notation is the preferred form and composes freely in a one-liner (`l
 | `[h, 0]`, `[1,2,3; 4,5,6]`, `\begin{bmatrix} 1 & 2 \\ 3 & 4 \end{bmatrix}` (numbers, sizes of axes, constants) | a constant tensor: a `gradless` parameter with its cells | `;` separates the rows |
 | `[A[v], A[v+1]]`, `[h, 0]` with `h` an input (tensors) | Stack (rows of rows: Stack of Stacks) | one more leading axis |
 | `A[1,0]`, `A[1]`, `A[h,0]`, `A[v]`, `A[v+1]`, `A[I]` | GatherNd: the values address the leading axes (all of them: one cell; fewer: a sub-tensor; `I [n,k]`: n of them). A sparse `A` is not expanded | indices start at 0 |
+| `A[i,0]`, `C[q,5]`, `A[i,h,k]`, `A[v,j]` (axis names and values in one index, any rank) | the value positions are read out, the named axes stay: Slice + Squeeze for positions known when compiled (a sparse `A` stays sparse when run without the JIT), GatherNd for run-time values | a vector covers one axis per element; the items cover exactly the rank of `A` |
 | `Σ T`, `Σ_j T[i,j]`, `Π`, `max_i`, `min_i` (one tensor) | Aggregate SUM / PRODUCT / MAX / MIN | `retained_axes` = the axes whose label is not reduced; no label = all axes |
 | `A + B + …` | CellWiseSum | – |
 | `A ⊙ B ⊙ …`, `A · B` (tensors) | HadamardProduct | – |
@@ -30,7 +31,7 @@ Expression notation is the preferred form and composes freely in a one-liner (`l
 | `T[d; a:b]` | Slice | `dim=d`, `start=a`, `end=b` |
 | `GatherNd(S, I)`, `OneHot(T; depth=k)`, `Reshape`, `Squeeze`, `Stack`, `Softmax`, `Conv1D`, `Linear`, `ReLU`, `LeakyReLU`, `GELU`, `SiLU`, `Logit`, `EinsteinSum(…; equation=…)`, … | by name | the `;` list; any catalogue operator can be called this way |
 
-**Axis names or values** in `T[…]`: a bare name is an axis label (`W[h,m]`), also when a tensor has the same name (`h`). The list selects cells when an item is not a bare name (`1`, `v+1`), or when every item is a declared tensor or constant that is no axis name and no index of an enclosing Σ. A numeric input (`in: static h int`) is a value that is given at run time; the size of a named axis is a value when it is known where the program is compiled (`dims`, `sizes=`).
+**Axis names or values** in `T[…]`: a bare name is an axis label (`W[h,m]`), also when a tensor has the same name (`h`). An item is a value when it is not a bare name (`1`, `v+1`), or when it names a declared tensor or constant that is no axis name, no index of an enclosing Σ and no index of the left-hand side. A list of values only selects cells; a list with both keeps the named axes and can be a factor of a sum (`Z := Σ_j A[i,j,k] B[j,k,t,q] C[q,5]` sums `j`; write `Σ_{j,k,q}` to sum more). A numeric input (`in: static h int`) is a value that is given at run time; the size of a named axis is a value when it is known where the program is compiled (`dims`, `sizes=`).
 
 **Lists as operator parameters** take names: `Reshape(A; new_shape=s)` with `s := [3,2]`, `new_shape=[n, 2]`, `OneHot(x; depth=k)`. They must be known at compile time (they decide shapes).
 

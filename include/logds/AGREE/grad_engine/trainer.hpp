@@ -41,6 +41,8 @@ public:
         if (specs.empty() && !cfg_->losses.empty()) specs.emplace_back();   // losses without an optimizer: the default one
         if (!cfg_->training.train) specs.clear();
         tape = loader_->load(cfg_->training.jit);
+        // who asked for sparse outputs gets them: a sink keeps the layout its operator delivers (without this a sink is made dense)
+        if constexpr (LayoutOps<A>::kSparse) if (sparse_outputs_) tape->set_default_sink_layouts(kDenseOnly | layout_bit(Layout::Coo));
         std::map<std::string, A> feed;
         typename GradientTape<A>::SparseInputMap sparse;   // inputs that came as sparse tensors are bound as they are
         std::set<std::string> read; for (auto& o : cfg_->operations) read.insert(o.inputs.begin(), o.inputs.end());

@@ -200,3 +200,31 @@ TEST_CASE("pipeline: cells selected by values, tensors written out and sums writ
     REQUIRE(pipeline::cells_of(*r["y"]) == std::vector<float>{7, 0});
     REQUIRE(pipeline::cells_of(*r["row"]) == std::vector<float>{7, 0, 0});
 }
+
+TEST_CASE("pipeline: axis names and values mixed in one index, on tensors of rank 3 and 4", "[pipeline]") {
+    const auto dir = fs::temp_directory_path() / "logds_pipeline_mixed"; fs::remove_all(dir); fs::create_directories(dir);
+    std::ofstream(dir / "m.agree") << "program m:\nin: static A [i,j,k] static B [j,k,t,q] static C [q,n] static h int static v [2];\n"
+                                      "Z := Σ_j A[i,j,k] B[j,k,t,q] C[q,1]\nmid := A[i,h,k]\nlast := A[i,j,h+1]\ntwo := A[i,v]\nfront := A[h,j,k]\nfixed := A[i,2,k]\nout: Z\n     mid\n     last\n     two\n     front\n     fixed\n";
+    const IntShape sa{2, 3, 4}, sb{3, 4, 2, 3}, sc{3, 2};
+    auto ramp = [](std::size_t n, int m) { std::vector<float> c(n); for (std::size_t x = 0; x < n; ++x) c[x] = static_cast<float>(static_cast<int>((x * 7) % static_cast<std::size_t>(m)) - m / 2); return c; };
+    const auto a = ramp(24, 11), b = ramp(72, 5), c = ramp(6, 7);
+    const pipeline::Tensors in{{"A", pipeline::dense(sa, a)}, {"B", pipeline::dense(sb, b)}, {"C", pipeline::dense(sc, c)}, {"h", pipeline::dense({}, {1.f})}, {"v", pipeline::dense({2}, {2.f, 3.f})}};
+    for (const bool jit : {true, false}) {
+        const auto r = pipeline::load((dir / "m.agree").string(), {.jit = jit}).fit(in)(in);
+        std::vector<float> z, mid, last, two, front, fixed;
+        for (int i = 0; i < 2; ++i) for (int k = 0; k < 4; ++k) for (int t = 0; t < 2; ++t) for (int q = 0; q < 3; ++q) {
+            float s = 0; for (int j = 0; j < 3; ++j) s += a[(i * 3 + j) * 4 + k] * b[((j * 4 + k) * 2 + t) * 3 + q] * c[q * 2 + 1];
+            z.push_back(s);
+        }
+        for (int i = 0; i < 2; ++i) { for (int k = 0; k < 4; ++k) { mid.push_back(a[(i * 3 + 1) * 4 + k]); fixed.push_back(a[(i * 3 + 2) * 4 + k]); } for (int j = 0; j < 3; ++j) last.push_back(a[(i * 3 + j) * 4 + 2]); two.push_back(a[(i * 3 + 2) * 4 + 3]); }
+        for (int j = 0; j < 3; ++j) for (int k = 0; k < 4; ++k) front.push_back(a[(3 + j) * 4 + k]);
+        INFO(jit);
+        CHECK(pipeline::cells_of(*r["Z"]) == z); CHECK(pipeline::cells_of(*r["mid"]) == mid); CHECK(pipeline::cells_of(*r["last"]) == last);
+        CHECK(pipeline::cells_of(*r["two"]) == two); CHECK(pipeline::cells_of(*r["front"]) == front); CHECK(pipeline::cells_of(*r["fixed"]) == fixed);
+    }
+    // a sparse tensor at a fixed position stays sparse
+    std::ofstream(dir / "s.agree") << "program s:\nin: static X [r,c,d];\ny := X[r,1,d]\nout: y\n";
+    const auto X = pipeline::sparse({2, 3, 4}, {0, 1, 2, 1, 0, 0, 1, 1, 3}, {5, 6, 7});
+    const auto y = pipeline::load((dir / "s.agree").string(), {.jit = false}).fit({{"X", X}})({{"X", X}})["y"];   // the JIT runs index maps in place, on dense buffers
+    CHECK(pipeline::is_sparse(*y)); CHECK(pipeline::cells_of(*y) == std::vector<float>{0, 0, 5, 0, 0, 0, 0, 7});
+}
