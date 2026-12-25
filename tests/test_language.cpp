@@ -370,3 +370,36 @@ TEST_CASE("a test runs without the target of a loss written as an expression", "
     CHECK(c->operations.size() > 1);                                                             // the caller's model is not changed
     c->outputs = {"loss"}; CHECK_THROWS_WITH(run_from_config<StdBackend>(c, log), Catch::Matchers::ContainsSubstring("needs the input 'y'"));
 }
+
+TEST_CASE("a sum over a product of any number of indexed tensors is ONE EinsteinSum, however it is bracketed", "[language]") {
+    const std::string head = "program t:\nin: static A [i,k] static B [k,l] static C [l,j] static S [n,n];\n";
+    for (const char* e : {"Σ_{k,l} A[i,k] B[k,l] C[l,j]", "Σ_k A[i,k] Σ_l B[k,l] C[l,j]", "Σ_l (Σ_k A[i,k] B[k,l]) C[l,j]", "Σ_k Σ_l (A[i,k] B[k,l]) C[l,j]", "Σ_{k,l} A B C", "\\sum_{k,l} A[i,k] B[k,l] C[l,j]"}) {
+        auto p = compile(head + "Y := " + e + "\n"); INFO(e); INFO(diag(p)); REQUIRE(p.ok());
+        REQUIRE(p.config->operations.size() == 1); CHECK(p.config->operations[0].type == "EinsteinSum");
+        CHECK(p.config->operations[0].params.get_string("equation", "") == "ik,kl,lj->ij"); round_trip(*p.config);
+    }
+    auto p = compile(head + "t := Σ_n S[n,n]\n"); INFO(diag(p)); REQUIRE(p.ok()); CHECK(find_op(*p.config, "t")->params.get_string("equation", "") == "nn->"); round_trip(*p.config);
+    p = compile(head + "R := Σ_i A[i,k] Σ_i A[i,k]\n"); INFO(diag(p)); REQUIRE(p.ok());     // the inner i is its own index
+    CHECK(find_op(*p.config, "R")->params.get_string("equation", "") == "ab,cb->b"); round_trip(*p.config);
+    p = compile(head + "c := A = 1\n"); INFO(diag(p)); REQUIRE(p.ok()); CHECK(find_op(*p.config, "c")->params.get_string("mode", "") == "="); round_trip(*p.config);
+}
+
+TEST_CASE("tensors written out, values as indices and as operator lists", "[language]") {
+    const std::string matrix = "program t:\nin: static h int;\nA := \\begin{bmatrix}\n1 & 2 & 3 \\\\\n4 & 5 & 6\n\\end{bmatrix};\n";
+    auto p = compile(matrix + "v := [h,0];\nw := [A[v], A[v+1]];\n"); INFO(diag(p)); REQUIRE(p.ok()); const auto& c = *p.config;
+    REQUIRE(c.data.count("A")); CHECK(c.data.at("A") == std::vector<std::vector<double>>{{1, 2, 3}, {4, 5, 6}});
+    CHECK(find_op(c, "v")->type == "Stack"); CHECK(find_op(c, "w")->type == "Stack");
+    CHECK(std::count_if(c.operations.begin(), c.operations.end(), [](const OpSpec& o) { return o.type == "GatherNd"; }) == 2);
+    round_trip(c);
+    p = compile("program t:\nA := [1,2,3; 4,5,6]\nr := A[1]\ns := [3,2]\nk := 4\nq := Reshape(A; new_shape=s)\nf := Reshape(A; new_shape=[k, 2])\no := OneHot(s; depth=k)\nP := [[1,0];[0,1]]\n");
+    INFO(diag(p)); REQUIRE(p.ok()); const auto& d = *p.config;
+    CHECK(d.data.at("P") == std::vector<std::vector<double>>{{1, 0}, {0, 1}}); CHECK(find_op(d, "q")->params.get_ints("new_shape", {}) == Ints{3, 2});
+    CHECK(find_op(d, "f")->params.get_ints("new_shape", {}) == Ints{4, 2}); CHECK(find_op(d, "o")->params.get_int("depth", 0) == 4);
+    // an axis name stays an axis label, even next to a tensor of the same name; a named size used as a value is a number
+    p = compile("program t:\nin: static W [h,m] static x [m];\nstates: zero h [h];\nrecurrent loop\nh[t] := tanh(Σ_m W[h,m] x[m] + h[t-1])\nend loop\n", {{"h", 2}, {"m", 3}});
+    INFO(diag(p)); REQUIRE(p.ok()); CHECK(std::none_of(p.config->operations.begin(), p.config->operations.end(), [](const OpSpec& o) { return o.type == "GatherNd"; }));
+    p = compile("program t:\nin: static W [h,m];\nv := [h, 0]\n", {{"h", 2}}); INFO(diag(p)); REQUIRE(p.ok()); CHECK(p.config->data.at("v") == std::vector<std::vector<double>>{{2, 0}});
+    for (auto [body, what] : {std::pair{"w = [1]\n", ":="}, {"A := [1,2;3,4]\nb := A[2,0]\n", "not a position"}, {"A := [1,2;3]\n", "row 2"}, {"v := [1,0]\nA := [1,2;3,4]\nb := A[v,1]\n", "stands alone"}}) {
+        auto bad = compile(std::string("program t:\n") + body); INFO(body); CHECK(!bad.ok()); CHECK(diag(bad).find(what) != std::string::npos);
+    }
+}

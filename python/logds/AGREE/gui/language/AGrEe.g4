@@ -23,7 +23,8 @@ dim          : INT | ident ;
 
 // ---------------------------------------------------------------------------------------------------------------- body
 body         : (statement | NL)* ;
-statement    : assignment NL+ | expr NL+ | loop ;
+statement    : assignment stmtEnd | expr stmtEnd | loop ;
+stmtEnd      : (';' NL*)? NL+ | ';' ;                              // a closing `;` is optional; it also separates two statements of one line
 assignment   : lhs ASSIGN NL* expr ;
 lhs          : ident ('[' indexList ']')* ;
 loop         : (FIXPOINT | RECURRENT) WARM_START? LOOP (TOL number)? (FOR STEPS INT)? (DO STEPS)? NL+
@@ -52,7 +53,7 @@ powExpr      : postfix (SUP2 | '^' powArg)? ;                  // x², e^x -> Ex
 powArg       : INT | FLOAT | ident | '{' expr '}' ;
 postfix      : atom ('[' indexList ']')* ;                    // time index and axis labels: h[t-1][j] ; slice: T[dim; start:end]
 indexList    : indexItem (',' indexItem)* (';' sliceSpec)? ;
-indexItem    : ident ((PLUS | MINUS) INT)? | INT ;
+indexItem    : ident ((PLUS | MINUS) INT)? | INT | expr ;          // an axis name (A[i,j], h[t-1]) or a VALUE that selects cells: A[1,0], A[v], A[v+1], A[h,0] (decided when lowering)
 sliceSpec    : INT? ':' INT? ;
 
 atom         : number                                          # Num
@@ -64,14 +65,17 @@ atom         : number                                          # Num
              | BAR NL* expr NL* BAR                            # Abs
              | '(' NL* expr NL* ')'                            # Paren
              | '[' expr ']' '_' '{' signedNum '}' '^' '{' signedNum '}'   # ClipBracket
+             | '[' NL* exprRow (';' NL* exprRow)* NL* ']'          # Literal   // a tensor written out: [h, 0], [A[v], A[v+1]], [1,2,3; 4,5,6]
              ;
+exprRow      : expr (',' NL* expr)* NL* ;
 fn           : LN | LOG2 | LOG10 | TANH ;
 callArgs     : exprList (';' paramList?)? | ';' paramList? ;
 exprList     : expr (',' NL* expr)* ;
 paramList    : param (',' NL* param)* ;
 param        : name=paramName '=' paramValue ;
-paramValue   : signedNum | STRING | paramName | TRUE | FALSE | '[' (signedNum (',' signedNum)*)? ']' | cmpOp ;
-cmpOp        : GT | GE | LT | LE | EQ | NE ;
+paramValue   : signedNum | STRING | paramName | TRUE | FALSE | '[' (listItem (',' listItem)*)? ']' | cmpOp ;
+listItem     : signedNum | paramName ;                             // a name: a size, a number or a constant vector
+cmpOp        : GT | GE | LT | LE | EQ | '=' | NE ;                  // '=' is also the token of `name=value`, so EQ alone never matches a single `=`
 sub          : '_' (ident | number | '{' (ident | number) '}') ;
 signedNum    : MINUS? number ;
 number       : INT | FLOAT ;
@@ -108,7 +112,7 @@ TAND: '∧\u0303' | '\\tilde\\wedge';  TOR: '∨\u0303' | '\\tilde\\vee';  LAND:
 ODOT: '⊙' | '\\odot';  CDOT: '·' | '\\cdot' | '*';  DIV: '/';  PLUS: '+';  MINUS: '-';
 SQRT: '√' | '\\sqrt';  LN: 'ln' | '\\ln';  LOG2: 'log₂' | '\\log_2' | '\\log_{2}';  LOG10: 'log₁₀' | '\\log_{10}';  TANH: 'tanh' | '\\tanh';
 SUP2: '²';  BAR: '|' | '\\lvert' | '\\rvert';
-GE: '>=' | '≥' | '\\ge';  LE: '<=' | '≤' | '\\le';  NE: '!=' | '≠' | '\\ne';  EQ: '==' | '=';  GT: '>';  LT: '<';
+GE: '>=' | '≥' | '\\ge';  LE: '<=' | '≤' | '\\le';  NE: '!=' | '≠' | '\\ne';  EQ: '==';  GT: '>';  LT: '<';
 ASSIGN: ':=' | '≔';
 
 STRING : '"' (~["\r\n])* '"' ;

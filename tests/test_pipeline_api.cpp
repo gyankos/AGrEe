@@ -175,3 +175,28 @@ TEST_CASE("pipeline: sparse parameters under two optimizers", "[pipeline][sparse
         for (const char* p : {"W", "V"}) { INFO(p); REQUIRE(pipeline::is_sparse(a.weights[p])); REQUIRE(near(pipeline::cells_of(a.weights[p]), pipeline::cells_of(b.weights[p]), 1e-4f)); }
     }
 }
+
+TEST_CASE("pipeline: cells selected by values, tensors written out and sums written as mathematics", "[pipeline]") {
+    const auto dir = fs::temp_directory_path() / "logds_pipeline_select"; fs::remove_all(dir); fs::create_directories(dir);
+    std::ofstream(dir / "s.agree") << "program s:\nin: static h int;\npar: rand with seed 3 W [2,3];\nM := [1,2,3; 4,5,6]\nv := [h,0]\nw := [M[v], M[v+1]]\nu := [W[v], W[v+1], W[1,2]]\nloss := Σ (u - [1,5,2])²\nq := Σ_{i,j} M[i,j] W[i,j]\nout: AdamW(loss){lr=0.2, weight_decay=0}\n     w\n     u\n     q\n     M\ntraining with 200 steps\n";
+    const auto H = pipeline::dense({}, {0.f});
+    for (const bool jit : {true, false})
+        for (const char* engine : {"auto", "legacy"}) {
+            INFO(jit << " " << engine);
+            const auto trained = pipeline::load((dir / "s.agree").string(), {.engine = engine, .jit = jit}).fit({{"h", H}});
+            const auto r = trained({{"h", H}});
+            REQUIRE(pipeline::cells_of(*r["w"]) == std::vector<float>{1, 5});
+            REQUIRE(pipeline::cells_of(*r["M"]) == std::vector<float>{1, 2, 3, 4, 5, 6});
+            const auto u = pipeline::cells_of(*r["u"]);
+            for (std::size_t i = 0; i < 3; ++i) REQUIRE(std::abs(u[i] - std::vector<float>{1, 5, 2}[i]) < 1e-2f);
+            float q = 0; const auto W = pipeline::cells_of(trained.weights["W"]); for (std::size_t i = 0; i < 6; ++i) q += W[i] * static_cast<float>(i + 1);
+            REQUIRE(std::abs(pipeline::cells_of(*r["q"])[0] - q) < 1e-3f);
+        }
+    // a sparse source is gathered without being expanded
+    std::ofstream(dir / "g.agree") << "program g:\nin: static X [r,c];\ny := [X[1,0], X[0,1]]\nrow := X[1]\nout: y\n     row\n";
+    const auto X = pipeline::sparse({2, 3}, {1, 0, 0, 2}, {7, 9});
+    const auto m = pipeline::load((dir / "g.agree").string()).fit({{"X", X}});
+    const auto r = m({{"X", X}});
+    REQUIRE(pipeline::cells_of(*r["y"]) == std::vector<float>{7, 0});
+    REQUIRE(pipeline::cells_of(*r["row"]) == std::vector<float>{7, 0, 0});
+}

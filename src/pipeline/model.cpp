@@ -322,16 +322,22 @@ Tensors forward(const ModelConfig& base, const Weights& weights, const Tensors& 
     for (auto& i : c->inputs) if (inputs.count(i.name)) c->tensors.erase(i.name);
     give(*c, inputs);
     for (auto& [n, t] : weights.all()) { c->files.erase(n); c->tensors[n] = value_for(*t); }
-    for (auto& n : wanted) {
-        const bool computed = std::any_of(c->operations.begin(), c->operations.end(), [&](const OpSpec& o) { return o.name == n; });
-        if (!computed) throw std::out_of_range("the model computes no tensor called '" + n + "'");
+    Tensors r; std::vector<std::string> computed;
+    for (auto& n : wanted) {                                               // a tensor that is not computed (a weight, an input, a constant) is returned as it was given
+        if (std::any_of(c->operations.begin(), c->operations.end(), [&](const OpSpec& o) { return o.name == n; })) { computed.push_back(n); continue; }
+        if (auto w = weights.all().find(n); w != weights.all().end()) r[n] = w->second;
+        else if (auto i = inputs.find(n); i != inputs.end()) r[n] = i->second;
+        else if (auto d = c->data.find(n); d != c->data.end() && std::any_of(c->parameters.begin(), c->parameters.end(), [&](const ParamSpec& p) { return p.name == n; })) {
+            std::vector<float> cells; for (auto& row : d->second) cells.insert(cells.end(), row.begin(), row.end());
+            r[n] = dense(std::find_if(c->parameters.begin(), c->parameters.end(), [&](const ParamSpec& p) { return p.name == n; })->shape, std::move(cells));
+        } else throw std::out_of_range("the model has no tensor called '" + n + "'");
     }
-    c->outputs = wanted; drop_unavailable(*c);                             // without a target: what reads it (the losses) is left out
-    c->outputs.clear(); for (auto& n : wanted) c->tracked.push_back(n);
-    Tensors r;
+    if (computed.empty()) return r;
+    c->outputs = computed; drop_unavailable(*c);                           // without a target: what reads it (the losses) is left out
+    c->outputs.clear(); for (auto& n : computed) c->tracked.push_back(n);
     std::ostringstream log; std::optional<EinsumEngineScope> scope; engine_scope(scope, engine);
     run_from_config<StdBackend>(c, log, [&](std::size_t, GradientTape<NdVec>& tape, const std::vector<double>&) {
-        for (auto& n : wanted) r[n] = snapshot(tape, n);
+        for (auto& n : computed) r[n] = snapshot(tape, n);
     });
     return r;
 }

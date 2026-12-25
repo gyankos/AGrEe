@@ -42,6 +42,8 @@ public:
 
     virtual std::any visitStatement(AGrEeParser::StatementContext *context) = 0;
 
+    virtual std::any visitStmtEnd(AGrEeParser::StmtEndContext *context) = 0;
+
     virtual std::any visitAssignment(AGrEeParser::AssignmentContext *context) = 0;
 
     virtual std::any visitLhs(AGrEeParser::LhsContext *context) = 0;
@@ -106,6 +108,10 @@ public:
 
     virtual std::any visitClipBracket(AGrEeParser::ClipBracketContext *context) = 0;
 
+    virtual std::any visitLiteral(AGrEeParser::LiteralContext *context) = 0;
+
+    virtual std::any visitExprRow(AGrEeParser::ExprRowContext *context) = 0;
+
     virtual std::any visitFn(AGrEeParser::FnContext *context) = 0;
 
     virtual std::any visitCallArgs(AGrEeParser::CallArgsContext *context) = 0;
@@ -117,6 +123,8 @@ public:
     virtual std::any visitParam(AGrEeParser::ParamContext *context) = 0;
 
     virtual std::any visitParamValue(AGrEeParser::ParamValueContext *context) = 0;
+
+    virtual std::any visitListItem(AGrEeParser::ListItemContext *context) = 0;
 
     virtual std::any visitCmpOp(AGrEeParser::CmpOpContext *context) = 0;
 

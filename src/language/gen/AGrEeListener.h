@@ -50,6 +50,9 @@ public:
   virtual void enterStatement(AGrEeParser::StatementContext *ctx) = 0;
   virtual void exitStatement(AGrEeParser::StatementContext *ctx) = 0;
 
+  virtual void enterStmtEnd(AGrEeParser::StmtEndContext *ctx) = 0;
+  virtual void exitStmtEnd(AGrEeParser::StmtEndContext *ctx) = 0;
+
   virtual void enterAssignment(AGrEeParser::AssignmentContext *ctx) = 0;
   virtual void exitAssignment(AGrEeParser::AssignmentContext *ctx) = 0;
 
@@ -146,6 +149,12 @@ public:
   virtual void enterClipBracket(AGrEeParser::ClipBracketContext *ctx) = 0;
   virtual void exitClipBracket(AGrEeParser::ClipBracketContext *ctx) = 0;
 
+  virtual void enterLiteral(AGrEeParser::LiteralContext *ctx) = 0;
+  virtual void exitLiteral(AGrEeParser::LiteralContext *ctx) = 0;
+
+  virtual void enterExprRow(AGrEeParser::ExprRowContext *ctx) = 0;
+  virtual void exitExprRow(AGrEeParser::ExprRowContext *ctx) = 0;
+
   virtual void enterFn(AGrEeParser::FnContext *ctx) = 0;
   virtual void exitFn(AGrEeParser::FnContext *ctx) = 0;
 
@@ -163,6 +172,9 @@ public:
 
   virtual void enterParamValue(AGrEeParser::ParamValueContext *ctx) = 0;
   virtual void exitParamValue(AGrEeParser::ParamValueContext *ctx) = 0;
+
+  virtual void enterListItem(AGrEeParser::ListItemContext *ctx) = 0;
+  virtual void exitListItem(AGrEeParser::ListItemContext *ctx) = 0;
 
   virtual void enterCmpOp(AGrEeParser::CmpOpContext *ctx) = 0;
   virtual void exitCmpOp(AGrEeParser::CmpOpContext *ctx) = 0;

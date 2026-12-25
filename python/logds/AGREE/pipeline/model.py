@@ -42,7 +42,7 @@ def tensor(value, rank=2):
     if isinstance(value, (str, os.PathLike)): return _core.load_tensor(os.fspath(value), rank)
     if hasattr(value, 'tocoo'):                                                  # SciPy sparse, without importing SciPy
         c = value.tocoo(); return sparse(np.stack([c.row, c.col], 1), c.data, c.shape)
-    return _core.dense_tensor(np.ascontiguousarray(value, np.float32))
+    return _core.dense_tensor(np.require(value, np.float32, 'C'))      # a number keeps shape () (ascontiguousarray makes it (1,))
 
 
 def sparse(coords, values, shape):

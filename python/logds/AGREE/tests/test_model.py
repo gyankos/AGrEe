@@ -139,3 +139,15 @@ class ModelApi(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_cells_by_values_and_sums_written_as_mathematics():
+    m = agree.compile('program p:\nin: static h int static B [k,l];\nA := \\begin{bmatrix}\n1 & 2 & 3 \\\\\n4 & 5 & 6\n\\end{bmatrix};\n'
+                      'v := [h,0];\nw := [A[v], A[v+1]];\nY := Σ_k A[i,k] Σ_l B[k,l] B[j,l]\nout: w\n     Y\n     A\n')
+    B = np.arange(12, dtype=np.float32).reshape(3, 4) / 10
+    h = np.float32(0)
+    r = m.fit(h=h, B=B)(h=h, B=B)
+    a = np.array([[1, 2, 3], [4, 5, 6]], np.float32)
+    assert r['w'].numpy().tolist() == [1, 5]
+    assert r['A'].numpy().tolist() == a.tolist()
+    np.testing.assert_allclose(r['Y'].numpy(), a @ B @ B.T, rtol=1e-6)

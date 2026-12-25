@@ -52,6 +52,9 @@ public:
   virtual void enterStatement(AGrEeParser::StatementContext * /*ctx*/) override { }
   virtual void exitStatement(AGrEeParser::StatementContext * /*ctx*/) override { }
 
+  virtual void enterStmtEnd(AGrEeParser::StmtEndContext * /*ctx*/) override { }
+  virtual void exitStmtEnd(AGrEeParser::StmtEndContext * /*ctx*/) override { }
+
   virtual void enterAssignment(AGrEeParser::AssignmentContext * /*ctx*/) override { }
   virtual void exitAssignment(AGrEeParser::AssignmentContext * /*ctx*/) override { }
 
@@ -148,6 +151,12 @@ public:
   virtual void enterClipBracket(AGrEeParser::ClipBracketContext * /*ctx*/) override { }
   virtual void exitClipBracket(AGrEeParser::ClipBracketContext * /*ctx*/) override { }
 
+  virtual void enterLiteral(AGrEeParser::LiteralContext * /*ctx*/) override { }
+  virtual void exitLiteral(AGrEeParser::LiteralContext * /*ctx*/) override { }
+
+  virtual void enterExprRow(AGrEeParser::ExprRowContext * /*ctx*/) override { }
+  virtual void exitExprRow(AGrEeParser::ExprRowContext * /*ctx*/) override { }
+
   virtual void enterFn(AGrEeParser::FnContext * /*ctx*/) override { }
   virtual void exitFn(AGrEeParser::FnContext * /*ctx*/) override { }
 
@@ -165,6 +174,9 @@ public:
 
   virtual void enterParamValue(AGrEeParser::ParamValueContext * /*ctx*/) override { }
   virtual void exitParamValue(AGrEeParser::ParamValueContext * /*ctx*/) override { }
+
+  virtual void enterListItem(AGrEeParser::ListItemContext * /*ctx*/) override { }
+  virtual void exitListItem(AGrEeParser::ListItemContext * /*ctx*/) override { }
 
   virtual void enterCmpOp(AGrEeParser::CmpOpContext * /*ctx*/) override { }
   virtual void exitCmpOp(AGrEeParser::CmpOpContext * /*ctx*/) override { }

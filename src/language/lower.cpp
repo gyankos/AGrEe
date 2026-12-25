@@ -36,7 +36,8 @@ struct Val {
 
 class Lowerer {
 public:
-    Lowerer(const std::map<std::string, std::int64_t>& dims, Sizes when, Program& prog) : dims_(dims), when_(when), diags_(prog.diagnostics), lines_(prog.lines) {
+    Lowerer(const std::map<std::string, std::int64_t>& dims, Sizes when, Program& prog, std::set<std::string> written) : dims_(dims), when_(when), diags_(prog.diagnostics), lines_(prog.lines), written_(std::move(written)) {
+        for (auto& [k, v] : dims_) axis_names_.insert(k);
         for (auto& e : Catalog::instance().entries()) {
             by_name_[e.name] = e;
             for (auto& a : e.aliases) by_name_[a] = e;
@@ -61,6 +62,7 @@ private:
     const Sizes when_;
     std::vector<Diagnostic>& diags_;
     std::map<std::string, int>& lines_;            // operation -> line of its statement
+    const std::set<std::string> written_;          // every name the text uses (a name made up here avoids them)
     int line_ = 0; std::string statement_;         // the statement being lowered (its name, when it assigns)
     std::set<std::string> rows_;                   // tensors of shape [1, n]: the bias of a Linear
     std::map<std::string, std::set<int>> reads_;   // state -> the delays it is read at
@@ -70,6 +72,13 @@ private:
     std::set<std::string> node_names_;
     std::map<std::string, std::string> producer_;   // state -> the node that refills it
     std::set<std::string> sequences_;
+    struct Const { IntShape shape; std::vector<double> cells; };
+    std::map<std::string, Const> consts_;           // tensors written out with numbers only: their cells are known here
+    std::map<std::string, IntShape> shapes_;        // tensors whose shape is known here
+    std::map<double, std::string> scalar_consts_;   // one constant per number that a tensor literal needs as a tensor
+    std::set<std::string> axis_names_, summed_;     // names that are axis labels in an index list; the labels of the enclosing Σ
+    std::string eq_name_;                           // `w = ...` where w is not declared: the diagnostic says `:=`
+    bool no_const_name_ = false;
     int counter_ = 0;
     struct LoopCtx { bool fixpoint; int steps; double tol; int max_iter; };
     std::vector<LoopCtx> loops_;
@@ -78,7 +87,12 @@ private:
     // ------------------------------------------------------------------------------------------------------------ diagnostics
     [[noreturn]] void fail(antlr4::ParserRuleContext* c, const std::string& msg) { throw CompileError{{static_cast<int>(c->getStart()->getLine()), static_cast<int>(c->getStart()->getCharPositionInLine()), msg, statement_}}; }
     // a tensor whose own statement failed is not reported again where it is read: only the cause is an error (an empty message)
-    [[noreturn]] void undefined(antlr4::ParserRuleContext* c, const std::string& n) { if (failed_.count(n)) throw CompileError{{0, 0, "", statement_}}; fail(c, std::format("'{}' is not defined", n)); }
+    [[noreturn]] void undefined(antlr4::ParserRuleContext* c, const std::string& n) {
+        if (failed_.count(n)) throw CompileError{{0, 0, "", statement_}};
+        if (n == eq_name_) fail(c, std::format("'{0}' is not defined: `=` compares, to define it write `{0} := ...`", n));
+        if (axis_names_.count(n)) fail(c, std::format("the size of the axis '{}' is not known here: give it in the dimensions (sizes) to use it as a number", n));
+        fail(c, std::format("'{}' is not defined", n));
+    }
     std::set<std::string> failed_;
     template <class F> void guard(F&& f) {
         try { f(); } catch (const CompileError& e) {
@@ -101,6 +115,7 @@ private:
         node_names_.insert(op.name); lines_[op.name] = line_;
         if (op.inputs.size() == 1 && unary_elementwise(op.type) && rows_.count(op.inputs[0])) rows_.insert(op.name);
         cfg_->operations.push_back(op);
+        if (op.inputs.size() == 1 && unary_elementwise(op.type)) if (auto k = shapes_.find(op.inputs[0]); k != shapes_.end()) { const IntShape keep = k->second; shapes_[op.name] = keep; }
         Val v; v.node = op.name; v.labels = std::move(labels); return v;
     }
     static std::vector<std::string> nodes_of(const std::vector<Val>& vs) { std::vector<std::string> r; for (auto& v : vs) r.push_back(v.node); return r; }
@@ -154,7 +169,7 @@ private:
     }
     Dim dim_of(P::DimContext* d, bool need_number, Labels& labels) {
         if (d->INT()) { labels.push_back(""); return static_cast<std::int64_t>(std::stoll(d->INT()->getText())); }
-        const std::string n = d->ident()->getText(); labels.push_back(n);
+        const std::string n = d->ident()->getText(); labels.push_back(n); axis_names_.insert(n);
         if (auto it = dims_.find(n); it != dims_.end()) return it->second;
         if (need_number && when_ == Sizes::WithTheData) return std::int64_t{0};      // bound by GraphLoader from the tensors that are loaded
         if (need_number) fail(d, std::format("the size of the axis '{}' is not known (give it in the dimensions)", n));
@@ -172,6 +187,7 @@ private:
                 in.kind = InputKind::Sequence; in.requires_grad = d->GRAD() != nullptr; sequences_.insert(in.name);
             }
             keep_names(in.shape, labels, in.declared);
+            if (!seq) if (IntShape known; concrete(in.shape, known)) shapes_[in.name] = known;
             declare(d, in.name, Val{false, 0, in.name, labels});
             if (in.shape.size() == 2 && in.shape[0] == Dim{std::int64_t{1}}) rows_.insert(in.name);
             cfg_->inputs.push_back(std::move(in));
@@ -201,15 +217,143 @@ private:
         if (d->RAND()) { init.type = "randn"; if (d->seed) init.seed = static_cast<std::uint32_t>(std::stoul(d->seed->getText())); if (d->scale) init.scale = num(d->scale); }
         Val v; v.node = name; v.labels = labels; v.is_state = state;
         declare(d, name, v);
+        if (std::all_of(shape.begin(), shape.end(), [](std::int64_t e) { return e > 0; })) shapes_[name] = shape;
         if (shape.size() == 2 && shape[0] == 1) rows_.insert(name);
         if (state) { StateSpec s; s.requires_grad = d->GRAD() != nullptr; s.name = name; s.shape = shape; s.init = init; keep_names(Shape(shape.begin(), shape.end()), labels, s.declared); cfg_->states.push_back(s); }
         else { ParamSpec p; p.name = name; p.shape = shape; p.init = init; keep_names(Shape(shape.begin(), shape.end()), labels, p.declared); p.requires_grad = d->GRADLESS() == nullptr; cfg_->parameters.push_back(p); }
     }
 
+    static bool concrete(const Shape& s, IntShape& out) {
+        for (auto& d : s) { if (!std::holds_alternative<std::int64_t>(d) || std::get<std::int64_t>(d) <= 0) return false; out.push_back(std::get<std::int64_t>(d)); }
+        return true;
+    }
+
+    // ------------------------------------------------------------------------------------------------------------ tensors written out, and cells selected by them
+    // A tensor of numbers is a gradless parameter with its cells in `data` (as `gradless C [1,h] := [...]` is); one that reads tensors is a Stack of them.
+    Val constant(const IntShape& shape, std::vector<double> cells, const std::string* hint) {
+        std::string name;
+        if (hint && !no_const_name_ && !node_names_.count(*hint) && !env_.count(*hint)) name = *hint;
+        else { int k = 0; do name = std::format("const{}", ++k); while (node_names_.count(name) || env_.count(name) || written_.count(name)); }
+        const std::size_t rows = shape.size() == 2 ? static_cast<std::size_t>(shape[0]) : 1, cols = cells.size() / rows;
+        auto& data = cfg_->data[name];
+        for (std::size_t r = 0; r < rows; ++r) data.emplace_back(cells.begin() + static_cast<std::ptrdiff_t>(r * cols), cells.begin() + static_cast<std::ptrdiff_t>((r + 1) * cols));
+        ParamSpec p; p.name = name; p.shape = shape; p.requires_grad = false; cfg_->parameters.push_back(p);
+        node_names_.insert(name); shapes_[name] = shape; consts_[name] = {shape, std::move(cells)};
+        if (shape.size() == 2 && shape[0] == 1) rows_.insert(name);
+        Val v; v.node = name; v.labels = Labels(shape.size(), ""); return v;
+    }
+    Val scalar_tensor(double k) {
+        if (auto it = scalar_consts_.find(k); it != scalar_consts_.end()) { Val v; v.node = it->second; v.labels = Labels{}; return v; }
+        Val v = constant({}, {k}, nullptr); scalar_consts_[k] = v.node; return v;
+    }
+    std::optional<IntShape> shape_of(const Val& v) const { auto it = shapes_.find(v.node); return it == shapes_.end() ? std::nullopt : std::optional(it->second); }
+    // the tensors / numbers along one new leading axis
+    Val stack(antlr4::ParserRuleContext* c, std::vector<Val> items, const std::string* hint) {
+        std::optional<IntShape> elem; bool all_known = true;
+        for (auto& v : items) {
+            if (v.scalar) v = scalar_tensor(v.s);
+            auto s = shape_of(v); if (!s) { all_known = false; continue; }
+            if (elem && *elem != *s) fail(c, "the elements of a tensor written out must have the same shape");
+            elem = s;
+        }
+        std::optional<Labels> labels;
+        if (items[0].labels) { labels = Labels{""}; labels->insert(labels->end(), items[0].labels->begin(), items[0].labels->end()); }
+        else if (elem) labels = Labels(elem->size() + 1, "");
+        std::optional<IntShape> out;
+        if (all_known) { out = *elem; out->insert(out->begin(), static_cast<std::int64_t>(items.size())); }
+        Val r;
+        if (items.size() > 1) r = make("Stack", nodes_of(items), {}, labels, hint);
+        else {                                                    // one element: the same cells under one more axis
+            if (!out) fail(c, "a tensor of one element needs an element whose size is known here");
+            r = make("Reshape", {items[0].node}, {{"new_shape", *out}}, labels, hint);
+        }
+        if (out) shapes_[r.node] = *out;
+        return r;
+    }
+    // [a, b, c] (a vector), [a, b; c, d] (rows): numbers give a constant, tensors are stacked
+    Val literal(P::LiteralContext* c, const std::string* hint) {
+        std::vector<std::vector<Val>> rows; std::vector<Val> all;
+        for (auto* r : c->exprRow()) {
+            rows.emplace_back();
+            for (auto* x : r->expr()) rows.back().push_back(expr(x, nullptr));
+            if (rows.back().size() != rows.front().size()) fail(r, std::format("row {} has {} elements, the first one {}", rows.size(), rows.back().size(), rows.front().size()));
+            all.insert(all.end(), rows.back().begin(), rows.back().end());
+        }
+        // [u; v] with one vector per row: the vectors are the rows (as [u, v] makes them), not a further axis of length 1
+        if (rows.size() > 1 && std::all_of(rows.begin(), rows.end(), [&](const std::vector<Val>& r) { const auto k = r.size() == 1 && !r[0].scalar ? shape_of(r[0]) : std::nullopt; return k && !k->empty(); })) rows = {all};
+        // numbers and constant tensors only: the cells are known now
+        std::optional<IntShape> elem; std::vector<double> cells; bool fold = true;
+        for (auto& v : all) {
+            IntShape s; if (v.scalar) cells.push_back(v.s);
+            else if (auto k = consts_.find(v.node); k != consts_.end()) { s = k->second.shape; cells.insert(cells.end(), k->second.cells.begin(), k->second.cells.end()); }
+            else { fold = false; break; }
+            fold = fold && (!elem || *elem == s); elem = s;
+        }
+        if (fold) {
+            IntShape shape; if (rows.size() > 1) shape.push_back(static_cast<std::int64_t>(rows.size()));
+            shape.push_back(static_cast<std::int64_t>(rows.front().size())); shape.insert(shape.end(), elem->begin(), elem->end());
+            if (shape.size() <= 2) return constant(shape, std::move(cells), hint);
+        }
+        if (rows.size() == 1) return stack(c, std::move(rows[0]), hint);
+        std::vector<Val> stacked; for (auto& r : rows) stacked.push_back(stack(c, std::move(r), nullptr));
+        return stack(c, std::move(stacked), hint);
+    }
+    static P::IdentContext* bare(P::IndexItemContext* it) { return it->ident() && !it->PLUS() && !it->MINUS() ? it->ident() : nullptr; }
+    // A[i,j] names axes; A[1,0], A[v], A[v+1], A[h,0] select cells: any item that is not a bare name, or names that all are declared values (and neither an axis name nor under a Σ)
+    bool selects(P::IndexListContext* il) const {
+        bool values = true;
+        for (auto* it : il->indexItem()) {
+            auto* n = bare(it); if (!n) return true;
+            const std::string name = n->getText(); values = values && (env_.count(name) || failed_.count(name)) && !axis_names_.count(name) && !summed_.count(name);     // failed_: only its cause is reported
+        }
+        return values;
+    }
+    Val select(P::IndexListContext* il, const Val& src) {     // GatherNd: the coordinates address the leading axes
+        std::vector<Val> items;
+        for (auto* it : il->indexItem()) {
+            if (it->expr()) items.push_back(expr(it->expr(), nullptr));
+            else if (it->ident()) {
+                Val x = lookup(il, it->ident()->getText());
+                if (it->INT()) { const double k = (it->MINUS() ? -1.0 : 1.0) * std::stod(it->INT()->getText()); if (x.scalar) x.s += k; else x = shift(x, k, nullptr); }
+                items.push_back(x);
+            } else { Val x; x.scalar = true; x.s = std::stod(it->INT()->getText()); items.push_back(x); }
+        }
+        const auto src_shape = shape_of(src);
+        Val idx;
+        const auto one = items.size() == 1 && !items[0].scalar ? shape_of(items[0]) : std::nullopt;
+        const bool is_index = items.size() == 1 && !items[0].scalar && !(one && one->empty()) && !(items[0].labels && items[0].labels->empty());
+        if (is_index) idx = items[0];                                    // a tensor of coordinates [k] (one cell) or [n, k] (n cells)
+        else {
+            bool numbers = true;
+            for (std::size_t d = 0; d < items.size(); ++d) {
+                const Val& x = items[d];
+                if (x.scalar) {
+                    if (x.s < 0 || x.s != std::floor(x.s) || (src_shape && d < src_shape->size() && x.s >= static_cast<double>((*src_shape)[d]))) fail(il, std::format("{} is not a position of axis {}", x.s, d));
+                    continue;
+                }
+                numbers = false;
+                const auto s = shape_of(x);
+                if ((s && !s->empty()) || (x.labels && !x.labels->empty())) fail(il, "several coordinates are numbers or scalars; a tensor of coordinates stands alone: A[v]");
+            }
+            if (numbers) { std::vector<double> cells; for (auto& x : items) cells.push_back(x.s); const IntShape n{static_cast<std::int64_t>(cells.size())}; idx = constant(n, std::move(cells), nullptr); }
+            else idx = stack(il, std::move(items), nullptr);
+        }
+        const auto is = shape_of(idx);
+        std::optional<std::size_t> k; if (is && !is->empty()) k = static_cast<std::size_t>(is->back());
+        const std::optional<std::size_t> rank = src.labels ? std::optional(src.labels->size()) : std::nullopt;
+        if (k && rank && *k > *rank) fail(il, std::format("{} coordinates for a tensor of {} axes", *k, *rank));
+        std::optional<Labels> labels;
+        if (k && rank) { labels = Labels(is->size() - 1, ""); labels->insert(labels->end(), src.labels->begin() + static_cast<std::ptrdiff_t>(*k), src.labels->end()); }
+        Val r = make("GatherNd", {src.node, idx.node}, {}, labels, nullptr);
+        if (k && src_shape && *k <= src_shape->size()) { IntShape out(is->begin(), is->end() - 1); out.insert(out.end(), src_shape->begin() + static_cast<std::ptrdiff_t>(*k), src_shape->end()); shapes_[r.node] = out; }
+        return r;
+    }
+
     // ------------------------------------------------------------------------------------------------------------ body and loops
     void body(P::BodyContext* b) {
         for (auto* st : b->statement()) guard([&] {
-            line_ = static_cast<int>(st->getStart()->getLine()); statement_.clear();
+            line_ = static_cast<int>(st->getStart()->getLine()); statement_.clear(); eq_name_.clear(); summed_.clear();
+            if (st->expr()) { const std::string t = st->expr()->getText(); const auto p = t.find('='); if (p != std::string::npos && p && t[p - 1] != '<' && t[p - 1] != '>' && t[p - 1] != '!') eq_name_ = t.substr(0, p); if (!env_.count(eq_name_)) statement_ = eq_name_; }
             if (st->assignment()) statement_ = st->assignment()->lhs()->ident()->getText();
             if (st->loop()) loop(st->loop());
             else if (st->assignment()) assignment(st->assignment());
@@ -264,7 +408,7 @@ private:
         std::optional<Labels> out_labels; bool timed = false;
         for (auto* il : lhs->indexList()) {
             if (is_time(il)) { timed = true; continue; }
-            Labels ls; for (auto* it : il->indexItem()) { if (!it->ident()) fail(il, "an index of the left-hand side must be a name"); ls.push_back(it->ident()->getText()); }
+            Labels ls; for (auto* it : il->indexItem()) { if (!bare(it)) fail(il, "an index of the left-hand side must be a name"); ls.push_back(it->ident()->getText()); }
             out_labels = ls;
         }
         if (timed) {
@@ -272,7 +416,7 @@ private:
             auto it = env_.find(name);
             if (it == env_.end() || !it->second.is_state) fail(lhs, std::format("'{}[t]' needs a declaration of '{}' in states:", name, name));
             std::string pname = name + "Next"; int k = 1; while (node_names_.count(pname) || env_.count(pname)) pname = std::format("{}Next{}", name, ++k);
-            Val v = expr(a->expr(), &pname);
+            no_const_name_ = true; Val v = expr(a->expr(), &pname); no_const_name_ = false;
             tensorArg(a, v, "state update");
             if (implicit(v.node) || !op_named(v.node)) v = adopt(v, pname);      // `hs[t] := h` with h computed in the loop: h itself is the producer
             if (!producer_.count(name)) {
@@ -287,6 +431,7 @@ private:
         if (v.scalar) { v.node.clear(); env_[name] = v; return; }      // a number: a compile-time constant
         if (out_labels && v.labels) {
             if (out_labels->size() != v.labels->size()) fail(lhs, std::format("'{}' has {} axes, the expression {}", name, out_labels->size(), v.labels->size()));
+            if (std::all_of(v.labels->begin(), v.labels->end(), [](const std::string& l) { return l.empty(); })) v.labels = *out_labels;     // a tensor written out: the left-hand side names its axes
             if (*out_labels != *v.labels) {
                 if (reorder_product(v, *out_labels)) v = adopt(v, name);
                 else {
@@ -434,11 +579,13 @@ private:
         for (auto& v : f) { if (v.scalar) k *= v.s; else t.push_back(v); }
         if (t.empty()) { if (!summed.empty()) fail(c, "Σ over a number"); Val r; r.scalar = true; r.s = k; return r; }
         const bool scaled = k != 1;
-        if (t.size() == 1) {
+        const bool trace = t.size() == 1 && repeated(t[0], summed);
+        if (t.size() == 1 && !trace) {
             if (!summed.empty()) return t[0];                        // the caller aggregates
             return scaled ? scale(t[0], k, hint) : t[0];
         }
-        const bool any_indexed = std::any_of(t.begin(), t.end(), [](const Val& v) { return v.indexed; });
+        const auto named = [](const Val& v) { return v.labels && std::none_of(v.labels->begin(), v.labels->end(), [](const std::string& s) { return s.empty(); }); };
+        const bool any_indexed = std::any_of(t.begin(), t.end(), [](const Val& v) { return v.indexed; }) || (!summed.empty() && std::all_of(t.begin(), t.end(), named));
         std::vector<Labels> ls; Labels out;
         if (any_indexed) {                                           // index notation: the labels are the contraction pattern
             for (auto& v : t) { if (!v.labels || std::any_of(v.labels->begin(), v.labels->end(), [](const std::string& s) { return s.empty(); })) fail(c, "every factor of an index-notation product needs named axes"); ls.push_back(*v.labels); }
@@ -468,6 +615,64 @@ private:
         return scaled ? scale(e, k, hint) : e;
     }
 
+    static bool repeated(const Val& v, const std::set<std::string>& summed) {
+        if (!v.labels) return false;
+        for (auto& l : *v.labels) if (summed.count(l) && std::count(v.labels->begin(), v.labels->end(), l) > 1) return true;
+        return false;
+    }
+    void axis_list(P::ReduceContext* c, std::vector<std::string>& names, std::vector<int>& ints) const {
+        if (auto* ax = c->axes()) {
+            auto take = [&](P::IdentContext* id, TerminalNode* n) { if (id) names.push_back(id->getText()); else ints.push_back(std::stoi(n->getText())); };
+            if (ax->axis().empty()) take(ax->ident(), ax->INT()); else for (auto* a : ax->axis()) take(a->ident(), a->INT());
+        }
+    }
+    // `( A[i,k] B[k,l] )` or `( Σ_k ... )`: a parenthesised product whose factors name their axes
+    static P::ProdExprContext* grouped(P::UnaryExprContext* u) {
+        auto* pw = dynamic_cast<P::PowerContext*>(u); if (!pw) return nullptr;
+        auto* p = pw->powExpr(); if (p->SUP2() || p->powArg() || !p->postfix()->indexList().empty()) return nullptr;
+        auto* paren = dynamic_cast<P::ParenContext*>(p->postfix()->atom()); if (!paren) return nullptr;
+        auto* plain = dynamic_cast<P::PlainContext*>(paren->expr()); if (!plain || plain->implExpr()->IMPL()) return nullptr;
+        auto* o = plain->implExpr()->orExpr(); if (o->andExpr().size() != 1 || o->andExpr(0)->cmpExpr().size() != 1) return nullptr;
+        auto* cm = o->andExpr(0)->cmpExpr(0); if (cm->cmpOp() || cm->addExpr(0)->mulExpr().size() != 1 || cm->addExpr(0)->mulExpr(0)->prodExpr().size() != 1) return nullptr;
+        auto* pe = cm->addExpr(0)->mulExpr(0)->prodExpr(0); auto* inner = pe; while (inner->MINUS()) inner = inner->prodExpr();
+        for (auto* f : inner->unaryExpr()) {
+            if (auto* r = dynamic_cast<P::ReduceContext*>(f); r && r->reducer()->SUM()) continue;
+            if (grouped(f)) continue;
+            auto* w = dynamic_cast<P::PowerContext*>(f);
+            if (!w || (w->powExpr()->postfix()->indexList().empty() && !dynamic_cast<P::NumContext*>(w->powExpr()->postfix()->atom()))) return nullptr;
+        }
+        return pe;
+    }
+    struct Scope { std::vector<std::string> names; std::size_t begin, end; };
+    void factors(P::ProdExprContext* pe, std::vector<Val>& f, std::vector<Scope>& scopes, double& sign) {
+        while (pe->MINUS()) { sign = -sign; pe = pe->prodExpr(); }
+        for (auto* u : pe->unaryExpr()) {
+            if (auto* r = dynamic_cast<P::ReduceContext*>(u); r && r->reducer()->SUM()) {
+                Scope s; std::vector<int> ints; axis_list(r, s.names, ints);
+                if (ints.empty() && !s.names.empty()) {
+                    s.begin = f.size(); summed_.insert(s.names.begin(), s.names.end());
+                    factors(r->prodExpr(), f, scopes, sign); s.end = f.size(); scopes.push_back(std::move(s)); continue;
+                }
+            }
+            if (auto* g = grouped(u)) { factors(g, f, scopes, sign); continue; }
+            f.push_back(unary(u, nullptr));
+        }
+    }
+    // the labels of an inner Σ are bound there: one that also appears outside gets a name of its own
+    static std::set<std::string> flatten_names(std::vector<Val>& f, const std::vector<Scope>& scopes, const std::set<std::string>& outer) {
+        std::set<std::string> all = outer; int k = 0;
+        auto has = [](const Val& v, const std::string& n) { return v.labels && std::find(v.labels->begin(), v.labels->end(), n) != v.labels->end(); };
+        for (auto& s : scopes) for (const auto& n : s.names) {
+            bool clash = all.count(n) > 0;
+            for (std::size_t i = 0; i < f.size(); ++i) clash = clash || ((i < s.begin || i >= s.end) && has(f[i], n));
+            if (!clash) { all.insert(n); continue; }
+            const std::string fresh_name = std::format("{}'{}", n, ++k); bool used = false;
+            for (std::size_t i = s.begin; i < s.end; ++i) if (has(f[i], n)) { std::replace(f[i].labels->begin(), f[i].labels->end(), n, fresh_name); used = true; }
+            if (used) all.insert(fresh_name);
+        }
+        return all;
+    }
+
     Val unary(P::UnaryExprContext* c, const std::string* hint) {
         if (auto* n = dynamic_cast<P::NotContext*>(c)) {
             Val v = tensorArg(c, unary(n->unaryExpr(), nullptr), "¬");
@@ -478,16 +683,25 @@ private:
     }
     Val reduce(P::ReduceContext* c, const std::string* hint) {
         auto* rd = c->reducer(); std::vector<std::string> names; std::vector<int> ints;
-        if (auto* ax = c->axes()) {
-            auto take = [&](P::IdentContext* id, TerminalNode* n) { if (id) names.push_back(id->getText()); else ints.push_back(std::stoi(n->getText())); };
-            if (ax->axis().empty()) take(ax->ident(), ax->INT()); else for (auto* a : ax->axis()) take(a->ident(), a->INT());
+        axis_list(c, names, ints);
+        std::set<std::string> named(names.begin(), names.end());
+        const std::set<std::string> enclosing = summed_;
+        if (rd->SUM()) summed_.insert(named.begin(), named.end());
+        std::vector<Val> f; double sign = 1;
+        if (rd->SUM()) {
+            std::vector<Scope> scopes;
+            factors(c->prodExpr(), f, scopes, sign);
+            named = flatten_names(f, scopes, named);
+            for (auto& n : named) if (std::find(names.begin(), names.end(), n) == names.end()) names.push_back(n);
+        } else {
+            auto* pe = c->prodExpr(); while (pe->MINUS()) { sign = -sign; pe = pe->prodExpr(); }
+            for (auto* u : pe->unaryExpr()) f.push_back(unary(u, nullptr));
         }
-        const std::set<std::string> named(names.begin(), names.end());
-        auto* pe = c->prodExpr(); bool negative = false; while (pe->MINUS()) { negative = !negative; pe = pe->prodExpr(); }
-        std::vector<Val> f; for (auto* u : pe->unaryExpr()) f.push_back(unary(u, nullptr));
-        if (negative) { Val m; m.scalar = true; m.s = -1; f.push_back(m); }
+        summed_ = enclosing;
+        if (sign < 0) { Val m; m.scalar = true; m.s = -1; f.push_back(m); }
         const size_t tensors = std::count_if(f.begin(), f.end(), [](const Val& v) { return !v.scalar; });
-        if (rd->SUM() && tensors >= 2 && ints.empty() && !names.empty()) return combine(c, std::move(f), hint, named);     // a contraction: one EinsteinSum
+        const bool trace = tensors == 1 && std::any_of(f.begin(), f.end(), [&](const Val& v) { return !v.scalar && repeated(v, named); });
+        if (rd->SUM() && (tensors >= 2 || trace) && ints.empty() && !names.empty()) return combine(c, std::move(f), hint, named);     // a contraction: one EinsteinSum
         Val body = combine(c, std::move(f), nullptr, {});
         tensorArg(c, body, "reduction");
         std::set<int> red;
@@ -533,7 +747,10 @@ private:
     }
     Val lookup(antlr4::ParserRuleContext* c, const std::string& name) {
         auto it = env_.find(name);
-        if (it == env_.end()) undefined(c, name);
+        if (it == env_.end()) {                                          // the size of a named axis is a number
+            if (auto d = dims_.find(name); d != dims_.end()) { Val n; n.scalar = true; n.s = static_cast<double>(d->second); return n; }
+            undefined(c, name);
+        }
         Val v = it->second;
         if (v.is_state) {
             if (!loops_.empty()) fail(c, std::format("inside a loop write {0}[t-1] (the previous value) or {0}[t] (the new one)", name));
@@ -576,8 +793,9 @@ private:
             else if (ints.size() == 1) { if (colon_first) p.set("end", static_cast<std::int64_t>(std::stoll(ints[0]->getText()))); else p.set("start", static_cast<std::int64_t>(std::stoll(ints[0]->getText()))); }
             return make("Slice", {v.node}, p, v.labels, nullptr);
         }
+        if (selects(il)) return select(il, v);
         Labels ls;
-        for (auto* it : il->indexItem()) { if (!it->ident() || it->PLUS() || it->MINUS()) fail(il, "an axis label is a name (a time index is [t] or [t-1])"); ls.push_back(it->ident()->getText()); }
+        for (auto* it : il->indexItem()) ls.push_back(it->ident()->getText());
         if (v.labels && v.labels->size() != ls.size()) fail(il, std::format("{} axis labels for a tensor of {} axes", ls.size(), v.labels->size()));
         v.labels = ls; v.indexed = true; return v;
     }
@@ -585,6 +803,7 @@ private:
         if (auto* n = dynamic_cast<P::NumContext*>(a)) { Val v; v.scalar = true; v.s = num(n->number()); return v; }
         if (auto* n = dynamic_cast<P::NameContext*>(a)) return lookup(a, n->ident()->getText());
         if (auto* n = dynamic_cast<P::ParenContext*>(a)) return expr(n->expr(), hint);
+        if (auto* n = dynamic_cast<P::LiteralContext*>(a)) return literal(n, hint);
         if (auto* n = dynamic_cast<P::MathFnContext*>(a)) {
             Val x = tensorArg(a, atom(n->atom(), nullptr), "function"); auto* f = n->fn();
             return make(f->LN() ? "Log" : f->LOG2() ? "Log2" : f->LOG10() ? "Log10" : "Tanh", {x.node}, {}, x.labels, hint);
@@ -635,6 +854,13 @@ private:
         if (args.size() == 1 && unary_elementwise(ent.name)) labels = args[0].labels;          // the same axes, with their names
         return make(ent.name, nodes_of(args), params, labels, hint);
     }
+    double named_number(antlr4::ParserRuleContext* at, const std::string& n) {      // a number, the size of an axis, or a constant of one cell
+        if (auto e = env_.find(n); e != env_.end()) {
+            if (e->second.scalar) return e->second.s;
+            if (auto k = consts_.find(e->second.node); k != consts_.end() && k->second.cells.size() == 1) return k->second.cells[0];
+        } else if (auto d = dims_.find(n); d != dims_.end()) return static_cast<double>(d->second);
+        fail(at, std::format("'{}' is not a number known here", n));
+    }
     ParamValue param_value(antlr4::ParserRuleContext* at, const ParamInfo& pi, P::ParamValueContext* v) {
         auto check_choice = [&](const std::string& s) {
             if (pi.choices.empty()) return s;
@@ -647,10 +873,20 @@ private:
                 if (v->paramName()) return check_choice(v->paramName()->getText());
                 if (v->cmpOp()) return check_choice(v->cmpOp()->getText());
                 fail(at, std::format("{} expects text", pi.name));
-            case ParamType::Float: if (!v->signedNum().empty() && !v->STRING() && !v->paramName()) return snum(v->signedNum(0)); fail(at, std::format("{} expects a number", pi.name));
-            case ParamType::Int: if (!v->signedNum().empty() && !v->STRING() && !v->paramName()) return static_cast<std::int64_t>(snum(v->signedNum(0))); fail(at, std::format("{} expects an integer", pi.name));
+            case ParamType::Float: if (v->signedNum()) return snum(v->signedNum()); if (v->paramName()) return named_number(at, v->paramName()->getText()); fail(at, std::format("{} expects a number", pi.name));
+            case ParamType::Int: if (v->signedNum()) return static_cast<std::int64_t>(snum(v->signedNum())); if (v->paramName()) return static_cast<std::int64_t>(named_number(at, v->paramName()->getText())); fail(at, std::format("{} expects an integer", pi.name));
             case ParamType::Bool: if (v->TRUE()) return true; if (v->FALSE()) return false; fail(at, std::format("{} expects true or false", pi.name));
-            case ParamType::IntList: { std::vector<std::int64_t> r; for (auto* s : v->signedNum()) r.push_back(static_cast<std::int64_t>(snum(s))); return r; }
+            case ParamType::IntList: {
+                std::vector<std::int64_t> r;
+                if (v->paramName()) {                                    // new_shape=s, with s a constant vector
+                    const std::string n = v->paramName()->getText();
+                    if (auto e = env_.find(n); e != env_.end() && !e->second.scalar) if (auto k = consts_.find(e->second.node); k != consts_.end()) { for (double x : k->second.cells) r.push_back(static_cast<std::int64_t>(x)); return r; }
+                    fail(at, std::format("{}: '{}' is not a vector of numbers known here", pi.name, n));
+                }
+                if (v->signedNum() || v->STRING() || v->TRUE() || v->FALSE() || v->cmpOp()) fail(at, std::format("{} expects a list", pi.name));
+                for (auto* x : v->listItem()) r.push_back(static_cast<std::int64_t>(x->signedNum() ? snum(x->signedNum()) : named_number(at, x->paramName()->getText())));
+                return r;
+            }
         }
         fail(at, "unsupported parameter");
     }
@@ -735,16 +971,43 @@ struct Collect : antlr4::BaseErrorListener {
 
 }  // namespace
 
+namespace {
+// \begin{bmatrix} 1 & 2 \\ 3 & 4 \end{bmatrix} -> [ 1 , 2 ; 3 , 4 ], in place: every character keeps its line and column
+std::string latex_matrices(std::string_view source) {
+    std::string s(source);
+    for (std::size_t at = 0; (at = s.find("\\begin{", at)) != std::string::npos; ++at) {
+        const auto close = s.find('}', at); if (close == std::string::npos) break;
+        const std::string env = s.substr(at + 7, close - at - 7);
+        if (env != "matrix" && env != "bmatrix" && env != "pmatrix" && env != "Bmatrix" && env != "vmatrix") continue;
+        const std::string tail = "\\end{" + env + "}"; const auto end = s.find(tail, close); if (end == std::string::npos) continue;
+        for (std::size_t i = at; i <= close; ++i) s[i] = ' ';
+        s[at] = '[';
+        for (std::size_t i = close + 1; i < end; ++i) {
+            if (s[i] == '&') s[i] = ',';
+            else if (s[i] == '\\' && i + 1 < end && s[i + 1] == '\\') {
+                const bool last = s.find_first_not_of(" \t\r\n", i + 2) >= end;
+                s[i] = last ? ' ' : ';'; s[i + 1] = ' '; ++i;
+            }
+        }
+        for (std::size_t i = end; i < end + tail.size(); ++i) s[i] = ' ';
+        s[end] = ']';
+    }
+    return s;
+}
+}  // namespace
+
 Program compile(std::string_view source, const std::map<std::string, std::int64_t>& dims, Sizes when) {
     Program prog;
-    antlr4::ANTLRInputStream input{std::string(source)};
+    antlr4::ANTLRInputStream input{latex_matrices(source)};
     Collect listener{prog.diagnostics};
     AGrEeLexer lexer(&input); lexer.removeErrorListeners(); lexer.addErrorListener(&listener);
     antlr4::CommonTokenStream tokens(&lexer);
     AGrEeParser parser(&tokens); parser.removeErrorListeners(); parser.addErrorListener(&listener);
     auto* tree = parser.program();
     if (!prog.diagnostics.empty()) return prog;
-    Lowerer low(dims, when, prog);
+    std::set<std::string> written;
+    for (auto* t : tokens.getTokens()) if (t->getType() == P::ID) written.insert(t->getText());
+    Lowerer low(dims, when, prog, std::move(written));
     low.program(tree);
     prog.name = low.name_; low.cfg()->name = low.name_; low.cfg()->axes = dims;
     if (prog.diagnostics.empty()) prog.config = low.cfg();

@@ -63,6 +63,10 @@ public:
     return visitChildren(ctx);
   }
 
+  virtual std::any visitStmtEnd(AGrEeParser::StmtEndContext *ctx) override {
+    return visitChildren(ctx);
+  }
+
   virtual std::any visitAssignment(AGrEeParser::AssignmentContext *ctx) override {
     return visitChildren(ctx);
   }
@@ -191,6 +195,14 @@ public:
     return visitChildren(ctx);
   }
 
+  virtual std::any visitLiteral(AGrEeParser::LiteralContext *ctx) override {
+    return visitChildren(ctx);
+  }
+
+  virtual std::any visitExprRow(AGrEeParser::ExprRowContext *ctx) override {
+    return visitChildren(ctx);
+  }
+
   virtual std::any visitFn(AGrEeParser::FnContext *ctx) override {
     return visitChildren(ctx);
   }
@@ -212,6 +224,10 @@ public:
   }
 
   virtual std::any visitParamValue(AGrEeParser::ParamValueContext *ctx) override {
+    return visitChildren(ctx);
+  }
+
+  virtual std::any visitListItem(AGrEeParser::ListItemContext *ctx) override {
     return visitChildren(ctx);
   }
 

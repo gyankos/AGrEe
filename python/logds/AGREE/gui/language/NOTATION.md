@@ -1,12 +1,17 @@
 # AGrEe expressions → graph nodes (the contract of the lowering)
 
-`name := expression` assigns; `=` compares; every sub-expression that is not the whole right-hand side becomes an implicit node `_n<k>` (numbered in evaluation order); a bare expression line is an implicit node too.
+`name := expression` assigns; `=` compares (`==` too); a closing `;` is optional and also separates two statements on a line; every sub-expression that is not the whole right-hand side becomes an implicit node `_n<k>` (numbered in evaluation order); a bare expression line is an implicit node too.
 Expression notation is the preferred form and composes freely in a one-liner (`loss := Σ (y - t)² + λ Σ_i w[i]²`); the call form is for operators whose notation is the API. Both spellings of every symbol are accepted (`Σ`/`\sum`, `⊙`/`\odot`, …). Operators whose notation is "the API" are written `Name(T1,…,Tn; param=value, …)`; parameters follow the `;`.
 
 | Written | Node | Parameters taken from the text |
 |---|---|---|
 | `Y[i,k] := Σ_j A[i,j] B[j,k]`, any product of ≥2 indexed tensors | EinsteinSum | equation from the labels: summed labels vanish, the others stay in the order of the left-hand side (else first appearance) |
 | `A B` (plain 2-D tensors, juxtaposed) | EinsteinSum `ij,jk->ik`; `X W + B` with a row bias `B [1,n]` → one Linear node (in any order, also inside a longer sum) | – |
+| `Σ_{k,l} A[i,k] B[k,l] C[l,j]`, `Σ_k A[i,k] Σ_l B[k,l] C[l,j]`, `Σ_l (Σ_k A[i,k] B[k,l]) C[l,j]` | ONE EinsteinSum `ik,kl,lj->ij`: any number of factors and indices, however the sum is bracketed (an inner index that also appears outside is its own index) | equation from the labels |
+| `Σ_k S[k,k]` (an index repeated in one tensor) | EinsteinSum `kk->` (the trace) | – |
+| `[h, 0]`, `[1,2,3; 4,5,6]`, `\begin{bmatrix} 1 & 2 \\ 3 & 4 \end{bmatrix}` (numbers, sizes of axes, constants) | a constant tensor: a `gradless` parameter with its cells | `;` separates the rows |
+| `[A[v], A[v+1]]`, `[h, 0]` with `h` an input (tensors) | Stack (rows of rows: Stack of Stacks) | one more leading axis |
+| `A[1,0]`, `A[1]`, `A[h,0]`, `A[v]`, `A[v+1]`, `A[I]` | GatherNd: the values address the leading axes (all of them: one cell; fewer: a sub-tensor; `I [n,k]`: n of them). A sparse `A` is not expanded | indices start at 0 |
 | `Σ T`, `Σ_j T[i,j]`, `Π`, `max_i`, `min_i` (one tensor) | Aggregate SUM / PRODUCT / MAX / MIN | `retained_axes` = the axes whose label is not reduced; no label = all axes |
 | `A + B + …` | CellWiseSum | – |
 | `A ⊙ B ⊙ …`, `A · B` (tensors) | HadamardProduct | – |
@@ -24,6 +29,12 @@ Expression notation is the preferred form and composes freely in a one-liner (`l
 | `Y[j,i] := X[i,j]` | Permute | `permutation` from the labels |
 | `T[d; a:b]` | Slice | `dim=d`, `start=a`, `end=b` |
 | `GatherNd(S, I)`, `OneHot(T; depth=k)`, `Reshape`, `Squeeze`, `Stack`, `Softmax`, `Conv1D`, `Linear`, `ReLU`, `LeakyReLU`, `GELU`, `SiLU`, `Logit`, `EinsteinSum(…; equation=…)`, … | by name | the `;` list; any catalogue operator can be called this way |
+
+**Axis names or values** in `T[…]`: a bare name is an axis label (`W[h,m]`), also when a tensor has the same name (`h`). The list selects cells when an item is not a bare name (`1`, `v+1`), or when every item is a declared tensor or constant that is no axis name and no index of an enclosing Σ. A numeric input (`in: static h int`) is a value that is given at run time; the size of a named axis is a value when it is known where the program is compiled (`dims`, `sizes=`).
+
+**Lists as operator parameters** take names: `Reshape(A; new_shape=s)` with `s := [3,2]`, `new_shape=[n, 2]`, `OneHot(x; depth=k)`. They must be known at compile time (they decide shapes).
+
+The engine of an EinsteinSum written this way is the model's (`auto`, the learned route decision, unless `load(..., engine="legacy")`); the call form `EinsteinSum(A, B; equation="ij,jk->ik", engine="legacy")` is only needed to pin one node.
 
 Axis labels come from the declared shapes (`in: static A [i,j]` names the axes `i`, `j`); an index list on a use may rename them positionally. A label that disagrees with the declared size is a compile error.
 

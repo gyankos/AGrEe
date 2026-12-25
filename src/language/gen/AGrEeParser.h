@@ -31,18 +31,18 @@ public:
   enum {
     RuleProgram = 0, RuleInSec = 1, RuleParSec = 2, RuleStatesSec = 3, RuleTensorDecl = 4, 
     RuleParDecl = 5, RuleMatrix = 6, RuleRow = 7, RuleShape = 8, RuleDim = 9, 
-    RuleBody = 10, RuleStatement = 11, RuleAssignment = 12, RuleLhs = 13, 
-    RuleLoop = 14, RuleExpr = 15, RuleImplExpr = 16, RuleOrExpr = 17, RuleAndExpr = 18, 
-    RuleCmpExpr = 19, RuleAddExpr = 20, RuleMulExpr = 21, RuleProdExpr = 22, 
-    RuleUnaryExpr = 23, RuleReducer = 24, RuleAxes = 25, RuleAxis = 26, 
-    RulePowExpr = 27, RulePowArg = 28, RulePostfix = 29, RuleIndexList = 30, 
-    RuleIndexItem = 31, RuleSliceSpec = 32, RuleAtom = 33, RuleFn = 34, 
-    RuleCallArgs = 35, RuleExprList = 36, RuleParamList = 37, RuleParam = 38, 
-    RuleParamValue = 39, RuleCmpOp = 40, RuleSub = 41, RuleSignedNum = 42, 
-    RuleNumber = 43, RuleOutSec = 44, RuleOutItem = 45, RuleTensorList = 46, 
-    RuleOptParams = 47, RuleOptParam = 48, RuleTrainingSec = 49, RuleGradClip = 50, 
-    RuleGradValue = 51, RuleTrackSec = 52, RuleParamName = 53, RuleParamWord = 54, 
-    RuleIdent = 55
+    RuleBody = 10, RuleStatement = 11, RuleStmtEnd = 12, RuleAssignment = 13, 
+    RuleLhs = 14, RuleLoop = 15, RuleExpr = 16, RuleImplExpr = 17, RuleOrExpr = 18, 
+    RuleAndExpr = 19, RuleCmpExpr = 20, RuleAddExpr = 21, RuleMulExpr = 22, 
+    RuleProdExpr = 23, RuleUnaryExpr = 24, RuleReducer = 25, RuleAxes = 26, 
+    RuleAxis = 27, RulePowExpr = 28, RulePowArg = 29, RulePostfix = 30, 
+    RuleIndexList = 31, RuleIndexItem = 32, RuleSliceSpec = 33, RuleAtom = 34, 
+    RuleExprRow = 35, RuleFn = 36, RuleCallArgs = 37, RuleExprList = 38, 
+    RuleParamList = 39, RuleParam = 40, RuleParamValue = 41, RuleListItem = 42, 
+    RuleCmpOp = 43, RuleSub = 44, RuleSignedNum = 45, RuleNumber = 46, RuleOutSec = 47, 
+    RuleOutItem = 48, RuleTensorList = 49, RuleOptParams = 50, RuleOptParam = 51, 
+    RuleTrainingSec = 52, RuleGradClip = 53, RuleGradValue = 54, RuleTrackSec = 55, 
+    RuleParamName = 56, RuleParamWord = 57, RuleIdent = 58
   };
 
   explicit AGrEeParser(antlr4::TokenStream *input);
@@ -74,6 +74,7 @@ public:
   class DimContext;
   class BodyContext;
   class StatementContext;
+  class StmtEndContext;
   class AssignmentContext;
   class LhsContext;
   class LoopContext;
@@ -96,12 +97,14 @@ public:
   class IndexItemContext;
   class SliceSpecContext;
   class AtomContext;
+  class ExprRowContext;
   class FnContext;
   class CallArgsContext;
   class ExprListContext;
   class ParamListContext;
   class ParamContext;
   class ParamValueContext;
+  class ListItemContext;
   class CmpOpContext;
   class SubContext;
   class SignedNumContext;
@@ -349,8 +352,7 @@ public:
     StatementContext(antlr4::ParserRuleContext *parent, size_t invokingState);
     virtual size_t getRuleIndex() const override;
     AssignmentContext *assignment();
-    std::vector<antlr4::tree::TerminalNode *> NL();
-    antlr4::tree::TerminalNode* NL(size_t i);
+    StmtEndContext *stmtEnd();
     ExprContext *expr();
     LoopContext *loop();
 
@@ -362,6 +364,22 @@ public:
   };
 
   StatementContext* statement();
+
+  class  StmtEndContext : public antlr4::ParserRuleContext {
+  public:
+    StmtEndContext(antlr4::ParserRuleContext *parent, size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    std::vector<antlr4::tree::TerminalNode *> NL();
+    antlr4::tree::TerminalNode* NL(size_t i);
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener *listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener *listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor *visitor) override;
+   
+  };
+
+  StmtEndContext* stmtEnd();
 
   class  AssignmentContext : public antlr4::ParserRuleContext {
   public:
@@ -812,6 +830,7 @@ public:
     antlr4::tree::TerminalNode *INT();
     antlr4::tree::TerminalNode *PLUS();
     antlr4::tree::TerminalNode *MINUS();
+    ExprContext *expr();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener *listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener *listener) override;
@@ -953,7 +972,39 @@ public:
     virtual std::any accept(antlr4::tree::ParseTreeVisitor *visitor) override;
   };
 
+  class  LiteralContext : public AtomContext {
+  public:
+    LiteralContext(AtomContext *ctx);
+
+    std::vector<ExprRowContext *> exprRow();
+    ExprRowContext* exprRow(size_t i);
+    std::vector<antlr4::tree::TerminalNode *> NL();
+    antlr4::tree::TerminalNode* NL(size_t i);
+    virtual void enterRule(antlr4::tree::ParseTreeListener *listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener *listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor *visitor) override;
+  };
+
   AtomContext* atom();
+
+  class  ExprRowContext : public antlr4::ParserRuleContext {
+  public:
+    ExprRowContext(antlr4::ParserRuleContext *parent, size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    std::vector<ExprContext *> expr();
+    ExprContext* expr(size_t i);
+    std::vector<antlr4::tree::TerminalNode *> NL();
+    antlr4::tree::TerminalNode* NL(size_t i);
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener *listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener *listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor *visitor) override;
+   
+  };
+
+  ExprRowContext* exprRow();
 
   class  FnContext : public antlr4::ParserRuleContext {
   public:
@@ -1046,12 +1097,13 @@ public:
   public:
     ParamValueContext(antlr4::ParserRuleContext *parent, size_t invokingState);
     virtual size_t getRuleIndex() const override;
-    std::vector<SignedNumContext *> signedNum();
-    SignedNumContext* signedNum(size_t i);
+    SignedNumContext *signedNum();
     antlr4::tree::TerminalNode *STRING();
     ParamNameContext *paramName();
     antlr4::tree::TerminalNode *TRUE();
     antlr4::tree::TerminalNode *FALSE();
+    std::vector<ListItemContext *> listItem();
+    ListItemContext* listItem(size_t i);
     CmpOpContext *cmpOp();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener *listener) override;
@@ -1062,6 +1114,22 @@ public:
   };
 
   ParamValueContext* paramValue();
+
+  class  ListItemContext : public antlr4::ParserRuleContext {
+  public:
+    ListItemContext(antlr4::ParserRuleContext *parent, size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    SignedNumContext *signedNum();
+    ParamNameContext *paramName();
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener *listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener *listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor *visitor) override;
+   
+  };
+
+  ListItemContext* listItem();
 
   class  CmpOpContext : public antlr4::ParserRuleContext {
   public:

@@ -19,5 +19,6 @@ ok('both spellings', () => { assert.deepEqual(parse('program p:\nY := \\sum_j A[
 ok('a name has no underscore; `_` starts a subscript', () => { assert.ok(parse('program p:\nw_1 := x\n').errs.length > 0); assert.deepEqual(parse('program p:\nm := max_i A[i,j]\n').errs, []); });
 ok('the names of the engine keep theirs', () => assert.deepEqual(parse('program p:\ny := Clip(x; min_val=-1)\nout: slow := AdamW(y){weight_decay=0.1}\n     cross_entropy(y, t1)\n').errs, []));
 ok('a minus between two terms is a subtraction', () => assert.match(tree('Y := a - b'), /\(addExpr \(mulExpr [^]*\) - \(mulExpr/));
+ok('tensors written out, values as indices, a closing `;`', () => assert.deepEqual(parse('program p:\nA := [1,2,3; 4,5,6];\nv := [h,0]; w := [A[v], A[v+1]]\nr := A[1,0]\nq := Reshape(A; new_shape=[n, 2])\nc := A = 1\n').errs, []));
 for (const bad of ['program b:\nloss := (x +\n', 'program b:\nloss := x ++ y\n', 'prog b:\n', 'program b:\nin: static x [n]\n']) ok('rejects ' + JSON.stringify(bad.slice(9, 30)), () => assert.ok(parse(bad).errs.length > 0));
 console.log(n, 'checks passed');
