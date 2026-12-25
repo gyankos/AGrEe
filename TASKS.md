@@ -84,5 +84,15 @@ To do, on a quiet machine:
 - `lang::compile(source, dims)` (`include/logds/AGREE/language/program.hpp`, `src/language/lower.cpp`) parses a program with the ANTLR parser generated from `gui/language/AGrEe.g4` (`src/language/gen`, regenerate with `scripts/gen_language.sh`) and lowers the expressions to a `ModelConfig` following `NOTATION.md`; errors are diagnostics (line, column, message).
 - `ModelConfig` gained `minimize`, `outputs`, `tracked`; the trainer seeds a ones-gradient on each `minimize` node.
 - ANTLR runtime: submodule `submodules/antlr4` (4.13.2), fallback `third_party/antlr4`; the library is skipped, with a status message, when neither is present.
-- Known limits: `max _i` needs the space (`max_i` is a name); delay > 1; one optimizer (no parameter groups); no tensor/tensor division; `Linear` pattern fusion for `X W + B` not done.
-- Tests: `[language]` (9 cases). Not yet: graph -> text printer, YAML emitter, GUI widgets.
+- `to_program` / `camel_names` (`src/language/emit.cpp`): YAML -> program; `ModelConfig::to_yaml / to_json / from_yaml`: the serialised graph. Round trips are tested on `config/*.yaml`, the example programs and every notation.
+- `fold_names`: a YAML file opens as composed expressions (`hs[t] := tanh(hs[t-1] W + Xs[t] U)`), not one statement per node.
+- `axes:` in YAML: sizes of named axes, kept through both editors; `data` also gives the first values of parameters, constants and states.
+- Several optimizers, identified by name (`slow := AdamW(b){...}`, YAML `{name: slow, type: AdamW}`) (`optimizers:` in YAML, several items in `out:`): one backward pass each, all gradients before any update; checkpoints store all of them. `optimizer:` (one) is unchanged.
+- `main --config f.agree [--dim h=4] [--data d.yaml]` runs a program; `agree_service --to-yaml | --to-program | --check FILE` converts and checks.
+- Known limits: no loop inside a loop; no division by a tensor (a compile error); a tensor power only for 2 and 1/2.
+- Tests: `[language]`.
+
+## Editor (`python/logds/AGREE/gui`)
+- `python -I server.py --service BUILD/agree_service [FILE]`: program editor and graph editor over one model, kept in step by `agree_service` (JSON lines), errors in both; compiled graph (Graphviz of the JIT's output) with previews of constants and tracked tensors drawn as ParaMoNeuR's `SparseTensor` draws them (Matplot++ slice heatmaps, `tabulate` cell table, `i,j,...,value` CSV); dashboard in the manner of TensorBoard (runs, smoothing, log scale, linked hover, histograms, CSV); log.
+- `web/build.sh` bundles the page (`web/dist/app.js` is committed); `web/test_app.py SERVICE` drives it in a browser.
+- Open: the trainer runs the plain tape, not the JIT-compiled one (a tracked or minimised node may be absorbed by a fusion); the decision-model tab and the machine tab; stacked fractions and matrices drawn as LaTeX in the program (today: symbols, subscripts, superscripts).

@@ -1,0 +1,16 @@
+program twoOptimizers:
+in: static X [b,2] static target [b,3];
+par: rand with seed 1 scale 0.5 W [2,4]
+     zero B [1,4]
+     rand with seed 2 scale 0.5 V [4,3]
+     rand with seed 3 scale 0.5 G [2,3];
+hidden := tanh(X W + B)
+y := hidden V
+gate := σ(X G)
+penalty := Σ gate² + 0.01 · Σ G²
+out: fit := AdamW(y){lr=0.01, weight_decay=0.01}
+     sparsify := AdamW(penalty){lr=0.001}
+     mae(y, target)
+     gate
+training with 100 steps logging every 10 steps max norm 0.5
+track: gate

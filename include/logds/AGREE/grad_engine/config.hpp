@@ -5,7 +5,7 @@
 namespace logds::AGREE {
 
 template <class B>
-void run_from_config(std::shared_ptr<ModelConfig> cfg, std::ostream& os = std::cout) {
+void run_from_config(std::shared_ptr<ModelConfig> cfg, std::ostream& os = std::cout, typename Trainer<typename B::tensor_type>::StepHook on_step = nullptr) {
     using A = typename B::tensor_type;
     auto non_owning = []<class T>(T& ref) { return std::shared_ptr<T>(&ref, [](T*) {}); };
     ioc::Container c;
@@ -17,7 +17,9 @@ void run_from_config(std::shared_ptr<ModelConfig> cfg, std::ostream& os = std::c
     c.singleton<TapeBuilder<A>>();
     c.singleton<GraphLoader<A>>();
     c.singleton<Trainer<A>>();
-    c.resolve<Trainer<A>>()->run(os);
+    auto trainer = c.resolve<Trainer<A>>();
+    if (on_step) trainer->set_on_step(std::move(on_step));
+    trainer->run(os);
 }
 
 }  // namespace logds::AGREE

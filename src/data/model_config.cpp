@@ -1,6 +1,10 @@
 #include <magic_enum/magic_enum.hpp>
 #include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <limits>
+#include <set>
+#include <nlohmann/json.hpp>
 #include "logds/AGREE/data/model_config.hpp"
 
 #include "logds/AGREE/utilities/yaml_util.hpp"
@@ -43,12 +47,41 @@ GradClip grad_clip_from_yaml(const YAML::Node& n) {
 }
 }  // namespace
 
-std::shared_ptr<ModelConfig> ModelConfig::from_file(const std::string& path) {
-    YAML::Node y = YAML::LoadFile(path);
+namespace {
+std::shared_ptr<ModelConfig> from_node(YAML::Node y);
+// the shape as written -> with the sizes of the named axes; `declared` keeps the names when there are any that have a size
+Shape resolve(const Shape& written, const std::map<std::string, std::int64_t>& axes, Shape& declared) {
+    Shape r = written; bool named = false;
+    for (auto& d : r) if (auto* s = std::get_if<std::string>(&d)) if (auto a = axes.find(*s); a != axes.end()) { d = a->second; named = true; }
+    if (named) declared = written;
+    return r;
+}
+IntShape sizes(const Shape& written, const std::map<std::string, std::int64_t>& axes, Shape& declared, const std::string& who) {
+    IntShape r;
+    for (auto& d : resolve(written, axes, declared)) { if (auto* s = std::get_if<std::string>(&d)) throw std::invalid_argument("the size of the axis '" + *s + "' of '" + who + "' is not known (give it in `axes`)"); r.push_back(std::get<std::int64_t>(d)); }
+    return r;
+}
+OptimizerSpec optimizer_from_yaml(const YAML::Node& o) {
+    OptimizerSpec s;
+    const std::string name = o["name"].as<std::string>("");
+    if (o["type"]) { s.type = o["type"].as<std::string>(); if (name != s.type) s.name = name; }
+    else if (!name.empty()) s.type = name;                    // `name: AdamW`: called by its type
+    yaml::optimizer_params_from_yaml(o["params"], s.params);
+    for (auto&& n : o["minimize"]) s.minimize.push_back(n.as<std::string>());
+    return s;
+}
+}  // namespace
+std::shared_ptr<ModelConfig> ModelConfig::from_file(const std::string& path) { return from_node(YAML::LoadFile(path)); }
+std::shared_ptr<ModelConfig> ModelConfig::from_yaml(const std::string& text) { return from_node(YAML::Load(text)); }
+
+namespace {
+std::shared_ptr<ModelConfig> from_node(YAML::Node y) {
     auto c = std::make_shared<ModelConfig>();
+    c->name = y["name"].as<std::string>("");
     c->backend = y["backend"].as<std::string>(c->backend);
+    for (auto&& a : y["axes"]) { const auto v = a.second.as<std::int64_t>(); if (v < 1) throw std::invalid_argument("axes: the size of '" + a.first.as<std::string>() + "' must be at least 1"); c->axes[a.first.as<std::string>()] = v; }
     for (auto&& n : y["inputs"]) {
-        InputSpec in{n["name"].as<std::string>(), yaml::shape_from_yaml(n["shape"])};
+        InputSpec in{n["name"].as<std::string>(), {}}; in.shape = resolve(yaml::shape_from_yaml(n["shape"]), c->axes, in.declared);
         if (n["kind"]) in.kind = enum_from_yaml<InputKind>(n["kind"], "input '" + in.name + "' kind");
         in.requires_grad = n["requires_grad"].as<bool>(false);
         if (in.requires_grad && in.kind != InputKind::Sequence) throw std::invalid_argument("input '" + in.name + "': requires_grad is only for kind: sequence");
@@ -57,7 +90,7 @@ std::shared_ptr<ModelConfig> ModelConfig::from_file(const std::string& path) {
     for (auto&& n : y["parameters"]) {
         ParamSpec p;
         p.name = n["name"].as<std::string>();
-        p.shape = yaml::int_shape_from_yaml(n["shape"]);
+        p.shape = sizes(yaml::shape_from_yaml(n["shape"]), c->axes, p.declared, p.name);
         p.requires_grad = n["requires_grad"].as<bool>(true);
         if (auto i = n["init"]) {
             p.init.type = i["type"].as<std::string>("zeros");
@@ -69,7 +102,7 @@ std::shared_ptr<ModelConfig> ModelConfig::from_file(const std::string& path) {
     for (auto&& n : y["states"]) {
         StateSpec st;
         st.name = n["name"].as<std::string>();
-        st.shape = yaml::int_shape_from_yaml(n["shape"]);
+        st.shape = sizes(yaml::shape_from_yaml(n["shape"]), c->axes, st.declared, st.name);
         st.requires_grad = n["requires_grad"].as<bool>(false);
         if (auto i = n["init"]) {
             st.init.type = i["type"].as<std::string>("zeros");
@@ -112,16 +145,18 @@ std::shared_ptr<ModelConfig> ModelConfig::from_file(const std::string& path) {
         if (n["target"]) l.target = n["target"].as<std::string>();
         if (n["input"]) {
             const auto v = magic_enum::enum_cast<loss_coo::LossInput>(n["input"].as<std::string>(), magic_enum::case_insensitive);
-            if (!v) throw std::invalid_argument("loss '" + l.type + "' on node '" + l.node + "': input must be dense or coo");
+            if (!v) throw std::invalid_argument("loss '" + l.type + "' on node '" + l.node + "': input must be dense, coo or stream");
             l.input = *v;
         }
         l.params = yaml::bag_from_yaml(n["params"]);
         c->losses.push_back(std::move(l));
     }
-    if (auto o = y["optimizer"]) {
-        c->optimizer.name = o["name"].as<std::string>(c->optimizer.name);
-        yaml::optimizer_params_from_yaml(o["params"], c->optimizer.params);
-    }
+    if (y["optimizer"] && y["optimizers"]) throw std::invalid_argument("either `optimizer` (one) or `optimizers` (a list), not both");
+    if (auto o = y["optimizer"]) c->optimizers.push_back(optimizer_from_yaml(o));
+    for (auto&& o : y["optimizers"]) c->optimizers.push_back(optimizer_from_yaml(o));
+    { std::set<std::string> ids; for (auto& o : c->optimizers) if (!ids.insert(o.id()).second) throw std::invalid_argument("two optimizers are called '" + o.id() + "': give each its own `name` (and its `type`)"); }
+    for (auto&& n : y["outputs"]) c->outputs.push_back(n.as<std::string>());
+    for (auto&& n : y["track"]) c->tracked.push_back(n.as<std::string>());
     if (auto g = y["grad_clip"]) c->grad_clip = grad_clip_from_yaml(g);
     if (auto t = y["training"]) {
         c->training.steps = t["steps"].as<std::size_t>(c->training.steps);
@@ -135,6 +170,104 @@ std::shared_ptr<ModelConfig> ModelConfig::from_file(const std::string& path) {
     c->resume = y["checkpoint"]["resume"].as<std::string>("");
     c->dot = y["dot"].as<std::string>("");
     return c;
+}
+
+// ---- serialisation: one ordered JSON document, printed as JSON or as YAML (one line per declaration, like the files in config/)
+using J = nlohmann::ordered_json;
+J bag(const ParamBag& b) { J j = J::object(); for (auto& [k, v] : b.items()) std::visit([&](const auto& x) { j[k] = x; }, v.variant()); return j; }
+J shape(const Shape& s) { J j = J::array(); for (auto& d : s) std::visit([&](const auto& x) { j.push_back(x); }, d); return j; }
+J init(const InitSpec& i) { J j; j["type"] = i.type; if (i.seed) j["seed"] = *i.seed; if (i.scale != 1.0) j["scale"] = i.scale; return j; }
+std::string lower(std::string_view s) { std::string r(s); for (char& c : r) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c))); return r; }
+J document(const ModelConfig& c) {
+    J y = J::object();
+    if (!c.name.empty()) y["name"] = c.name;
+    y["backend"] = c.backend;
+    if (!c.axes.empty()) y["axes"] = c.axes;
+    auto ints = [](const IntShape& s) { return Shape(s.begin(), s.end()); };
+    for (auto& i : c.inputs) {
+        J n; n["name"] = i.name; n["shape"] = shape(i.declared.empty() ? i.shape : i.declared);
+        if (i.kind != InputKind::Static) n["kind"] = lower(magic_enum::enum_name(i.kind));
+        if (i.requires_grad) n["requires_grad"] = true;
+        y["inputs"].push_back(n);
+    }
+    for (auto& p : c.parameters) { J n; n["name"] = p.name; n["shape"] = shape(p.declared.empty() ? ints(p.shape) : p.declared); n["init"] = init(p.init); if (!p.requires_grad) n["requires_grad"] = false; y["parameters"].push_back(n); }
+    for (auto& p : c.states) { J n; n["name"] = p.name; n["shape"] = shape(p.declared.empty() ? ints(p.shape) : p.declared); n["init"] = init(p.init); if (p.requires_grad) n["requires_grad"] = true; y["states"].push_back(n); }
+    for (auto& o : c.operations) {
+        J n; n["type"] = o.type; n["name"] = o.name; n["inputs"] = o.inputs;
+        if (!o.parents.empty()) n["parents"] = o.parents;
+        if (!o.params.empty()) n["params"] = bag(o.params);
+        y["operations"].push_back(n);
+    }
+    for (auto& f : c.feedbacks) {
+        J n; n["state"] = f.state; n["producer"] = f.producer;
+        if (f.delay != -1) n["delay"] = f.delay;
+        if (f.steps != -1) n["steps"] = f.steps;
+        if (f.tol != -1) n["tol"] = f.tol;
+        if (f.max_iter != -1) n["max_iter"] = f.max_iter;
+        y["feedback"].push_back(n);
+    }
+    if (c.loop) {
+        const LoopConfig d; J n; n["mode"] = magic_enum::enum_name(c.loop->mode);
+        if (c.loop->mode == LoopMode::Recurrence) n["steps"] = c.loop->steps;
+        if (c.loop->tol != d.tol) n["tol"] = c.loop->tol;
+        if (c.loop->max_iter != d.max_iter) n["max_iter"] = c.loop->max_iter;
+        if (!c.loop->throw_if_not_converged) n["throw_if_not_converged"] = false;
+        if (c.loop->warm_start) n["warm_start"] = true;
+        y["loop"] = n;
+    }
+    if (!c.record.empty()) y["record"] = c.record;
+    for (auto& l : c.losses) {
+        J n; n["node"] = l.node; n["type"] = l.type;
+        if (l.target) n["target"] = *l.target;
+        if (l.input) n["input"] = lower(magic_enum::enum_name(*l.input));
+        if (!l.params.empty()) n["params"] = bag(l.params);
+        y["losses"].push_back(n);
+    }
+    auto opt = [](const OptimizerSpec& o) {
+        J n; n["name"] = o.id(); if (!o.name.empty()) n["type"] = o.type; J p = J::object();
+        for (auto& [k, v] : o.params.named()) if (*v) p[std::string(k)] = **v;
+        if (!p.empty()) n["params"] = p;
+        if (!o.minimize.empty()) n["minimize"] = o.minimize;
+        return n;
+    };
+    if (c.optimizers.size() == 1) y["optimizer"] = opt(c.optimizers[0]);
+    else for (auto& o : c.optimizers) y["optimizers"].push_back(opt(o));
+    if (!c.outputs.empty()) y["outputs"] = c.outputs;
+    if (!c.tracked.empty()) y["track"] = c.tracked;
+    if (c.grad_clip) {
+        auto side = [](double v) -> J { if (std::isinf(v)) return "off"; return v; };
+        y["grad_clip"] = J::object({{"contribution", side(c.grad_clip->contribution)}, {"node", side(c.grad_clip->node)}});
+    }
+    { const TrainingSpec& t = c.training; J n; n["steps"] = t.steps; n["max_norm"] = t.max_norm; if (t.log_every) n["log_every"] = t.log_every; if (!t.watch.empty()) n["watch"] = t.watch; if (!t.progress) n["progress"] = false; y["training"] = n; }
+    for (auto& [k, v] : c.data) y["data"][k] = v;
+    if (!c.save.empty()) y["checkpoint"]["save"] = c.save;
+    if (!c.resume.empty()) y["checkpoint"]["resume"] = c.resume;
+    if (!c.dot.empty()) y["dot"] = c.dot;
+    return y;
+}
+bool plain_scalar(const std::string& s) {   // may be written without quotes
+    static const std::set<std::string> special = {"true", "false", "null", "yes", "no", "on", "~"};
+    if (s.empty() || special.count(lower(s)) || !(std::isalpha(static_cast<unsigned char>(s[0])) || s[0] == '_' || (s[0] & 0x80))) return false;
+    return std::all_of(s.begin(), s.end(), [](unsigned char ch) { return std::isalnum(ch) || ch == '_' || ch == '.' || (ch & 0x80); });
+}
+void flow(std::string& o, const J& j, bool quote) {   // quote: a parameter bag, whose strings are always quoted (they are never read back as a number or a flag)
+    if (j.is_object()) { o += '{'; bool first = true; for (auto& [k, v] : j.items()) { if (!first) o += ", "; first = false; o += (plain_scalar(k) ? k : J(k).dump()) + ": "; flow(o, v, quote || k == "params"); } o += '}'; }
+    else if (j.is_array()) { o += '['; bool first = true; for (auto& v : j) { if (!first) o += ", "; first = false; flow(o, v, quote); } o += ']'; }
+    else if (j.is_string() && !quote && plain_scalar(j.get<std::string>())) o += j.get<std::string>();
+    else o += j.dump();
+}
+}  // namespace
+
+std::string ModelConfig::to_json() const { return document(*this).dump(); }
+std::string ModelConfig::to_yaml() const {
+    std::string o; const J doc = document(*this);
+    for (auto& [k, v] : doc.items()) {
+        o += k + ":";
+        if (v.is_array() && !v.empty() && v[0].is_object()) { o += "\n"; for (auto& e : v) { o += "  - "; flow(o, e, false); o += "\n"; } }
+        else if (k == "data") { o += "\n"; for (auto& [name, m] : v.items()) { o += "  " + (plain_scalar(name) ? name : J(name).dump()) + ": "; flow(o, m, false); o += "\n"; } }
+        else { o += " "; flow(o, v, false); o += "\n"; }
+    }
+    return o;
 }
 
 }  // namespace logds::AGREE

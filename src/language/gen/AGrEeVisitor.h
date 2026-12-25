@@ -62,8 +62,6 @@ public:
 
     virtual std::any visitProdExpr(AGrEeParser::ProdExprContext *context) = 0;
 
-    virtual std::any visitNeg(AGrEeParser::NegContext *context) = 0;
-
     virtual std::any visitNot(AGrEeParser::NotContext *context) = 0;
 
     virtual std::any visitReduce(AGrEeParser::ReduceContext *context) = 0;
@@ -141,6 +139,10 @@ public:
     virtual std::any visitGradValue(AGrEeParser::GradValueContext *context) = 0;
 
     virtual std::any visitTrackSec(AGrEeParser::TrackSecContext *context) = 0;
+
+    virtual std::any visitParamName(AGrEeParser::ParamNameContext *context) = 0;
+
+    virtual std::any visitParamWord(AGrEeParser::ParamWordContext *context) = 0;
 
     virtual std::any visitIdent(AGrEeParser::IdentContext *context) = 0;
 

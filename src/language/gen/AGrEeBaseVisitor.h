@@ -103,10 +103,6 @@ public:
     return visitChildren(ctx);
   }
 
-  virtual std::any visitNeg(AGrEeParser::NegContext *ctx) override {
-    return visitChildren(ctx);
-  }
-
   virtual std::any visitNot(AGrEeParser::NotContext *ctx) override {
     return visitChildren(ctx);
   }
@@ -260,6 +256,14 @@ public:
   }
 
   virtual std::any visitTrackSec(AGrEeParser::TrackSecContext *ctx) override {
+    return visitChildren(ctx);
+  }
+
+  virtual std::any visitParamName(AGrEeParser::ParamNameContext *ctx) override {
+    return visitChildren(ctx);
+  }
+
+  virtual std::any visitParamWord(AGrEeParser::ParamWordContext *ctx) override {
     return visitChildren(ctx);
   }
 

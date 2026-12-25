@@ -194,7 +194,8 @@ target_compile_definitions(logds_deps INTERFACE NUMCPP_NO_USE_BOOST)   # NumCpp 
 # under src/ and goes into one static library; operators / losses / optimisers / JIT kernels are header-only templates.
 # ---------------------------------------------------------------------------------------------------------------------
 file(GLOB_RECURSE LOGDS_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
-list(FILTER LOGDS_SOURCES EXCLUDE REGEX "/src/(examples|python|language)/")   # src/language: the program language, its own library (logds_lang) below
+list(FILTER LOGDS_SOURCES EXCLUDE REGEX "/src/(examples|python)/")
+list(FILTER LOGDS_SOURCES EXCLUDE REGEX "/src/language/")   # the program language is its own library (logds_lang) below
 if(NOT LOGDS_WITH_TORCH)
   list(FILTER LOGDS_SOURCES EXCLUDE REGEX "torch_backend\\.cpp$")
 endif()
@@ -256,12 +257,15 @@ if(EXISTS "${_antlr_rt}/antlr4-runtime.h")
   target_include_directories(antlr4_runtime SYSTEM PUBLIC "${_antlr_rt}")
   target_compile_definitions(antlr4_runtime PUBLIC ANTLR4CPP_STATIC)
   target_compile_options(antlr4_runtime PRIVATE -w)
-  add_library(logds_lang STATIC src/language/lower.cpp src/language/gen/AGrEeLexer.cpp src/language/gen/AGrEeParser.cpp src/language/gen/AGrEeVisitor.cpp src/language/gen/AGrEeBaseVisitor.cpp
+  add_library(logds_lang STATIC src/language/lower.cpp src/language/emit.cpp src/language/gen/AGrEeLexer.cpp src/language/gen/AGrEeParser.cpp src/language/gen/AGrEeVisitor.cpp src/language/gen/AGrEeBaseVisitor.cpp
               src/language/gen/AGrEeListener.cpp src/language/gen/AGrEeBaseListener.cpp)
   target_link_libraries(logds_lang PUBLIC logds_agree antlr4_runtime)
   set_source_files_properties(src/language/gen/AGrEeLexer.cpp src/language/gen/AGrEeParser.cpp PROPERTIES COMPILE_OPTIONS "-w")
   logds_apply_cxx_standard(logds_lang)
   set(LOGDS_HAVE_LANG ON)
+  add_executable(agree_service src/language/service.cpp)   # programs, YAML and graphs in one process: converts, checks, compiles and runs them for the GUI and from the command line
+  target_link_libraries(agree_service PRIVATE logds_lang MKL::MKL)
+  logds_apply_cxx_standard(agree_service)
 else()
   message(STATUS "[logds] program language disabled: submodules/antlr4 not checked out (git submodule update --init submodules/antlr4)")
 endif()
@@ -320,6 +324,10 @@ if(LOGDS_BUILD_EXAMPLES)
   add_executable(dump_catalog src/examples/dump_catalog.cpp)   # JSON catalog of operators / losses / optimizers for the language editor's suggestions
   target_link_libraries(dump_catalog PRIVATE logds_agree)
   logds_apply_cxx_standard(dump_catalog)
+  if(LOGDS_HAVE_LANG)   # main --config also takes a program (*.agree)
+    target_link_libraries(main PRIVATE logds_lang)
+    target_compile_definitions(main PRIVATE LOGDS_LANG)
+  endif()
   enable_testing()
   foreach(t gradcheck test_jit integration_test)   # ports of the Python root scripts: plain executables, exit code = verdict
     add_test(NAME ${t} COMMAND ${t} WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")

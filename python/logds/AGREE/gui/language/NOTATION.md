@@ -6,11 +6,11 @@ Expression notation is the preferred form and composes freely in a one-liner (`l
 | Written | Node | Parameters taken from the text |
 |---|---|---|
 | `Y[i,k] := Σ_j A[i,j] B[j,k]`, any product of ≥2 indexed tensors | EinsteinSum | equation from the labels: summed labels vanish, the others stay in the order of the left-hand side (else first appearance) |
-| `A B` (plain 2-D tensors, juxtaposed) | EinsteinSum `ij,jk->ik`; `A B + C` with a bias `C` → Linear | – |
-| `Σ T`, `Σ_j T[i,j]`, `Π`, `max _i`, `min _i` (a space: `max_i` is a name) (one tensor) | Aggregate SUM / PRODUCT / MAX / MIN | `retained_axes` = the axes whose label is not reduced; no label = all axes |
+| `A B` (plain 2-D tensors, juxtaposed) | EinsteinSum `ij,jk->ik`; `X W + B` with a row bias `B [1,n]` → one Linear node (in any order, also inside a longer sum) | – |
+| `Σ T`, `Σ_j T[i,j]`, `Π`, `max_i`, `min_i` (one tensor) | Aggregate SUM / PRODUCT / MAX / MIN | `retained_axes` = the axes whose label is not reduced; no label = all axes |
 | `A + B + …` | CellWiseSum | – |
 | `A ⊙ B ⊙ …`, `A · B` (tensors) | HadamardProduct | – |
-| `A + s`, `A - s`, `s - A`, `A · s`, `A / s`, `-A` (s a number or an `int`/`float` constant) | ScalarAlgebra ADD / SUB / MUL | `scalar`, `lhs` (`A / s` is MUL by 1/s; `-A` is MUL by −1) |
+| `A + s`, `A - s`, `s - A`, `A · s`, `A / s`, `-A` (s a number or an `int`/`float` constant) | ScalarAlgebra ADD / SUB / MUL | `scalar`, `lhs` (`A / s` is MUL by 1/s; `-A` is MUL by −1). `A / B` and `s / A` are compile errors: division by a tensor is not defined |
 | `\|A\|`, `A²` or `A^2`, `√A`, `e^A`, `2^A`, `ln A`, `log₂ A`, `log₁₀ A`, `tanh A`, `σ(A)` | Abs, Square, Sqrt, Exp, Exp2, Log, Log2, Log10, Tanh, Sigmoid | – |
 | `[A]_{a}^{b}` | Clip | `min_val=a`, `max_val=b` |
 | `A > c`, `>=`, `<`, `<=`, `=`, `!=`; `A >_{τ} c` | Filter | `mode`, `constant=c` (a number), `temperature=τ` |
@@ -27,9 +27,17 @@ Expression notation is the preferred form and composes freely in a one-liner (`l
 
 Axis labels come from the declared shapes (`in: static A [i,j]` names the axes `i`, `j`); an index list on a use may rename them positionally. A label that disagrees with the declared size is a compile error.
 
-**Time.** In a loop, `h[t]` is the producer of the state `h` and `h[t-k]` its value k steps back (`h[t-1]` is the previous step; a state also needs a `states:` entry for its initial value); `x[t]` reads slice t of a `sequence` input.
+**Axis sizes** live in the model (`axes: {h: 4, m: 3}` in the YAML, `--dim h=4` on the command line, the palette of the editor): `par: rand W [m,h]` keeps its names in both forms. An axis of an input may stay without a size (a batch). **Constants**: a `static` input, or a `gradless` parameter; the cells of either come from the `data` section under its name.
+
+**Time.** In a loop, `h[t]` is the producer of the state `h` and `h[t-k]` its value k steps back (`h[t-1]` is the previous step, any k ≥ 1 in a recurrence; a state also needs a `states:` entry for its initial value); `x[t]` reads slice t of a `sequence` input.
 `recurrent loop` = recurrence (BPTT), `fixpoint loop` = fixed point (implicit gradient); `tol`, `for steps N`, `warm-start`, `throw @not converged` map to the loop settings. `for steps N` sets the step count (default 1; N ≤ 0 means the length of the sequence inputs); `do steps` is `steps = 1`. A bare `sequence` input is accepted as well as `grad sequence`.
 
-**Out / training.** `out: AdamW(loss){lr=0.01}` minimises the listed tensors and updates every tensor declared in `par:` (not `gradless`); `out: huber(y, target){delta=0.5}` registers a loss on `y` with target `target` (`dense` / `coo` / `stream` sets its input format); a bare name returns that tensor. `training with N steps`, `logging every N steps`, `max norm x`, `grad clip contribution v node v`, `track: a, b` map to the YAML `training`, `grad_clip` and `record`.
+**Out / training.** `out: AdamW(loss){lr=0.01}` minimises the listed tensors and updates every tensor declared in `par:` (not `gradless`). Several optimizers may be listed, each identified by its name, not by its type: `fast := AdamW(lossA){lr=0.05}`, `slow := AdamW(lossB){lr=0.001}` (without a name it is called by its type; names are distinct). Each minimises its own tensors and updates the parameters these depend on, with gradients taken at the same point, before any update; a listed tensor that has a declared loss is minimised through that loss, and every declared loss must then be named by an optimizer; `out: huber(y, target){delta=0.5}` registers a loss on `y` with target `target` (`dense` / `coo` / `stream` sets its input format); a bare name returns that tensor. `training with N steps`, `logging every N steps`, `max norm x`, `grad clip contribution v node v`, `track: a, b` map to the YAML `training`, `grad_clip` and `record`.
+
+**Names** are variablesWrittenLikeThis: letters (Greek ones too, except Σ and Π) and digits, no `_`, which only starts a subscript (`Σ_j`, `max_i`, `∧_P`). The engine's own names keep theirs where they are expected (`weight_decay=`, `cross_entropy(…)`). A YAML file whose names have underscores is renamed on opening (`X_Input` → `XInput`).
+
+**A minus** between two terms is a subtraction; it negates only at the start of a product (`-A B`).
+
+**Both ways.** The YAML is the serialised graph; a program compiles to it and `to_program` writes a program back from it, with implicit nodes folded into their expression. `backend`, `data`, `checkpoint` and `dot` exist in the YAML only.
 
 **Reserved words** (cannot be tensor names): program in par states out track static sequence grad zero rand fixpoint recurrent warm-start loop end training if then else dense coo stream int float true false max min ln log₂ log₁₀ tanh. Soft words usable as names: with seed scale gradless tol for steps do throw logging every norm clip contribution node off inf. `e` is the base of `e^x` unless a tensor `e` is declared.

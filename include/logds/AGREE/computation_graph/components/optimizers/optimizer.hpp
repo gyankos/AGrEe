@@ -38,6 +38,7 @@ public:
     virtual std::map<std::string, double> state_scalars() const { return {}; }
     virtual void load_state(const std::map<std::string, A>&, const std::map<std::string, double>&) {}
 
+    const std::vector<TensorPtr>& parameters() const { return params_; }   // the tensors this optimizer updates
     const OptimizerParams& effective_params() const { return hp_; }  // user values merged with defaults
 
     // a sparse parameter's gradient may still be compact (Tensor::cg, set_keep_compact_grads): build the dense one before anybody reads `grad`

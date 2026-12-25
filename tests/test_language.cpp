@@ -1,12 +1,16 @@
 // test_language.cpp - the program language: text -> ModelConfig. The notation -> node contract is gui/language/NOTATION.md.
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
+#include "logds/AGREE/computation_graph/components/losses/loss_value.hpp"
+#include "logds/AGREE/grad_engine/config.hpp"
 #include "logds/AGREE/language/program.hpp"
 
 using namespace logds::AGREE;
 using lang::compile;
+using Ints = std::vector<std::int64_t>;
 
 namespace {
 const OpSpec* find_op(const ModelConfig& c, const std::string& name) { for (auto& o : c.operations) if (o.name == name) return &o; return nullptr; }
@@ -15,9 +19,9 @@ const std::string kHead = "program t:\nin: static A [i,j] static B [j,k] static 
 }  // namespace
 
 TEST_CASE("index notation is an EinsteinSum, a sum over one tensor an Aggregate, a reordered assignment a Permute", "[language]") {
-    auto p = compile(kHead + "Y[i,k] := Σ_j A[i,j] B[j,k]\nZ := Σ_{i,j} A[i,j]\nM := max _i A[i,j]\nQ[j,i] := A[i,j]\nS := Σ_j A[i,j]\n");
+    auto p = compile(kHead + "Y[i,k] := Σ_j A[i,j] B[j,k]\nZ := Σ_{i,j} A[i,j]\nM := max_i A[i,j]\nQ[j,i] := A[i,j]\nS := Σ_j A[i,j]\n");
     INFO(diag(p)); REQUIRE(p.ok()); const auto& c = *p.config;
-    auto* y = find_op(c, "Y"); REQUIRE(y); CHECK(y->type == "EinsteinSum"); CHECK(y->inputs == std::vector<std::string>{"A", "B"}); CHECK(y->params.get_string("equation", "") == "ab,bc->ac");
+    auto* y = find_op(c, "Y"); REQUIRE(y); CHECK(y->type == "EinsteinSum"); CHECK(y->inputs == std::vector<std::string>{"A", "B"}); CHECK(y->params.get_string("equation", "") == "ij,jk->ik");
     auto* z = find_op(c, "Z"); REQUIRE(z); CHECK(z->type == "Aggregate"); CHECK(z->params.get_string("mode", "") == "SUM"); CHECK(z->params.get_ints("retained_axes", {9}).empty());
     auto* m = find_op(c, "M"); REQUIRE(m); CHECK(m->params.get_string("mode", "") == "MAX"); CHECK(m->params.get_ints("retained_axes", {}) == std::vector<std::int64_t>{1});
     auto* q = find_op(c, "Q"); REQUIRE(q); CHECK(q->type == "Permute"); CHECK(q->params.get_ints("permutation", {}) == std::vector<std::int64_t>{1, 0});
@@ -64,9 +68,9 @@ TEST_CASE("a recurrence with a time index, states, a sequence, out and training"
     REQUIRE(c.inputs.size() == 2); CHECK(c.inputs[0].name == "x"); CHECK(c.inputs[0].kind == InputKind::Sequence);
     REQUIRE(c.parameters.size() == 3); CHECK(c.parameters[0].init.type == "randn"); CHECK(*c.parameters[0].init.seed == 3u);
     REQUIRE(c.states.size() == 1); REQUIRE(c.feedbacks.size() == 1);
-    CHECK(c.feedbacks[0].state == "h"); CHECK(c.feedbacks[0].producer == "h_next"); CHECK(c.feedbacks[0].delay == 1); CHECK(c.feedbacks[0].steps == 5);
+    CHECK(c.feedbacks[0].state == "h"); CHECK(c.feedbacks[0].producer == "hNext"); CHECK(c.feedbacks[0].delay == 1); CHECK(c.feedbacks[0].steps == 5);
     REQUIRE(c.loop); CHECK(c.loop->mode == LoopMode::Recurrence);
-    CHECK(c.optimizer.name == "AdamW"); CHECK(*c.optimizer.params.lr == 0.01); CHECK(c.minimize == std::vector<std::string>{"loss"});
+    REQUIRE(c.optimizers.size() == 1); CHECK(c.optimizers[0].type == "AdamW"); CHECK(*c.optimizers[0].params.lr == 0.01); CHECK(c.optimizers[0].minimize == std::vector<std::string>{"loss"});
     REQUIRE(c.losses.size() == 1); CHECK(c.losses[0].type == "huber"); CHECK(*c.losses[0].target == "target");
     CHECK(c.training.steps == 200); CHECK(c.training.log_every == 10); CHECK(c.training.max_norm == 1.0);
     REQUIRE(c.grad_clip); CHECK(c.grad_clip->contribution == 1.0); CHECK(std::isinf(c.grad_clip->node));
@@ -78,5 +82,191 @@ TEST_CASE("errors are diagnostics with a position", "[language]") {
     p = compile(kHead + "Y := A B C\n"); CHECK(!p.ok());
     p = compile(kHead + "Y := nothing + A\n"); CHECK(diag(p).find("'nothing' is not defined") != std::string::npos);
     p = compile(kHead + "Y[k,i] := Σ_j A[i,j] B[j,k]\nY2 := h[t]\n"); CHECK(!p.ok());
+    p = compile(kHead + "Y := v / w\nZ := Y + v\nout: AdamW(Z)\n"); REQUIRE(p.diagnostics.size() == 1); CHECK(p.diagnostics[0].node == "Y");       // the cause only
     p = compile("program z:\npar: zero W [n,n];\nY := W\n"); CHECK(diag(p).find("size of the axis 'n'") != std::string::npos);
+}
+
+TEST_CASE("names have no underscore: `_` only starts a subscript", "[language]") {
+    auto p = compile("program u:\nin: static my_x [i,j];\n"); REQUIRE(!p.ok()); CHECK(diag(p).find("cannot contain '_'") != std::string::npos);
+    p = compile(kHead + "M := max_i A[i,j]\nout: AdamW(M){weight_decay=0.1}\n     cross_entropy(M, A)\n"); INFO(diag(p)); REQUIRE(p.ok());   // the engine's own names keep theirs
+    CHECK(p.config->losses[0].type == "cross_entropy"); CHECK(*p.config->optimizers[0].params.weight_decay == 0.1);
+}
+
+TEST_CASE("X W + B is one Linear node when B is a row bias", "[language]") {
+    const std::string head = "program l:\nin: static X [b,2];\npar: rand W [2,3]\n     zero B [1,3]\n     zero M [4,3];\n";
+    auto one = [&](const std::string& e) { auto p = compile(head + "Y := " + e + "\n"); INFO(diag(p)); REQUIRE(p.ok()); return p.config->operations; };
+    for (auto* e : {"X W + B", "B + X W", "Σ_j X[b,j] W[j,k] + B"}) { auto o = one(e); INFO(e); REQUIRE(o.size() == 1); CHECK(o[0].type == "Linear"); CHECK(o[0].name == "Y"); CHECK(o[0].inputs == std::vector<std::string>{"X", "W", "B"}); }
+    auto o = one("tanh(X W + B)"); REQUIRE(o.size() == 2); CHECK(o[0].type == "Linear");
+    o = one("X W - B"); REQUIRE(o.size() == 2); CHECK(o[1].type == "Linear");              // the bias is -B
+    o = one("X W + M"); REQUIRE(o.size() == 2); CHECK(o[1].type == "CellWiseSum");         // M is not a bias
+}
+
+TEST_CASE("a minus between two terms is a subtraction, never a product with a negated factor", "[language]") {
+    auto p = compile(kHead + "Y := v - w\nZ := -v w\nN := 2 · A - 1\n"); INFO(diag(p)); REQUIRE(p.ok());
+    auto* y = find_op(*p.config, "Y"); CHECK(y->type == "CellWiseSum"); CHECK(y->inputs[0] == "v"); CHECK(find_op(*p.config, y->inputs[1])->params.get_double("scalar", 0) == -1.0);
+    auto* z = find_op(*p.config, "Z"); CHECK(z->type == "ScalarAlgebra"); CHECK(find_op(*p.config, z->inputs[0])->inputs == std::vector<std::string>{"v", "w"});       // -(v w)
+    auto* n = find_op(*p.config, "N"); CHECK(n->params.get_string("mode", "") == "SUB"); CHECK(find_op(*p.config, n->inputs[0])->params.get_double("scalar", 0) == 2.0);
+    p = compile(kHead + "S := A[0; 1:3]\n"); REQUIRE(p.ok()); REQUIRE(p.config->operations.size() == 1); CHECK(p.config->operations[0].type == "Slice");
+}
+
+TEST_CASE("division: by a number only", "[language]") {
+    auto p = compile(kHead + "Y := v / 4\n"); REQUIRE(p.ok()); CHECK(find_op(*p.config, "Y")->params.get_double("scalar", 0) == 0.25);
+    for (auto* e : {"v / w", "1 / v"}) { p = compile(kHead + "Y := " + e + "\n"); REQUIRE(!p.ok()); CHECK(diag(p).find("division by a tensor is not defined") != std::string::npos); CHECK(p.diagnostics[0].node == "Y"); CHECK(p.diagnostics[0].line == 3); }
+}
+
+TEST_CASE("the left-hand side orders the product, subtraction is SUB, delays may exceed one", "[language]") {
+    auto p = compile(kHead + "Y[k,i] := Σ_j A[i,j] B[j,k]\nD := v - 2\nE := 1 - v\n"); INFO(diag(p)); REQUIRE(p.ok());
+    CHECK(find_op(*p.config, "Y")->params.get_string("equation", "") == "ij,jk->ki"); CHECK(p.config->operations.size() == 3);
+    CHECK(find_op(*p.config, "D")->params.get_string("mode", "") == "SUB"); CHECK(find_op(*p.config, "E")->params.get_bool("lhs", true) == false);
+    p = compile("program d:\nstates: rand h [3];\nrecurrent loop for steps 4\n  h[t] := tanh(h[t-1] + 0.5 · h[t-3])\nend loop\n"); INFO(diag(p)); REQUIRE(p.ok());
+    REQUIRE(p.config->feedbacks.size() == 2); CHECK(p.config->feedbacks[0].delay == 1); CHECK(p.config->feedbacks[1].delay == 3); CHECK(p.config->feedbacks[1].producer == "hNext");
+    p = compile("program d:\nstates: rand h [3];\nrecurrent loop for steps 4\n  h[t] := tanh(h[t-2])\nend loop\n"); REQUIRE(p.ok()); REQUIRE(p.config->feedbacks.size() == 1); CHECK(p.config->feedbacks[0].delay == 2); CHECK(p.config->states.size() == 1);
+}
+
+namespace {
+// a graph as text that does not depend on the numbering of implicit nodes, on the letters of an equation or on whether a default is written
+std::string shape_of_graph(const ModelConfig& c) {
+    std::map<std::string, std::map<std::string, std::string>> def; for (auto& e : Catalog::instance().entries()) for (auto& p : e.params) def[e.name][p.name] = p.default_text;
+    std::map<std::string, std::string> key; std::string out;
+    for (auto& o : c.operations) {
+        std::string k = o.type + "(";
+        for (auto& i : o.inputs) k += (key.count(i) ? key[i] : i) + ",";
+        auto ps = def[o.type];
+        for (auto& [n, v] : o.params.items()) ps[n] = v.to_string();
+        if (o.type == "EinsteinSum") { std::string seen, e; for (char ch : ps["equation"]) { if (!std::isalpha(static_cast<unsigned char>(ch))) { if (ch != ' ') e += ch; continue; } auto q = seen.find(ch); if (q == std::string::npos) { q = seen.size(); seen += ch; } e += static_cast<char>('a' + q); } ps["equation"] = e; }
+        for (auto& [n, v] : ps) k += ";" + n + "=" + v;
+        key[o.name] = (o.name[0] == '_' ? "" : o.name + ":") + k + ")";
+    }
+    std::vector<std::string> all; for (auto& [_, k] : key) all.push_back(k); std::sort(all.begin(), all.end());
+    for (auto& k : all) out += k + "\n";
+    return out;
+}
+// configuration -> program -> configuration, and once more: the same graph, and a stable text
+void round_trip(ModelConfig c) {
+    lang::camel_names(c); const auto e = lang::to_program(c); INFO(e.source); CHECK(e.warnings.empty());
+    auto p = compile(e.source, c.axes); INFO(diag(p)); REQUIRE(p.ok()); lang::carry_over(c, *p.config);
+    const std::string a = shape_of_graph(c), b = shape_of_graph(*p.config);
+    CHECK(a == b);
+    CHECK(lang::to_program(*p.config).source == e.source);
+    auto y = ModelConfig::from_yaml(p.config->to_yaml()); CHECK(y->to_yaml() == p.config->to_yaml());
+    auto j = ModelConfig::from_yaml(p.config->to_json()); CHECK(j->to_yaml() == p.config->to_yaml());
+}
+std::string config_dir() { const std::string e = LOGDS_LANG_EXAMPLES; return e.substr(0, e.find("/python/")) + "/config/"; }
+}  // namespace
+
+TEST_CASE("YAML files and programs convert into each other without changing the graph", "[language]") {
+    for (auto* f : {"model.yaml", "recurrence.yaml", "fixed_point.yaml"}) { INFO(f); round_trip(*ModelConfig::from_file(config_dir() + f)); }
+    for (auto* f : {"rnn", "fixpoint", "einsum_ops", "two_optimizers"}) {
+        INFO(f); auto p = lang::load_model(std::string(LOGDS_LANG_EXAMPLES) + "/" + f + ".agree", {{"h", 4}, {"m", 3}, {"T", 6}, {"n", 3}}); round_trip(*p);
+    }
+}
+
+TEST_CASE("every notation survives the round trip", "[language]") {
+    for (auto* e : {"2 · (v + w)", "(v + w) ⊙ v ⊙ w", "-v + w - 3", "3 - (v - w)", "(v + 1) + 2", "e^{v + w} + 2^v", "√(v²) + |v - w|", "[v + w]_{-1}^{2} ⊙ v", "(v > 0.5) ∧_P (w <_{0.3} 0.2)", "v ⊗ w ⊕ v", "v ⊕_{0.01} (w ⊕ v)",
+                    "¬(v > 0) ∨ (w > 0)", "v ⇒_L w ⇒_G v", "if v > 0 then v else w", "∀_j (A[i,j] > 0)", "∃_i (A[i,j] > 0)", "max_j A[i,j]", "Π A", "Σ (v - w)²", "A[1; 0:2]", "A (B + B)", "A B + A B", "Σ_{i,j} A[i,j] c[i,j]", "A[i,j] c[i,j]",
+                    "v \\tilde\\wedge_G w", "v \\tilde\\vee_P w", "Softmax(A; axis=-1)", "LeakyReLU(A; alpha=0.2)", "Stack(v, w; axis=0)", "Reshape(A; new_shape=[2,3])", "ln(σ(v)) + log₂ w + log₁₀ w", "0.5 · A B", "(A B)²", "Σ_j A[i,j]² + v", "v w"}) {
+        auto p = compile(kHead + "Y := " + e + "\n"); INFO(e); INFO(diag(p)); REQUIRE(p.ok()); round_trip(*p.config);
+    }
+}
+
+namespace {
+struct Trained { std::map<std::string, std::vector<float>> values; std::vector<double> first, last; };
+// trains with the pipeline's own trainer and returns the final parameters and the values of `watch` at the first and last step
+Trained train(std::shared_ptr<ModelConfig> c, const std::vector<std::string>& watch) {
+    c->training.progress = false; Trained r; std::ostringstream os;
+    dispatch_backend("std", [&]<class B>() {
+        using A = typename B::tensor_type;
+        run_from_config<B>(c, os, [&](std::size_t step, GradientTape<A>& t, const std::vector<double>&) {
+            for (auto& w : watch) { const double v = t.backend()->sum_all(value_of(t.tensor(w))); if (step == 0) r.first.push_back(v); if (step + 1 == c->training.steps) r.last.push_back(v); }
+            if (step + 1 == c->training.steps) for (auto& p : c->parameters) r.values[p.name] = t.backend()->to_vector(t.tensor(p.name).data);
+        });
+    });
+    return r;
+}
+const std::string kTwo = "program two:\nin: static X [b,2];\npar: rand with seed 1 W [2,3]\n     rand with seed 2 V [2,3];\nlossA := Σ (X W - 1)²\nlossB := Σ (X V + 1)²\n";
+const std::vector<std::vector<double>> kX = {{1, 2}, {0.5, -1}, {-0.3, 0.7}};
+}  // namespace
+
+TEST_CASE("a compiled program trains: the losses go down", "[language]") {
+    auto p = compile(kTwo + "out: AdamW(lossA, lossB){lr=0.05}\ntraining with 200 steps\n"); INFO(diag(p)); REQUIRE(p.ok()); p.config->data["X"] = kX;
+    const auto r = train(p.config, {"lossA", "lossB"}); CHECK(r.last[0] < 0.5 * r.first[0]); CHECK(r.last[1] < 0.5 * r.first[1]);
+    std::ifstream f(std::string(LOGDS_LANG_EXAMPLES) + "/rnn.agree"); std::stringstream ss; ss << f.rdbuf();
+    auto q = compile(ss.str(), {{"h", 4}, {"m", 3}}); INFO(diag(q)); REQUIRE(q.ok());
+    q.config->data["x"] = {{1, 0, .5}, {0, 1, .2}, {.3, .3, 0}, {1, 1, 1}, {0, .5, 0}}; q.config->data["target"] = {{.1, -.2, .3, .05}};
+    const auto s = train(q.config, {"loss"}); CHECK(s.last[0] < 0.5 * s.first[0]);
+}
+
+TEST_CASE("several optimizers: each minimises its own tensors", "[language]") {
+    auto of = [&](const std::string& out) { auto p = compile(kTwo + "out: " + out + "\ntraining with 40 steps\n"); INFO(diag(p)); REQUIRE(p.ok()); p.config->data["X"] = kX; return p.config; };
+    auto both = of("AdamW(lossA){lr=0.05}\n     SGDMomentum(lossB){lr=0.01}"); REQUIRE(both->optimizers.size() == 2); CHECK(both->to_yaml().find("optimizers:") != std::string::npos);
+    const auto r = train(both, {"lossA", "lossB"}), a = train(of("AdamW(lossA){lr=0.05}\n     still := AdamW(lossB){lr=0}"), {}), b = train(of("AdamW(lossA){lr=0}\n     SGDMomentum(lossB){lr=0.01}"), {});
+    CHECK(r.values.at("W") == a.values.at("W")); CHECK(r.values.at("V") == b.values.at("V"));        // independent losses: neither optimizer touches the other's parameters
+    CHECK(r.last[0] < r.first[0]); CHECK(r.last[1] < r.first[1]);
+
+    // a shared parameter: each optimizer steps with the gradient of its own loss, both taken before any update. Plain SGD twice = SGD on the sum.
+    const std::string sh = "program s:\nin: static X [b,2];\npar: rand with seed 1 W [2,3];\nlossA := Σ (X W - 1)²\nlossB := Σ (X W + 1)²\n", hp = "{lr=0.0001, momentum=0, weight_decay=0}", tr = "\ntraining with 5 steps max norm 1000000 grad clip contribution off node off\n";
+    auto two = compile(sh + "out: SGDMomentum(lossA)" + hp + "\n     other := SGDMomentum(lossB)" + hp + tr), sum = compile(sh + "out: SGDMomentum(lossA, lossB)" + hp + tr); INFO(diag(two)); REQUIRE(two.ok()); REQUIRE(sum.ok());
+    two.config->data["X"] = sum.config->data["X"] = kX; const auto x = train(two.config, {}).values.at("W"), y = train(sum.config, {}).values.at("W");
+    for (std::size_t i = 0; i < x.size(); ++i) CHECK(std::fabs(x[i] - y[i]) < 1e-5f);
+
+    auto bad = compile(kTwo + "out: AdamW(lossA)\n     Lion(lossA)\n     mae(lossB, X)\n"); CHECK(diag(bad).find("no optimizer minimises 'lossB'") != std::string::npos);
+}
+
+TEST_CASE("the value of every loss is the function its gradient differentiates", "[language]") {
+    dispatch_backend("std", [&]<class B>() {
+        using A = typename B::tensor_type; B b; const IntShape sh{3, 2};
+        const std::vector<float> p = {0.3f, 0.8f, 0.55f, 0.2f, 0.7f, 0.4f}, t = {1, 0, 0, 1, 1, 0};
+        int seen = 0;
+        for (auto& e : Catalog::instance().entries()) {
+            if (e.kind != CatalogKind::Loss) continue;
+            INFO(e.name); ++seen; auto f = LossRegistry<A>::instance().create(e.name, {}); REQUIRE(f);
+            const A target = b.from_vector(t, sh); const auto g = b.to_vector(f->backward(b.from_vector(p, sh), &target, b));
+            for (std::size_t i = 0; i < p.size(); ++i) {
+                auto up = p, dn = p; up[i] += 1e-2f; dn[i] -= 1e-2f;
+                const auto hi = loss_value(e.name, f->effective_params(), up, t, 2), lo = loss_value(e.name, f->effective_params(), dn, t, 2); REQUIRE(hi); REQUIRE(lo);
+                CHECK(std::fabs((*hi - *lo) / (double(up[i]) - dn[i]) - g[i]) < 2e-2 * (1 + std::fabs(g[i])));
+            }
+        }
+        CHECK(seen == 8);
+    });
+}
+
+TEST_CASE("an optimizer is identified by its name, not by its type", "[language]") {
+    auto p = compile(kTwo + "out: fast := AdamW(lossA){lr=0.05}\n     slow := AdamW(lossB){lr=0.001}\ntraining with 30 steps\n"); INFO(diag(p)); REQUIRE(p.ok());
+    REQUIRE(p.config->optimizers.size() == 2); CHECK(p.config->optimizers[1].id() == "slow"); CHECK(p.config->optimizers[1].type == "AdamW"); round_trip(*p.config);
+    CHECK(p.config->to_yaml().find("{name: slow, type: AdamW") != std::string::npos);
+    CHECK(diag(compile(kTwo + "out: AdamW(lossA)\n     AdamW(lossB)\n")).find("a second AdamW needs a name") != std::string::npos);
+    CHECK(diag(compile(kTwo + "out: s := AdamW(lossA)\n     s := Lion(lossB)\n")).find("already exists") != std::string::npos);
+    CHECK_THROWS(ModelConfig::from_yaml("optimizers: [{name: AdamW}, {name: AdamW}]")); CHECK(ModelConfig::from_yaml("optimizer: {name: Lion}")->optimizers[0].type == "Lion");
+
+    // stop and resume: the two states come back by name, even when the file lists the optimizers in another order; the result is the uninterrupted run
+    p.config->data["X"] = kX; auto with = [&](std::size_t steps, const std::string& save, const std::string& resume) { auto c = std::make_shared<ModelConfig>(*p.config); c->training.steps = steps; c->save = save; c->resume = resume; return c; };
+    std::filesystem::create_directories("out"); const auto whole = train(with(30, "", ""), {}); train(with(15, "out/two.yaml", ""), {}); auto rest = with(30, "", "out/two.yaml"); std::swap(rest->optimizers[0], rest->optimizers[1]);
+    const auto r = train(rest, {}); CHECK(r.values.at("W") == whole.values.at("W")); CHECK(r.values.at("V") == whole.values.at("V"));
+}
+
+TEST_CASE("named axes keep their names; constants take their cells from the data section", "[language]") {
+    auto p = compile("program a:\nin: static X [b,m];\npar: rand W [m,h]\n     zero gradless C [1,h];\nY := X W + C\n", {{"m", 2}, {"h", 3}}); INFO(diag(p)); REQUIRE(p.ok());
+    CHECK(p.config->parameters[0].shape == IntShape{2, 3}); const auto y = p.config->to_yaml(); CHECK(y.find("axes: {h: 3, m: 2}") != std::string::npos); CHECK(y.find("shape: [m, h]") != std::string::npos); CHECK(y.find("shape: [b, m]") != std::string::npos);
+    CHECK(lang::to_program(*p.config).source.find("W [m,h]") != std::string::npos); round_trip(*p.config);
+    auto q = ModelConfig::from_yaml(y); CHECK(q->parameters[0].shape == IntShape{2, 3}); q->axes["h"] = 5; CHECK(ModelConfig::from_yaml(q->to_yaml())->parameters[0].shape == IntShape{2, 5});      // one change resizes every tensor that uses the axis
+    CHECK_THROWS(ModelConfig::from_yaml("parameters: [{name: W, shape: [h, 2]}]"));
+
+    p.config->data["X"] = {{0, 0}}; p.config->data["C"] = {{1, 2, 3}}; p.config->optimizers.clear(); std::vector<float> out; std::ostringstream os;
+    dispatch_backend("std", [&]<class B>() { using A = typename B::tensor_type; run_from_config<B>(p.config, os, [&](std::size_t, GradientTape<A>& t, const std::vector<double>&) { out = t.backend()->to_vector(value_of(t.tensor("Y"))); }); });
+    CHECK(out == std::vector<float>{1, 2, 3});
+    p.config->data["C"] = {{1, 2}}; CHECK_THROWS(dispatch_backend("std", [&]<class B>() { run_from_config<B>(p.config, os); }));
+}
+
+TEST_CASE("a file with one operation per node opens as composed expressions", "[language]") {
+    auto c = ModelConfig::from_file(config_dir() + "recurrence.yaml"); lang::camel_names(*c); lang::fold_names(*c); const auto e = lang::to_program(*c); INFO(e.source);
+    CHECK(e.source.find("  hs[t] := tanh(hs[t-1] W + Xs[t] U)\n") != std::string::npos); CHECK(e.source.find("track: hs\n") != std::string::npos); round_trip(*c);
+    // the same line with the parentheses written out is the same graph
+    const std::string line = "hs[t] := tanh(hs[t-1] W + Xs[t] U)"; std::string src = e.source; src.replace(src.find(line), line.size(), "hs[t] :=  tanh((hs[t-1] W) + (Xs[t] U))");
+    auto p = compile(src); INFO(diag(p)); REQUIRE(p.ok()); CHECK(shape_of_graph(*p.config) == shape_of_graph(*c));
+
+    // folding changes names only: training the folded model gives the same parameters
+    auto plain = ModelConfig::from_file(config_dir() + "model.yaml"); lang::camel_names(*plain); plain->training.steps = 50; plain->training.watch.clear(); auto folded = std::make_shared<ModelConfig>(*plain); lang::fold_names(*folded);
+    CHECK(lang::to_program(*folded).source.find("SigmoidOutput := σ(SharedLinear WSigmoid + ZeroBias2D)") != std::string::npos);
+    CHECK(train(plain, {}).values == train(folded, {}).values);
 }

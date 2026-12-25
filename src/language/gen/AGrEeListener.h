@@ -80,9 +80,6 @@ public:
   virtual void enterProdExpr(AGrEeParser::ProdExprContext *ctx) = 0;
   virtual void exitProdExpr(AGrEeParser::ProdExprContext *ctx) = 0;
 
-  virtual void enterNeg(AGrEeParser::NegContext *ctx) = 0;
-  virtual void exitNeg(AGrEeParser::NegContext *ctx) = 0;
-
   virtual void enterNot(AGrEeParser::NotContext *ctx) = 0;
   virtual void exitNot(AGrEeParser::NotContext *ctx) = 0;
 
@@ -199,6 +196,12 @@ public:
 
   virtual void enterTrackSec(AGrEeParser::TrackSecContext *ctx) = 0;
   virtual void exitTrackSec(AGrEeParser::TrackSecContext *ctx) = 0;
+
+  virtual void enterParamName(AGrEeParser::ParamNameContext *ctx) = 0;
+  virtual void exitParamName(AGrEeParser::ParamNameContext *ctx) = 0;
+
+  virtual void enterParamWord(AGrEeParser::ParamWordContext *ctx) = 0;
+  virtual void exitParamWord(AGrEeParser::ParamWordContext *ctx) = 0;
 
   virtual void enterIdent(AGrEeParser::IdentContext *ctx) = 0;
   virtual void exitIdent(AGrEeParser::IdentContext *ctx) = 0;

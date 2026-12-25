@@ -19,6 +19,7 @@
 #include "logds/AGREE/computation_graph/components/nodes/sparse_ew.hpp"
 #include "logds/AGREE/computation_graph/graph/graph_state.hpp"
 #include "logds/AGREE/computation_graph/components/losses.hpp"
+#include <set>
 #include "logds/AGREE/computation_graph/components/optimizers.hpp"
 
 namespace logds::AGREE {
@@ -39,11 +40,29 @@ public:
     std::unique_ptr<Optimizer<A>> create_optimizer(const std::string& optimizer_name, const OptimizerParams& params = {}) const {
         std::vector<TensorPtr> parameters;
         for (auto& [_, t] : g_->tracked) parameters.push_back(t);
+        return create_optimizer(optimizer_name, params, parameters);
+    }
+    // an optimizer of some parameters only (several optimizers on one tape)
+    std::unique_ptr<Optimizer<A>> create_optimizer(const std::string& optimizer_name, const OptimizerParams& params, const std::vector<TensorPtr>& parameters) const {
         auto opt = opt_registry_->create(optimizer_name, parameters, b_, params);
         if (!opt) throw std::invalid_argument(std::format("Ottimizzatore '{}' non riconosciuto.", optimizer_name));
         return opt;
     }
 
+    // the trainable parameters the given nodes depend on (through states: also by way of the feedback arcs), in declaration order
+    std::vector<TensorPtr> parameters_of(const std::vector<std::string>& nodes) const {
+        std::set<const Tensor<A>*> seen; std::vector<const Tensor<A>*> todo;
+        for (auto& n : nodes) todo.push_back(&tensor(n));
+        while (!todo.empty()) {
+            const Tensor<A>* t = todo.back(); todo.pop_back();
+            if (!seen.insert(t).second) continue;
+            if (auto p = g_->producer_of.find(t); p != g_->producer_of.end()) for (auto& i : g_->op_of[p->second]->inputs()) todo.push_back(i.get());
+            for (auto& f : g_->feedbacks) if (f.state.get() == t) todo.push_back(g_->op_of[f.producer]->output().get());
+        }
+        std::vector<TensorPtr> r;
+        for (auto& [_, t] : g_->tracked) if (seen.count(t.get())) r.push_back(t);
+        return r;
+    }
     // Explicit reset: afterwards every gradient really holds zeros.
     void zero_graph_grads() {
         reset_graph_grads();

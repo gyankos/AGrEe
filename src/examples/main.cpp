@@ -3,12 +3,16 @@
 //   main                                  # the Python __main__ suite on the NumCpp backend
 //   main --backend std|numcpp|torch       # same suite on another backend
 //   main --config config/model.yaml       # graph + optimiser + training described in YAML, wired via IoC
+//   main --config f.agree [--dim h=4 ...] [--data d.yaml]   # the same from a program; the values of the inputs come from the `data` section of a YAML file
 //   main --resume-demo [--backend ...]    # train / save / load / continue and prove it is bit-identical
 //   main --no-progress                    # never draw the indicators progress bar (plain log lines instead)
 #include <fstream>
 #include <iostream>
 
 #include "logds/AGREE/grad_engine/config.hpp"
+#ifdef LOGDS_LANG
+#include "logds/AGREE/language/program.hpp"
+#endif
 
 using namespace logds::AGREE;
 
@@ -183,8 +187,9 @@ bool run_resume_demo(const std::shared_ptr<Backend<A>>& b, const std::string& ck
 }
 
 struct Options {
-    std::string backend = "std", config, resume_override, ckpt = "model.ckpt.yaml", dot = "model.dot";
+    std::string backend = "std", config, resume_override, data, ckpt = "model.ckpt.yaml", dot = "model.dot";
     bool resume_demo = false;
+    std::map<std::string, std::int64_t> dims;
 };
 
 int main(int argc, char** argv) {
@@ -197,6 +202,8 @@ int main(int argc, char** argv) {
         };
         if (a == "--backend") o.backend = next();
         else if (a == "--config") o.config = next();
+        else if (a == "--data") o.data = next();
+        else if (a == "--dim") { const std::string d = next(); const auto e = d.find('='); if (e == std::string::npos) throw std::invalid_argument("--dim nome=dimensione"); o.dims[d.substr(0, e)] = std::stoll(d.substr(e + 1)); }
         else if (a == "--resume") o.resume_override = next();
         else if (a == "--checkpoint") o.ckpt = next();
         else if (a == "--dot") o.dot = next();
@@ -204,14 +211,19 @@ int main(int argc, char** argv) {
         else if (a == "--no-progress") Progress::set_enabled(false);
         else {
             std::cerr << "Uso: main [--backend " << available_backends()
-                      << "] [--config f.yaml] [--resume ckpt] [--resume-demo] [--checkpoint f] [--dot f] [--no-progress]\n";
+                      << "] [--config f.yaml|f.agree] [--dim h=4] [--data d.yaml] [--resume ckpt] [--resume-demo] [--checkpoint f] [--dot f] [--no-progress]\n";
             return 2;
         }
     }
     try {
         std::shared_ptr<ModelConfig> cfg;
         if (!o.config.empty()) {
+#ifdef LOGDS_LANG
+            cfg = lang::load_model(o.config, o.dims);
+#else
             cfg = ModelConfig::from_file(o.config);
+#endif
+            if (!o.data.empty()) for (auto& [k, v] : ModelConfig::from_file(o.data)->data) cfg->data[k] = v;
             if (!o.resume_override.empty()) cfg->resume = o.resume_override;
             o.backend = cfg->backend;
         }

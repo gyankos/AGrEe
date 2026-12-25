@@ -14,7 +14,7 @@ inSec        : IN ':' NL* tensorDecl+ ';' NL* ;
 parSec       : PAR ':' NL* parDecl+ ';' NL* ;
 statesSec    : STATES ':' NL* parDecl+ ';' NL* ;
 tensorDecl   : (STATIC | GRAD? SEQUENCE) name=ident shape NL* ;
-parDecl      : (ZERO | RAND (WITH SEED seed=INT)? (SCALE scale=number)?) GRADLESS? name=ident shape NL* ;
+parDecl      : (ZERO | RAND (WITH SEED seed=INT)? (SCALE scale=number)?) (GRADLESS | GRAD)? name=ident shape NL* ;
 shape        : '[' dim (',' dim)* ']' | INT_T | FLOAT_T ;
 dim          : INT | ident ;
 
@@ -37,9 +37,8 @@ andExpr      : cmpExpr ((AND | LAND | TAND) sub? NL* cmpExpr)* ; // ∧_P ∧_G,
 cmpExpr      : addExpr (cmpOp sub? addExpr)? ;                // Filter: x > c ; subscript = temperature
 addExpr      : mulExpr ((PLUS | MINUS) NL* mulExpr)* ;        // CellWiseSum / ScalarAlgebra
 mulExpr      : prodExpr ((ODOT | CDOT | DIV) NL* prodExpr)* ; // Hadamard / ScalarAlgebra
-prodExpr     : unaryExpr+ ;                                    // juxtaposition: matrix product, einsum product, scalar product
-unaryExpr    : MINUS unaryExpr                                 # Neg
-             | NOT unaryExpr                                   # Not
+prodExpr     : MINUS prodExpr | unaryExpr+ ;                    // juxtaposition: matrix product, einsum product, scalar product. A minus only leads a product (`-A B`), so `a - b` is always a subtraction
+unaryExpr    : NOT unaryExpr                                   # Not
              | reducer axes? prodExpr                          # Reduce      // Σ_j, Π_{i,j}, max_i, min_i, ∀_i, ∃_i ; no axes: all of them
              | powExpr                                         # Power
              ;
@@ -67,8 +66,8 @@ fn           : LN | LOG2 | LOG10 | TANH ;
 callArgs     : exprList (';' paramList?)? | ';' paramList? ;
 exprList     : expr (',' NL* expr)* ;
 paramList    : param (',' NL* param)* ;
-param        : name=ident '=' paramValue ;
-paramValue   : signedNum | STRING | ident | TRUE | FALSE | '[' (signedNum (',' signedNum)*)? ']' | cmpOp ;
+param        : name=paramName '=' paramValue ;
+paramValue   : signedNum | STRING | paramName | TRUE | FALSE | '[' (signedNum (',' signedNum)*)? ']' | cmpOp ;
 cmpOp        : GT | GE | LT | LE | EQ | NE ;
 sub          : '_' (ident | number | '{' (ident | number) '}') ;
 signedNum    : MINUS? number ;
@@ -76,17 +75,20 @@ number       : INT | FLOAT ;
 
 // ---------------------------------------------------------------------------------------------------------------- out / training
 outSec       : OUT ':' NL* outItem+ ;
-outItem      : (DENSE | COO | STREAM)? ident '(' NL* tensorList NL* ')' optParams? NL*   // optimizer(losses){...} or loss(pred, target){...}: told apart by the catalogue
+outItem      : (id=ident ASSIGN)? (DENSE | COO | STREAM)? paramName '(' NL* tensorList NL* ')' optParams? NL*   // optimizer(losses){...} or loss(pred, target){...}: told apart by the catalogue. `slow := AdamW(a){...}` names the optimizer
              | ident NL* ;                                                                // a tensor to return
 tensorList   : ident (',' NL* ident)* ;
 optParams    : '{' NL* (optParam (',' NL* optParam)*)? NL* '}' ;
-optParam     : name=ident '=' signedNum ;
+optParam     : name=paramName '=' signedNum ;
 
 trainingSec  : TRAINING WITH (INT STEPS)? (LOGGING EVERY INT STEPS)? (MAX NORM number)? gradClip? NL* trackSec? ;
 gradClip     : GRAD CLIP (CONTRIBUTION gradValue)? (NODE gradValue)? NL* ;
 gradValue    : OFF | INF | number ;
 trackSec     : TRACK ':' tensorList NL* ;
 
+// The names of the engine (parameters `weight_decay`, losses `cross_entropy`) contain `_`; the names of a program never do: there `_` only starts a subscript (Σ_j, max_i, ∧_P).
+paramName    : paramWord ('_' paramWord)* ;
+paramWord    : ident | MAX | MIN | GRAD ;
 // soft keywords are usable as names
 ident        : ID | WITH | SEED | SCALE | GRADLESS | TOL | FOR | STEPS | DO | THROW | LOGGING | EVERY | NORM | CLIP | CONTRIBUTION | NODE | OFF | INF ;
 
@@ -109,7 +111,7 @@ ASSIGN: ':=' | '≔';
 STRING : '"' (~["\r\n])* '"' ;
 FLOAT  : DIGITS '.' DIGITS? EXP? | '.' DIGITS EXP? | DIGITS EXP ;
 INT    : DIGITS ;
-ID     : [A-Za-z\u0370-\u039F\u03A1\u03A2\u03A4-\u03FF] [A-Za-z0-9_\u0370-\u039F\u03A1\u03A2\u03A4-\u03FF]* ;     // names may contain `_` (weight_decay); Greek letters are names (η, λ, σ) except Σ and Π, which are the sum and product signs
+ID     : [A-Za-z\u0370-\u039F\u03A1\u03A2\u03A4-\u03FF] [A-Za-z0-9\u0370-\u039F\u03A1\u03A2\u03A4-\u03FF]* ;     // variablesWrittenLikeThis: no `_` in names; Greek letters are names (η, λ, σ) except Σ and Π, which are the sum and product signs
 fragment DIGITS : [0-9]+ ;
 fragment EXP    : [eE] [+\-]? DIGITS ;
 NL     : ('\r'? '\n')+ ;

@@ -75,7 +75,7 @@ export function complete(catalog, text, cursor, opts = {}) {
   const before = text.slice(0, cursor); const curLine = before.slice(before.lastIndexOf('\n') + 1);
   const st = analyse(before); const entries = catalog.entries; const style = { ...STYLE, ...opts.style };
   const byName = new Map(); for (const e of entries) { byName.set(e.name, e); for (const a of e.aliases || []) byName.set(a, e); }
-  const word = (WORD.exec(curLine) || [''])[0]; const from = cursor - word.length;
+  const word = (WORD.exec(curLine) || [''])[0].replace(/^[ΣΠ√¬](?=[^_])/u, ''); const from = cursor - word.length;
   let options = []; let fromPos = from;
   const tensors = [...st.names].map(([n, v]) => ({ label: n, type: 'variable', detail: `${v.kind}${v.shape ? ' ' + v.shape : ''}`, boost: 2 }));
   const notated = new Set(SYMBOLS.flatMap(x => x[2].split(' / ')).flatMap(x => x.split(' ')));   // nodes that have a notation: their call form ranks below it
@@ -106,7 +106,7 @@ export function complete(catalog, text, cursor, opts = {}) {
     }
   } else if (/:=\s*[\p{L}\p{Sm}_]*$/u.test(curLine) || /[+\-*\/,⊙·∧∨⊗⊕⇒]\s*[\p{L}\p{Sm}_]*$/u.test(curLine)) {            // right-hand side
     options = [...tensors, ...opers];
-  }
+  } else if (word && ['head', 'body', 'in', 'par', 'states'].includes(st.section) && /:=/.test(curLine)) options = [...tensors, ...opers];      // a further factor or a reducer's operand: `Σ A`, `W h`
   const q = (fromPos === from ? word : '').toLowerCase();
   const rank = o => { const l = o.label.toLowerCase(); return (l.startsWith(q) ? 0 : l.includes(q) ? 1 : 9) - (o.boost || 0) * 0.01; };
   options = options.filter(o => !q || o.label.toLowerCase().includes(q)).sort((a, b) => rank(a) - rank(b) || a.label.localeCompare(b.label));

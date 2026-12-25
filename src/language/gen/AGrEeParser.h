@@ -40,7 +40,8 @@ public:
     RuleParam = 36, RuleParamValue = 37, RuleCmpOp = 38, RuleSub = 39, RuleSignedNum = 40, 
     RuleNumber = 41, RuleOutSec = 42, RuleOutItem = 43, RuleTensorList = 44, 
     RuleOptParams = 45, RuleOptParam = 46, RuleTrainingSec = 47, RuleGradClip = 48, 
-    RuleGradValue = 49, RuleTrackSec = 50, RuleIdent = 51
+    RuleGradValue = 49, RuleTrackSec = 50, RuleParamName = 51, RuleParamWord = 52, 
+    RuleIdent = 53
   };
 
   explicit AGrEeParser(antlr4::TokenStream *input);
@@ -111,6 +112,8 @@ public:
   class GradClipContext;
   class GradValueContext;
   class TrackSecContext;
+  class ParamNameContext;
+  class ParamWordContext;
   class IdentContext; 
 
   class  ProgramContext : public antlr4::ParserRuleContext {
@@ -229,9 +232,10 @@ public:
     IdentContext *ident();
     antlr4::tree::TerminalNode *ZERO();
     antlr4::tree::TerminalNode *RAND();
-    antlr4::tree::TerminalNode *GRADLESS();
     std::vector<antlr4::tree::TerminalNode *> NL();
     antlr4::tree::TerminalNode* NL(size_t i);
+    antlr4::tree::TerminalNode *GRADLESS();
+    antlr4::tree::TerminalNode *GRAD();
     antlr4::tree::TerminalNode *WITH();
     antlr4::tree::TerminalNode *SEED();
     antlr4::tree::TerminalNode *SCALE();
@@ -571,6 +575,8 @@ public:
   public:
     ProdExprContext(antlr4::ParserRuleContext *parent, size_t invokingState);
     virtual size_t getRuleIndex() const override;
+    antlr4::tree::TerminalNode *MINUS();
+    ProdExprContext *prodExpr();
     std::vector<UnaryExprContext *> unaryExpr();
     UnaryExprContext* unaryExpr(size_t i);
 
@@ -594,18 +600,6 @@ public:
     virtual size_t getRuleIndex() const override;
 
    
-  };
-
-  class  NegContext : public UnaryExprContext {
-  public:
-    NegContext(UnaryExprContext *ctx);
-
-    antlr4::tree::TerminalNode *MINUS();
-    UnaryExprContext *unaryExpr();
-    virtual void enterRule(antlr4::tree::ParseTreeListener *listener) override;
-    virtual void exitRule(antlr4::tree::ParseTreeListener *listener) override;
-
-    virtual std::any accept(antlr4::tree::ParseTreeVisitor *visitor) override;
   };
 
   class  NotContext : public UnaryExprContext {
@@ -992,11 +986,11 @@ public:
 
   class  ParamContext : public antlr4::ParserRuleContext {
   public:
-    AGrEeParser::IdentContext *name = nullptr;
+    AGrEeParser::ParamNameContext *name = nullptr;
     ParamContext(antlr4::ParserRuleContext *parent, size_t invokingState);
     virtual size_t getRuleIndex() const override;
     ParamValueContext *paramValue();
-    IdentContext *ident();
+    ParamNameContext *paramName();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener *listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener *listener) override;
@@ -1014,7 +1008,7 @@ public:
     std::vector<SignedNumContext *> signedNum();
     SignedNumContext* signedNum(size_t i);
     antlr4::tree::TerminalNode *STRING();
-    IdentContext *ident();
+    ParamNameContext *paramName();
     antlr4::tree::TerminalNode *TRUE();
     antlr4::tree::TerminalNode *FALSE();
     CmpOpContext *cmpOp();
@@ -1117,13 +1111,16 @@ public:
 
   class  OutItemContext : public antlr4::ParserRuleContext {
   public:
+    AGrEeParser::IdentContext *id = nullptr;
     OutItemContext(antlr4::ParserRuleContext *parent, size_t invokingState);
     virtual size_t getRuleIndex() const override;
-    IdentContext *ident();
+    ParamNameContext *paramName();
     TensorListContext *tensorList();
+    antlr4::tree::TerminalNode *ASSIGN();
     std::vector<antlr4::tree::TerminalNode *> NL();
     antlr4::tree::TerminalNode* NL(size_t i);
     OptParamsContext *optParams();
+    IdentContext *ident();
     antlr4::tree::TerminalNode *DENSE();
     antlr4::tree::TerminalNode *COO();
     antlr4::tree::TerminalNode *STREAM();
@@ -1175,11 +1172,11 @@ public:
 
   class  OptParamContext : public antlr4::ParserRuleContext {
   public:
-    AGrEeParser::IdentContext *name = nullptr;
+    AGrEeParser::ParamNameContext *name = nullptr;
     OptParamContext(antlr4::ParserRuleContext *parent, size_t invokingState);
     virtual size_t getRuleIndex() const override;
     SignedNumContext *signedNum();
-    IdentContext *ident();
+    ParamNameContext *paramName();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener *listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener *listener) override;
@@ -1275,6 +1272,40 @@ public:
   };
 
   TrackSecContext* trackSec();
+
+  class  ParamNameContext : public antlr4::ParserRuleContext {
+  public:
+    ParamNameContext(antlr4::ParserRuleContext *parent, size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    std::vector<ParamWordContext *> paramWord();
+    ParamWordContext* paramWord(size_t i);
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener *listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener *listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor *visitor) override;
+   
+  };
+
+  ParamNameContext* paramName();
+
+  class  ParamWordContext : public antlr4::ParserRuleContext {
+  public:
+    ParamWordContext(antlr4::ParserRuleContext *parent, size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    IdentContext *ident();
+    antlr4::tree::TerminalNode *MAX();
+    antlr4::tree::TerminalNode *MIN();
+    antlr4::tree::TerminalNode *GRAD();
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener *listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener *listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor *visitor) override;
+   
+  };
+
+  ParamWordContext* paramWord();
 
   class  IdentContext : public antlr4::ParserRuleContext {
   public:

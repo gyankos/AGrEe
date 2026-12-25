@@ -16,7 +16,7 @@
 namespace logds::AGREE {
 
 template <class A>
-void save_checkpoint(const std::string& path, const GradientTape<A>& tape, const Optimizer<A>* optimizer, std::size_t step,
+void save_checkpoint(const std::string& path, const GradientTape<A>& tape, const std::vector<std::pair<std::string, const Optimizer<A>*>>& optimizers, std::size_t step,   // (its name in the configuration, the optimizer)
                      const std::map<std::string, double>& metrics = {}) {
     using namespace yaml;
     auto& st = *tape.state();
@@ -75,7 +75,7 @@ void save_checkpoint(const std::string& path, const GradientTape<A>& tape, const
     }
     root["operations"] = ops;
 
-    if (optimizer) {
+    auto optimizer_node = [&](const Optimizer<A>* optimizer) {
         YAML::Node o;
         o["name"] = std::string(optimizer->type_name());
         o["params"] = map_to_yaml(params_to_map(optimizer->effective_params()));
@@ -88,7 +88,14 @@ void save_checkpoint(const std::string& path, const GradientTape<A>& tape, const
             slots[key] = s;
         }
         o["tensors"] = slots;
-        root["optimizer"] = o;
+        return o;
+    };
+    if (optimizers.size() == 1) root["optimizer"] = optimizer_node(optimizers[0].second);
+    else for (auto& [id, opt] : optimizers) {   // several: each one has its own name and lists the parameters it updates
+        YAML::Node o = optimizer_node(opt), names(YAML::NodeType::Sequence);
+        for (auto& p : opt->parameters()) names.push_back(p->name);
+        names.SetStyle(YAML::EmitterStyle::Flow);
+        o["id"] = id; o["parameters"] = names; root["optimizers"].push_back(o);
     }
     std::ofstream f(path);
     if (!f) throw std::runtime_error("Impossibile scrivere il checkpoint: " + path);
@@ -96,9 +103,15 @@ void save_checkpoint(const std::string& path, const GradientTape<A>& tape, const
 }
 
 template <class A>
+void save_checkpoint(const std::string& path, const GradientTape<A>& tape, const Optimizer<A>* optimizer, std::size_t step, const std::map<std::string, double>& metrics = {}) {
+    save_checkpoint<A>(path, tape, optimizer ? std::vector<std::pair<std::string, const Optimizer<A>*>>{{std::string(optimizer->type_name()), optimizer}} : std::vector<std::pair<std::string, const Optimizer<A>*>>{}, step, metrics);
+}
+
+template <class A>
 struct LoadedModel {
     std::unique_ptr<GradientTape<A>> tape;
-    std::unique_ptr<Optimizer<A>> optimizer;  // null if the checkpoint had no optimiser
+    std::unique_ptr<Optimizer<A>> optimizer;  // null if the checkpoint had no optimiser (or several: `optimizers`)
+    std::map<std::string, std::unique_ptr<Optimizer<A>>> optimizers;   // a checkpoint of several optimisers, by name
     std::size_t step = 0;
     std::map<std::string, double> metrics;
 };
@@ -131,10 +144,15 @@ LoadedModel<A> load_checkpoint(const std::string& path, TapeBuilder<A>& builder,
     m.tape = builder.build();
     m.step = root["step"].as<std::size_t>(0);
     if (auto me = root["metrics"]) for (auto&& kv : me) m.metrics.emplace(kv.first.as<std::string>(), kv.second.as<double>());
-    if (auto o = root["optimizer"]) {
+    auto load_optimizer = [&](const YAML::Node& o) {
         OptimizerParams hp;
         optimizer_params_from_yaml(o["params"], hp);
-        m.optimizer = m.tape->create_optimizer(o["name"].as<std::string>(), hp);
+        std::unique_ptr<Optimizer<A>> opt;
+        if (o["parameters"]) {
+            std::vector<std::shared_ptr<Tensor<A>>> ps;
+            for (auto&& n : o["parameters"]) ps.push_back(m.tape->state()->tensors.at(n.as<std::string>()));
+            opt = m.tape->create_optimizer(o["name"].as<std::string>(), hp, ps);
+        } else opt = m.tape->create_optimizer(o["name"].as<std::string>(), hp);
         std::map<std::string, A> slots;
         for (auto&& kv : o["tensors"]) {
             auto flat = kv.second["data"].as<std::vector<float>>();
@@ -142,8 +160,11 @@ LoadedModel<A> load_checkpoint(const std::string& path, TapeBuilder<A>& builder,
         }
         std::map<std::string, double> scalars;
         for (auto&& kv : o["scalars"]) scalars.emplace(kv.first.as<std::string>(), kv.second.as<double>());
-        m.optimizer->load_state(slots, scalars);
-    }
+        opt->load_state(slots, scalars);
+        return opt;
+    };
+    if (auto o = root["optimizer"]) m.optimizer = load_optimizer(o);
+    for (auto&& o : root["optimizers"]) m.optimizers.emplace(o["id"].as<std::string>(), load_optimizer(o));
     return m;
 }
 
