@@ -14,7 +14,7 @@ so that the training / experiment code of this package never needs the compiled 
   parities/      parity fixtures shared with the C++ tests"""
 
 
-_FRONTEND = ("TapeBuilder", "make_loss", "randn", "available_backends", "_BACKENDS")   # the C++ front-end of pipeline, re-exported lazily
+_FRONTEND = ("TapeBuilder", "make_loss", "randn", "available_backends", "_BACKENDS", "compile", "load", "from_yaml", "Model", "ProgramError")   # the C++ front-end of pipeline, re-exported lazily
 
 
 def __getattr__(name):   # the compiled module is imported only when one of these is used, so the training / experiment code never needs it

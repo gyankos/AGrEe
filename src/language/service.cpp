@@ -5,7 +5,7 @@
 //   {"cmd":"program","text":...,"base":model?,"dims":{...}}   the program editor changed: -> model, yaml, lines, diagnostics
 //   {"cmd":"model","model":{...}}  or  {"cmd":"yaml","text":...}   the graph editor changed / a YAML file was opened: -> model, yaml, program, lines, renamed, warnings, diagnostics
 //   {"cmd":"compile","model":{...}}    -> dot (the graph the JIT compiled), report, constants (values of the tensors no optimizer changes)
-//   {"cmd":"run","model":{...},"jit":bool}   -> one {"event":"step",...} per logged step with the tracked tensors, then the answer
+//   {"cmd":"run","model":{...},"jit":bool}   -> {"event":"begin",pid,cpus}, one {"event":"step",...} per logged step with the tracked tensors, then the answer: outputs, timing (ms per step), the routes the decision chose
 //   {"cmd":"catalog"}
 // A diagnostic is {line, column, message, node}: `line` for the program, `node` for the graph; both are given whenever both are known.
 #include <atomic>
@@ -13,10 +13,13 @@
 #include <csignal>
 #include <filesystem>
 #include <iostream>
+#include <optional>
 #include <nlohmann/json.hpp>
-#include "logds/AGREE/computation_graph/components/losses/loss_value.hpp"
-#include "logds/AGREE/grad_engine/config.hpp"
-#include "logds/AGREE/language/program.hpp"
+#include <sched.h>
+#include <unistd.h>
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/einsum_engine.hpp"
+#include "logds/AGREE/hw/machine.hpp"
+#include "logds/AGREE/language/checks.hpp"
 
 using namespace logds::AGREE;
 using J = nlohmann::ordered_json;
@@ -29,51 +32,9 @@ void reply(const J& a) { answers() << a.dump(-1, ' ', false, J::error_handler_t:
 
 J diagnostic(int line, int column, const std::string& message, const std::string& node) { return J{{"line", line}, {"column", column}, {"message", message}, {"node", node}}; }
 
-// the graph editor adds operations in any order: producers first, otherwise the order given. Returns the operations left in a cycle (a cycle is only closed by a state).
-std::vector<std::string> sort_operations(ModelConfig& c) {
-    std::set<std::string> pending; for (auto& o : c.operations) pending.insert(o.name);
-    std::vector<OpSpec> done, todo = std::move(c.operations); bool moved = true;
-    while (!todo.empty() && moved) {
-        moved = false; std::vector<OpSpec> rest;
-        for (auto& o : todo) {
-            if (std::none_of(o.inputs.begin(), o.inputs.end(), [&](const std::string& i) { return pending.count(i) > 0; })) { pending.erase(o.name); done.push_back(std::move(o)); moved = true; }
-            else rest.push_back(std::move(o));
-        }
-        todo = std::move(rest);
-    }
-    std::vector<std::string> cyc; for (auto& o : todo) { cyc.push_back(o.name); done.push_back(std::move(o)); }
-    c.operations = std::move(done); return cyc;
-}
-
-// builds the graph operation by operation with the engine's own checks (operator exists, inputs exist, shapes agree): the first error of every operation, attributed to it
-template <class A>
-J check_graph(const ModelConfig& c, const std::shared_ptr<Backend<A>>& b, const std::map<std::string, int>& lines) {
-    J out = J::array(); std::set<std::string> bad;
-    auto at = [&](const std::string& n) { auto l = lines.find(n); return l == lines.end() ? 0 : l->second; };
-    auto attempt = [&](const std::string& node, auto&& f) { try { f(); return true; } catch (const std::exception& e) { out.push_back(diagnostic(at(node), 0, e.what(), node)); bad.insert(node); return false; } };
-    TapeBuilder<A> t(b);
-    for (auto& i : c.inputs) attempt(i.name, [&] { if (i.kind == InputKind::Sequence) t.declare_sequence(i.name, i.shape, i.requires_grad); else t.register_input(i.name, i.shape); });
-    for (auto& s : c.states) attempt(s.name, [&] { t.declare_state(s.name, b->zeros(s.shape), s.requires_grad); });
-    for (auto& p : c.parameters) attempt(p.name, [&] { t.register_parameter(p.name, b->zeros(p.shape), {.requires_grad = p.requires_grad}); });
-    for (auto& o : c.operations) {
-        if (std::any_of(o.inputs.begin(), o.inputs.end(), [&](const std::string& i) { return bad.count(i) > 0; })) { bad.insert(o.name); continue; }      // reported once, where it starts
-        attempt(o.name, [&] { t.add_operation(o.type, o.name, o.inputs, {.params = o.params}); });
-    }
-    if (!bad.empty()) return out;
-    for (auto& f : c.feedbacks) attempt(f.producer, [&] { t.feedback(f.state, f.producer, typename TapeBuilder<A>::FeedbackOptions{f.delay, f.steps, f.tol, f.max_iter}); });
-    const std::string first = c.feedbacks.empty() ? "" : c.feedbacks[0].producer;
-    if (out.empty()) attempt(first, [&] {
-        if (c.loop) t.set_loop({.mode = c.loop->mode, .steps = c.loop->steps, .tol = c.loop->tol, .max_iter = c.loop->max_iter, .throw_if_not_converged = c.loop->throw_if_not_converged, .warm_start = c.loop->warm_start});
-        t.build();
-    });
-    for (auto& l : c.losses) if (!t.graph().node_by_name.contains(l.node)) out.push_back(diagnostic(at(l.node), 0, "the loss " + l.type + " needs a computed tensor: '" + l.node + "' is not one", l.node));
-    for (auto& o : c.optimizers) for (auto& n : o.minimize) if (!t.graph().node_by_name.contains(n)) out.push_back(diagnostic(at(n), 0, o.id() + " minimises '" + n + "', which the graph does not compute", n));
-    return out;
-}
+using lang::sort_operations;
 J check(const ModelConfig& c, const std::map<std::string, int>& lines) {
-    J out = J::array();
-    if (!dispatch_backend(c.backend, [&]<class B>() { using A = typename B::tensor_type; out = check_graph<A>(c, std::make_shared<B>(), lines); }))
-        out.push_back(diagnostic(0, 0, "backend '" + c.backend + "' is not compiled in (" + available_backends() + ")", ""));
+    J out = J::array(); for (auto& d : lang::check(c, lines)) out.push_back(diagnostic(d.line, d.column, d.message, d.node));
     return out;
 }
 std::map<std::string, std::int64_t> dims_of(const J& r) { std::map<std::string, std::int64_t> d; if (r.contains("dims")) for (auto& [k, v] : r["dims"].items()) d[k] = v.get<std::int64_t>(); return d; }
@@ -137,44 +98,38 @@ J run(const std::string& text, const J& r) {
     const J id = r.value("id", J());
     auto c = ModelConfig::from_yaml(text); c->training.progress = false; c->training.jit = true; J a;
     c->training.train = r.value("train", c->training.train);
+    if (!c->training.train) drop_unavailable(*c);
     if (r.contains("resume_from")) c->resume = r["resume_from"].get<std::string>();
     const std::string own = c->save, keep = r.value("save_to", ""); if (!keep.empty()) c->save = keep;
     if (!c->training.train) c->save.clear(); else if (!c->training.save_every) c->training.save_every = std::max<std::size_t>(1, c->training.steps / 10);
     if (c->training.train && r.value("more", false) && !c->resume.empty()) c->training.steps += YAML::LoadFile(c->resume)["step"].as<std::size_t>(0); std::ostringstream log;
     const std::size_t every = std::max<std::size_t>(1, c->training.log_every ? c->training.log_every : 1), last = c->training.steps;
     std::chrono::steady_clock::time_point reported{};
-    std::set<std::string> values; for (auto& o : c->optimizers) values.insert(o.minimize.begin(), o.minimize.end());
-    for (auto& l : c->losses) values.erase(l.node);              // a prediction: its loss is reported, not the sum of its cells
+    lang::StepClock clock; J routes = J::object();
+    { J b{{"id", id}, {"event", "begin"}, {"pid", static_cast<std::int64_t>(getpid())}, {"cpus", J::array()}}; cpu_set_t cpus;      // where it runs: read back, not what was asked for
+      if (sched_getaffinity(0, sizeof cpus, &cpus) == 0) for (int i = 0; i < CPU_SETSIZE; ++i) if (CPU_ISSET(i, &cpus)) b["cpus"].push_back(i);
+      reply(b); }
     J names = J::array(); for (auto& o : c->optimizers) names.push_back(o.id()); if (names.empty()) names.push_back("AdamW");
+    std::optional<EinsumEngineScope> decide; if (!std::getenv("LOGDS_EINSUM")) decide.emplace(EinsumEngine::Auto);     // the route decision; the library's own default (legacy) multiplies a sparse input as a dense one
     const bool ok = dispatch_backend(c->backend, [&]<class B>() {
         using A = typename B::tensor_type;
-        struct Curve { std::string label; const LossSpec* spec; std::shared_ptr<const LossFunction<A>> fn; std::vector<float> target; };
-        std::vector<Curve> curves;
-        for (auto& l : c->losses) {
-            if (l.target && !c->files.count(*l.target) && !c->data.count(*l.target)) continue;                // testing without the target: no loss value
-            Curve k{l.type + "(" + l.node + (l.target ? ", " + *l.target : "") + ")", &l, LossRegistry<A>::instance().create(l.type, l.params), {}};
-            if (l.target) if (auto d = c->data.find(*l.target); d != c->data.end() && !c->files.count(*l.target)) for (auto& row : d->second) for (double v : row) k.target.push_back(static_cast<float>(v));
-            if (l.target) if (auto f = c->files.find(*l.target); f != c->files.end()) k.target = load_tensor_file(f->second, GraphLoader<A>(c, std::make_shared<B>(), nullptr).declared_shape(*l.target)).values();
-            if (k.fn) curves.push_back(std::move(k));
-        }
+        const lang::LossCurves<B> curves(c);
         const auto returned = run_from_config<B>(c, log, [&](std::size_t step, GradientTape<A>& tape, const std::vector<double>& norms) {
+            clock.step_done(); const std::shared_ptr<void> again(nullptr, [&](void*) { clock.resume(); });
+            if (step + 1 == last || !c->training.train || stop_asked.load()) for (auto& [n, notes] : tape.decisions()) for (auto& [k, v] : notes) routes[n][k] = v;
             if (step % every && step + 1 != last) return;
             const auto now = std::chrono::steady_clock::now();              // `logging every` is obeyed; without it the page gets at most ten reports a second
             if (!c->training.log_every && step && step + 1 != last && now - reported < std::chrono::milliseconds(100)) return;
             reported = now;
             J e{{"id", id}, {"event", "step"}, {"step", step}, {"norms", norms}, {"optimizers", names}, {"values", J::object()}, {"tracked", J::object()}};
             const auto& b = *tape.backend();
-            for (auto& n : values) { const double v = b.sum_all(value_of(tape.tensor(n))); if (std::isfinite(v)) e["values"][n] = v; else e["values"][n] = nullptr; }
-            for (auto& k : curves) {
-                const auto& v = value_of(tape.tensor(k.spec->node)); const auto sh = b.shape(v);
-                const auto x = loss_value(k.spec->type, k.fn->effective_params(), b.to_vector(v), k.target, sh.empty() ? 1 : static_cast<std::size_t>(sh.back()));
-                if (x) { if (std::isfinite(*x)) e["values"][k.label] = *x; else e["values"][k.label] = nullptr; }
-            }
+            for (auto& [n, v] : curves(tape)) { if (std::isfinite(v)) e["values"][n] = v; else e["values"][n] = nullptr; }
             for (auto& n : c->tracked) e["tracked"][n] = tensor_json<A>(b, value_of(tape.tensor(n)));
             reply(e);
         }, [] { return stop_asked.load(); });
         if (c->training.train && !keep.empty() && !own.empty() && own != keep) std::filesystem::copy_file(keep, own, std::filesystem::copy_options::overwrite_existing);
         if (c->training.train && !c->save.empty()) a["saved_step"] = YAML::LoadFile(c->save)["step"].as<std::size_t>(0);
+        a["timing"] = J{{"steps", clock.steps()}, {"first_ms", clock.first_ms()}, {"median_ms", clock.median_ms()}}; a["routes"] = routes; a["machine"] = coo::machine::config_path();
         a["stopped"] = stop_asked.load(); a["trained"] = c->training.train;
         B b; a["outputs"] = J::object(); for (auto& [n, v] : returned) a["outputs"][n] = tensor_json<A>(b, v);
     });

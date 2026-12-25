@@ -351,6 +351,13 @@ public:
     const std::vector<std::string>& jit_report() const { return g_->jit_log; }
     const BackendPtr& backend() const { return b_; }
 
+    // What the route decision chose for every operator that takes one (operator name -> {"route.fwd": ..., "route.bwd0": ...}), as cached by the nodes in the last runs. Empty before the first forward pass.
+    std::map<std::string, std::vector<std::pair<std::string, std::string>>> decisions() const {
+        std::map<std::string, std::vector<std::pair<std::string, std::string>>> out;
+        for (auto n : g_->nodes()) { std::vector<std::pair<std::string, std::string>> notes; g_->op_of[n]->decision_notes(notes); if (!notes.empty()) out.emplace(g_->name_of[n], std::move(notes)); }
+        return out;
+    }
+
     // ---- Graphviz export: operator + *parametric* shapes known at topology-building time ----
     std::string to_dot(const std::string& graph_name = "mini_dnn") const {
         std::ostringstream os;

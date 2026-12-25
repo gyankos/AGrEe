@@ -1,5 +1,6 @@
 // test_language.cpp - the program language: text -> ModelConfig. The notation -> node contract is gui/language/NOTATION.md.
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -337,4 +338,35 @@ TEST_CASE("testing runs the saved model forward and changes nothing; a stopped r
     auto r = lang::load_model(std::string(LOGDS_LANG_EXAMPLES) + "/rnn.agree", {{"h", 4}, {"m", 3}}); r->training.steps = 10; r->outputs = {"y"}; r->data["x"] = {{1, 0, .5}, {0, 1, .2}, {.3, .3, 0}, {1, 1, 1}, {0, .5, 0}}; r->data["target"] = {{.1, -.2, .3, .05}};
     auto s = std::make_shared<ModelConfig>(*r); s->save = "out/rnn.yaml"; const auto y = returned(s); auto t = std::make_shared<ModelConfig>(*r); t->training.train = false; t->resume = "out/rnn.yaml"; CHECK(returned(t) == y);
     CHECK_THROWS(returned(with([&](ModelConfig& c) { c.training.train = false; c.resume = "out/rnn.yaml"; })));
+}
+
+TEST_CASE("cells written in the program", "[language]") {
+    using namespace logds::AGREE;
+    const std::string src = "program cells:\nin: static X [b,2];\npar: M := [1, 2; -3, 4.5e-1]\n     gradless C [1,h] := [0,\n 2.5]\n     v [h] := [7, 8]\n     zero W [2,h];\nY := X M + C\nZ := (Y W) v\nout: Z\n";
+    const auto p = lang::compile(src, {{"h", 2}});
+    for (auto& d : p.diagnostics) UNSCOPED_INFO(d.line << ":" << d.column << " " << d.message);
+    REQUIRE(p.ok());
+    CHECK(p.config->data.at("M") == std::vector<std::vector<double>>{{1, 2}, {-3, 0.45}}); CHECK(p.config->data.at("C") == std::vector<std::vector<double>>{{0, 2.5}});
+    CHECK(p.config->parameters[0].shape == IntShape{2, 2}); CHECK(p.config->parameters[0].requires_grad); CHECK_FALSE(p.config->parameters[1].requires_grad); CHECK(p.config->parameters[2].shape == IntShape{2});
+    const auto e = lang::to_program(*p.config);                                            // and back, names of the axes kept
+    CHECK(e.source.find("M [2,2] := [1, 2; -3, 0.45]") != std::string::npos); CHECK(e.source.find("gradless C [1,h] := [0, 2.5]") != std::string::npos); CHECK(e.source.find("v [h] := [7, 8]") != std::string::npos);
+    CHECK(lang::compile(e.source, {{"h", 2}}).config->to_yaml() == p.config->to_yaml());
+
+    auto edited = lang::compile("program cells:\nin: static X [b,2];\npar: zero M [2,2];\nY := X M\nout: Y\n");          // cells taken out of the text are gone; what the text cannot show stays
+    REQUIRE(edited.ok()); ModelConfig from = *p.config; from.data["X"] = {{1, 2}}; lang::carry_over(from, *edited.config);
+    CHECK_FALSE(edited.config->data.count("M")); CHECK(edited.config->data.count("X"));
+
+    CHECK(lang::compile("program a:\npar: M := [1, 2; 3];\nY := M\nout: Y\n").diagnostics.at(0).message.find("row 2 of 'M' has 1 numbers") != std::string::npos);
+    CHECK(lang::compile("program a:\npar: M [3,1] := [1, 2];\nY := M\nout: Y\n").diagnostics.at(0).message.find("the numbers given are 1 x 2") != std::string::npos);
+}
+
+TEST_CASE("a test runs without the target of a loss written as an expression", "[language]") {
+    using namespace logds::AGREE;
+    const auto p = lang::compile("program t:\nin: static X [b,2] static y [b,1];\npar: W := [1; 2];\nz := X W\nloss := Σ (z - y)²\nout: AdamW(loss){lr=0.1}\n  z\ntraining with 3 steps\ntrack: loss, z\n");
+    for (auto& d : p.diagnostics) UNSCOPED_INFO(d.line << ":" << d.column << " " << d.message);
+    REQUIRE(p.ok()); auto c = p.config; c->training.progress = false; c->tensors["X"] = {.shape = {2, 2}, .dense = {1, 1, 0, 3}, .sparse = nullptr};
+    std::ostringstream log; CHECK_THROWS(run_from_config<StdBackend>(c, log));                 // training needs it
+    c->training.train = false; const auto r = run_from_config<StdBackend>(c, log); CHECK(StdBackend().to_vector(r.at("z")) == std::vector<float>{3, 6});
+    CHECK(c->operations.size() > 1);                                                             // the caller's model is not changed
+    c->outputs = {"loss"}; CHECK_THROWS_WITH(run_from_config<StdBackend>(c, log), Catch::Matchers::ContainsSubstring("needs the input 'y'"));
 }

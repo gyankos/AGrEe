@@ -39,6 +39,14 @@ public:
     return visitChildren(ctx);
   }
 
+  virtual std::any visitMatrix(AGrEeParser::MatrixContext *ctx) override {
+    return visitChildren(ctx);
+  }
+
+  virtual std::any visitRow(AGrEeParser::RowContext *ctx) override {
+    return visitChildren(ctx);
+  }
+
   virtual std::any visitShape(AGrEeParser::ShapeContext *ctx) override {
     return visitChildren(ctx);
   }

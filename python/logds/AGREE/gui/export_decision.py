@@ -78,7 +78,7 @@ def graph(student=None, gateway=None, experts=None, bwd_student=None):
     else:
         op('Student', 'Student (MLP)', {}, 'no student file given'); edge('Standardise', 'Student'); prev = 'Student'
     op('Shortlist', 'Shortlist', {}, 'the best-scored routes go to the experts'); edge('Router' if S and S['router'] else prev, 'Shortlist')
-    nexp = experts['experts'] if experts else None
+    nexp = experts.get('experts', experts.get('error')) if experts else None      # the binary format needs numpy: without it the figure says so
     op('Experts', 'Experts (CART forests)', {'experts': nexp, 'trees per forest (fit default)': ef.get('trees'), 'min leaf': ef.get('leaf'), 'max leaf nodes': ef.get('max-leaf-nodes'), 'lambda': ef.get('lambda')} | ({'train options': ef} if ef else {}),
        'one per (algorithm, forward / backward): time forest (ms) and ok forest (valid)')
     edge('Shortlist', 'Experts', 'transform', 'verify')

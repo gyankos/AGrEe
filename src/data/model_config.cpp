@@ -284,4 +284,25 @@ std::string ModelConfig::to_yaml() const {
     return o;
 }
 
+void drop_unavailable(ModelConfig& c) {
+    auto has = [&](const std::string& n) { return c.tensors.count(n) || c.files.count(n) || c.data.count(n); };
+    std::map<std::string, std::string> gone;                        // tensor -> the input it cannot do without
+    for (auto& i : c.inputs) if (!has(i.name)) gone.emplace(i.name, i.name);
+    if (gone.empty()) return;
+    for (bool more = true; more;) {
+        more = false;
+        for (auto& o : c.operations) if (!gone.count(o.name)) for (auto& i : o.inputs) if (auto g = gone.find(i); g != gone.end()) { gone.emplace(o.name, g->second); more = true; break; }
+    }
+    for (auto& f : c.feedbacks) if (gone.count(f.producer)) return;  // the loader then says which values are missing
+    for (auto& n : c.outputs) if (auto g = gone.find(n); g != gone.end()) throw std::invalid_argument("the output '" + n + "' needs the input '" + g->second + "', which has no values");
+    const std::size_t before = c.operations.size(); auto lost = [&](const std::string& n) { return gone.count(n) > 0; };
+    if (static_cast<std::size_t>(std::count_if(c.operations.begin(), c.operations.end(), [&](const OpSpec& o) { return lost(o.name); })) == before) return;      // nothing would be left
+    std::erase_if(c.operations, [&](const OpSpec& o) { return lost(o.name); });
+    for (auto& o : c.operations) std::erase_if(o.parents, lost);
+    std::erase_if(c.losses, [&](const LossSpec& l) { return lost(l.node); });
+    for (auto& o : c.optimizers) std::erase_if(o.minimize, lost);
+    std::erase_if(c.tracked, lost); std::erase_if(c.record, lost); if (lost(c.training.watch)) c.training.watch.clear();
+    std::erase_if(c.inputs, [&](const InputSpec& i) { return lost(i.name); });
+}
+
 }  // namespace logds::AGREE

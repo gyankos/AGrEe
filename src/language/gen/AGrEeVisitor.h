@@ -30,6 +30,10 @@ public:
 
     virtual std::any visitParDecl(AGrEeParser::ParDeclContext *context) = 0;
 
+    virtual std::any visitMatrix(AGrEeParser::MatrixContext *context) = 0;
+
+    virtual std::any visitRow(AGrEeParser::RowContext *context) = 0;
+
     virtual std::any visitShape(AGrEeParser::ShapeContext *context) = 0;
 
     virtual std::any visitDim(AGrEeParser::DimContext *context) = 0;

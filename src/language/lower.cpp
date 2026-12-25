@@ -181,8 +181,20 @@ private:
     }
     void parDecl(P::ParDeclContext* d, bool state) {
         const std::string name = d->name->getText(); Labels labels; IntShape shape;
-        if (!(d->shape()->INT_T() || d->shape()->FLOAT_T()))
+        if (d->shape() && !(d->shape()->INT_T() || d->shape()->FLOAT_T()))
             for (auto* x : d->shape()->dim()) shape.push_back(std::get<std::int64_t>(dim_of(x, true, labels)));
+        if (auto* m = d->matrix()) {                 // the cells themselves: kept where a configuration keeps them (`data`)
+            std::vector<std::vector<double>> cells;
+            for (auto* r : m->row()) {
+                cells.emplace_back(); for (auto* x : r->signedNum()) cells.back().push_back(snum(x));
+                if (cells.back().size() != cells.front().size()) fail(r, std::format("row {} of '{}' has {} numbers, the first one {}", cells.size(), name, cells.back().size(), cells.front().size()));
+            }
+            const auto rows = static_cast<std::int64_t>(cells.size()), cols = static_cast<std::int64_t>(cells.front().size());
+            if (!d->shape()) { shape = {rows, cols}; labels.assign(2, ""); }
+            else if (!(shape.size() == 2 && shape[0] == rows && shape[1] == cols) && !(shape.size() == 1 && rows == 1 && shape[0] == cols) && !(shape.empty() && rows * cols == 1))
+                fail(m, std::format("'{}' is declared {}, the numbers given are {} x {}", name, repr(Shape(shape.begin(), shape.end())), rows, cols));
+            cfg_->data[name] = std::move(cells);
+        }
         InitSpec init;
         if (d->RAND()) { init.type = "randn"; if (d->seed) init.seed = static_cast<std::uint32_t>(std::stoul(d->seed->getText())); if (d->scale) init.scale = num(d->scale); }
         Val v; v.node = name; v.labels = labels; v.is_state = state;

@@ -7,12 +7,14 @@ It drives the simulator itself (machine_sim/hw.py) built from the probed constan
   {"cmd":"begin"}, {"cmd":"event","event":{...}}    a calibration that is running: every stored constant (calibrate_machine.py --events) -> the hw.py parameters it changed
   {"cmd":"edit","name":N,"value":V}    refine: gives a constant another value (provenance "refined", the probe's value kept in its method text); value null: back to the probe's value
   {"cmd":"write","path":PATH}          the constants as they are now, as a machine_constants.json that build_machine.py, validate_machine.py and this tab read
+  {"cmd":"route_machine"}, {"cmd":"write_route_machine","path":PATH,"params":[...]?}    these constants as the machine file of the C++ route decision (route_machine.py): what would change / the copy
   {"cmd":"decision","student":PATH?,"gateway":PATH?,"experts":PATH?}    export_decision.graph
 """
 import json, os, random, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import export_machine as em
 import export_decision as ed
+import route_machine as rm
 from logds.AGREE.train_models.cost_model.kernel_descriptors.machine_sim.hw import AccessKind, GatherDescriptor
 
 EXAMPLE = os.path.join(em.PORTABLE, "example_output", "dev_vm_machine_constants.json")
@@ -120,9 +122,11 @@ def main():
             elif c == "flush": a = m.flush()
             elif c == "edit": a = m.edit(r["name"], r.get("value"))
             elif c == "write": a = m.write(r["path"])
+            elif c == "route_machine": a = {"ok": True, "rows": rm.compare(m.constants), "base": str(rm.base_file())}
+            elif c == "write_route_machine": a = {"ok": True, "rows": rm.write(m.constants, r["path"], r.get("params")), "path": r["path"]}
             elif c == "begin": a = m.begin()
             elif c == "event": a = m.event(r["event"])
-            elif c == "decision": a = {"ok": True, "graph": ed.graph(r.get("student") or PARITY, r.get("gateway") or None, r.get("experts") or None), "fixture": not r.get("student")}
+            elif c == "decision": a = {"ok": True, "graph": ed.graph(r.get("student") or PARITY, r.get("gateway") or None, ed.experts_summary(r["experts"]) if r.get("experts") else None), "fixture": not r.get("student")}
             else: a = {"ok": False, "error": f"unknown request {c!r}"}
         except Exception as x:
             a = {"ok": False, "error": f"{type(x).__name__}: {x}"}

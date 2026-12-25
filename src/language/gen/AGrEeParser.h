@@ -30,18 +30,19 @@ public:
 
   enum {
     RuleProgram = 0, RuleInSec = 1, RuleParSec = 2, RuleStatesSec = 3, RuleTensorDecl = 4, 
-    RuleParDecl = 5, RuleShape = 6, RuleDim = 7, RuleBody = 8, RuleStatement = 9, 
-    RuleAssignment = 10, RuleLhs = 11, RuleLoop = 12, RuleExpr = 13, RuleImplExpr = 14, 
-    RuleOrExpr = 15, RuleAndExpr = 16, RuleCmpExpr = 17, RuleAddExpr = 18, 
-    RuleMulExpr = 19, RuleProdExpr = 20, RuleUnaryExpr = 21, RuleReducer = 22, 
-    RuleAxes = 23, RuleAxis = 24, RulePowExpr = 25, RulePowArg = 26, RulePostfix = 27, 
-    RuleIndexList = 28, RuleIndexItem = 29, RuleSliceSpec = 30, RuleAtom = 31, 
-    RuleFn = 32, RuleCallArgs = 33, RuleExprList = 34, RuleParamList = 35, 
-    RuleParam = 36, RuleParamValue = 37, RuleCmpOp = 38, RuleSub = 39, RuleSignedNum = 40, 
-    RuleNumber = 41, RuleOutSec = 42, RuleOutItem = 43, RuleTensorList = 44, 
-    RuleOptParams = 45, RuleOptParam = 46, RuleTrainingSec = 47, RuleGradClip = 48, 
-    RuleGradValue = 49, RuleTrackSec = 50, RuleParamName = 51, RuleParamWord = 52, 
-    RuleIdent = 53
+    RuleParDecl = 5, RuleMatrix = 6, RuleRow = 7, RuleShape = 8, RuleDim = 9, 
+    RuleBody = 10, RuleStatement = 11, RuleAssignment = 12, RuleLhs = 13, 
+    RuleLoop = 14, RuleExpr = 15, RuleImplExpr = 16, RuleOrExpr = 17, RuleAndExpr = 18, 
+    RuleCmpExpr = 19, RuleAddExpr = 20, RuleMulExpr = 21, RuleProdExpr = 22, 
+    RuleUnaryExpr = 23, RuleReducer = 24, RuleAxes = 25, RuleAxis = 26, 
+    RulePowExpr = 27, RulePowArg = 28, RulePostfix = 29, RuleIndexList = 30, 
+    RuleIndexItem = 31, RuleSliceSpec = 32, RuleAtom = 33, RuleFn = 34, 
+    RuleCallArgs = 35, RuleExprList = 36, RuleParamList = 37, RuleParam = 38, 
+    RuleParamValue = 39, RuleCmpOp = 40, RuleSub = 41, RuleSignedNum = 42, 
+    RuleNumber = 43, RuleOutSec = 44, RuleOutItem = 45, RuleTensorList = 46, 
+    RuleOptParams = 47, RuleOptParam = 48, RuleTrainingSec = 49, RuleGradClip = 50, 
+    RuleGradValue = 51, RuleTrackSec = 52, RuleParamName = 53, RuleParamWord = 54, 
+    RuleIdent = 55
   };
 
   explicit AGrEeParser(antlr4::TokenStream *input);
@@ -67,6 +68,8 @@ public:
   class StatesSecContext;
   class TensorDeclContext;
   class ParDeclContext;
+  class MatrixContext;
+  class RowContext;
   class ShapeContext;
   class DimContext;
   class BodyContext;
@@ -241,6 +244,8 @@ public:
     antlr4::tree::TerminalNode *SCALE();
     antlr4::tree::TerminalNode *INT();
     NumberContext *number();
+    antlr4::tree::TerminalNode *ASSIGN();
+    MatrixContext *matrix();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener *listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener *listener) override;
@@ -250,6 +255,42 @@ public:
   };
 
   ParDeclContext* parDecl();
+
+  class  MatrixContext : public antlr4::ParserRuleContext {
+  public:
+    MatrixContext(antlr4::ParserRuleContext *parent, size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    std::vector<RowContext *> row();
+    RowContext* row(size_t i);
+    std::vector<antlr4::tree::TerminalNode *> NL();
+    antlr4::tree::TerminalNode* NL(size_t i);
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener *listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener *listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor *visitor) override;
+   
+  };
+
+  MatrixContext* matrix();
+
+  class  RowContext : public antlr4::ParserRuleContext {
+  public:
+    RowContext(antlr4::ParserRuleContext *parent, size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    std::vector<SignedNumContext *> signedNum();
+    SignedNumContext* signedNum(size_t i);
+    std::vector<antlr4::tree::TerminalNode *> NL();
+    antlr4::tree::TerminalNode* NL(size_t i);
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener *listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener *listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor *visitor) override;
+   
+  };
+
+  RowContext* row();
 
   class  ShapeContext : public antlr4::ParserRuleContext {
   public:

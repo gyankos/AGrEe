@@ -13,6 +13,7 @@
 //   tune_routes coverage <table.csv> [--min-cases 6] [--strict 1]   per route: ok rows, failed rows, ok cases, and whether `auto` can ever choose it (placeholder models are never chosen)
 //   tune_routes tree    <table.csv> <tree.txt> [--test t.csv] [--grid 1] [--max-depth 8] [--min-samples 4] [--folds 5] [--objective ratio|ms] [--rules 3]   train the route tree on every pre-run column of the table (classes = routes); report vs the cost models
 //   tune_routes report ... --tree tree.txt | --no-tree 1                                                         (decision quality with the route tree loaded / with the tree off)
+//   tune_routes classes <cases_dir | table.csv>   case, query class, operand count (tab separated): what fit_gateway.py --classes reads
 //   tune_routes declined <cases_dir> <table.csv>   append a "declined" row for every route whose probe refuses a case of the table (no timing)
 //   tune_routes autotime <cases_dir> <table.csv> [--tree f | --no-tree 1] [--models m.txt] [--reps 5] [--out f.csv]   what einsum_auto_dense really costs per case (cold, decision included) against the best measured route
 //   tune_routes merge   <out.csv> <in.csv>...                                                                concatenate tables (duplicates dropped)
@@ -567,6 +568,18 @@ int main(int argc, char** argv) {
     }
     if (cmd == "classes" && argc >= 3) {   // tune_routes classes <cases_dir>: per case and per operand gradient (":bwdN", the equation measure --backward builds) the query class the decision sees, and the operand count (tab separated: case, class, nin)
         coo::routes::ensure_builtin_routes();
+        if (std::filesystem::is_regular_file(argv[2])) {   // tune_routes classes <table.csv>: the cases an add-eq query list named by their equation ("eq|bi+ih->bh|<operands>[:bwdN][@binding]", data_gen/gen_structural_dataset.py); others are not listed
+            coo::tune::Table t; std::string why; if (!t.read_csv(argv[2], &why)) { std::fprintf(stderr, "%s\n", why.c_str()); return 1; }
+            std::set<std::string> seen;
+            for (const auto& r : t.rows) {
+                const std::string& n = r.case_name; if (!n.starts_with("eq|") || !seen.insert(n).second) continue;
+                const auto bar = n.find('|', 3); if (bar == std::string::npos) continue;
+                std::string eq = n.substr(3, bar - 3); std::replace(eq.begin(), eq.end(), '+', ','); std::size_t nin = static_cast<std::size_t>(std::count(eq.begin(), eq.end(), ',')) + 1;
+                if (const auto b = n.rfind(":bwd"); b != std::string::npos) { try { eq = logds::AGREE::EinsumSpec::parse(eq, nin).grad_plan(std::stoul(n.substr(b + 4))).equation; } catch (...) { continue; } }
+                if (const coo::Equation* E = coo::compile_equation(eq)) std::printf("%s\t%s\t%zu\n", n.c_str(), coo::routes::query_class_name(*E), static_cast<std::size_t>(E->nin));
+            }
+            return 0;
+        }
         for_each_case(argv[2], opt(argc, argv, "--only"), "", [&](Loaded& L) {
             if (const coo::Equation* E = coo::compile_equation(L.tc.equation)) std::printf("%s\t%s\t%zu\n", L.tc.name.c_str(), coo::routes::query_class_name(*E), L.tc.args.size());
             using logds::AGREE::EinsumSpec; EinsumSpec sp; try { sp = EinsumSpec::parse(L.tc.equation, L.tc.args.size()); } catch (...) { return; }

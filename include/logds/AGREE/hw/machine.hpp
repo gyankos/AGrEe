@@ -29,6 +29,9 @@ struct Machine {
     // The last-level cache is a WINDOW [l3_knee_bytes, l3_sat_bytes] (where a working set starts / finishes spilling to DRAM), not a wall; llc_eff_cells = its geometric mean in 4-byte cells.
     // llc_cells (sysconf, the whole host's L3) is NOT replaced: the shipped models and the planner were fitted with it, and nothing on the decision path reads llc_eff_cells until the new cost model is trained and validated.
     double llc_eff_cells = 4.0e6;
+    // Bytes above which the plan search prices an intermediate as written to DRAM (plan_program.hpp, HwFeatures::l3_bytes). 0 = not in the file: the value its coefficients were fitted with (16 MiB) stays. Written only on
+    // request (file key plan.l3_bytes): the editor's Hardware tab puts the last-level cache size of a refined machine here.
+    double plan_l3_bytes = 0;
     // latency curve of the memory hierarchy: ns per dependent load at working sets 2^kLatMinLog2 .. 2^(kLatMinLog2+kLatN-1) bytes (0 = not measured); latency_ns() interpolates linearly in log2(bytes) (log-log in ns), flat outside.
     static constexpr int kLatMinLog2 = 12, kLatN = 15;   // 4 KiB .. 64 MiB
     double lat_ns[kLatN] = {};

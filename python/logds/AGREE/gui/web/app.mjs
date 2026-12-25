@@ -7,6 +7,7 @@ import { autocompletion } from '@codemirror/autocomplete';
 import { setDiagnostics } from '@codemirror/lint';
 import { instance as graphviz } from '@viz-js/viz';
 import { complete } from './completion.mjs';
+import { SCRIPT, TOKEN, cls, commentAt, fractions, latex, matrix, outermost, pieces } from './maths.mjs';
 import { GraphEditor } from './graph.mjs';
 import { Tensors } from './tensors.mjs';
 import { Machine } from './machine.mjs';
@@ -34,31 +35,37 @@ async function ask(request, quiet = false) {
   const r = await fetch('/api', { method: 'POST', body: JSON.stringify(request) });
   const a = await r.json(); if (a.error && !quiet) log(a.error, true); return a;
 }
+const routesEmpty = document.createElement('div');
 function log(text, bad = false) { const li = document.createElement('li'); li.textContent = `${new Date().toLocaleTimeString()}  ${text}`; if (bad) li.className = 'bad'; $('log').append(li); while ($('log').children.length > 3000) $('log').firstChild.remove(); if ($('log').offsetParent) li.scrollIntoView({ block: 'nearest' }); }
 
-// ---- program editor: highlighting, LaTeX spellings, sub/superscripts drawn in place (the source shows while the cursor is on them), suggestions
+// ---- program editor: highlighting, LaTeX spellings, sub/superscripts, fractions and matrices drawn in place (maths.mjs; the source shows while the cursor is on them), suggestions
 const SPELLINGS = { sum: 'Σ', prod: 'Π', forall: '∀', exists: '∃', wedge: '∧', vee: '∨', neg: '¬', lnot: '¬', implies: '⇒', Rightarrow: '⇒', otimes: '⊗', oplus: '⊕', odot: '⊙', cdot: '·', sqrt: '√', ge: '≥', le: '≤', ne: '≠', alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', lambda: 'λ', mu: 'μ', sigma: 'σ', theta: 'θ', eta: 'η', phi: 'φ', psi: 'ψ', omega: 'ω' };
-const WORDS = /^(static|sequence|grad|zero|rand|with|seed|scale|gradless|warm-start|tol|for|steps|do|throw|logging|every|max norm|clip|contribution|node|off|if|then|else|dense|coo|stream)\b/;
 class Hidden extends WidgetType { toDOM() { const e = document.createElement('span'); return e; } eq() { return true; } }
-const TOKEN = /("[^"]*")|((?:#|\/\/|%).*)|\b\d+(?:\.\d*)?(?:[eE][+-]?\d+)?|(?:program|in|par|states|out|track):?(?=[\s:])|\b(?:training with|end loop|fixpoint|recurrent|loop)\b|\b(?:static|sequence|grad|zero|rand|with seed|scale|gradless|warm-start|tol|for steps|do steps|steps|throw @not converged|logging every|max norm|clip|contribution|node|off|if|then|else|dense|coo|stream)\b|(?:\bmax|\bmin|\bln|log₂|log₁₀|\btanh)(?![A-Za-z0-9])|:=|[ΣΠ∀∃∧∨¬⇒⊗⊕⊙·√≥≤≠²+\-*/<>=]\u0303?|\\[A-Za-z]+|[A-Za-zͰ-Ͽ][A-Za-z0-9Ͱ-Ͽ]*(?=\()/g;
-const cls = t => t[0] === '"' ? 'tok-str' : /^(#|\/\/|%)/.test(t) ? 'tok-com' : /^\d/.test(t) ? 'tok-num' : /^(program|in|par|states|out|track|training with|end loop|fixpoint|recurrent|loop):?$/.test(t) ? 'tok-section'
-  : /^(max|min|ln|log[₂₁]|tanh|:=|\\|[^A-Za-zͰ-Ͽ])/.test(t) && !/^max norm$/.test(t) || /^[ΣΠ]/.test(t) ? 'tok-sym' : WORDS.test(t) ? 'tok-word' : 'tok-call';
+class Drawn extends WidgetType {                                            // a fraction or a matrix, in place of its text
+  constructor(key, make) { super(); this.key = key; this.make = make; } eq(o) { return o.key === this.key; } ignoreEvent() { return false; } toDOM() { return this.make(); }
+}
+const span = (c, ...k) => { const e = document.createElement('span'); if (c) e.className = c; e.append(...k); return e; };
+const drawn = list => list.map(p => p.text !== undefined ? span(p.cls, p.text) : p.sub ? span('m-sub', ...drawn(p.sub)) : p.sup ? span('m-sup', ...drawn(p.sup)) : span('m-frac', span('m-num', ...drawn(p.num)), span('m-den', ...drawn(p.den))));
+const drawnMatrix = rows => { const g = span('m-cells', ...rows.flat().map(x => span('tok-num', x.replace('-', '−')))); g.style.gridTemplateColumns = `repeat(${rows[0].length}, auto)`; const e = span('m-matrix', g); e.setAttribute('role', 'img'); e.setAttribute('aria-label', `matrix, ${rows.length} by ${rows[0].length}: ${rows.map(r => r.join(', ')).join('; ')}`); return e; };
 function decorate(view) {                                                   // colours and in-place math of the visible lines
   const b = new RangeSetBuilder(), sel = view.state.selection.main;
   for (const { from, to } of view.visibleRanges)
     for (let pos = from; pos <= to;) {
       const line = view.state.doc.lineAt(pos), all = []; let m;
       TOKEN.lastIndex = 0; while ((m = TOKEN.exec(line.text))) all.push([m.index, m.index + m[0].length, Decoration.mark({ class: cls(m[0]) }), 0]);
-      const comment = line.text.search(/#|\/\/|%/);
-      const script = /(?<=[ΣΠ∀∃∧∨⇒⊕<>=\u0303]|\bmax|\bmin|\]|\^\{[^}]*\})_(\{[^}]*\}|[A-Za-z0-9Ͱ-Ͽ]+)|\^(\{[^}]*\}|\d+|[A-Za-z][A-Za-z0-9]*)/g;
-      while ((m = script.exec(line.text))) {
-        const s = line.from + m.index, e = s + m[0].length; if (comment >= 0 && m.index > comment || view.hasFocus && sel.from <= e && sel.to >= s) continue;
+      const comment = commentAt(line.text), at = (a, b) => view.hasFocus && sel.from <= line.from + b && sel.to >= line.from + a, replaced = [];        // the source shows while the cursor is on it
+      const draw = (a, b, key, make) => { replaced.push([a, b]); all.push([a, b, Decoration.replace({ widget: new Drawn(key, make) }), 0]); };
+      const cells = matrix(line.text); if (cells && !at(cells.from, cells.to)) draw(cells.from, cells.to, line.text.slice(cells.from, cells.to), () => drawnMatrix(cells.rows));
+      const open = l => { for (const f of outermost(l)) if (at(f.from, f.to)) open(l.filter(g => g !== f && g.from >= f.from && g.to <= f.to)); else { const t = line.text.slice(f.from, f.to); draw(f.from, f.to, t, () => drawn(pieces(t))[0]); } }; open(fractions(line.text));
+      SCRIPT.lastIndex = 0;
+      while ((m = SCRIPT.exec(line.text))) {
+        const s = line.from + m.index, e = s + m[0].length; if (m.index > comment || view.hasFocus && sel.from <= e && sel.to >= s) continue;
         const braces = m[0][1] === '{', i = m.index;
         all.push([i, i + (braces ? 2 : 1), Decoration.replace({ widget: new Hidden() }), 1]);
         all.push([i + (braces ? 2 : 1), i + m[0].length - (braces ? 1 : 0), Decoration.mark({ class: m[0][0] === '_' ? 'm-sub' : 'm-sup' }), 2]);
         if (braces) all.push([i + m[0].length - 1, i + m[0].length, Decoration.replace({ widget: new Hidden() }), 1]);
       }
-      all.sort((x, y) => x[0] - y[0] || x[2].startSide - y[2].startSide); for (const [f, t, d] of all) if (t > f) b.add(line.from + f, line.from + t, d);
+      all.sort((x, y) => x[0] - y[0] || x[2].startSide - y[2].startSide); for (const [f, t, d] of all) if (t > f && !replaced.some(r => r[0] <= f && t <= r[1] && !(d.spec.widget instanceof Drawn))) b.add(line.from + f, line.from + t, d);
       pos = line.to + 1;
     }
   return b.finish();
@@ -80,7 +87,7 @@ const editor = new EditorView({
   parent: $('editor'),
   state: EditorState.create({ doc: '', extensions: [basicSetup, maths, badLines, spell, EditorView.lineWrapping,
     autocompletion({ override: [ctx => { const r = complete(state.catalog, ctx.state.doc.toString(), ctx.pos); return r && (ctx.explicit || r.from < ctx.pos || ctx.matchBefore(/[(;=,\[]\s*$/)) ? { from: r.from, options: r.options, filter: false } : null; }] }),
-    EditorView.updateListener.of(u => { if (u.docChanged && !fromModel) { clearTimeout(timer); timer = setTimeout(programChanged, 180); } })] }),
+    EditorView.updateListener.of(u => { if (u.docChanged && !fromModel) { const l = latex(u.state.doc.toString()); if (l.length) queueMicrotask(() => editor.dispatch({ changes: latex(editor.state.doc.toString()) })); clearTimeout(timer); timer = setTimeout(programChanged, 180); } })] }),
 });
 function setProgram(text) {
   if (text === editor.state.doc.toString()) return;
@@ -114,7 +121,7 @@ const tensors = new Tensors({ root: $('pane-tensors'), files: $('files'), previe
 const dashboard = new Dashboard($('pane-dashboard'), log);
 
 const about = async r => (await fetch('/api/machine', { method: 'POST', body: JSON.stringify(r) })).json(), choose = done => tensors.choose(done, '', true);
-const machine = new Machine({ root: $('pane-hardware'), ask: about, choose, log }), decision = new Decision({ root: $('pane-decision'), ask: about, choose, graphviz });
+const machine = new Machine({ root: $('pane-hardware'), ask: about, choose, log }), decision = new Decision({ root: $('pane-decision'), ask: about, choose, graphviz, log, machine: () => machine.routeFile || '' });
 
 // ---- problems: in the program, in the graph, in the bar under both, in the log
 let logged = '';
@@ -140,7 +147,7 @@ async function compiled() {
   const a = await ask({ cmd: 'compile', model: state.model }); if (!a.ok) { box.textContent = a.error || 'Not compiled.'; return; }
   state.constants = a.constants; box.replaceChildren((await graphviz()).renderSVGElement(a.dot));
   const h = document.createElement('h3'); h.textContent = a.report.length ? 'What the JIT merged' : 'The JIT merged nothing'; const ul = document.createElement('ul'); for (const l of a.report) { const li = document.createElement('li'); li.textContent = l; ul.append(li); }
-  $('report').replaceChildren(h, ul); markValues(); log(`compiled: ${a.report.length} fusions`);
+  const chosen = document.createElement('div'); chosen.id = 'routes'; $('report').replaceChildren(h, ul, chosen); routes(); markValues(); log(`compiled: ${a.report.length} fusions`);
 }
 const valuesOf = n => state.history[n] ? { steps: state.history[n] } : state.returned[n] ? { constant: state.returned[n] } : state.constants[n] ? { constant: state.constants[n] } : null;
 function markValues() {
@@ -151,12 +158,22 @@ function markValues() {
 }
 
 // ---- run
+const ms = v => v >= 100 ? `${v.toFixed(0)} ms` : v >= 1 ? `${v.toPrecision(3)} ms` : `${(v * 1000).toPrecision(3)} µs`;
+function report(e, train) {                                                 // the time of a step on the core, and the routes the decision chose, against the run before
+  const t = e.timing, before = state.routes, now = e.routes || {}, lines = []; if (t?.steps) { $('core').textContent = `${ms(t.median_ms)} / ${train ? "step" : "pass"}, core ${state.cores.core}`; log(`${ms(t.median_ms)} per ${train ? `training step (median of ${t.steps}; the first, which also compiles, ${ms(t.first_ms)})` : 'forward pass, compilation included'}`); }
+  for (const [n, r] of Object.entries(now)) for (const [k, v] of Object.entries(r)) { const route = v.replace(/ \(\d+ replays.*/, ''), old = before?.[n]?.[k]?.replace(/ \(\d+ replays.*/, ''); lines.push({ n, k: k.replace(/^route\./, ''), route, old: old !== undefined && old !== route ? old : null }); }
+  state.routes = now; state.routeLines = lines; const changed = lines.filter(l => l.old); if (before && lines.length) log(changed.length ? `routes that changed since the run before: ${changed.map(l => `${l.n} ${l.k}: ${l.old} → ${l.route}`).join('; ')}` : 'the same routes as in the run before'); routes();
+}
+function routes() {
+  const box = $('routes') || routesEmpty; if (!state.routeLines?.length) { box.replaceChildren(); return; } const el = (t, ...k) => { const e = document.createElement(t); e.append(...k); return e; }, side = k => k === 'fwd' ? 'forward' : k.replace(/^bwd(\d+)$/, (_, i) => `gradient of input ${+i + 1}`);
+  box.replaceChildren(el('h3', 'Routes of the last run'), el('table', ...state.routeLines.map(l => { const r = el('tr', el('td', l.n.replace(/^_+/, '')), el('td', side(l.k)), el('td', l.route)); if (l.old) { r.className = 'changed'; r.lastChild.append(el('small', ` was ${l.old}`)); } return r; })));
+}
 async function run() {
   if (state.running) { $('run').disabled = true; $('run').textContent = 'Stopping'; await fetch('/api/stop', { method: 'POST', body: '{}' }); return; }   // the run ends after its current step, with its model and outputs
   const train = $('train').checked, missing = tensors.missing(state.model, train); if (missing.length) { log(`no values for ${missing.join(', ')}: choose a file for each`, true); tab('tensors'); $('status').textContent = `${missing.join(', ')}: no values yet`; $('status').className = 'bad'; return; }
   const stop = state.running = new AbortController(); $('run').textContent = 'Stop'; state.history = {}; state.returned = {}; const t = tensors.trained, from = { ...t, start: t.start !== 'auto' ? t.start : !train && t.step !== undefined ? 'last' : '' }; log(train ? 'training started' : `testing started: forward pass only, ${from.start ? 'with a saved model' : 'with the first values of the parameters'}`); const live = train ? dashboard.start(state.model.name || 'model') : null; if (train) tab('dashboard');
   try {
-    const r = await fetch('/api/run', { method: 'POST', body: JSON.stringify({ model: state.model, id: 1, train, start: from.start, more: from.more }), signal: stop.signal }); const reader = r.body.pipeThrough(new TextDecoderStream()).getReader(); let rest = '';
+    const r = await fetch('/api/run', { method: 'POST', body: JSON.stringify({ model: state.model, id: 1, train, start: from.start, more: from.more, decision: decision.use, machine: machine.routeFile || '' }), signal: stop.signal }); const reader = r.body.pipeThrough(new TextDecoderStream()).getReader(); let rest = '';
     for (;;) {
       const { done, value } = await reader.read(); if (done) break; rest += value; const lines = rest.split('\n'); rest = lines.pop();
       for (const l of lines) {
@@ -164,7 +181,8 @@ async function run() {
         if (e.event === 'step') {
           if (live) dashboard.step(live, e); for (const [n, t] of Object.entries(e.tracked)) (state.history[n] ??= []).push({ step: e.step, ...t });
           const vals = Object.entries(e.values).map(([n, v]) => `${n} ${v === null ? 'not finite' : v.toPrecision(5)}`).join('  '); log(train ? `step ${e.step}  ${vals}  gradient norm ${e.norms.map(x => x.toPrecision(4)).join(' / ')}` : `forward pass  ${vals}`); $('status').textContent = train ? `step ${e.step}  ${vals}` : `test  ${vals}`; $('status').className = '';
-        } else { state.returned = e.outputs || {}; for (const [n, t] of Object.entries(state.returned)) log(`returned ${n} [${t.shape.join(', ')}]${state.model.outputs_dir ? ' in ' + state.model.outputs_dir : ''}`); if (e.saved_step !== undefined) { tensors.trained.step = e.saved_step; } log(e.ok ? (e.stopped ? 'run stopped, its model is kept' : 'run finished') : e.error, !e.ok); if (e.ok && !train) tab('tensors'); if (!e.ok) { $('status').textContent = e.error; $('status').className = 'bad'; } }
+        } else if (e.event === 'begin') log(`runs on core ${e.cpus.join(', ')}`); else if (e.event === 'note') log(e.text, true);
+        else { state.returned = e.outputs || {}; if (e.ok) report(e, train); for (const [n, t] of Object.entries(state.returned)) log(`returned ${n} [${t.shape.join(', ')}]${state.model.outputs_dir ? ' in ' + state.model.outputs_dir : ''}`); if (e.saved_step !== undefined) { tensors.trained.step = e.saved_step; } log(e.ok ? (e.stopped ? 'run stopped, its model is kept' : 'run finished') : e.error, !e.ok); if (e.ok && !train) tab('tensors'); if (!e.ok) { $('status').textContent = e.error; $('status').className = 'bad'; } }
       }
     }
   } catch (e) { log(e.name === 'AbortError' ? 'run stopped' : String(e), e.name !== 'AbortError'); }
@@ -182,4 +200,5 @@ $('run').onclick = run; $('arrange').onclick = () => graph.arrange(); $('fit').o
 Object.assign(window, { agree: { state, editor, graph, dashboard, tensors, machine, decision, open } });          // for the tests and the console
 
 tab('both'); state.catalog = await ask({ cmd: 'catalog' }); graph.fillPalette();
+{ const c = state.cores = await (await fetch('/api/cores')).json(); $('core').textContent = `core ${c.core}`; $('core').title = `Runs, probes and measurements run one at a time on core ${c.core} (${c.how})${c.shield ? ', shielded' : ''}${c.governor ? ', performance governor' : ''}. ${c.siblings.length ? `Its sibling ${c.siblings.join(', ')} is kept idle. ` : ''}${c.warning || `The editor uses the other cores: ${c.rest.join(', ')}.`}`; if (c.warning) log(c.warning, true); else log(`timing on core ${c.core} (${c.how}); the editor stays on ${c.rest.join(', ')}`); }
 const file = await (await fetch('/api/opened')).json(); tensors.folder = file.folder || ''; await open(file.name || 'demo.agree', file.text || START);

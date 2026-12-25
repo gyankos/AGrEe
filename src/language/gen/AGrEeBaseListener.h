@@ -34,6 +34,12 @@ public:
   virtual void enterParDecl(AGrEeParser::ParDeclContext * /*ctx*/) override { }
   virtual void exitParDecl(AGrEeParser::ParDeclContext * /*ctx*/) override { }
 
+  virtual void enterMatrix(AGrEeParser::MatrixContext * /*ctx*/) override { }
+  virtual void exitMatrix(AGrEeParser::MatrixContext * /*ctx*/) override { }
+
+  virtual void enterRow(AGrEeParser::RowContext * /*ctx*/) override { }
+  virtual void exitRow(AGrEeParser::RowContext * /*ctx*/) override { }
+
   virtual void enterShape(AGrEeParser::ShapeContext * /*ctx*/) override { }
   virtual void exitShape(AGrEeParser::ShapeContext * /*ctx*/) override { }
 

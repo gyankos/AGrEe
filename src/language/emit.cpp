@@ -17,6 +17,13 @@ enum Level { kIf, kImpl, kOr, kAnd, kCmp, kAdd, kMul, kProd, kUnary, kPow, kPost
 struct Text { std::string s; int level = kAtom; };
 std::string wrap(const Text& t, int need) { return t.level >= need ? t.s : "(" + t.s + ")"; }
 std::string number(double v) { return std::format("{}", v); }
+// the cells of a parameter or state that the program shows, `C [1,h] := [0, 2.5, 0]`: a scalar, vector or matrix of at most 8 x 8 given in `data` (a file or a caller's tensor of that name comes first)
+bool written_cells(const ModelConfig& c, const std::string& name, const IntShape& shape) {
+    const auto d = c.data.find(name); if (d == c.data.end() || d->second.empty() || c.files.count(name) || c.tensors.count(name) || shape.size() > 2) return false;
+    const std::size_t rows = d->second.size(), cols = d->second.front().size(); std::int64_t n = 1; for (auto e : shape) n *= e;
+    if (!cols || rows > 8 || cols > 8 || static_cast<std::int64_t>(rows * cols) != n || (shape.size() == 2 && shape[0] != static_cast<std::int64_t>(rows)) || (shape.size() < 2 && rows > 1 && cols > 1)) return false;
+    return std::all_of(d->second.begin(), d->second.end(), [&](const auto& r) { return r.size() == cols && std::all_of(r.begin(), r.end(), [](double v) { return std::isfinite(v); }); });
+}
 
 bool implicit_name(const std::string& n) {
     return n.size() > 2 && n[0] == '_' && n[1] == 'n' && std::all_of(n.begin() + 2, n.end(), [](unsigned char c) { return std::isdigit(c); });
@@ -308,10 +315,17 @@ private:
     template <class Spec> void par(const std::string& head, const std::vector<Spec>& ps) {
         std::vector<std::string> v;
         for (auto& p : ps) {
-            std::string s = "zero ";
-            if (p.init.type == "randn") { s = "rand "; if (p.init.seed) s += std::format("with seed {} ", *p.init.seed); if (p.init.scale != 1.0) s += "scale " + number(p.init.scale) + " "; }
+            std::string s = "zero "; const bool given = written_cells(c_, p.name, p.shape);
+            if (given) s.clear();
+            else if (p.init.type == "randn") { s = "rand "; if (p.init.seed) s += std::format("with seed {} ", *p.init.seed); if (p.init.scale != 1.0) s += "scale " + number(p.init.scale) + " "; }
             if constexpr (std::is_same_v<Spec, StateSpec>) { if (p.requires_grad) s += "grad "; } else if (!p.requires_grad) s += "gradless ";
-            v.push_back(s + p.name + " " + shape_text(p.declared.empty() ? Shape(p.shape.begin(), p.shape.end()) : p.declared));
+            s += p.name + " " + shape_text(p.declared.empty() ? Shape(p.shape.begin(), p.shape.end()) : p.declared);
+            if (given) {
+                std::string m; const auto& cells = c_.data.at(p.name); const bool column = p.shape.size() < 2 && cells.size() > 1;      // a vector is written as one row
+                for (auto& r : cells) { if (!m.empty()) m += column ? ", " : "; "; for (std::size_t j = 0; j < r.size(); ++j) m += (j ? ", " : "") + number(r[j]); }
+                s += " := [" + m + "]";
+            }
+            v.push_back(s);
         }
         section(head, v);
     }
@@ -467,7 +481,13 @@ Emitted to_program(const ModelConfig& c) { return Emitter(c).run(); }
 
 void carry_over(const ModelConfig& from, ModelConfig& to) {
     for (auto& [k, v] : from.axes) to.axes.emplace(k, v);          // the sizes given with the program win
-    to.backend = from.backend; to.data = from.data; to.files = from.files; to.tensors = from.tensors; to.outputs_dir = from.outputs_dir; to.training.jit = from.training.jit; to.training.train = from.training.train; to.training.save_every = from.training.save_every; to.save = from.save; to.resume = from.resume; to.dot = from.dot;
+    auto written = [&](const std::string& n) {          // cells the text would show: when it does not give them, they were taken out of it
+        for (auto& p : to.parameters) if (p.name == n) return written_cells(from, n, p.shape);
+        for (auto& s : to.states) if (s.name == n) return written_cells(from, n, s.shape);
+        return false;
+    };
+    for (auto& [n, cells] : from.data) if (!written(n)) to.data.emplace(n, cells);
+    to.backend = from.backend; to.files = from.files; to.tensors = from.tensors; to.outputs_dir = from.outputs_dir; to.training.jit = from.training.jit; to.training.train = from.training.train; to.training.save_every = from.training.save_every; to.save = from.save; to.resume = from.resume; to.dot = from.dot;
     to.training.watch = from.training.watch; to.training.progress = from.training.progress;
     std::set<std::string> inputs; for (auto& i : from.inputs) inputs.insert(i.name);       // a loss target declared by the program only to have a name stays data, not an input of the graph
     std::set<std::string> read; for (auto& o : to.operations) read.insert(o.inputs.begin(), o.inputs.end());

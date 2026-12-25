@@ -14,7 +14,10 @@ inSec        : IN ':' NL* tensorDecl+ ';' NL* ;
 parSec       : PAR ':' NL* parDecl+ ';' NL* ;
 statesSec    : STATES ':' NL* parDecl+ ';' NL* ;
 tensorDecl   : (STATIC | GRAD? SEQUENCE) name=ident shape NL* ;
-parDecl      : (ZERO | RAND (WITH SEED seed=INT)? (SCALE scale=number)?) (GRADLESS | GRAD)? name=ident shape NL* ;
+parDecl      : (ZERO | RAND (WITH SEED seed=INT)? (SCALE scale=number)?) (GRADLESS | GRAD)? name=ident shape NL*
+             | (GRADLESS | GRAD)? name=ident shape? ASSIGN matrix NL* ;                     // its cells: gradless C [1,h] := [0, 2.5, 0]
+matrix       : '[' NL* row (';' NL* row)* NL* ']' ;                                       // rows separated by `;`, drawn as a matrix by the editor
+row          : signedNum (',' NL* signedNum)* NL* ;
 shape        : '[' dim (',' dim)* ']' | INT_T | FLOAT_T ;
 dim          : INT | ident ;
 

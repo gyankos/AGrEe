@@ -1,0 +1,102 @@
+# The AGrEe editor
+
+A local page over the C++ engine: a program and its graph side by side, the tensors, the compiled graph, runs with a dashboard, the probed machine, the route decision model.
+
+    cmake --build BUILD --target agree_service probe_machine tune_routes
+    scripts/run_gui.sh BUILD model.agree          # or model.yaml, or nothing for the demo; then open http://127.0.0.1:8765
+
+The page is committed built (`web/dist/app.js`). The server is Python's standard library and listens on this computer only. Training the decision model also needs a Python with numpy, pandas, scikit-learn and torch: `PYTHON=/path/python scripts/run_gui.sh …`.
+
+## Which core runs what
+
+The kernels are single-threaded, and a time is only comparable with another one taken on the same quiet core. So the editor times as the experiments do: **one core, one timed job at a time, nothing else on it.**
+
+| What | Where | Threads |
+|---|---|---|
+| A run (Run button: training or testing) | the timing core | 1 |
+| Hardware probes, *Measure the fit* | the timing core | 1 |
+| Timing the routes for the decision model (and the gate) | the timing core | 1 |
+| Fitting the decision model | the training core, only between measurements | 1 |
+| Server, program checks, compiled view, simulator | the remaining cores | – |
+| SMT sibling of the timing core | kept idle | – |
+
+**Choosing the core.** `cores.py` calls the project's own selection (`train_models/cost_model/kernel_descriptors/timing_core.py`, which calls `experiments/commons/bench_cores.py`), as `run_pipeline.sh` does. The first that applies:
+
+1. `CPU=n` or `--core n`
+2. `$LOGDS_TIMING_CPU`
+3. the core chosen last time on this computer (`~/.local/state/agree_editor/timing_core`), so that runs of different days stay comparable
+4. the fastest **physical** core, by a spin loop measured on each one; cpu 0 is avoided when there are others, and cores the kernel isolates are preferred
+
+`--core auto` measures again. The choice is exported in `$LOGDS_TIMING_CPU`, so the probes and the training use the same core. The training core is cpu 1, or the first one that is neither the timing core nor its sibling.
+
+**Pinning.** The server moves itself to the remaining cores before it starts anything. A timed job is started with `taskset -c CORE` and `OMP_NUM_THREADS=MKL_NUM_THREADS=1`. The run then reports the cpus it is really allowed on, and the log shows them (`runs on core 3`).
+
+**One at a time.** While a job is timed, another one is refused with the name of the first. Compilers, linkers and other jobs that would disturb a time (the list of `scripts/_busy.sh`) are reported in the log, not refused.
+
+**Quieter still.** `SHIELD=1` isolates the core and its sibling (systemd or cset, needs sudo) and `GOVERNOR=1` sets the performance governor. Both are put in place when a timed job starts and undone when it ends, so the computer is not partitioned while the editor waits.
+
+**Few cores.** With two cores, the browser and the server share the other one. With one, the editor shares it with the runs and says that times are not reliable.
+
+`python cores.py show` prints the choice; `python cores.py run COMMAND …` runs any command the same way, for instance a script that uses the Python module below.
+
+**The route decision is on.** Runs of the editor and of the Python module use the decision model (`engine auto`). The library's own default is `legacy`, which multiplies a sparse input as a dense one; `LOGDS_EINSUM=legacy` or `auto` in the environment overrides both, also for `main --config`.
+
+**Times shown.** After a run, the header and the log give the median time of a step, without the first one (it also compiles the graph and decides the routes) and without what the page asks for between steps.
+
+## Hardware tab: from the probes to the routes
+
+1. *Run the probes* measures this computer's constants, *Measure the fit* compares the simulated machine with access patterns the probes did not use, *Refine* changes a constant and compares again.
+2. *In the route decision* shows which values of these constants the C++ decision reads, next to those of its own file (`config/machine.conf`), and what each one decides. *Runs use these values* writes a **copy** of that file with the ticked ones and gives it to the runs (`$LOGDS_MACHINE`). `config/machine.conf` is never changed.
+3. After the next run, the log and the Compiled graph tab list the routes, and mark those that changed since the run before.
+
+A route depends on one of these constants only, the size of the last-level cache: `llc_cells` (planner, and an input of the cost models) and `plan.l3_bytes` (plan search; absent from a file, it keeps the 16 MiB its coefficients were fitted with). The other values are copied but no route reads them. The shipped models were fitted with the cache size the system reports, so a refined value is proposed, a merely probed one is not; with a different value, train the decision model again.
+
+Outside the page: `python route_machine.py machine_constants.json --out refined.conf`, then `LOGDS_MACHINE=refined.conf`.
+
+## Decision model tab: training it
+
+*Train* runs `train_models/agree_pipeline.py`, the project's checkpointed pipeline:
+
+1. measures the machine constants, draws the queries and times every applicable route on each, one process per query (skipped with a route table measured earlier, a CSV of `tune_routes`);
+2. holds out a quarter of the queries, by base case, fits every model on the rest and scores it on them: the table under the steps;
+3. fits the models again on the whole table: cost models, experts, forward and backward students, gateways, and with *also the gate* the gate.
+
+| Size | Queries | Settings |
+|---|---|---|
+| small | about 100, small tensors | 2 repetitions, native bindings; about 6 minutes of measuring on a 2-core virtual machine |
+| medium | about 350 | 3 repetitions, native bindings |
+| full | about 780 | the pipeline's defaults: 5 repetitions, every binding; hours |
+
+A small table shows that the pipeline works; it is not enough for a model to rely on. The scores tell: compare *Student, then experts*, which is what runs use, with *Always the same route* on the same cases.
+
+The training goes on when the page is closed, and is there when it is opened again. It stops with the server or with *Stop*. The same training started again continues where it was. Everything is in `~/.local/state/agree_editor/decision/NAME/`: `log.txt`, `c_data/table.csv`, `h_heldout/metrics.json`, and `d_train/` with the models and `deploy.env`.
+
+When it ends, the tab shows the fitted model and the runs use it; *Runs use* goes back to the built-in one. Elsewhere: `source d_train/deploy.env`.
+
+## Program editor
+
+`a / b` is drawn as a fraction, and cells written in the program (`gradless C [1,h] := [0, 2.5, 0]`, rows separated by `;`) as a matrix; the text appears when the cursor is on it. LaTeX is accepted as input: `\frac{a}{b}`, `\begin{bmatrix} 1 & 2 \\ 3 & 4 \end{bmatrix}` and names such as `\sum` become the notation of the language, which is described in `language/NOTATION.md`.
+
+## From Python
+
+The nanobind module compiles and runs the same programs:
+
+    cmake -S . -B build -DLOGDS_BUILD_PYTHON=ON && cmake --build build --target logds_core
+    PYTHONPATH=build/python python cores.py run python train.py       # pinned, one thread
+
+```python
+from logds import AGREE as agree
+
+m = agree.load("model.agree", h=4)                    # or agree.compile(text, h=4), agree.load("model.yaml")
+r = m.run({"X": x, "target": y}, steps=300, every=10, on_step=lambda s: print(s.step, s.losses))
+r.outputs["y"], r.parameters["W"], r.ms_per_step, r.routes
+m.run({"X": new_x}, train=False).outputs["y"]         # forward only, with the trained parameters
+```
+
+Tensors are NumPy arrays, SciPy sparse matrices, `(coordinates, values, shape)` or file paths. A program that does not compile raises `agree.ProgramError`, whose `diagnostics` have line, column, message and tensor. `save=` and `resume=` keep a model with its optimizer states; `on_step` may return `False` to stop. Python runs wherever it was started: `cores.py run` pins it.
+
+## Files
+
+`server.py` page and jobs · `cores.py` the timing core · `training.py` training of the decision model · `route_machine.py` constants → route decision · `machine_service.py`, `export_machine.py` the simulated machine · `export_decision.py` the decision model as a graph · `web/` the page (`build.sh` bundles it) · `language/` grammar and notation. The C++ side is `src/language/`.
+
+Tests: `python web/test_app.py BUILD/agree_service`, `node web/test_maths.mjs`, `node web/test_completion.mjs catalog.json`, `python -m logds.AGREE.tests.test_model`.

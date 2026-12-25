@@ -10,7 +10,11 @@ export class Tensors {
     for (const l of m.losses || []) if (l.target && !r.some(x => x.name === l.target)) r.push({ name: l.target, what: 'target', shape: ['rows', 'columns'], needed: true });
     for (const p of m.parameters || []) r.push({ name: p.name, what: p.requires_grad === false ? 'constant' : 'parameter', shape: p.shape.map(size), start: p.init?.type === 'randn' ? 'random' : 'zeros' }); for (const s of m.states || []) r.push({ name: s.name, what: 'state', shape: s.shape.map(size), start: s.init?.type === 'randn' ? 'random' : 'zeros' }); return r;
   }
-  missing(m, train = true) { const read = new Set((m.operations || []).flatMap(o => o.inputs || [])); return this.wanted(m).filter(w => w.needed && (train || read.has(w.name)) && !m.tensors?.[w.name] && !m.data?.[w.name]).map(w => w.name); }
+  missing(m, train = true) {                                               // a test needs the inputs its outputs come from; a loss written as an expression is left out with its target (drop_unavailable in the engine)
+    const ops = new Map((m.operations || []).map(o => [o.name, o])), read = new Set(), todo = m.outputs?.length ? [...m.outputs] : [...ops.keys()], source = new Map((m.feedback || []).map(f => [f.state, f.producer ?? f.from])); if (m.feedback?.length) todo.push(...ops.keys());
+    while (todo.length) { const n = todo.pop(); if (read.has(n)) continue; read.add(n); todo.push(...(ops.get(n)?.inputs || []), ...(source.has(n) ? [source.get(n)] : [])); }
+    return this.wanted(m).filter(w => w.needed && (train || read.has(w.name)) && !m.tensors?.[w.name] && !m.data?.[w.name]).map(w => w.name);
+  }
   async check(w, path) { const key = JSON.stringify([w.shape, path]); if (!this.found.has(key)) { this.found.set(key, null); this.found.set(key, await this.ask({ cmd: 'tensor', path, shape: w.shape }, true)); this.draw(); } return this.found.get(key); }
   again() { this.found.clear(); this.draw(); }
   setPath(name, path) { path = path.trim(); this.found.clear(); this.edit(m => { m.tensors ??= {}; if (path) m.tensors[name] = path; else delete m.tensors[name]; if (!Object.keys(m.tensors).length) delete m.tensors; }); }

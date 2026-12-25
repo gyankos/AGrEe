@@ -8,7 +8,7 @@ Two sources:
   exp    the equations of the three experiments (forward AND the gradient einsums autodiff generates) over a grid of sizes / densities that goes beyond the experiments
   rand   random binary / ternary equations of rank up to 8: random label roles (batch / row / contracted / column), operand order, sparse side, transposed forms
 
-usage: gen_structural_dataset.py OUT.sh TABLE.csv [--seed S] [--n-rand N] [--cap-flops F]
+usage: gen_structural_dataset.py OUT.sh TABLE.csv [--seed S] [--n-rand N] [--n-exp N] [--cap-flops F] [--cap-cells C] [--core CPU]
 """
 import argparse, math, random, itertools
 
@@ -124,15 +124,24 @@ def main():
     ap.add_argument("--backward", type=int, default=1, help="1: also time the gradient einsum of every operand (phase bwd; a sparse operand's gradient restricted to its pattern)")
     ap.add_argument("--stream", type=int, default=1, help="1: also time the streamed delivery (route stream.auto)")
     ap.add_argument("--wants", default="dense,coo", help="delivery formats timed besides the native one")
+    ap.add_argument("--core", type=int, default=0, help="the logical cpu every query is pinned to (the timing core: commons/bench_cores.py)")
+    ap.add_argument("--n-exp", type=int, default=-1, help="only so many of the experiment-style queries, drawn with --seed (-1: all)")
+    ap.add_argument("--cap-cells", type=float, default=0, help="leave out queries whose dense operands or output together have more cells than this (0: no such limit): a short table of small queries")
     a = ap.parse_args()
     rng = random.Random(a.seed)
     cases = [("exp", q) for q in experiment_queries(rng) if ok(q[0], [(s[0], [int(x) for x in s.split(":")[1].split("x")], None if s[0] == "D" else float(s.split(":")[2])) for s in q[1]], a.cap_flops)]
-    cases += [("rand", q) for q in random_queries(rng, a.n_rand)]
+    if a.cap_cells:
+        def cells(q):
+            ext = {c: int(x) for s, o in zip(q[0].split("->")[0].split(","), q[1]) for c, x in zip(s, o.split(":")[1].split("x"))}
+            return sum(numel([ext[c] for c in s]) for s in q[0].replace("->", ",").split(","))
+        cases = [c for c in cases if cells(c[1]) <= a.cap_cells]
+    if a.n_exp >= 0: cases = [cases[i] for i in sorted(random.Random(a.seed).sample(range(len(cases)), min(a.n_exp, len(cases))))]
+    cases += [("rand", q) for q in random_queries(rng, a.n_rand) if not a.cap_cells or cells(q) <= a.cap_cells]
     with open(a.out_sh, "w") as f:
-        f.write("#!/bin/bash\n# one process per query, pinned to core 0\n")
+        f.write(f"#!/bin/bash\n# one process per query, pinned to core {a.core}\n")
         for i, (src, (eq, specs)) in enumerate(cases):
             name = "eq|" + eq.replace(",", "+") + "|" + "&".join(specs)   # no commas: the table is a plain CSV
-            f.write(f'taskset -c 0 timeout 300 {a.tune} add-eq {a.table} "{eq}" {" ".join(specs)} --group {src} --name "{name}" --reps {a.reps} --wants {a.wants} --bind {a.bind} --backward {a.backward} --stream {a.stream} --seed {i + 1} >/dev/null 2>&1 || echo "skipped {i}"\n')
+            f.write(f'taskset -c {a.core} timeout 300 {a.tune} add-eq {a.table} "{eq}" {" ".join(specs)} --group {src} --name "{name}" --reps {a.reps} --wants {a.wants} --bind {a.bind} --backward {a.backward} --stream {a.stream} --seed {i + 1} >/dev/null 2>&1 || echo "skipped {i}"\n')
     print(f"{len(cases)} queries ({sum(1 for s, _ in cases if s == 'exp')} experiment-style, {sum(1 for s, _ in cases if s == 'rand')} random)")
 
 if __name__ == "__main__":

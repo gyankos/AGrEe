@@ -32,6 +32,12 @@ public:
   virtual void enterParDecl(AGrEeParser::ParDeclContext *ctx) = 0;
   virtual void exitParDecl(AGrEeParser::ParDeclContext *ctx) = 0;
 
+  virtual void enterMatrix(AGrEeParser::MatrixContext *ctx) = 0;
+  virtual void exitMatrix(AGrEeParser::MatrixContext *ctx) = 0;
+
+  virtual void enterRow(AGrEeParser::RowContext *ctx) = 0;
+  virtual void exitRow(AGrEeParser::RowContext *ctx) = 0;
+
   virtual void enterShape(AGrEeParser::ShapeContext *ctx) = 0;
   virtual void exitShape(AGrEeParser::ShapeContext *ctx) = 0;
 

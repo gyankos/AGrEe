@@ -27,7 +27,7 @@ Expression notation is the preferred form and composes freely in a one-liner (`l
 
 Axis labels come from the declared shapes (`in: static A [i,j]` names the axes `i`, `j`); an index list on a use may rename them positionally. A label that disagrees with the declared size is a compile error.
 
-**Axis sizes** live in the model (`axes: {h: 4, m: 3}` in the YAML, `--dim h=4` on the command line, the palette of the editor): `par: rand W [m,h]` keeps its names in both forms. An axis of an input may stay without a size (a batch). **Constants**: a `static` input, or a `gradless` parameter; the cells of either come from the `data` section under its name.
+**Axis sizes** live in the model (`axes: {h: 4, m: 3}` in the YAML, `--dim h=4` on the command line, the palette of the editor): `par: rand W [m,h]` keeps its names in both forms. An axis of an input may stay without a size (a batch). **Constants**: a `static` input, or a `gradless` parameter; the cells of either come from the `data` section under its name. The cells of a parameter or a state can be written in the program: `gradless C [1,h] := [0, 2.5, 0]`, rows separated by `;`: `par: M := [1, 2; 3, 4]` (the shape may then be left out). The editor draws them as a matrix, and `a / b` as a fraction; the text appears when the cursor is on them. `\frac{a}{b}` and `\begin{bmatrix} 1 & 2 \\ 3 & 4 \end{bmatrix}` are turned into the two notations as they are typed or pasted.
 
 **Time.** In a loop, `h[t]` is the producer of the state `h` and `h[t-k]` its value k steps back (`h[t-1]` is the previous step, any k ≥ 1 in a recurrence; a state also needs a `states:` entry for its initial value); `x[t]` reads slice t of a `sequence` input.
 `recurrent loop` = recurrence (BPTT), `fixpoint loop` = fixed point (implicit gradient); `tol`, `for steps N`, `warm-start`, `throw @not converged` map to the loop settings. `for steps N` sets the step count (default 1; N ≤ 0 means the length of the sequence inputs); `do steps` is `steps = 1`. A bare `sequence` input is accepted as well as `grad sequence`.
@@ -38,6 +38,6 @@ Axis labels come from the declared shapes (`in: static A [i,j]` names the axes `
 
 **A minus** between two terms is a subtraction; it negates only at the start of a product (`-A B`).
 
-**Both ways.** The YAML is the serialised graph; a program compiles to it and `to_program` writes a program back from it, with implicit nodes folded into their expression. `backend`, `data`, `checkpoint` and `dot` exist in the YAML only.
+**Both ways.** The YAML is the serialised graph; a program compiles to it and `to_program` writes a program back from it, with implicit nodes folded into their expression. `backend`, `checkpoint`, `dot` and the `data` of inputs, or of tensors larger than 8 × 8, exist in the YAML only.
 
 **Reserved words** (cannot be tensor names): program in par states out track static sequence grad zero rand fixpoint recurrent warm-start loop end training if then else dense coo stream int float true false max min ln log₂ log₁₀ tanh. Soft words usable as names: with seed scale gradless tol for steps do throw logging every norm clip contribution node off inf. `e` is the base of `e^x` unless a tensor `e` is declared.

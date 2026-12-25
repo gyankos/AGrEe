@@ -121,4 +121,8 @@ struct ModelConfig {
     std::string to_json() const;   // the same keys and values as JSON (what the graph editor reads and sends back)
 };
 
+// A test (training.train = false) needs no target: the operations that read an input without values are left out - a loss written as an expression - with the losses and tracked tensors on them. Throws when an
+// output needs such an input; does nothing when a cycle would be cut, or when every input has values.
+void drop_unavailable(ModelConfig& c);
+
 }  // namespace logds::AGREE
