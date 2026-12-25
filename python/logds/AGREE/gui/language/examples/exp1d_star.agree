@@ -1,0 +1,5 @@
+program exp1dstar:
+in: static X [S,Bd,Xd];
+par: zero P2 [S,Bd,Xd]
+     zero P3 [S,Bd,Xd];
+outValue := Σ_{b,x,y,z} X[s,b,x] P2[s,b,y] P3[s,b,z]
