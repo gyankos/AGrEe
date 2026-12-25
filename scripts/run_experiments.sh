@@ -19,6 +19,7 @@
 # Flags fixed here (the setting of the current experiments): Release, MKL BLAS, Highway SIMD (dynamic dispatch, no raw intrinsics), no OpenMP, no -march=native (portable),
 # tests and examples on. Every case runs in its OWN process (cold caches, no state shared between cases) pinned to the timing core.
 set -euo pipefail
+export PYTHONPATH="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/python${PYTHONPATH:+:$PYTHONPATH}"   # the logds package of this checkout (no install needed)
 cd "$(dirname "$0")/.."
 BUILD=/tmp/cfg_avx2; MKL=/tmp/pt_env; PY=/tmp/pt_env/bin/python; EXP=experiments; OUT=""; SUITES=jit,jit_memory,einsum; ENGINES=legacy,cold; IMPLS=std; REPS=3
 PYVAR=""; PRIOR=""; QUICK=""; DO_BUILD=1; DO_GEN=1; DO_CPP=1; DO_PY=1; BCORE=1; RCORE=0

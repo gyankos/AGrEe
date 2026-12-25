@@ -4,6 +4,7 @@
 #   split by BASE case (--by base, test-frac 0.25, seed S) -> cost models fitted on TRAIN only (tune_routes fit) -> est_ms of the TEST rows -> experts (forests) and student (MLP) trained on the train cases only.
 # Output per split S: abl_train_S.csv abl_test_S.csv abl_models_S.txt abl_test_est_S.csv experts_S.txt student_S.txt   (the inputs of run_ablation_cpp.sh)
 set -euo pipefail
+export PYTHONPATH="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/python${PYTHONPATH:+:$PYTHONPATH}"   # the logds package of this checkout (no install needed)
 T=$1; OUT=$2; SPLITS=${3:-"7 8 9"}; CORE=${4:-1}; TR=${TUNE_ROUTES:-/tmp/cfg_avx2/tune_routes}; PY=${PYTHON:-/tmp/pt_env/bin/python}; HERE=$(cd "$(dirname "$0")" && pwd)
 export LD_LIBRARY_PATH="${MKL_LIB:-/tmp/pt_env/lib}:${LD_LIBRARY_PATH:-}"; mkdir -p "$OUT"
 for S in $SPLITS; do

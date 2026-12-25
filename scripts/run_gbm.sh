@@ -12,6 +12,7 @@
 # env: TUNE_ROUTES (default <repo>/build_intel/tune_routes), PYTHON (default python3), TRIALS=30, SEED=0, JOBS=1 (parallel Optuna workers share the study file), CORE (taskset core for the stages; unset = no pinning)
 # Table to use: the one measured with the fixed build (MKL GEMM + -fopenmp-simd), `table_cells.csv.gz` of scripts/exp3/run_table.sh (its median over the sessions x repetitions; the per-repetition rows are in table_reps).
 set -euo pipefail
+export PYTHONPATH="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/python${PYTHONPATH:+:$PYTHONPATH}"   # the logds package of this checkout (no install needed)
 ST=${1:?stage}; T=${2:?table}; EXP=${3:?exp_dir}; S=${4:-9}
 HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/.." && pwd); PY=${PYTHON:-python3}; TR=${TUNE_ROUTES:-$REPO/build_intel/tune_routes}
 TRIALS=${TRIALS:-30}; SEED=${SEED:-0}; JOBS=${JOBS:-1}; mkdir -p "$EXP"

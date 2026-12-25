@@ -18,7 +18,7 @@
 WL_DIR=wl_thin TABLE_DIR=table PY_DIR=py_thin scripts/run_1bc.sh build_intel work "prep train ablate"
 
 # fit the per-class hand-over points from the gwall and studentok_notier arms
-python3 scripts/model_selection/fit_gateway_threshold.py work/table.csv work/ab
+python3 python/logds/AGREE/train_models/gateway/fit_gateway_threshold.py work/table.csv work/ab
 
 # pass 2: rerun only the gateway arm with the printed thresholds, then analyse
 GATEWAY_PARAMS="<printed string>" ONLY="gateway" scripts/run_ablation_cpp.sh wl_thin work/splits work/ab 0 "7 8 9"

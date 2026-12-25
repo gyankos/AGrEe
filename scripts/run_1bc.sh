@@ -15,6 +15,7 @@
 #   analyze  1b (three oracles A/B/C vs best Python) + 1c (L1/L2/L3 vs oracle C and vs torch.einsum) + diagnosis (wrong route vs decision cost) + figures -> W/report/{1bc_summary.md,diagnosis.md,*.png,*.csv}
 # Oracles: A = dense delivery without stream.*, B = dense with stream.*, C = ANY delivery (dense/coo/any) with stream.* (the reference interpretation: Python's scipy/torch-CSR results are sparse).
 set -euo pipefail
+export PYTHONPATH="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/python${PYTHONPATH:+:$PYTHONPATH}"   # the logds package of this checkout (no install needed)
 BUILD=${1:?build_dir}; W=${2:?work_dir}; PH=${3:-"table python prep train ablate analyze"}
 HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/.." && pwd); PYA=${PYTHON:-python3}; SPLITS=${SPLITS:-"7 8 9"}; TC=${TIME_CORE:-0}
 WLD=${WL_DIR:-$W/wl_thin}; TAB=${TABLE_DIR:-$W/table}; PYD=${PY_DIR:-$W/py}; ABD=${AB_DIR:-$W/ab}; SPD=${SPLIT_DIR:-$W/splits}; RPT=${REPORT_DIR:-$W/report}

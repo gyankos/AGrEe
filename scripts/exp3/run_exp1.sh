@@ -12,6 +12,7 @@
 #               REF=data/results_3exp/all.csv   SHIELD=1 / GOVERNOR=1 as in run_table.sh   QUICK=1 (smoke test)  PY_VARIANTS=eager,script,compile (compile = torch.compile, Inductor; needs a C++ compiler on PATH; script_fused needs the NNC / LLVM CPU fuser, which the pip CPU wheels lack (torch._C._llvm_enabled() is False, error "LLVM Backend not found"): it is skipped with 'variant script_fused unavailable' and the reference run has no such rows either)
 # Re-run: the C++/Python measurements are repeated in full (about 4x less than with all engines, i.e. a few minutes per backend on one core). Send back <out_dir>/analysis/ (exp1_report.md, exp1_scalability.png, 1a_summary.md), all.csv, cores.log.
 set -euo pipefail
+export PYTHONPATH="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/python${PYTHONPATH:+:$PYTHONPATH}"   # the logds package of this checkout (no install needed)
 BUILD=${1:?build_dir (with bench_yaml)}; OUT=${2:?out_dir}; HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/../.." && pwd)
 PY=${PYTHON:-python3}; PYB=${PYTHON_BIN:-python3}; REPS=${REPS:-3}; IMPLS=${IMPLS:-std,numcpp}; ENGINES=${ENGINES:-legacy}; REF=${REF:-$REPO/data/results_3exp/all.csv}
 [ -x "$BUILD/bench_yaml" ] || { echo "no $BUILD/bench_yaml: build it (cmake --build $BUILD --target bench_yaml)" >&2; exit 2; }
