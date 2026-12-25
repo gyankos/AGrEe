@@ -35,8 +35,18 @@ public:
             if (static_cast<std::int64_t>(flat.size()) != n) throw std::invalid_argument(std::format("Dato '{}': {} valori per {} celle", name, flat.size(), n));
             return b_->from_vector(flat, shape);
         };
-        for (auto& st : cfg_->states) builder_->declare_state(st.name, first_value(st.init, st.shape, st.name), st.requires_grad);
+        // a tensor given as a sparse one is registered as one (the builder gets its own copy: the optimisers write into it)
+        auto own_coo = [&](const std::string& name, const IntShape& shape) -> std::shared_ptr<coo::Coo> {
+            if constexpr (std::is_same_v<A, NdVec>)
+                if (const TensorValue* t = external(name, Shape(shape.begin(), shape.end()))) if (t->sparse) return std::make_shared<coo::Coo>(*t->sparse);
+            return nullptr;
+        };
+        for (auto& st : cfg_->states) {
+            if (auto c = own_coo(st.name, st.shape)) builder_->declare_sparse_state(st.name, std::move(c), st.requires_grad);
+            else builder_->declare_state(st.name, first_value(st.init, st.shape, st.name), st.requires_grad);
+        }
         for (auto& p : cfg_->parameters) {
+            if (auto c = own_coo(p.name, p.shape)) { builder_->register_sparse_parameter(p.name, std::move(c), {.requires_grad = p.requires_grad}); continue; }
             A data = first_value(p.init, p.shape, p.name);
             builder_->register_parameter(p.name, std::move(data), {.requires_grad = p.requires_grad});
         }
@@ -94,10 +104,10 @@ public:
         if (auto t = cfg_->tensors.find(name); t != cfg_->tensors.end()) return Shape(t->second.shape.begin(), t->second.shape.end());
         return Shape{std::string("rows"), std::string("columns")};
     }
-    // the sparse form of a static input that came as one, for backends that read it as it is (else nullptr)
+    // the sparse form of an input, sequence or target that came as one, for backends that read it as it is (else nullptr)
     std::shared_ptr<coo::Coo> sparse(const std::string& name) const {
         if constexpr (std::is_same_v<A, NdVec>)
-            for (auto& in : cfg_->inputs) if (in.name == name && in.kind == InputKind::Static) if (const TensorValue* t = external(name, in.shape)) return t->sparse;
+            if (const TensorValue* t = external(name, declared_shape(name))) return t->sparse;
         return nullptr;
     }
     bool has_value(const std::string& name) const { return cfg_->tensors.count(name) || cfg_->files.count(name) || cfg_->data.count(name); }

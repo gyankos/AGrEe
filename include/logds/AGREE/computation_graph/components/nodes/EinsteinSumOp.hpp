@@ -70,7 +70,7 @@ public:
         for (std::size_t i = 0; i < this->inputs_.size(); ++i) {
             if constexpr (std::is_same_v<A, NdVec>) {   // a sparse-resident operand (Coo / Csf / RowSparse / Stream): shape only, the engine reads it through its pinned Coo (OperandCache::resident)
                 Tensor<A>& t = *this->inputs_[i];
-                if (!b.inplace() && t.is_sparse_layout() && LayoutOps<A>::as_coo(t)) { operands.push_back(A(LayoutOps<A>::shape_of(t), FloatBuf{})); layout_stats().sparse_fwd.fetch_add(1, std::memory_order_relaxed); continue; }
+                if (t.is_sparse_layout() && LayoutOps<A>::as_coo(t)) { operands.push_back(A(LayoutOps<A>::shape_of(t), FloatBuf{})); layout_stats().sparse_fwd.fetch_add(1, std::memory_order_relaxed); continue; }
             }
             operands.push_back(x(i));
         }
@@ -112,7 +112,8 @@ public:
     void backward_coo([[maybe_unused]] const coo::Coo& up) override {
         if constexpr (std::is_same_v<A, NdVec>) {
             const bool engine_ok = engine_ != static_cast<int>(EinsumEngine::Legacy) && (engine_ >= 0 || einsum_engine() == EinsumEngine::Auto);
-            if (this->b().inplace() || grad_pattern_ || !engine_ok) { A d(IntShape(up.dims.begin(), up.dims.end()), 0.f); sparse_ew::scatter_add(d, up); backward(d); return; }
+            const bool restricted = grad_pattern_ || std::any_of(this->inputs_.begin(), this->inputs_.end(), [](const auto& t) { return t->fixed_mask; });
+            if (this->b().inplace() || restricted || !engine_ok) { A d(IntShape(up.dims.begin(), up.dims.end()), 0.f); sparse_ew::scatter_add(d, up); backward(d); return; }
             OperandCache uc; uc.pinned = std::make_shared<coo::Coo>(up); uc.resident = true;
             backward_core(A(IntShape(up.dims.begin(), up.dims.end()), FloatBuf{}), &uc);
             layout_stats().sparse_bwd.fetch_add(1, std::memory_order_relaxed);
@@ -132,23 +133,24 @@ public:
             if (!in[i]->requires_grad) continue;
             const auto plan = spec_.grad_plan(i);
             std::vector<A> operands{up};
+            std::vector<std::pair<std::size_t, std::size_t>> shape_only;   // (operand slot, input): sparse operands given to the engine by shape and view
             std::vector<OperandCache*> caches{up_cache};   // the upstream gradient is never cached (a Coo upstream travels in a step-local resident cache)
             for (std::size_t j = 0; j < in.size(); ++j) {
                 if (j == i) continue;
                 if constexpr (std::is_same_v<A, NdVec>) {   // a sparse-resident operand: shape only, the engine reads its pinned Coo (as in the forward)
                     Tensor<A>& t = *in[j];
-                    if (!b.inplace() && t.is_sparse_layout() && LayoutOps<A>::as_coo(t)) { operands.push_back(A(LayoutOps<A>::shape_of(t), FloatBuf{})); caches.push_back(t.cache.get()); continue; }
+                    if (t.is_sparse_layout() && LayoutOps<A>::as_coo(t)) { shape_only.emplace_back(operands.size(), j); operands.push_back(A(LayoutOps<A>::shape_of(t), FloatBuf{})); caches.push_back(t.cache.get()); continue; }
                 }
                 operands.push_back(val(j)); caches.push_back(in[j]->cache.get());
             }
             IntShape target_shape;
-            if constexpr (std::is_same_v<A, NdVec>) target_shape = (!b.inplace() && in[i]->is_sparse_layout()) ? LayoutOps<A>::shape_of(*in[i]) : b.shape(val(i));
-            else target_shape = b.shape(val(i));
+            target_shape = in[i]->is_sparse_layout() ? in[i]->value_shape(b) : b.shape(val(i));
             for (char label : plan.ones_labels) {  // summed-out index: gradient is the upstream value broadcast along it
                 operands.push_back(b.adds(b.zeros({target_shape[spec_.inputs[i].find(label)]}), 1.0));
                 caches.push_back(nullptr);
             }
-            if (grad_pattern_ && this->b().has_einsum_pattern()) {
+            if ((grad_pattern_ || in[i]->fixed_mask) && this->b().has_einsum_pattern()) {
+                for (const auto& [at, j] : shape_only) operands[at] = val(j);   // the restricted-gradient kernels read dense operands: this operator densifies them
                 if (this->b().inplace() && this->b().has_einsum_pattern_values()) {   // compact: nnz floats, no dense buffer (see Tensor::cg)
                     if (auto sp = grad_pattern_sp(*in[i], target_shape)) { this->accumulate_grad_compact(*in[i], sp, this->b().einsum_pattern_values(plan.equation, operands, *sp)); continue; }
                 }

@@ -701,7 +701,7 @@ private:
     bool leaf_may_be_sparse(const std::shared_ptr<Tensor<A>>& t) {
         if (auto it = may_sparse_.find(t.get()); it != may_sparse_.end()) return it->second;
         bool s = false;
-        if (t->kind == TensorKind::Input) s = true;
+        if (t->kind == TensorKind::Input || t->stored_sparse()) s = true;
         else if (t->kind == TensorKind::Parameter && t->has_data()) {
             const auto v = b_->to_vector(t->data);
             std::size_t nz = 0;

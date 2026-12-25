@@ -27,6 +27,14 @@ public:
         if (opt.requires_grad) g_->tracked.set(name, t);
         return *this;
     }
+    // A parameter given as a sparse tensor stays one: the tensor holds the Coo (no dense buffer), its stored cells are the mask the optimisers update. The builder owns `value` from here on.
+    TapeBuilder& register_sparse_parameter(const std::string& name, std::shared_ptr<coo::Coo> value, ParamOptions opt = {}) {
+        auto t = sparse_tensor(name, std::move(value), opt.requires_grad, TensorKind::Parameter);
+        t->fixed_mask = true;
+        g_->tensors.set(name, t);
+        if (opt.requires_grad) g_->tracked.set(name, t);
+        return *this;
+    }
     TapeBuilder& register_input(const std::string& name, Shape shape_prototype) {
         g_->tensors.set(name, std::make_shared<Tensor<A>>(std::nullopt, name, false, std::move(shape_prototype), TensorKind::Input));
         return *this;
@@ -43,6 +51,16 @@ public:
         g_->tensors.set(name, t);
         states_.emplace(name, std::move(initial));
         return *this;
+    }
+    TapeBuilder& declare_sparse_state(const std::string& name, std::shared_ptr<coo::Coo> initial, bool requires_grad = false) {
+        if constexpr (LayoutOps<A>::kSparse) {
+            if (requires_grad) trainable_states_.insert(name);
+            const IntShape shape(initial->dims.begin(), initial->dims.end());
+            sparse_states_[name] = initial;
+            g_->tensors.set(name, sparse_tensor(name, std::move(initial), true, TensorKind::Input));
+            states_.emplace(name, A(shape, FloatBuf{}));
+            return *this;
+        } else throw std::invalid_argument("'" + name + "': this backend has no sparse tensors");
     }
     // delay: -1 = the mode of set_loop, 0 = fixed point, d >= 1 = the producer's output of d steps ago (a recurrence); steps / tol / max_iter: settings of the component (-1 = those of set_loop)
     struct FeedbackOptions { int delay = -1; int steps = -1; double tol = -1; int max_iter = -1; };
@@ -67,7 +85,7 @@ public:
             const auto& in = g_->op_of[c]->inputs();
             for (std::size_t i = 0; i < in.size(); ++i) if (in[i].get() == state.get()) slots.push_back(i);
         }
-        g_->feedbacks.push_back({state, producer, st->second, o.delay, o.steps, o.tol, o.max_iter, trainable_states_.contains(state_name)});
+        g_->feedbacks.push_back({state, producer, st->second, o.delay, o.steps, o.tol, o.max_iter, trainable_states_.contains(state_name), sparse_states_.contains(state_name) ? sparse_states_.at(state_name) : nullptr});
         return *this;
     }
     // A sequence input: the tensor read by the operations has the shape of ONE time step; forward() receives the whole sequence (leading time axis) under the same name and step t reads slice t. Valid only for
@@ -153,6 +171,14 @@ private:
 
     std::shared_ptr<GraphState<A>> g_;
     std::map<std::string, A> states_;
+    std::map<std::string, std::shared_ptr<coo::Coo>> sparse_states_;
+    static std::shared_ptr<Tensor<A>> sparse_tensor(const std::string& name, std::shared_ptr<coo::Coo> value, bool requires_grad, TensorKind kind) {
+        if constexpr (LayoutOps<A>::kSparse) {
+            auto t = std::make_shared<Tensor<A>>(std::nullopt, name, requires_grad, to_shape(IntShape(value->dims.begin(), value->dims.end())), kind);
+            LayoutOps<A>::set_coo(*t, std::move(value));
+            return t;
+        } else throw std::invalid_argument("'" + name + "': this backend has no sparse tensors");
+    }
     std::set<std::string> trainable_states_;   // declared states and their initial values
     BackendPtr b_;
     std::shared_ptr<OpRegistry<A>> ops_;

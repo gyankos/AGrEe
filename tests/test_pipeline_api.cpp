@@ -69,3 +69,109 @@ TEST_CASE("sizes: a parameter's name is bound from the tensors, and only on requ
     REQUIRE_THROWS_AS(ModelConfig::from_yaml(yaml), std::invalid_argument);
     REQUIRE(ModelConfig::from_yaml(yaml, Sizes::WithTheData)->parameters[0].shape == IntShape{0, 1});
 }
+
+namespace {
+pipeline::TensorPtr sparse_of(const IntShape& shape, const std::vector<float>& cells) {
+    std::vector<std::int64_t> coords; std::vector<float> values; const auto cols = static_cast<std::size_t>(shape.back());
+    for (std::size_t k = 0; k < cells.size(); ++k) if (cells[k] != 0.f) { coords.insert(coords.end(), {static_cast<std::int64_t>(k / cols), static_cast<std::int64_t>(k % cols)}); values.push_back(cells[k]); }
+    return pipeline::sparse(shape, coords, values);
+}
+bool near(const std::vector<float>& a, const std::vector<float>& b, float tol = 1e-3f) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) if (std::abs(a[i] - b[i]) > tol) return false;
+    return true;
+}
+}  // namespace
+
+TEST_CASE("pipeline: a sparse target gives what the dense one gives, with and without the JIT", "[pipeline][sparse]") {
+    const auto dir = fs::temp_directory_path() / "logds_pipeline_target"; const auto path = program_in(dir); auto d = data();
+    for (std::size_t i = 0; i < d.t.size(); ++i) if (i % 2) d.t[i] = 0.f;
+    const auto X = pipeline::dense({32, 4}, d.x), dense = pipeline::dense({32, 1}, d.t), sparse = sparse_of({32, 1}, d.t);
+    for (const bool jit : {true, false}) {
+        auto m = pipeline::load(path, {.jit = jit}); m.set("steps", 40);
+        const auto a = m.fit({{"X", X}, {"target", sparse}}), b = m.fit({{"X", X}, {"target", dense}});
+        REQUIRE(near(pipeline::cells_of(a.weights["W"]), pipeline::cells_of(b.weights["W"])));
+    }
+}
+
+TEST_CASE("pipeline: a sparse parameter stays sparse through fit, checkpoints, save and load", "[pipeline][sparse]") {
+    const auto dir = fs::temp_directory_path() / "logds_pipeline_weight"; const auto path = program_in(dir); const auto d = data();
+    const auto X = pipeline::dense({32, 4}, d.x), target = pipeline::dense({32, 1}, d.t);
+    for (const char* optimizer : {"AdamW", "SGDMomentum", "AdaGrad", "RMSprop", "Lion"}) {
+        const auto text = std::string(kLinear); std::string other = text; other.replace(other.find("AdamW"), 5, optimizer);
+        std::ofstream(path) << other; INFO(optimizer);
+        for (const bool jit : {true, false}) {
+            INFO("jit " << jit);
+            auto m = pipeline::load(path, {.jit = jit}); m.set("steps", 25);
+            // every cell stored: the same numbers as a dense parameter (W needs a non-zero start to be stored)
+            const std::vector<float> w0{.1f, .2f, -.1f, .3f};
+            const auto a = m.fit({{"X", X}, {"target", target}, {"W", sparse_of({4, 1}, w0)}}), b = m.fit({{"X", X}, {"target", target}, {"W", pipeline::dense({4, 1}, w0)}});
+            REQUIRE(pipeline::is_sparse(a.weights["W"]));
+            REQUIRE(near(pipeline::cells_of(a.weights["W"]), pipeline::cells_of(b.weights["W"])));
+            // three cells stored: the fourth is not part of the parameter and stays zero
+            const auto c = m.fit({{"X", X}, {"target", target}, {"W", sparse_of({4, 1}, {.1f, .2f, -.1f, 0.f})}});
+            REQUIRE(pipeline::is_sparse(c.weights["W"]));
+            REQUIRE(c.weights["W"].cache->pinned->nnz() == 3);
+            REQUIRE(pipeline::cells_of(c.weights["W"])[3] == 0.f);
+        }
+    }
+    std::ofstream(path) << kLinear;
+    const auto W0 = sparse_of({4, 1}, {.1f, .2f, -.1f, 0.f});
+    auto half = pipeline::load(path, {.checkpoint_folder = (dir / "run").string()}); half.set("steps", 20);
+    half.fit({{"X", X}, {"target", target}, {"W", W0}});
+    half.set("steps", 40);
+    const auto resumed = half.fit({{"X", X}, {"target", target}, {"W", W0}});
+    auto m = pipeline::load(path); m.set("steps", 40);
+    const auto straight = m.fit({{"X", X}, {"target", target}, {"W", W0}});
+    REQUIRE(pipeline::cells_of(resumed.weights["W"]) == pipeline::cells_of(straight.weights["W"]));
+    REQUIRE(pipeline::cells_of(*W0) == std::vector<float>{.1f, .2f, -.1f, 0.f});      // the caller's tensor is not written into
+    straight.save_weights((dir / "w.yaml").string());
+    const auto again = m.load_weights((dir / "w.yaml").string());
+    REQUIRE(pipeline::is_sparse(again.weights["W"]));
+    REQUIRE(again.weights["W"].cache->pinned->nnz() == 3);
+    REQUIRE(pipeline::cells_of(*again({{"X", X}})["y"]) == pipeline::cells_of(*straight({{"X", X}})["y"]));
+}
+
+TEST_CASE("pipeline: the EinsteinSum algorithm and the JIT are chosen at load", "[pipeline]") {
+    const auto dir = fs::temp_directory_path() / "logds_pipeline_engine"; const auto path = program_in(dir); const auto d = data();
+    const auto X = pipeline::dense({32, 4}, d.x), target = pipeline::dense({32, 1}, d.t);
+    std::vector<std::vector<float>> got;
+    for (const char* engine : {"auto", "legacy"}) for (const bool jit : {true, false}) {
+        auto m = pipeline::load(path, {.engine = engine, .jit = jit});
+        REQUIRE(m.hyperparameters["training"]["engine"].as_string() == engine);
+        REQUIRE(m.hyperparameters["training"]["jit"].as_bool() == jit);
+        m.set("steps", 20);
+        got.push_back(pipeline::cells_of(m.fit({{"X", X}, {"target", target}}).weights["W"]));
+        REQUIRE(near(got.back(), got.front()));
+    }
+    REQUIRE_THROWS_AS(pipeline::load(path, {.engine = "fastest"}), std::invalid_argument);
+}
+
+TEST_CASE("pipeline: a sparse sequence and a sparse initial state give what the dense ones give", "[pipeline][sparse]") {
+    const auto dir = fs::temp_directory_path() / "logds_pipeline_rnn"; fs::remove_all(dir); fs::create_directories(dir);
+    std::ofstream(dir / "rnn.agree") << "program rnn:\nin: sequence x [T,m] static target [h];\npar: rand with seed 3 scale 0.1 W [h,h]\n     rand with seed 4 scale 0.3 U [h,m]\n     zero b [h];\n"
+        "states: zero h [h];\nrecurrent loop for steps 5\n  h[t] := tanh(W h[t-1] + U x[t] + b)\nend loop\ny := Σ_j W[i,j] h[j]\nloss := Σ (y - target)²\nout: AdamW(loss){lr=0.01}\n     y\ntraining with 15 steps\n";
+    std::vector<float> x(5 * 3, 0.f); for (std::size_t i = 0; i < x.size(); i += 2) x[i] = std::sin(static_cast<float>(i + 1));
+    const std::vector<float> h0{0.f, .5f, 0.f, -.5f};
+    const auto target = pipeline::dense({4}, {.1f, -.2f, .3f, 0.f});
+    std::vector<std::int64_t> hc{1, 3}; const auto sparse_h = pipeline::sparse({4}, hc, {.5f, -.5f});
+    for (const bool jit : {true, false}) {
+        INFO("jit " << jit);
+        auto m = pipeline::load((dir / "rnn.agree").string(), {.jit = jit});
+        const auto a = m.fit({{"x", sparse_of({5, 3}, x)}, {"h", sparse_h}, {"target", target}}), b = m.fit({{"x", pipeline::dense({5, 3}, x)}, {"h", pipeline::dense({4}, h0)}, {"target", target}});
+        for (const char* w : {"W", "U", "b"}) { INFO(w); REQUIRE(near(pipeline::cells_of(a.weights[w]), pipeline::cells_of(b.weights[w]), 1e-4f)); }
+    }
+}
+
+TEST_CASE("pipeline: sparse parameters under two optimizers", "[pipeline][sparse]") {
+    const auto dir = fs::temp_directory_path() / "logds_pipeline_two"; fs::remove_all(dir); fs::create_directories(dir);
+    std::ofstream(dir / "two.agree") << "program two:\nin: static X [b,2];\npar: rand with seed 1 W [2,3]\n     rand with seed 2 V [2,3];\nlossA := Σ (X W - 1)²\nlossB := Σ (X V + 1)²\nout: AdamW(lossA){lr=0.05}\n     Lion(lossB){lr=0.01}\ntraining with 30 steps\n";
+    const auto X = pipeline::dense({3, 2}, {1, 2, .5f, -1, -.3f, .7f});
+    const std::vector<float> w{.1f, .2f, .3f, -.1f, -.2f, -.3f}, v{.3f, .1f, -.2f, .2f, -.1f, .4f};
+    for (const bool jit : {true, false}) {
+        INFO("jit " << jit);
+        auto m = pipeline::load((dir / "two.agree").string(), {.jit = jit});
+        const auto a = m.fit({{"X", X}, {"W", sparse_of({2, 3}, w)}, {"V", sparse_of({2, 3}, v)}}), b = m.fit({{"X", X}, {"W", pipeline::dense({2, 3}, w)}, {"V", pipeline::dense({2, 3}, v)}});
+        for (const char* p : {"W", "V"}) { INFO(p); REQUIRE(pipeline::is_sparse(a.weights[p])); REQUIRE(near(pipeline::cells_of(a.weights[p]), pipeline::cells_of(b.weights[p]), 1e-4f)); }
+    }
+}

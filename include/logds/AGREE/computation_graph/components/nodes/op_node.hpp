@@ -279,7 +279,7 @@ protected:
         if constexpr (LayoutOps<A>::kSparse) { if (tensor.has_grad_coo()) sparse_ew::densify_grad(tensor); }   // a dense contribution joins a Coo gradient: make the dense gradient first
         tensor.materialize_compact(b());   // a dense contribution joins a compact one: make the dense gradient first
         if (!tensor.has_grad()) {
-            tensor.set_grad(b().zeros_like(tensor.has_data() ? tensor.data : grad_value));
+            tensor.set_grad(tensor.has_data() ? b().zeros_like(tensor.data) : tensor.stored_sparse() ? b().zeros(tensor.value_shape(b())) : b().zeros_like(grad_value));
             tensor.grad_stale = false;
         }
         if (b().inplace()) {  // JIT mode: grad += clip(contribution) in ONE pass, no temporaries (the D22 check is the broadcast test)
@@ -310,7 +310,7 @@ protected:
         auto clip_all = [&]() { if (clipping) for (float& x : v) x = std::min(std::max(x, lo), hi); };
         auto dense_add = [&]() {   // fallback: scatter into the dense gradient
             clip_all();
-            if (!tensor.has_grad()) { tensor.set_grad(b().zeros_like(tensor.has_data() ? tensor.data : b().zeros({}))); tensor.grad_stale = false; }
+            if (!tensor.has_grad()) { tensor.set_grad(tensor.has_data() ? b().zeros_like(tensor.data) : b().zeros(tensor.value_shape(b()))); tensor.grad_stale = false; }
             else tensor.ensure_zero_grad(b());
             b().scatter_pattern_add_(tensor.grad, *pat, v);
         };

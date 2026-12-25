@@ -5,7 +5,7 @@
 namespace logds::AGREE {
 
 template <class B>
-std::map<std::string, typename B::tensor_type> run_from_config(std::shared_ptr<ModelConfig> cfg, std::ostream& os = std::cout, typename Trainer<typename B::tensor_type>::StepHook on_step = nullptr, std::function<bool()> should_stop = nullptr) {
+std::map<std::string, typename B::tensor_type> run_from_config(std::shared_ptr<ModelConfig> cfg, std::ostream& os = std::cout, typename Trainer<typename B::tensor_type>::StepHook on_step = nullptr, std::function<bool()> should_stop = nullptr, typename Trainer<typename B::tensor_type>::SparseOutputs* sparse_outputs = nullptr) {
     using A = typename B::tensor_type;
     if (!cfg->training.train) { cfg = std::make_shared<ModelConfig>(*cfg); drop_unavailable(*cfg); }
     auto non_owning = []<class T>(T& ref) { return std::shared_ptr<T>(&ref, [](T*) {}); };
@@ -21,6 +21,7 @@ std::map<std::string, typename B::tensor_type> run_from_config(std::shared_ptr<M
     auto trainer = c.resolve<Trainer<A>>();
     if (on_step) trainer->set_on_step(std::move(on_step));
     if (should_stop) trainer->set_should_stop(std::move(should_stop));
+    trainer->set_sparse_outputs(sparse_outputs);
     return trainer->run(os);
 }
 

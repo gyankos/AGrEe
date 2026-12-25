@@ -56,7 +56,7 @@ std::vector<OptimizerSpec> optimizers_of(const ModelConfig& c) {      // as the 
 Hyperparameters defaults_of(const ModelConfig& c) {
     Hyperparameters h;
     auto& t = h[std::string(kTraining)];
-    t["steps"] = c.training.steps; t["max_norm"] = c.training.max_norm; t["log_every"] = c.training.log_every; t["checkpoint_every"] = c.training.save_every; t["engine"] = ""; t["jit"] = true;
+    t["steps"] = c.training.steps; t["max_norm"] = c.training.max_norm; t["log_every"] = c.training.log_every; t["checkpoint_every"] = c.training.save_every; t["engine"] = std::getenv("LOGDS_EINSUM") && *std::getenv("LOGDS_EINSUM") ? std::getenv("LOGDS_EINSUM") : "auto"; t["jit"] = true;
     if (!c.feedbacks.empty()) { const LoopConfig l = c.loop.value_or(LoopConfig{}); auto& g = h[std::string(kLoop)]; g["steps"] = l.steps; g["tol"] = l.tol; g["max_iter"] = l.max_iter; }
     auto backend = std::make_shared<StdBackend>();
     for (auto& o : optimizers_of(c)) {                                 // every setting the optimizer takes, with the value it would have
@@ -92,7 +92,10 @@ void apply(ModelConfig& c, const Hyperparameters& h, std::string& engine, bool& 
             if (g == known.end() || (!g->second.count(k) && !loss)) throw std::invalid_argument("the model has no hyperparameter " + who + " (it has: " + names_in(known) + ")");
             if (group == kTraining) {
                 if (k == "steps") c.training.steps = count(v, who); else if (k == "max_norm") c.training.max_norm = number(v, who); else if (k == "log_every") c.training.log_every = count(v, who);
-                else if (k == "checkpoint_every") c.training.save_every = count(v, who); else if (k == "engine") engine = v.as_string(); else jit = v.as_bool();
+                else if (k == "checkpoint_every") c.training.save_every = count(v, who); else if (k == "engine") {
+                    engine = v.as_string(); EinsumEngine e;
+                    if (!engine.empty() && !parse_einsum_engine(engine, e)) throw std::invalid_argument("training.engine is auto or legacy, not '" + engine + "'");
+                } else jit = v.as_bool();
             } else if (group == kLoop) {
                 if (!c.loop) c.loop = LoopConfig{};
                 if (k == "steps") c.loop->steps = static_cast<int>(number(v, who)); else if (k == "tol") c.loop->tol = number(v, who); else c.loop->max_iter = static_cast<int>(count(v, who));
@@ -137,30 +140,40 @@ Tensors read_weights(const ModelConfig& c, std::string path, Sizes_& bound) {
     if (!fs::is_regular_file(path)) throw std::invalid_argument(path + ": no such file");
     const YAML::Node root = YAML::LoadFile(path);
     if (root["format"].as<std::string>("") != "mini-checkpoint/2") throw std::invalid_argument(path + ": not a weights file (format mini-checkpoint/2)");
-    std::map<std::string, std::pair<IntShape, std::vector<float>>> have;
-    for (auto&& t : root["tensors"]) if (t["kind"].as<std::string>() == "parameter") have[t["name"].as<std::string>()] = {yaml::int_shape_from_yaml(t["shape"]), t["data"].as<std::vector<float>>()};
+    std::map<std::string, TensorPtr> have;
+    for (auto&& t : root["tensors"]) if (t["kind"].as<std::string>() == "parameter")
+        have[t["name"].as<std::string>()] = t["format"] ? make_coo(coo_from_yaml(t)) : dense(yaml::int_shape_from_yaml(t["shape"]), t["data"].as<std::vector<float>>());
     Tensors r; bound = c.axes;
     for (auto& p : c.parameters) {
         const auto w = have.find(p.name);
         if (w == have.end()) throw std::invalid_argument(path + ": no weights for the parameter '" + p.name + "' of the model");
-        const auto& [shape, data] = w->second; const Shape names = p.declared.empty() ? to_shape(p.shape) : p.declared;
-        bool fits = shape.size() == names.size() && data.size() == cells_in(shape);
+        const IntShape shape = shape_of(*w->second); const Shape names = p.declared.empty() ? to_shape(p.shape) : p.declared;
+        bool fits = shape.size() == names.size();
         for (std::size_t i = 0; fits && i < shape.size(); ++i) {
             if (auto* n = std::get_if<std::string>(&names[i])) { try { bind_symbol(bound, *n, shape[i]); } catch (const ShapeValidationError&) { fits = false; } }
             else fits = std::get<std::int64_t>(names[i]) == shape[i];
         }
         if (!fits) throw std::invalid_argument(path + ": '" + p.name + "' is " + repr(shape) + " in the file, the model declares " + repr(names));
-        r[p.name] = dense(shape, data); have.erase(w);
+        r[p.name] = w->second; have.erase(w);
     }
     if (!have.empty()) throw std::invalid_argument(path + ": the model has no parameter '" + have.begin()->first + "'");
     return r;
 }
 
 // ---- one run --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-J preview(const StdTensor& t) {
-    std::vector<float> x = cells_of(t); constexpr std::size_t kMax = 4096; J j; j["shape"] = shape_of(t); j["cut"] = x.size() > kMax; if (x.size() > kMax) x.resize(kMax);
+J preview(const StdTensor& t) {      // the first cells, for the page: a sparse tensor is read, not expanded
+    constexpr std::size_t kMax = 4096; const std::size_t all = cells_in(shape_of(t)), shown = std::min(all, kMax);
+    std::vector<float> x(shown, 0.f);
+    if (is_sparse(t)) { const coo::Coo& c = *t.cache->pinned; for (std::size_t j = 0; j < c.nnz(); ++j) if (const auto k = c.original_key(j); k < shown) x[k] = c.val[j]; }
+    else { const auto all_cells = StdBackend().to_vector(t.data); std::copy_n(all_cells.begin(), shown, x.begin()); }
+    J j; j["shape"] = shape_of(t); j["cut"] = all > kMax;
     j["data"] = J::array(); for (float f : x) { if (std::isfinite(f)) j["data"].push_back(f); else j["data"].push_back(nullptr); }
     return j;
+}
+TensorPtr snapshot(GradientTape<NdVec>& tape, const std::string& name) {      // a copy of a tensor of the tape, in the form it has there
+    auto& t = tape.tensor(name);
+    if ((t.is_sparse_layout() || t.stored_sparse()) && LayoutOps<NdVec>::as_coo(t)) return make_coo(std::make_shared<coo::Coo>(*t.cache->pinned));
+    const NdVec& v = value_of(t); return make_dense(tape.backend()->shape(v), tape.backend()->muls(v, 1.0));
 }
 std::optional<EinsumEngineScope>& engine_scope(std::optional<EinsumEngineScope>& s, const std::string& engine) {
     EinsumEngine e = EinsumEngine::Auto;      // the route decision (the library's own default, legacy, multiplies a sparse tensor as a dense one); $LOGDS_EINSUM and training.engine decide otherwise
@@ -206,6 +219,8 @@ Model::Model(std::shared_ptr<ModelConfig> config, LoadOptions options) : config_
     set_sizes(*config_, options.sizes);
     hyperparameters = defaults_of(*config_);
     for (auto& [g, values] : options.hyperparameters) for (auto& [k, v] : values) hyperparameters[g][k] = v;
+    if (!options.engine.empty()) hyperparameters[std::string(kTraining)]["engine"] = options.engine;
+    if (options.jit) hyperparameters[std::string(kTraining)]["jit"] = *options.jit;
     std::string engine; bool jit = true; auto probe = *config_; apply(probe, hyperparameters, engine, jit);      // a wrong name is an error now, not at the first fit
 }
 void Model::set(const std::string& name, const ParamValue& value) {
@@ -250,7 +265,7 @@ Fitted Model::fit(const Tensors& data, const Sizes_& sizes, const Observer& obse
         if (!observer && !report) return;
         StepInfo s; s.step = step; s.losses = curves(tape);
         for (std::size_t k = 0; k < norms.size() && k < names.size(); ++k) s.norms.emplace_back(names[k], norms[k]);
-        for (auto& n : shown) s.tracked[n] = make_dense(tape.backend()->shape(value_of(tape.tensor(n))), tape.backend()->muls(value_of(tape.tensor(n)), 1.0));
+        for (auto& n : shown) s.tracked[n] = snapshot(tape, n);
         if (report) {
             if (!begun) {          // here the sizes are bound: the model the page shows is complete
                 J cpus = J::array(); cpu_set_t set; if (sched_getaffinity(0, sizeof set, &set) == 0) for (int i = 0; i < CPU_SETSIZE; ++i) if (CPU_ISSET(i, &set)) cpus.push_back(i);
@@ -265,13 +280,16 @@ Fitted Model::fit(const Tensors& data, const Sizes_& sizes, const Observer& obse
         }
         if (observer && !observer(s)) stopped = true;
     };
-    std::ostringstream log; std::map<std::string, NdVec> returned;
+    std::ostringstream log; std::map<std::string, NdVec> returned; Trainer<NdVec>::SparseOutputs sparse;
     std::optional<EinsumEngineScope> scope; engine_scope(scope, engine);
     try {
-        returned = run_from_config<StdBackend>(c, log, hook, [&] { return stopped || (stopped = interrupted && interrupted()); });
+        returned = run_from_config<StdBackend>(c, log, hook, [&] { return stopped || (stopped = interrupted && interrupted()); }, &sparse);
     } catch (const std::exception& e) { send({{"event", "done"}, {"ok", false}, {"error", e.what()}}); throw; }
     Tensors w; const StdBackend b;
-    for (auto& p : c->parameters) { const auto& x = returned.at(p.name); w[p.name] = make_dense(b.shape(x), x); }
+    for (auto& p : c->parameters) {
+        if (const auto s = sparse.find(p.name); s != sparse.end()) { w[p.name] = make_coo(s->second); continue; }
+        const auto& x = returned.at(p.name); w[p.name] = make_dense(b.shape(x), x);
+    }
     f.weights = Weights(std::move(w));
     if (!c->resume.empty() && !f.summary.step) f.summary.step = YAML::LoadFile(c->resume)["step"].as<std::size_t>(0);      // already trained for that many steps
     f.summary.stopped = stopped; f.summary.log = log.str(); f.summary.ms_per_step = clock.steps() ? clock.median_ms() : 0;
@@ -313,11 +331,7 @@ Tensors forward(const ModelConfig& base, const Weights& weights, const Tensors& 
     Tensors r;
     std::ostringstream log; std::optional<EinsumEngineScope> scope; engine_scope(scope, engine);
     run_from_config<StdBackend>(c, log, [&](std::size_t, GradientTape<NdVec>& tape, const std::vector<double>&) {
-        for (auto& n : wanted) {
-            auto& t = tape.tensor(n);
-            if (t.is_sparse_layout()) { if (const coo::Coo* s = LayoutOps<NdVec>::as_coo(t); s && t.cache->pinned) { r[n] = make_coo(t.cache->pinned); continue; } }
-            const NdVec& v = value_of(t); r[n] = make_dense(tape.backend()->shape(v), tape.backend()->muls(v, 1.0));
-        }
+        for (auto& n : wanted) r[n] = snapshot(tape, n);
     });
     return r;
 }
@@ -330,7 +344,12 @@ void Fitted::save_weights(const std::string& path) const {
     YAML::Node root; root["format"] = "mini-checkpoint/2"; root["backend"] = "std"; root["step"] = summary.step;
     YAML::Node tensors(YAML::NodeType::Sequence);
     for (auto& [name, t] : weights.all()) {
-        YAML::Node n; n["name"] = name; n["kind"] = "parameter"; n["shape"] = yaml::shape_to_yaml(to_shape(shape_of(*t))); n["data"] = yaml::floats_to_yaml(cells_of(*t)); tensors.push_back(n);
+        YAML::Node n; n["name"] = name; n["kind"] = "parameter"; n["shape"] = yaml::shape_to_yaml(to_shape(shape_of(*t)));
+        if (is_sparse(*t)) {
+            const coo::Coo& c = *t->cache->pinned;
+            n["format"] = "coo"; n["coords"] = coords_to_yaml(c); n["data"] = yaml::floats_to_yaml(std::vector<float>(c.val.begin(), c.val.end()));
+        } else n["data"] = yaml::floats_to_yaml(cells_of(*t));
+        tensors.push_back(n);
     }
     root["tensors"] = tensors;
     if (const auto dir = fs::path(path).parent_path(); !dir.empty()) fs::create_directories(dir);

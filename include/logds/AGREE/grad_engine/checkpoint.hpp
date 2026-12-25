@@ -15,6 +15,20 @@
 
 namespace logds::AGREE {
 
+inline YAML::Node coords_to_yaml(const coo::Coo& c) {
+    YAML::Node n(YAML::NodeType::Sequence);
+    for (std::size_t j = 0; j < c.nnz(); ++j) for (auto x : c.coords_of(j)) n.push_back(x);
+    n.SetStyle(YAML::EmitterStyle::Flow);
+    return n;
+}
+// a tensor entry written with format: coo
+inline std::shared_ptr<coo::Coo> coo_from_yaml(const YAML::Node& t) {
+    const IntShape shape = yaml::int_shape_from_yaml(t["shape"]);
+    const auto coords = t["coords"].as<std::vector<std::int64_t>>(); const auto values = t["data"].as<std::vector<float>>();
+    if (coords.size() != values.size() * shape.size()) throw std::runtime_error("Tensore sparso del checkpoint: coordinate e valori non combaciano.");
+    return std::make_shared<coo::Coo>(coo::Coo::from_triplets(coo::Dims(shape.begin(), shape.end()), coords.data(), values.data(), values.size()));
+}
+
 template <class A>
 void save_checkpoint(const std::string& path, const GradientTape<A>& tape, const std::vector<std::pair<std::string, const Optimizer<A>*>>& optimizers, std::size_t step,   // (its name in the configuration, the optimizer)
                      const std::map<std::string, double>& metrics = {}) {
@@ -35,7 +49,14 @@ void save_checkpoint(const std::string& path, const GradientTape<A>& tape, const
         n["kind"] = t->kind == TensorKind::Input ? "input" : "parameter";
         n["requires_grad"] = t->requires_grad;
         n["shape"] = shape_to_yaml(t->shape_prototype);
-        if (t->kind == TensorKind::Parameter) n["data"] = floats_to_yaml(b.to_vector(value_of(*t, name)));
+        if (t->kind == TensorKind::Parameter) {
+            if (t->stored_sparse()) {   // the stored cells only: their coordinates (one row per cell) and values
+                const coo::Coo& c = *t->cache->pinned;
+                n["format"] = "coo";
+                n["coords"] = coords_to_yaml(c);
+                n["data"] = floats_to_yaml(std::vector<float>(c.val.begin(), c.val.end()));
+            } else n["data"] = floats_to_yaml(b.to_vector(value_of(*t, name)));
+        }
         tensors.push_back(n);
     }
     root["tensors"] = tensors;
@@ -127,6 +148,8 @@ LoadedModel<A> load_checkpoint(const std::string& path, TapeBuilder<A>& builder,
         const std::string name = t["name"].as<std::string>();
         if (t["kind"].as<std::string>() == "input") {
             builder.register_input(name, shape_from_yaml(t["shape"]));
+        } else if (t["format"]) {
+            builder.register_sparse_parameter(name, coo_from_yaml(t), {.requires_grad = t["requires_grad"].as<bool>()});
         } else {
             auto flat = t["data"].as<std::vector<float>>();
             builder.register_parameter(name, b.from_vector(flat, int_shape_from_yaml(t["shape"])), {.requires_grad = t["requires_grad"].as<bool>()});
@@ -192,8 +215,13 @@ std::size_t restore_checkpoint(const std::string& path, GradientTape<A>& tape, c
         }
         const IntShape saved = int_shape_from_yaml(t["shape"]);
         auto& dst = *st.tensors.at(name);  // frozen (requires_grad=false) parameters are restored too
-        if (b.shape(value_of(dst, name)) != saved)
-            throw ShapeValidationError(std::format("Il parametro '{}' ha forma {} nel checkpoint ma {} nel grafo.", name, repr(saved), repr(b.shape(dst.data))));
+        if (dst.value_shape(b) != saved)
+            throw ShapeValidationError(std::format("Il parametro '{}' ha forma {} nel checkpoint ma {} nel grafo.", name, repr(saved), repr(dst.value_shape(b))));
+        if (t["format"]) {
+            if constexpr (LayoutOps<A>::kSparse) { LayoutOps<A>::set_coo(dst, coo_from_yaml(t)); dst.fixed_mask = true; continue; }
+            else throw std::runtime_error("Il parametro '" + name + "' e' sparso e questo backend non ha tensori sparsi.");
+        }
+        dst.fixed_mask = false;
         dst.set_data(b.from_vector(t["data"].as<std::vector<float>>(), saved));
     }
     for (auto& [id, optimizer] : optimizers) {                    // one: the file's only optimizer; several: by name

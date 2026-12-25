@@ -96,6 +96,9 @@ struct LoadOptions {
     std::string checkpoint_folder;            // fit writes the model being trained there, and continues from it when it holds one
     Hyperparameters hyperparameters;          // applied over the file's
     Sizes_ sizes;                             // named sizes that no tensor gives
+    // How the model is run; both are the hyperparameters training.engine / training.jit and can be changed there later.
+    std::string engine;                       // the algorithm of every EinsteinSum: "auto" (the learned route decision) or "legacy"; empty: $LOGDS_EINSUM, else auto. An operation's own `engine` parameter wins.
+    std::optional<bool> jit;                  // compile the graph before running it (fit, the trained model, load_weights); default: yes
 };
 
 class Model {

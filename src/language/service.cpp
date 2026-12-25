@@ -81,7 +81,7 @@ J compiled(const std::string& text) {
             using A = typename B::tensor_type; auto b = std::make_shared<B>(); auto builder = std::make_shared<TapeBuilder<A>>(b);
             GraphLoader<A> loader(c, b, builder); auto tape = loader.load(true);
             a["dot"] = tape->to_dot(c->name.empty() ? "model" : c->name); a["report"] = tape->jit_report(); a["constants"] = J::object();
-            for (auto& p : c->parameters) if (!p.requires_grad) a["constants"][p.name] = tensor_json<A>(*b, tape->tensor(p.name).data);
+            for (auto& p : c->parameters) if (!p.requires_grad) a["constants"][p.name] = tensor_json<A>(*b, value_of(tape->tensor(p.name)));
             std::set<std::string> given; for (auto& [n, _] : c->data) given.insert(n);
             for (auto& [n, _] : c->files) given.insert(n);
             for (auto& p : c->parameters) given.erase(p.name);

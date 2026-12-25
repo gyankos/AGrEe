@@ -111,6 +111,10 @@ auto y = trained({{"X", pl::sparse({32, 4}, coords, values)}})["y"];
 - **Live view**: the server ends with the process that started it (`ide.wait()` keeps it). Browsers refuse ports 6665-6669 and a few others, so these are rejected. From another machine (`ip="0.0.0.0"`) only the dashboard is served.
 - **Ctrl-C** during `fit` ends the training in order, with the checkpoint written.
 
+**Sparse tensors** stay sparse wherever they are given: inputs, sequences, initial states, targets, parameters, weights files and checkpoints hold them as COO. A dense copy is made only by an operator that cannot read a COO. A parameter given as a sparse tensor has a fixed mask: its stored cells are trained, the others stay zero.
+
+**How it runs** is chosen at load, `agree.load(path, engine='auto' | 'legacy', jit=True | False)` in Python and `load(path, {.engine = "auto", .jit = true})` in C++, and can be changed later in `hyperparameters['training']`. `auto` is the learned route decision; an operation's own `engine` parameter wins.
+
 ## Files
 
 `server.py` page and jobs · `cores.py` the timing core · `training.py` training of the decision model · `route_machine.py` constants → route decision · `machine_service.py`, `export_machine.py` the simulated machine · `export_decision.py` the decision model as a graph · `web/` the page (`build.sh` bundles it) · `language/` grammar and notation. The C++ side is `src/language/`.

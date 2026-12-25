@@ -7,6 +7,7 @@
 #include <set>
 #include <iostream>
 
+#include "logds/AGREE/computation_graph/operands/data/npy_io.hpp"
 #include "logds/AGREE/grad_engine/checkpoint.hpp"
 #include "logds/AGREE/computation_graph/graph/graph_loader.hpp"
 #include "logds/AGREE/utilities/progress.hpp"
@@ -26,7 +27,11 @@ public:
     void set_on_step(StepHook h) { on_step_ = std::move(h); }
     void set_should_stop(std::function<bool()> f) { should_stop_ = std::move(f); }   // asked before every step: the run then ends in order (model saved, outputs returned)
 
-    // Returns the tensors named in `outputs` (any tensor of the graph), computed with the final parameters; also written to `outputs_dir` when it is set.
+    using SparseOutputs = typename GradientTape<A>::SparseInputMap;
+    // where the outputs that are sparse tensors go, as copies of their Coo; without it they come back dense in the returned map (which then holds every output)
+    void set_sparse_outputs(SparseOutputs* to) { sparse_outputs_ = to; }
+
+    // Returns the tensors named in `outputs` (any tensor of the graph), computed with the final parameters; also written to `outputs_dir` when it is set (a sparse one as .dims / .vals / .keys files).
     std::map<std::string, A> run(std::ostream& os = std::cout) {
         std::unique_ptr<GradientTape<A>> tape;
         std::vector<std::unique_ptr<Optimizer<A>>> opts;
@@ -47,8 +52,15 @@ public:
         auto returned = [&] {
             std::map<std::string, A> r;
             for (auto& n : cfg_->outputs) {
-                const A& v = tape->tensor(n).value_of_data(); r.emplace(n, b_->muls(v, 1.0));
-                if (!cfg_->outputs_dir.empty()) save_tensor_file((std::filesystem::path(cfg_->outputs_dir) / (n + ".npy")).string(), b_->shape(v), b_->to_vector(v));
+                Tensor<A>& t = tape->tensor(n);
+                const std::string to = cfg_->outputs_dir.empty() ? std::string() : (std::filesystem::path(cfg_->outputs_dir) / n).string();
+                if constexpr (LayoutOps<A>::kSparse) if (t.is_sparse_layout() || t.stored_sparse()) if (LayoutOps<A>::as_coo(t)) {
+                    auto c = std::make_shared<coo::Coo>(*t.cache->pinned);
+                    if (!to.empty()) { std::filesystem::create_directories(cfg_->outputs_dir); coo::save_coo(to, *c); }
+                    if (sparse_outputs_) { sparse_outputs_->insert_or_assign(n, std::move(c)); continue; }
+                }
+                const A& v = t.value_of_data(); r.emplace(n, b_->muls(v, 1.0));
+                if (!to.empty() && !t.stored_sparse()) save_tensor_file(to + ".npy", b_->shape(v), b_->to_vector(v));
             }
             return r;
         };
@@ -57,6 +69,7 @@ public:
             std::shared_ptr<const LossFunction<A>> fn;
             std::string node;
             A target{};
+            std::shared_ptr<coo::Coo> sparse{};   // a target that came as a sparse tensor stays one
             bool has_target = false;
         };
         std::vector<Bound> losses;
@@ -65,8 +78,9 @@ public:
             if (!fn) throw std::invalid_argument(std::format("Loss '{}' non riconosciuta", l.type));
             if (fn->needs_target() && !l.target) throw std::invalid_argument(std::format("La loss '{}' sul nodo '{}' richiede 'target'", l.type, l.node));
             tape->declare_loss_input(l.node, l.input.value_or(fn->input()));   // before the first forward: a Coo-reading loss lets its sink deliver a Coo
-            if (l.target) losses.push_back({fn, l.node, loader_->matrix(*l.target), true});
-            else losses.push_back({fn, l.node, A{}, false});
+            if (!l.target) losses.push_back({fn, l.node, A{}, nullptr, false});
+            else if (auto c = loader_->sparse(*l.target)) losses.push_back({fn, l.node, A{}, c, true});
+            else losses.push_back({fn, l.node, loader_->matrix(*l.target), nullptr, true});
         }
         // What each optimizer minimises: the declared losses on its nodes, and the nodes without one directly. One optimizer also takes every declared loss it does not name.
         struct Group { std::vector<std::size_t> losses; std::vector<std::string> direct, nodes; };
@@ -100,6 +114,7 @@ public:
             const std::string part = cfg_->save + ".part"; save_checkpoint<A>(part, *tape, raw, step); std::filesystem::rename(part, cfg_->save);
         };
         tape->set_keep_sparse_grads(true);
+        tape->set_keep_compact_grads(true);   // the gradient of a sparse parameter stays nnz values
         tape->set_verbose(false);
         tape->check_compliance_before_forward(feed, sparse);
         if (!cfg_->dot.empty()) {
@@ -112,7 +127,7 @@ public:
             return returned();
         }
         auto backward = [&](const Group& g) {
-            for (auto i : g.losses) { auto& l = losses[i]; if (l.has_target) tape->add_loss(l.node, l.fn, l.target); else tape->add_loss(l.node, l.fn); }
+            for (auto i : g.losses) { auto& l = losses[i]; if (l.sparse) tape->add_loss(l.node, l.fn, l.sparse); else if (l.has_target) tape->add_loss(l.node, l.fn, l.target); else tape->add_loss(l.node, l.fn); }
             for (const auto& node : g.direct) tape->add_loss(node, LossFn<A>([](const A& pred, const A*, const Backend<A>& b) { return b.ones_like(pred); }));   // dL/dnode = 1
             tape->backward();
         };
@@ -125,15 +140,14 @@ public:
             std::vector<double> norms;
             if (opts.size() == 1) { backward(groups[0]); norms.push_back(opts[0]->clip_grad_and_step(T.max_norm)); }
             else {   // one backward pass per optimizer from the same forward pass; the gradients are kept until all passes are done, then every optimizer steps
-                std::vector<std::vector<A>> kept(opts.size());
+                std::vector<std::vector<typename Optimizer<A>::Kept>> kept(opts.size());
                 for (std::size_t k = 0; k < opts.size(); ++k) {
                     if (k) tape->zero_graph_grads();
                     backward(groups[k]);
-                    opts[k]->dense_grads();
-                    for (auto& p : opts[k]->parameters()) kept[k].push_back(p->has_grad() ? b_->muls(p->grad, 1.0) : b_->zeros_like(p->data));
+                    kept[k] = opts[k]->keep_grads();
                 }
                 for (std::size_t k = 0; k < opts.size(); ++k) {
-                    for (std::size_t i = 0; i < kept[k].size(); ++i) opts[k]->parameters()[i]->set_grad(std::move(kept[k][i]));
+                    opts[k]->restore_grads(std::move(kept[k]));
                     norms.push_back(opts[k]->clip_grad_and_step(T.max_norm));
                 }
             }
@@ -164,6 +178,7 @@ private:
     std::shared_ptr<TapeBuilder<A>> builder_;
     std::shared_ptr<LossRegistry<A>> losses_;
     StepHook on_step_;
+    SparseOutputs* sparse_outputs_ = nullptr;
     std::function<bool()> should_stop_;
 };
 

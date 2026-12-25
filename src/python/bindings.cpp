@@ -204,13 +204,9 @@ void bind_model(nb::module_& m) {
         .def("numpy", [](const pl::StdTensor& t) { return numpy_of(pl::cells_of(t), pl::shape_of(t)); }, "the dense cells (a copy)")
         .def("coo", [](const pl::StdTensor& t) -> nb::object {      // (coords: nonzeros x rank, values) of a sparse tensor
             if (!pl::is_sparse(t)) return nb::none();
-            const coo::Coo& c = *t.cache->pinned; const std::size_t n = c.nnz(), r = c.dims.size(); const auto dense = pl::cells_of(t);
+            const coo::Coo& c = *t.cache->pinned; const std::size_t n = c.nnz(), r = c.dims.size();      // the stored cells, read from the tensor itself
             auto* co = new std::vector<std::int64_t>(); auto* va = new std::vector<float>(); co->reserve(n * r); va->reserve(n);
-            std::vector<std::int64_t> at(r);
-            for (std::size_t k = 0; k < dense.size(); ++k) if (dense[k] != 0.f) {
-                std::size_t q = k; for (std::size_t a = r; a-- > 0;) { at[a] = static_cast<std::int64_t>(q % static_cast<std::size_t>(c.dims[a])); q /= static_cast<std::size_t>(c.dims[a]); }
-                co->insert(co->end(), at.begin(), at.end()); va->push_back(dense[k]);
-            }
+            for (std::size_t j = 0; j < n; ++j) { const auto at = c.coords_of(j); co->insert(co->end(), at.begin(), at.end()); va->push_back(c.val[j]); }
             const std::size_t dims[2] = {va->size(), r}, one[1] = {va->size()};
             nb::capsule oc(co, [](void* p) noexcept { delete static_cast<std::vector<std::int64_t>*>(p); }), ov(va, [](void* p) noexcept { delete static_cast<std::vector<float>*>(p); });
             return nb::make_tuple(nb::ndarray<nb::numpy, std::int64_t>(co->data(), 2, dims, oc), Out(va->data(), 1, one, ov));
@@ -239,7 +235,8 @@ void bind_model(nb::module_& m) {
         .def("save_weights", &pl::Fitted::save_weights, "path"_a);
 
     nb::class_<pl::Model>(m, "Model")
-        .def("__init__", [](pl::Model* self, const std::shared_ptr<ModelConfig>& c, const std::string& folder) { new (self) pl::Model(std::make_shared<ModelConfig>(*c), pl::LoadOptions{.checkpoint_folder = folder}); }, "config"_a, "checkpoint_folder"_a = "")
+        .def("__init__", [](pl::Model* self, const std::shared_ptr<ModelConfig>& c, const std::string& folder, const std::string& engine, std::optional<bool> jit) {
+            new (self) pl::Model(std::make_shared<ModelConfig>(*c), pl::LoadOptions{.checkpoint_folder = folder, .engine = engine, .jit = jit}); }, "config"_a, "checkpoint_folder"_a = "", "engine"_a = "", "jit"_a = nb::none())
         .def_prop_rw("hyperparameters", [](const pl::Model& s) { nb::dict d; for (auto& [g, values] : s.hyperparameters) { nb::dict x; for (auto& [k, v] : values) x[k.c_str()] = from_param(v); d[g.c_str()] = x; } return d; },
                      [](pl::Model& s, const nb::dict& d) { s.hyperparameters = to_hyper(d); })
         .def("set", [](pl::Model& s, const std::string& n, nb::handle v) { s.set(n, to_param(v)); }, "name"_a, "value"_a)

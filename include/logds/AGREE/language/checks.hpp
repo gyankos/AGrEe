@@ -85,7 +85,7 @@ public:
 template <class B>
 class LossCurves {
     using A = typename B::tensor_type;
-    struct Curve { std::string label; const LossSpec* spec; std::shared_ptr<const LossFunction<A>> fn; std::vector<float> target; };
+    struct Curve { std::string label; const LossSpec* spec; std::shared_ptr<const LossFunction<A>> fn; TensorValue target; };   // kept in the form it came in
     std::set<std::string> direct_; std::vector<Curve> curves_; std::shared_ptr<ModelConfig> c_;
 
 public:
@@ -95,9 +95,9 @@ public:
         for (auto& l : c_->losses) {
             Curve k{l.type + "(" + l.node + (l.target ? ", " + *l.target : "") + ")", &l, LossRegistry<A>::instance().create(l.type, l.params), {}};
             if (l.target) {                                           // where a target comes from: the order of GraphLoader
-                if (auto t = c_->tensors.find(*l.target); t != c_->tensors.end()) k.target = t->second.values();
-                else if (auto f = c_->files.find(*l.target); f != c_->files.end()) k.target = load_tensor_file(f->second, GraphLoader<A>(c_, std::make_shared<B>(), nullptr).declared_shape(*l.target)).values();
-                else if (auto d = c_->data.find(*l.target); d != c_->data.end()) { for (auto& row : d->second) for (double v : row) k.target.push_back(static_cast<float>(v)); }
+                if (auto t = c_->tensors.find(*l.target); t != c_->tensors.end()) k.target = t->second;
+                else if (auto f = c_->files.find(*l.target); f != c_->files.end()) k.target = load_tensor_file(f->second, GraphLoader<A>(c_, std::make_shared<B>(), nullptr).declared_shape(*l.target));
+                else if (auto d = c_->data.find(*l.target); d != c_->data.end()) { for (auto& row : d->second) for (double v : row) k.target.dense.push_back(static_cast<float>(v)); }
                 else continue;                                         // testing without the target: no loss value
             }
             if (k.fn) curves_.push_back(std::move(k));
@@ -109,7 +109,7 @@ public:
         for (auto& n : direct_) out.emplace_back(n, b.sum_all(value_of(tape.tensor(n))));
         for (auto& k : curves_) {
             const auto& v = value_of(tape.tensor(k.spec->node)); const auto sh = b.shape(v);
-            if (const auto x = loss_value(k.spec->type, k.fn->effective_params(), b.to_vector(v), k.target, sh.empty() ? 1 : static_cast<std::size_t>(sh.back()))) out.emplace_back(k.label, *x);
+            if (const auto x = loss_value(k.spec->type, k.fn->effective_params(), b.to_vector(v), k.target.sparse ? k.target.values() : k.target.dense, sh.empty() ? 1 : static_cast<std::size_t>(sh.back()))) out.emplace_back(k.label, *x);
         }
         return out;
     }

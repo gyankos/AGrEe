@@ -74,8 +74,8 @@ class _Call:
 class Model(_Call):
     """A model. `hyperparameters` is a dict of dicts: read, set or change it at any time; the next `fit` uses it."""
 
-    def __init__(self, config, checkpoint_folder=None, settings=None):
-        self.raw = _core.Model(config, os.fspath(checkpoint_folder) if checkpoint_folder else '')
+    def __init__(self, config, checkpoint_folder=None, settings=None, engine=None, jit=None):
+        self.raw = _core.Model(config, os.fspath(checkpoint_folder) if checkpoint_folder else '', engine or '', jit)
         self.on_step = None
         sizes = self.raw.size_names()
         for k, v in (settings or {}).items():
@@ -146,26 +146,27 @@ def ide_on_browser(model, ip='127.0.0.1', port=8765, *, open=True, service=None)
     return _core.ide_on_browser(model.raw, ip, port, sys.executable, str(gui), os.fspath(service) if service else '', open)
 
 
-def compile(source, checkpoint_folder=None, **settings):
-    """A program text -> Model. settings: hyperparameters (lr=..., steps=..., AdamW={...}) and named sizes that no tensor gives (h=4)."""
+def compile(source, checkpoint_folder=None, *, engine=None, jit=None, **settings):
+    """A program text -> Model. engine: the algorithm of every EinsteinSum, 'auto' (the learned route decision) or 'legacy' (an operation's own `engine` parameter wins). jit: compile the graph before running it
+    (default True). Both are also m.hyperparameters['training']['engine' / 'jit']. settings: hyperparameters (lr=..., steps=..., AdamW={...}) and named sizes that no tensor gives (h=4)."""
     _language(); config, diagnostics = _core.compile_program(source)
     if config is None: raise ProgramError(diagnostics)
-    return Model(config, checkpoint_folder, settings)
+    return Model(config, checkpoint_folder, settings, engine, jit)
 
 
-def _checked(config, checkpoint_folder, settings):
+def _checked(config, checkpoint_folder, settings, engine, jit):
     if _core.has_language:
         d = _core.check_model(config)
         if d: raise ProgramError(d)
-    return Model(config, checkpoint_folder, settings)
+    return Model(config, checkpoint_folder, settings, engine, jit)
 
 
-def from_yaml(text, checkpoint_folder=None, **settings): return _checked(_core.from_yaml(text), checkpoint_folder, settings)
+def from_yaml(text, checkpoint_folder=None, *, engine=None, jit=None, **settings): return _checked(_core.from_yaml(text), checkpoint_folder, settings, engine, jit)
 
 
-def load(path, checkpoint_folder=None, **settings):
-    """A model file: *.agree is a program, anything else YAML. checkpoint_folder: where fit keeps the model being trained, and continues from. settings: see `compile`."""
+def load(path, checkpoint_folder=None, *, engine=None, jit=None, **settings):
+    """A model file: *.agree is a program, anything else YAML. checkpoint_folder: where fit keeps the model being trained, and continues from. engine, jit, settings: see `compile`."""
     path = os.fspath(path)
     if path.endswith('.agree'):
-        with open(path, encoding='utf-8') as f: return compile(f.read(), checkpoint_folder, **settings)
-    return _checked(_core.from_yaml_file(path), checkpoint_folder, settings)
+        with open(path, encoding='utf-8') as f: return compile(f.read(), checkpoint_folder, engine=engine, jit=jit, **settings)
+    return _checked(_core.from_yaml_file(path), checkpoint_folder, settings, engine, jit)

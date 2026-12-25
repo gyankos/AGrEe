@@ -64,6 +64,27 @@ class ModelApi(unittest.TestCase):
         np.save(self.dir / 'X.npy', self.x)
         np.testing.assert_array_equal(a(X=str(self.dir / 'X.npy'))['y'].numpy(), a(X=self.x)['y'].numpy())
 
+    def test_sparse_target_and_parameter(self):
+        sparse = lambda a: agree.sparse(np.argwhere(a), a[a != 0], a.shape)
+        w0 = np.array([[.1], [.2], [-.1], [0.]], np.float32); t = np.where(np.arange(32)[:, None] % 2, 0, self.t).astype(np.float32)
+        m = agree.load(self.path, steps=40)
+        a = m.fit(X=self.x, target=sparse(t), W=sparse(w0))
+        self.assertTrue(a.weights['W'].is_sparse)
+        coords, values = a.weights['W'].coo()
+        np.testing.assert_array_equal(coords, [[0, 0], [1, 0], [2, 0]])               # the stored cells are the parameter
+        b = m.fit(X=self.x, target=t, W=sparse(w0))
+        np.testing.assert_allclose(a.weights['W'].numpy(), b.weights['W'].numpy(), rtol=1e-3, atol=1e-4)
+        a.save_weights(self.dir / 'w.yaml')
+        self.assertTrue(m.load_weights(self.dir / 'w.yaml').weights['W'].is_sparse)
+
+    def test_engine_and_jit_at_load(self):
+        for engine in ('auto', 'legacy'):
+            for jit in (True, False):
+                m = agree.load(self.path, engine=engine, jit=jit, steps=10)
+                self.assertEqual((m.hyperparameters['training']['engine'], m.hyperparameters['training']['jit']), (engine, jit))
+                self.assertEqual(m.fit(X=self.x, target=self.t).step, 10)
+        with self.assertRaises(ValueError): agree.load(self.path, engine='fastest')
+
     def test_what_is_refused(self):
         m = agree.load(self.path, steps=5)
         with self.assertRaisesRegex(ValueError, 'hyperparameter'): agree.load(self.path, momentun=1)
