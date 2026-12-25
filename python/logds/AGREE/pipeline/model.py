@@ -1,34 +1,54 @@
-"""logds.AGREE.pipeline.model - programs and YAML models, compiled and run from Python (the C++ engine through the nanobind module `_core`).
+"""logds.AGREE.pipeline.model - a model the way it is used, over the C++ classes of pipeline/model.hpp (the same calls exist there).
 
-    import numpy as np
     from logds import AGREE as agree
 
-    m = agree.compile('''
-    program demo:
-    in: static Xs [N,3] static Y [N,1];
-    par: rand W [3,1]
-         zero B [1,1];
-    P := σ(Xs W + B)
-    loss := Σ (P - Y)²
-    out: AdamW(loss){lr=0.05}
-         P
-    training with 300 steps
-    ''')
-    r = m.run({'Xs': xs, 'Y': y}, steps=300, on_step=lambda s: print(s.step, s.losses), every=50)   # train
-    r.outputs['P'], r.parameters['W']                                                     # NumPy arrays
-    m.run({'Xs': new_xs}, train=False).outputs['P']                                       # test: forward only, with the trained parameters
+    m = agree.load('model.agree', checkpoint_folder='run1', lr=0.05, steps=500)   # *.agree is a program, anything else YAML
+    agree.ide_on_browser(m, ip='127.0.0.1', port=8765)                            # optional: the dashboard, live
+    m.hyperparameters['AdamW']['lr'] = 0.01                                       # groups: each optimizer, 'training', 'loop' (cycles), losses with settings
+    trained = m.fit(X=x, target=y)                                                # continues from run1 when it holds a checkpoint
+    trained.save_weights('weights.yaml')
+    trained = m.load_weights('weights.yaml')                                      # checked against the model
+    w = trained.weights['W']
+    y = trained(X=x)['y']                                                         # forward pass only
 
-`compile` reads a program, `from_yaml` a YAML text, `load` a file of either kind (*.agree is a program). A model that does not compile raises ProgramError, whose `diagnostics` carry line, column,
-message and the tensor concerned: the same ones the editor underlines. The notation is documented in gui/language/NOTATION.md."""
-import collections, os
+Tensors are the std backend's, dense or sparse. Anywhere one is taken you may give an agree.Tensor, a NumPy array, a SciPy sparse matrix or the path of a .npy / .csv file; a sparse one stays sparse.
+Named sizes (h in [N, h] and [h, 1]) come from the tensors that are loaded; give one only when no tensor has it: agree.load(..., h=4) or m.fit(..., h=4).
+Results and weights are agree.Tensor: np.asarray(t) or t.numpy().
+
+`compile` reads a program text and `from_yaml` a YAML text. A model that does not compile raises ProgramError, whose `diagnostics` carry line, column, message and the tensor concerned.
+The notation is documented in gui/language/NOTATION.md."""
+import collections, os, pathlib, sys
 from . import _core
 
+Tensor = _core.Tensor
 Diagnostic = collections.namedtuple('Diagnostic', 'line column message node')
 Step = collections.namedtuple('Step', 'step losses norms tracked')
-Step.__doc__ = "what `on_step` receives: the step, the value of every loss / minimised tensor, the gradient norm of every optimizer, the tracked tensors"
-Run = collections.namedtuple('Run', 'outputs parameters stopped log ms_per_step routes')
-Run.__doc__ = """what `Model.run` returns: the tensors of `out:`, the parameters after the run, whether it was stopped, the engine's log, the median time of a training step (without what
-`on_step` does), and the route the decision chose for every sum over products: {node: {'route.fwd': ..., 'route.bwd0': ...}}"""
+Step.__doc__ = "what `Model.on_step` receives after every training step; returning False ends the training"
+
+
+def _array(self, dtype=None, copy=None):
+    a = self.numpy()
+    return a if dtype is None else a.astype(dtype)
+
+
+Tensor.__array__ = _array
+Tensor.__repr__ = lambda t: f"<agree.Tensor {'sparse' if t.is_sparse else 'dense'} {list(t.shape)}>"
+
+
+def tensor(value, rank=2):
+    """value -> agree.Tensor, dense or sparse as the value is. rank: of a .csv file, which has no shape of its own."""
+    import numpy as np
+    if isinstance(value, Tensor): return value
+    if isinstance(value, (str, os.PathLike)): return _core.load_tensor(os.fspath(value), rank)
+    if hasattr(value, 'tocoo'):                                                  # SciPy sparse, without importing SciPy
+        c = value.tocoo(); return sparse(np.stack([c.row, c.col], 1), c.data, c.shape)
+    return _core.dense_tensor(np.ascontiguousarray(value, np.float32))
+
+
+def sparse(coords, values, shape):
+    """A sparse agree.Tensor: coords is (nonzeros, rank)."""
+    import numpy as np
+    return _core.sparse_tensor(np.ascontiguousarray(coords, np.int64), np.ascontiguousarray(values, np.float32), [int(d) for d in shape])
 
 
 class ProgramError(ValueError):
@@ -41,86 +61,111 @@ def _language():
     if not _core.has_language: raise RuntimeError('this module was built without the program language: git submodule update --init submodules/antlr4, then build it again')
 
 
-class Model:
-    """A compiled model. `raw` is the C++ configuration; assign a tensor with `m['X'] = array` (NumPy, a SciPy sparse matrix, a (coords, values, shape) triple, or the path of a .npy / .csv file)."""
+class _Call:
+    def _split(self, names, shapes):
+        """keyword arguments -> (tensors, named sizes)"""
+        data, sizes = {}, {}
+        for k, v in names.items():
+            if k not in shapes and isinstance(v, int): sizes[k] = v
+            else: data[k] = tensor(v, max(1, len(shapes.get(k, (0, 0)))))
+        return data, sizes
 
-    def __init__(self, raw): self.raw = raw
+
+class Model(_Call):
+    """A model. `hyperparameters` is a dict of dicts: read, set or change it at any time; the next `fit` uses it."""
+
+    def __init__(self, config, checkpoint_folder=None, settings=None):
+        self.raw = _core.Model(config, os.fspath(checkpoint_folder) if checkpoint_folder else '')
+        self.on_step = None
+        sizes = self.raw.size_names()
+        for k, v in (settings or {}).items():
+            if k in sizes: self.raw.set_size(k, v)
+            elif isinstance(v, dict):
+                for name, x in v.items(): self.raw.set(f'{k}.{name}', x)
+            else: self.raw.set(k, v)
+        self.hyperparameters = self.raw.hyperparameters
 
     name = property(lambda s: s.raw.name)
-    inputs = property(lambda s: s.raw.inputs, doc='name -> shape; a named axis without a size (a batch) stays a name')
+    inputs = property(lambda s: s.raw.inputs, doc='name -> shape as declared; named sizes stay names')
     parameters = property(lambda s: s.raw.parameters)
     operations = property(lambda s: s.raw.operations, doc='[(name, operator, inputs)] in execution order')
-    optimizers = property(lambda s: s.raw.optimizers, doc='name -> (type, what it minimises)')
-    outputs = property(lambda s: s.raw.outputs, lambda s, v: setattr(s.raw, 'outputs', list(v)), doc='the tensors a run returns: any tensor of the graph; may be assigned')
-    tracked = property(lambda s: s.raw.tracked, lambda s, v: setattr(s.raw, 'tracked', list(v)), doc='the tensors handed to `on_step`; may be assigned')
-    given = property(lambda s: s.raw.given(), doc='the tensors that already have cells')
+    outputs = property(lambda s: s.raw.outputs, doc='the tensors of `out:`')
+    checkpoint_folder = property(lambda s: s.raw.checkpoint_folder or None)
 
-    def __setitem__(self, name, value):
-        import numpy as np
-        if name not in self.raw.inputs and name not in self.raw.parameters and name not in self.raw.states: raise KeyError(f"'{name}' is not an input, a parameter or a state of the model")
-        if isinstance(value, (str, os.PathLike)): return self.raw.set_file(name, os.fspath(value))
-        if hasattr(value, 'tocoo'):                                                  # SciPy sparse, without importing SciPy
-            c = value.tocoo(); value = (np.stack([c.row, c.col], 1), c.data, c.shape)
-        if isinstance(value, tuple) and len(value) == 3:
-            coords, cells, shape = value
-            return self.raw.set_sparse(name, np.ascontiguousarray(coords, np.int64), np.ascontiguousarray(cells, np.float32), [int(d) for d in shape])
-        self.raw.set_dense(name, np.ascontiguousarray(value, np.float32))
+    def _shapes(self): return {**self.raw.states, **self.raw.parameters, **self.raw.inputs}
 
-    def run(self, tensors=None, *, train=True, steps=None, on_step=None, every=1, save=None, resume=None, jit=True, engine=''):
-        """Trains (default) or tests the model and returns a Run.
-        tensors   {name: value}: as `model[name] = value`; they stay in the model for the next run (a test that is given inputs forgets the ones it is not given)
-        steps     training steps (default: those of the program); with `resume`: further steps
-        on_step   called with a Step every `every` steps (and at the last one); returning False ends the run. Ctrl-C ends it too.
-        save      file the trained model is written to (parameters and optimizer states); resume: such a file to start from
-        The caller chooses the core: `python -m logds.AGREE.gui.cores run python script.py` runs a script on the project's timing core, with one thread, as the editor does.
-        engine    how sums over products run: 'auto' (the route decision, the default unless $LOGDS_EINSUM is set) or 'legacy' (without it: a sparse input is then multiplied as a dense one)
-        A test needs no target: what reads an input without values, such as a loss written as an expression, is left out.
-        After a training run the model keeps its trained parameters: the next run starts from them (the optimizers start afresh: use save / resume to continue them too)."""
-        if not train and tensors:                                                   # new inputs: a target left from the training does not belong to them
-            for k in self.raw.inputs:
-                if k not in tensors: self.raw.unset(k)
-        for k, v in (tensors or {}).items(): self[k] = v
-        hook = None if on_step is None else (lambda *a: on_step(Step(*a)))
-        r = self.raw.run(train=train, steps=steps, on_step=hook, every=every, save=os.fspath(save) if save else '', resume=os.fspath(resume) if resume else '', jit=jit, engine=engine)
-        return Run(r['outputs'], r['parameters'], r['stopped'], r['log'], r['ms_per_step'], r['routes'])
+    def fit(self, **data):
+        """Trains on the tensors given by the names of the model's inputs, and returns the trained model (a Fitted: call it). How many steps and how are hyperparameters.
+        With a checkpoint folder the model being trained is kept there, and a fit continues from it until `training.steps` steps in all. Ctrl-C ends the training in order."""
+        data, sizes = self._split(data, self._shapes())
+        self.raw.hyperparameters = self.hyperparameters
+        hook = None if self.on_step is None else (lambda *a: self.on_step(Step(*a)))
+        return Fitted(self, self.raw.fit(data, sizes, hook))
 
-    def reset(self):
-        """Forgets the trained (or assigned) parameters: the next run starts from the initial values the program declares."""
-        for p in self.raw.parameters: self.raw.unset(p)
+    def load_weights(self, path):
+        """The trained model with the weights of a file written by save_weights (or a checkpoint file / folder). ValueError when they do not fit the model."""
+        self.raw.hyperparameters = self.hyperparameters
+        return Fitted(self, self.raw.load_weights(os.fspath(path)))
 
     def to_yaml(self): return self.raw.to_yaml()
 
     def to_program(self):
         """The model as a program; names the language does not accept (X_Input) are changed (XInput)."""
-        _language(); return _core.to_program(self.raw)[0]
-
-    def graph(self):
-        """(Graphviz text, report) of the graph after the JIT."""
-        return self.raw.graph()
+        _language(); return _core.to_program(self.raw.to_yaml())[0]
 
     def __repr__(self): return f"<agree.Model {self.name or 'unnamed'}: {len(self.operations)} operations, inputs {self.inputs}, outputs {self.outputs}>"
 
 
-def compile(source, dims=None, **sizes):
-    """A program -> Model. `dims` / keyword arguments give a size to named axes: compile(text, h=4)."""
-    _language(); raw, diagnostics, _ = _core.compile_program(source, {**(dims or {}), **sizes})
-    if raw is None: raise ProgramError(diagnostics)
-    return Model(raw)
+class Fitted(_Call):
+    """A trained model: call it with its inputs; `weights[name]` are its parameters."""
+
+    def __init__(self, model, raw):
+        self.model, self.raw, self.weights = model, raw, raw.weights
+
+    step = property(lambda s: s.raw.step, doc='training steps done')
+    stopped = property(lambda s: s.raw.stopped)
+    ms_per_step = property(lambda s: s.raw.ms_per_step, doc='median')
+    routes = property(lambda s: s.raw.routes, doc='the route chosen for every sum over products: {node: {direction: route}}')
+    log = property(lambda s: s.raw.log)
+    outputs = property(lambda s: s.raw.outputs)
+
+    def __call__(self, **inputs):
+        """The forward pass. result['y'] is an agree.Tensor; the outputs are computed at once, any other tensor of the model when it is asked for. No target is needed."""
+        data, sizes = self._split(inputs, self.model._shapes())
+        return self.raw.call(data, sizes)
+
+    def save_weights(self, path): self.raw.save_weights(os.fspath(path))
+
+    def __repr__(self): return f"<agree.Fitted {self.model.name or 'unnamed'} after {self.step} steps: {', '.join(self.weights)}>"
 
 
-def _checked(raw):
+def ide_on_browser(model, ip='127.0.0.1', port=8765, *, open=True, service=None):
+    """Serves the editor on http://ip:port with the live dashboard of model.fit, and opens a browser on it. Returns an object with `url`, `wait()` (keep the page up after the script's last line)
+    and `stop()`. The server ends with this process. From another machine only the dashboard is visible. Browsers refuse ports 6665-6669 and a few others: those raise ValueError."""
+    gui = pathlib.Path(__file__).resolve().parents[1] / 'gui' / 'server.py'
+    return _core.ide_on_browser(model.raw, ip, port, sys.executable, str(gui), os.fspath(service) if service else '', open)
+
+
+def compile(source, checkpoint_folder=None, **settings):
+    """A program text -> Model. settings: hyperparameters (lr=..., steps=..., AdamW={...}) and named sizes that no tensor gives (h=4)."""
+    _language(); config, diagnostics = _core.compile_program(source)
+    if config is None: raise ProgramError(diagnostics)
+    return Model(config, checkpoint_folder, settings)
+
+
+def _checked(config, checkpoint_folder, settings):
     if _core.has_language:
-        d = _core.check_model(raw)
+        d = _core.check_model(config)
         if d: raise ProgramError(d)
-    return Model(raw)
+    return Model(config, checkpoint_folder, settings)
 
 
-def from_yaml(text): return _checked(_core.from_yaml(text))
+def from_yaml(text, checkpoint_folder=None, **settings): return _checked(_core.from_yaml(text), checkpoint_folder, settings)
 
 
-def load(path, dims=None, **sizes):
-    """A model file: *.agree is a program, anything else YAML."""
+def load(path, checkpoint_folder=None, **settings):
+    """A model file: *.agree is a program, anything else YAML. checkpoint_folder: where fit keeps the model being trained, and continues from. settings: see `compile`."""
     path = os.fspath(path)
     if path.endswith('.agree'):
-        with open(path) as f: return compile(f.read(), dims, **sizes)
-    return _checked(_core.from_yaml_file(path))
+        with open(path, encoding='utf-8') as f: return compile(f.read(), checkpoint_folder, **settings)
+    return _checked(_core.from_yaml_file(path), checkpoint_folder, settings)

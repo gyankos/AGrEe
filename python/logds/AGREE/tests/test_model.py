@@ -1,76 +1,120 @@
-"""Programs and YAML models from Python (pipeline/model.py, nanobind module). Needs the built module:
-    cmake -S . -B build -DLOGDS_BUILD_PYTHON=ON && cmake --build build --target logds_core
-    PYTHONPATH=build/python python -m pytest --pyargs logds.AGREE.tests.test_model -q        (or: python -m logds.AGREE.tests.test_model)"""
-import os, tempfile, unittest
-
+"""The model API: load, hyperparameters, fit, weights, call. pytest, or python test_model.py (needs the built _core)."""
+import json, os, pathlib, signal, subprocess, sys, tempfile, time, unittest, urllib.request
 import numpy as np
-
 from logds import AGREE as agree
 
-SOURCE = '''program demo:
-in: static Xs [N,3] static Y [N,1];
-par: rand with seed 1 scale 0.1 W [3,1]
+LINEAR = '''program linear:
+in: static X [N,h] static target [N,1];
+par: rand with seed 1 W [h,1]
      zero B [1,1];
-Hidden := Xs W + B
-P := σ(Hidden)
-loss := Σ (P - Y)²
-out: fit := AdamW(loss){lr=0.05}
-     P
+y := X W + B
+loss := Σ (y - target)²
+out: AdamW(loss){lr=0.05}
+     y
 training with 200 steps
-track: Hidden
 '''
 
 
-def data(n=64):
-    x = np.random.default_rng(0).standard_normal((n, 3)).astype(np.float32); return x, (x @ [[2.0], [-1.0], [0.5]] > 0).astype(np.float32)
+class ModelApi(unittest.TestCase):
+    def setUp(self):
+        self.dir = pathlib.Path(tempfile.mkdtemp())
+        self.path = self.dir / 'linear.agree'; self.path.write_text(LINEAR, encoding='utf-8')
+        g = np.random.default_rng(0)
+        self.x = g.standard_normal((32, 4)).astype(np.float32); self.x[g.random((32, 4)) < 0.5] = 0
+        self.t = self.x @ np.array([[2.], [-1.], [.5], [0.]], np.float32) + 1
+
+    def test_the_five_steps(self):
+        m = agree.load(self.path, checkpoint_folder=self.dir / 'run', lr=0.1)
+        self.assertAlmostEqual(m.hyperparameters['AdamW']['lr'], 0.1)
+        self.assertEqual(m.hyperparameters['training']['steps'], 200)
+        self.assertEqual(m.parameters['W'], ['h', 1])
+        m.hyperparameters['training']['steps'] = 300
+        trained = m.fit(X=self.x, target=self.t)
+        self.assertEqual(trained.step, 300)
+        self.assertEqual(trained.weights['W'].shape, (4, 1))                     # h came from X
+        y = trained(X=self.x)['y']
+        self.assertLess(float(np.abs(y.numpy() - self.t).max()), 0.2)
+        self.assertEqual(np.asarray(y).shape, (32, 1))
+        trained.save_weights(self.dir / 'w.yaml')
+        again = m.load_weights(self.dir / 'w.yaml')
+        np.testing.assert_array_equal(again(X=self.x)['y'].numpy(), y.numpy())
+        with self.assertRaises(KeyError): trained.weights['nope']
+        with self.assertRaises(KeyError): trained(X=self.x)['nope']
+
+    def test_checkpoint_continues(self):
+        m = agree.load(self.path, checkpoint_folder=self.dir / 'run', steps=50)
+        self.assertEqual(m.fit(X=self.x, target=self.t).step, 50)
+        m.hyperparameters['training']['steps'] = 80
+        resumed = agree.load(self.path, checkpoint_folder=self.dir / 'run', steps=80).fit(X=self.x, target=self.t)
+        self.assertEqual(resumed.step, 80)
+        straight = agree.load(self.path, steps=80).fit(X=self.x, target=self.t)
+        np.testing.assert_array_equal(resumed.weights['W'].numpy(), straight.weights['W'].numpy())     # bit for bit
+        self.assertEqual(m.fit(X=self.x, target=self.t).step, 80)                                      # nothing left to do
+
+    def test_sparse_tensors_stay_sparse(self):
+        s = agree.sparse(np.argwhere(self.x), self.x[self.x != 0], self.x.shape)
+        self.assertTrue(s.is_sparse)
+        np.testing.assert_array_equal(s.numpy(), self.x)
+        coords, values = s.coo()
+        self.assertEqual(coords.shape, (len(values), 2))
+        m = agree.load(self.path, steps=100)
+        a, b = m.fit(X=s, target=self.t), m.fit(X=self.x, target=self.t)
+        np.testing.assert_allclose(a.weights['W'].numpy(), b.weights['W'].numpy(), rtol=1e-3, atol=1e-4)
+        np.testing.assert_allclose(a(X=s)['y'].numpy(), a(X=self.x)['y'].numpy(), rtol=1e-4, atol=1e-5)
+        np.save(self.dir / 'X.npy', self.x)
+        np.testing.assert_array_equal(a(X=str(self.dir / 'X.npy'))['y'].numpy(), a(X=self.x)['y'].numpy())
+
+    def test_what_is_refused(self):
+        m = agree.load(self.path, steps=5)
+        with self.assertRaisesRegex(ValueError, 'hyperparameter'): agree.load(self.path, momentun=1)
+        m.hyperparameters['AdamW']['lrr'] = 1.0
+        with self.assertRaisesRegex(ValueError, 'no hyperparameter AdamW.lrr'): m.fit(X=self.x, target=self.t)
+        del m.hyperparameters['AdamW']['lrr']
+        with self.assertRaisesRegex(Exception, "'N'"): m.fit(X=self.x, target=self.t[:-1])
+        with self.assertRaisesRegex(ValueError, 'not a tensor of the model'): m.fit(Z=self.x)
+        trained = m.fit(X=self.x, target=self.t)
+        with self.assertRaises(Exception): trained(X=self.x[:, :3])
+        trained.save_weights(self.dir / 'w.yaml')
+        other = self.dir / 'other.agree'; other.write_text(LINEAR.replace('zero B [1,1];', 'zero B [1,1]\n     zero C [1,1];').replace('X W + B', 'X W + B + C'), encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, "no weights for the parameter 'C'"): agree.load(other).load_weights(self.dir / 'w.yaml')
+        with self.assertRaisesRegex(ValueError, 'the model declares'): agree.load(self.path, h=7).load_weights(self.dir / 'w.yaml')
+
+    def test_a_size_no_tensor_has(self):
+        src = 'program two:\nin: static X [N,d] static target [N,1];\npar: rand with seed 1 A [d,k]\n     rand with seed 2 C [k,1];\ny := (X A) C\nloss := Σ (y - target)²\nout: AdamW(loss)\n     y\ntraining with 3 steps\n'
+        with self.assertRaisesRegex(ValueError, "'k'"): agree.compile(src).fit(X=self.x, target=self.t)
+        self.assertEqual(agree.compile(src, k=3).fit(X=self.x, target=self.t).weights['A'].shape, (4, 3))
+        self.assertEqual(agree.compile(src).fit(X=self.x, target=self.t, k=2).weights['C'].shape, (2, 1))
+
+    def test_yaml_with_a_named_parameter_size(self):
+        p = self.dir / 'm.yaml'
+        p.write_text('name: sym\ninputs:\n  - {name: X, shape: [N, h]}\nparameters:\n  - {name: W, shape: [h, 1], init: {type: randn, seed: 1}}\n'
+                     'operations:\n  - {type: EinsteinSum, name: y, inputs: [X, W], params: {equation: "ij,jk->ik"}}\noutputs: [y]\n', encoding='utf-8')
+        m = agree.load(p)
+        self.assertEqual(m.fit(X=self.x).weights['W'].shape, (4, 1))
+
+    def test_on_step_ends_the_fit(self):
+        m = agree.load(self.path); seen = []
+        m.on_step = lambda s: seen.append(s.step) or s.step < 4
+        self.assertEqual(m.fit(X=self.x, target=self.t).step, 5)
+        self.assertEqual(seen, [0, 1, 2, 3, 4])
+
+    @unittest.skipUnless(os.environ.get('AGREE_SERVICE'), 'AGREE_SERVICE=path of agree_service')
+    def test_ide_on_browser(self):
+        m = agree.load(self.path, steps=40)
+        with self.assertRaisesRegex(ValueError, 'browsers refuse'): agree.ide_on_browser(m, port=6666)
+        ide = agree.ide_on_browser(m, port=8791, open=False, service=os.environ['AGREE_SERVICE'])
+        try:
+            m.fit(X=self.x, target=self.t)
+            with urllib.request.urlopen(ide.url + '/api/follow', timeout=10) as r:
+                events = []
+                while not events or events[-1]['event'] != 'done': events.append(json.loads(r.readline()))
+            self.assertEqual(events[0]['event'], 'begin'); self.assertIn('h: 4', events[0]['yaml'])
+            self.assertEqual(events[-2]['step'], 39)
+            with self.assertRaises(urllib.error.HTTPError):
+                urllib.request.urlopen(urllib.request.Request(ide.url + '/api/run', data=b'{}'), timeout=10)
+        finally:
+            ide.stop()
 
 
-class ModelTest(unittest.TestCase):
-    def setUp(self): self.x, self.y = data(); self.m = agree.compile(SOURCE)
-
-    def test_train_then_test(self):
-        seen = []; r = self.m.run({'Xs': self.x, 'Y': self.y}, on_step=seen.append, every=50)
-        self.assertEqual([s.step for s in seen], [0, 50, 100, 150, 199]); self.assertEqual(list(seen[0].norms), ['fit'])
-        name, = seen[0].losses; self.assertLess(seen[-1].losses[name], 0.5 * seen[0].losses[name]); self.assertEqual(seen[0].tracked['Hidden'].shape, (64, 1))
-        P = r.outputs['P']; self.assertGreater(((P > 0.5) == self.y).mean(), 0.95)
-        want = 1 / (1 + np.exp(-(self.x @ r.parameters['W'] + r.parameters['B']))); np.testing.assert_allclose(P, want, atol=1e-5)      # the outputs belong to the returned parameters
-        again = self.m.run(train=False); np.testing.assert_allclose(again.outputs['P'], P, atol=1e-6)                                    # testing uses them
-        np.testing.assert_array_equal(again.parameters['W'], r.parameters['W'])
-        fewer = self.m.run({'Xs': self.x[:5]}, train=False).outputs['P']; np.testing.assert_allclose(fewer, P[:5], atol=1e-6)            # another batch size
-        self.m.reset(); self.assertNotEqual(self.m.run({'Xs': self.x}, train=False).parameters['W'].tolist(), r.parameters['W'].tolist())
-
-    def test_save_resume_is_one_run(self):
-        with tempfile.TemporaryDirectory() as d:
-            f = os.path.join(d, 'm.yaml'); whole = self.m.run({'Xs': self.x, 'Y': self.y}, steps=40).parameters['W']
-            a = agree.compile(SOURCE); a.run({'Xs': self.x, 'Y': self.y}, steps=25, save=f)
-            b = agree.compile(SOURCE); r = b.run({'Xs': self.x, 'Y': self.y}, steps=15, resume=f); np.testing.assert_allclose(r.parameters['W'], whole, atol=1e-5)
-
-    def test_stop_and_errors_in_the_callback(self):
-        n = []; r = self.m.run({'Xs': self.x, 'Y': self.y}, on_step=lambda s: n.append(s.step) or len(n) < 3); self.assertTrue(r.stopped); self.assertEqual(n, [0, 1, 2])
-        with self.assertRaises(ZeroDivisionError): self.m.run(on_step=lambda s: 1 // 0)
-
-    def test_sparse_input(self):
-        x = self.x * (np.abs(self.x) > 1); c = np.argwhere(x); dense = self.m.run({'Xs': x}, train=False).outputs['P']
-        np.testing.assert_allclose(self.m.run({'Xs': (c, x[tuple(c.T)], x.shape)}, train=False).outputs['P'], dense, atol=1e-6)
-
-    def test_the_route_decision_is_reported(self):
-        m = agree.compile('program r:\nin: static A [i,j];\npar: rand with seed 1 W [400,8];\nY[i,k] := Σ_j A[i,j] W[j,k]\nloss := Σ Y²\nout: AdamW(loss){lr=0.01}\n     Y\ntraining with 5 steps\n')
-        a = np.zeros((300, 400), np.float32); a[np.arange(300), np.arange(300)] = 1; c = np.argwhere(a); r = m.run({'A': (c, a[tuple(c.T)], a.shape)}); self.assertIn('route.fwd', r.routes['Y']); self.assertGreater(r.ms_per_step, 0)
-        m.reset(); np.testing.assert_allclose(m.run({'A': a}, engine='legacy').outputs['Y'], r.outputs['Y'], atol=1e-5)
-        with self.assertRaises(ValueError): m.run(engine='fast')
-
-    def test_any_tensor_as_output(self): self.m.outputs = ['Hidden', 'W']; r = self.m.run({'Xs': self.x}, train=False); self.assertEqual(sorted(r.outputs), ['Hidden', 'W'])
-
-    def test_diagnostics(self):
-        with self.assertRaises(agree.ProgramError) as e: agree.compile(SOURCE.replace('Xs W + B', 'Xs Q + B'))
-        self.assertEqual(e.exception.diagnostics[0].line, 5); self.assertIn('Q', str(e.exception))
-        with self.assertRaises(KeyError): self.m['Nope'] = np.zeros(3)
-        with self.assertRaises(Exception): self.m.run({'Xs': np.zeros((4, 7))}, train=False)
-
-    def test_both_notations(self):
-        y = agree.from_yaml(self.m.to_yaml()); self.assertEqual(y.operations, self.m.operations); self.assertEqual(agree.compile(y.to_program()).inputs, self.m.inputs)
-        np.testing.assert_array_equal(y.run({'Xs': self.x, 'Y': self.y}, steps=5).parameters['W'], agree.compile(SOURCE).run({'Xs': self.x, 'Y': self.y}, steps=5).parameters['W'])
-        self.assertIn('digraph', self.m.graph()[0])
-
-
-if __name__ == '__main__': unittest.main()
+if __name__ == '__main__':
+    unittest.main()

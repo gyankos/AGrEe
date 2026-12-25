@@ -36,7 +36,7 @@ struct Val {
 
 class Lowerer {
 public:
-    Lowerer(const std::map<std::string, std::int64_t>& dims, Program& prog) : dims_(dims), diags_(prog.diagnostics), lines_(prog.lines) {
+    Lowerer(const std::map<std::string, std::int64_t>& dims, Sizes when, Program& prog) : dims_(dims), when_(when), diags_(prog.diagnostics), lines_(prog.lines) {
         for (auto& e : Catalog::instance().entries()) {
             by_name_[e.name] = e;
             for (auto& a : e.aliases) by_name_[a] = e;
@@ -58,6 +58,7 @@ public:
 
 private:
     const std::map<std::string, std::int64_t>& dims_;
+    const Sizes when_;
     std::vector<Diagnostic>& diags_;
     std::map<std::string, int>& lines_;            // operation -> line of its statement
     int line_ = 0; std::string statement_;         // the statement being lowered (its name, when it assigns)
@@ -155,6 +156,7 @@ private:
         if (d->INT()) { labels.push_back(""); return static_cast<std::int64_t>(std::stoll(d->INT()->getText())); }
         const std::string n = d->ident()->getText(); labels.push_back(n);
         if (auto it = dims_.find(n); it != dims_.end()) return it->second;
+        if (need_number && when_ == Sizes::WithTheData) return std::int64_t{0};      // bound by GraphLoader from the tensors that are loaded
         if (need_number) fail(d, std::format("the size of the axis '{}' is not known (give it in the dimensions)", n));
         return n;
     }
@@ -733,7 +735,7 @@ struct Collect : antlr4::BaseErrorListener {
 
 }  // namespace
 
-Program compile(std::string_view source, const std::map<std::string, std::int64_t>& dims) {
+Program compile(std::string_view source, const std::map<std::string, std::int64_t>& dims, Sizes when) {
     Program prog;
     antlr4::ANTLRInputStream input{std::string(source)};
     Collect listener{prog.diagnostics};
@@ -742,7 +744,7 @@ Program compile(std::string_view source, const std::map<std::string, std::int64_
     AGrEeParser parser(&tokens); parser.removeErrorListeners(); parser.addErrorListener(&listener);
     auto* tree = parser.program();
     if (!prog.diagnostics.empty()) return prog;
-    Lowerer low(dims, prog);
+    Lowerer low(dims, when, prog);
     low.program(tree);
     prog.name = low.name_; low.cfg()->name = low.name_; low.cfg()->axes = dims;
     if (prog.diagnostics.empty()) prog.config = low.cfg();

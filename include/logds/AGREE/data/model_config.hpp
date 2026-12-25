@@ -90,6 +90,9 @@ struct TrainingSpec {
     bool jit = false;      // run the graph the JIT compiled (the nodes named by losses, optimizers, outputs, track and watch are never fused away)
 };
 
+// A named size of a parameter or state that `axes` does not give. Now: an error when the model is read. WithTheData: the name is kept (size 0 meanwhile) and GraphLoader binds it from the tensors that are loaded.
+enum class Sizes { Now, WithTheData };
+
 struct ModelConfig {
     std::string name;              // YAML `name`, program `program NAME:`
     std::string backend = "std";   // the optimised backend; numcpp stays selectable (`backend: numcpp`, --backend numcpp)
@@ -115,8 +118,8 @@ struct ModelConfig {
     std::string outputs_dir;                       // YAML `outputs_dir`: every tensor of `outputs` is also written there as NAME.npy
     std::string save, resume, dot;
 
-    static std::shared_ptr<ModelConfig> from_file(const std::string& path);
-    static std::shared_ptr<ModelConfig> from_yaml(const std::string& text);   // the text of a file (JSON is accepted: it is YAML)
+    static std::shared_ptr<ModelConfig> from_file(const std::string& path, Sizes sizes = Sizes::Now);
+    static std::shared_ptr<ModelConfig> from_yaml(const std::string& text, Sizes sizes = Sizes::Now);   // the text of a file (JSON is accepted: it is YAML)
     std::string to_yaml() const;   // the serialised model: from_yaml(to_yaml()) is the same configuration
     std::string to_json() const;   // the same keys and values as JSON (what the graph editor reads and sends back)
 };

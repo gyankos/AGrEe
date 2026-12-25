@@ -494,10 +494,10 @@ void carry_over(const ModelConfig& from, ModelConfig& to) {
     std::erase_if(to.inputs, [&](const InputSpec& i) { return !inputs.count(i.name) && !read.count(i.name) && (from.data.count(i.name) || from.files.count(i.name)) && std::any_of(to.losses.begin(), to.losses.end(), [&](const LossSpec& l) { return l.target == i.name; }); });
 }
 
-std::shared_ptr<ModelConfig> load_model(const std::string& path, const std::map<std::string, std::int64_t>& dims) {
-    if (!path.ends_with(".agree")) return ModelConfig::from_file(path);
+std::shared_ptr<ModelConfig> load_model(const std::string& path, const std::map<std::string, std::int64_t>& dims, Sizes when) {
+    if (!path.ends_with(".agree")) return ModelConfig::from_file(path, when);
     std::ifstream f(path); if (!f) throw std::invalid_argument("cannot read " + path);
-    std::stringstream ss; ss << f.rdbuf(); Program p = compile(ss.str(), dims);
+    std::stringstream ss; ss << f.rdbuf(); Program p = compile(ss.str(), dims, when);
     if (p.ok()) return p.config;
     std::string msg = path + " does not compile:"; for (auto& d : p.diagnostics) msg += std::format("\n  {}:{} {}", d.line, d.column + 1, d.message);
     throw std::invalid_argument(msg);

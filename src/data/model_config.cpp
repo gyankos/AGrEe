@@ -49,7 +49,7 @@ GradClip grad_clip_from_yaml(const YAML::Node& n) {
 }  // namespace
 
 namespace {
-std::shared_ptr<ModelConfig> from_node(YAML::Node y);
+std::shared_ptr<ModelConfig> from_node(YAML::Node y, Sizes when);
 // the shape as written -> with the sizes of the named axes; `declared` keeps the names when there are any that have a size
 Shape resolve(const Shape& written, const std::map<std::string, std::int64_t>& axes, Shape& declared) {
     Shape r = written; bool named = false;
@@ -57,9 +57,9 @@ Shape resolve(const Shape& written, const std::map<std::string, std::int64_t>& a
     if (named) declared = written;
     return r;
 }
-IntShape sizes(const Shape& written, const std::map<std::string, std::int64_t>& axes, Shape& declared, const std::string& who) {
+IntShape sizes(const Shape& written, const std::map<std::string, std::int64_t>& axes, Shape& declared, const std::string& who, Sizes when) {
     IntShape r;
-    for (auto& d : resolve(written, axes, declared)) { if (auto* s = std::get_if<std::string>(&d)) throw std::invalid_argument("the size of the axis '" + *s + "' of '" + who + "' is not known (give it in `axes`)"); r.push_back(std::get<std::int64_t>(d)); }
+    for (auto& d : resolve(written, axes, declared)) { if (auto* s = std::get_if<std::string>(&d)) { if (when == Sizes::Now) throw std::invalid_argument("the size of the axis '" + *s + "' of '" + who + "' is not known (give it in `axes`)"); declared = written; r.push_back(0); continue; } r.push_back(std::get<std::int64_t>(d)); }
     return r;
 }
 OptimizerSpec optimizer_from_yaml(const YAML::Node& o) {
@@ -72,16 +72,16 @@ OptimizerSpec optimizer_from_yaml(const YAML::Node& o) {
     return s;
 }
 }  // namespace
-std::shared_ptr<ModelConfig> ModelConfig::from_file(const std::string& path) {
-    auto c = from_node(YAML::LoadFile(path));
+std::shared_ptr<ModelConfig> ModelConfig::from_file(const std::string& path, Sizes when) {
+    auto c = from_node(YAML::LoadFile(path), when);
     const auto dir = std::filesystem::path(path).parent_path();                // the files of a model are found next to it
     for (auto& [_, f] : c->files) if (std::filesystem::path(f).is_relative()) f = (dir / f).string();
     return c;
 }
-std::shared_ptr<ModelConfig> ModelConfig::from_yaml(const std::string& text) { return from_node(YAML::Load(text)); }
+std::shared_ptr<ModelConfig> ModelConfig::from_yaml(const std::string& text, Sizes when) { return from_node(YAML::Load(text), when); }
 
 namespace {
-std::shared_ptr<ModelConfig> from_node(YAML::Node y) {
+std::shared_ptr<ModelConfig> from_node(YAML::Node y, Sizes when) {
     auto c = std::make_shared<ModelConfig>();
     c->name = y["name"].as<std::string>("");
     c->backend = y["backend"].as<std::string>(c->backend);
@@ -96,7 +96,7 @@ std::shared_ptr<ModelConfig> from_node(YAML::Node y) {
     for (auto&& n : y["parameters"]) {
         ParamSpec p;
         p.name = n["name"].as<std::string>();
-        p.shape = sizes(yaml::shape_from_yaml(n["shape"]), c->axes, p.declared, p.name);
+        p.shape = sizes(yaml::shape_from_yaml(n["shape"]), c->axes, p.declared, p.name, when);
         p.requires_grad = n["requires_grad"].as<bool>(true);
         if (auto i = n["init"]) {
             p.init.type = i["type"].as<std::string>("zeros");
@@ -108,7 +108,7 @@ std::shared_ptr<ModelConfig> from_node(YAML::Node y) {
     for (auto&& n : y["states"]) {
         StateSpec st;
         st.name = n["name"].as<std::string>();
-        st.shape = sizes(yaml::shape_from_yaml(n["shape"]), c->axes, st.declared, st.name);
+        st.shape = sizes(yaml::shape_from_yaml(n["shape"]), c->axes, st.declared, st.name, when);
         st.requires_grad = n["requires_grad"].as<bool>(false);
         if (auto i = n["init"]) {
             st.init.type = i["type"].as<std::string>("zeros");

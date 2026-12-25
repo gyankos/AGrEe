@@ -263,6 +263,8 @@ if(EXISTS "${_antlr_rt}/antlr4-runtime.h")
   set_source_files_properties(src/language/gen/AGrEeLexer.cpp src/language/gen/AGrEeParser.cpp PROPERTIES COMPILE_OPTIONS "-w")
   logds_apply_cxx_standard(logds_lang)
   set(LOGDS_HAVE_LANG ON)
+  target_compile_definitions(logds_lang PUBLIC LOGDS_LANG)   # pipeline::load() reads programs too
+  target_compile_definitions(logds_agree PRIVATE LOGDS_GUI_DIR="${CMAKE_CURRENT_SOURCE_DIR}/python/logds/AGREE/gui" LOGDS_AGREE_SERVICE="${CMAKE_CURRENT_BINARY_DIR}/agree_service")   # pipeline::ide_on_browser
   add_executable(agree_service src/language/service.cpp)   # programs, YAML and graphs in one process: converts, checks, compiles and runs them for the GUI and from the command line
   target_link_libraries(agree_service PRIVATE logds_lang MKL::MKL)
   logds_apply_cxx_standard(agree_service)
@@ -345,6 +347,7 @@ if(LOGDS_BUILD_TESTS)
   add_executable(logds_tests tests/test_merge.cpp tests/test_proposals.cpp tests/test_grad_clip.cpp tests/test_inplace.cpp tests/test_einsum.cpp tests/test_coo.cpp tests/test_equation.cpp tests/test_cart.cpp tests/test_dense_fused.cpp tests/test_tape.cpp tests/test_gbm.cpp tests/test_layouts.cpp tests/test_layout_ops.cpp tests/test_machine.cpp tests/test_index_sketch.cpp tests/test_experts_binary.cpp tests/test_plan.cpp tests/test_model_config.cpp tests/test_query_class.cpp tests/test_plan_phases.cpp tests/test_plan_mimic.cpp tests/test_equation_canon.cpp tests/test_route_index.cpp tests/test_cycles.cpp tests/test_language_prereqs.cpp)
   if(LOGDS_HAVE_LANG)
     target_sources(logds_tests PRIVATE tests/test_language.cpp)
+    target_sources(logds_tests PRIVATE tests/test_pipeline_api.cpp)
     target_link_libraries(logds_tests PRIVATE logds_lang)
     target_compile_definitions(logds_tests PRIVATE LOGDS_LANG_EXAMPLES="${CMAKE_CURRENT_SOURCE_DIR}/python/logds/AGREE/gui/language/examples")
   endif()

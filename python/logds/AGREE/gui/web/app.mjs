@@ -168,23 +168,34 @@ function routes() {
   const box = $('routes') || routesEmpty; if (!state.routeLines?.length) { box.replaceChildren(); return; } const el = (t, ...k) => { const e = document.createElement(t); e.append(...k); return e; }, side = k => k === 'fwd' ? 'forward' : k.replace(/^bwd(\d+)$/, (_, i) => `gradient of input ${+i + 1}`);
   box.replaceChildren(el('h3', 'Routes of the last run'), el('table', ...state.routeLines.map(l => { const r = el('tr', el('td', l.n.replace(/^_+/, '')), el('td', side(l.k)), el('td', l.route)); if (l.old) { r.className = 'changed'; r.lastChild.append(el('small', ` was ${l.old}`)); } return r; })));
 }
+// one event of a run (agree_service) or of a fit that is being watched (ide_on_browser): the same lines
+function ran(e, live, train) {
+  if (e.event === 'step') {
+    if (live) dashboard.step(live, e); for (const [n, t] of Object.entries(e.tracked)) (state.history[n] ??= []).push({ step: e.step, ...t });
+    const vals = Object.entries(e.values).map(([n, v]) => `${n} ${v === null ? 'not finite' : v.toPrecision(5)}`).join('  '); log(train ? `step ${e.step}  ${vals}  gradient norm ${e.norms.map(x => x.toPrecision(4)).join(' / ')}` : `forward pass  ${vals}`); $('status').textContent = train ? `step ${e.step}  ${vals}` : `test  ${vals}`; $('status').className = '';
+  } else if (e.event === 'begin') log(`runs on core ${e.cpus.join(', ')}`); else if (e.event === 'note') log(e.text, true);
+  else { state.returned = e.outputs || {}; if (e.ok) report(e, train); for (const [n, t] of Object.entries(state.returned)) log(`returned ${n} [${t.shape.join(', ')}]${state.model.outputs_dir ? ' in ' + state.model.outputs_dir : ''}`); if (e.saved_step !== undefined) { tensors.trained.step = e.saved_step; } log(e.ok ? (e.stopped ? 'run stopped, its model is kept' : 'run finished') : e.error, !e.ok); if (e.ok && !train) tab('tensors'); if (!e.ok) { $('status').textContent = e.error; $('status').className = 'bad'; } }
+}
+async function* events(response) {
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader(); let rest = '';
+  for (;;) { const { done, value } = await reader.read(); if (done) return; rest += value; const lines = rest.split('\n'); rest = lines.pop(); for (const l of lines) yield JSON.parse(l); }
+}
+async function watch() {                        // the fits of the process that started this page, one after the other
+  setTimeout(() => { if (!state.model) $('status').textContent = 'waiting for fit(): it binds the sizes of the model'; });
+  $('run').hidden = true; $('train').closest('label')?.setAttribute('hidden', ''); tab('dashboard'); log('watching: the dashboard follows fit() as it runs'); let live = null;
+  for await (const e of events(await fetch('/api/follow'))) {
+    if (e.event === 'begin') { await open((e.name || 'model') + '.yaml', e.yaml); state.history = {}; live = dashboard.start(e.name || 'model'); tab('dashboard'); }
+    ran(e, live, true);
+    if (e.event === 'done' && live) { live.live = false; live = null; dashboard.later(); markValues(); }
+  }
+}
 async function run() {
   if (state.running) { $('run').disabled = true; $('run').textContent = 'Stopping'; await fetch('/api/stop', { method: 'POST', body: '{}' }); return; }   // the run ends after its current step, with its model and outputs
   const train = $('train').checked, missing = tensors.missing(state.model, train); if (missing.length) { log(`no values for ${missing.join(', ')}: choose a file for each`, true); tab('tensors'); $('status').textContent = `${missing.join(', ')}: no values yet`; $('status').className = 'bad'; return; }
   const stop = state.running = new AbortController(); $('run').textContent = 'Stop'; state.history = {}; state.returned = {}; const t = tensors.trained, from = { ...t, start: t.start !== 'auto' ? t.start : !train && t.step !== undefined ? 'last' : '' }; log(train ? 'training started' : `testing started: forward pass only, ${from.start ? 'with a saved model' : 'with the first values of the parameters'}`); const live = train ? dashboard.start(state.model.name || 'model') : null; if (train) tab('dashboard');
   try {
-    const r = await fetch('/api/run', { method: 'POST', body: JSON.stringify({ model: state.model, id: 1, train, start: from.start, more: from.more, decision: decision.use, machine: machine.routeFile || '' }), signal: stop.signal }); const reader = r.body.pipeThrough(new TextDecoderStream()).getReader(); let rest = '';
-    for (;;) {
-      const { done, value } = await reader.read(); if (done) break; rest += value; const lines = rest.split('\n'); rest = lines.pop();
-      for (const l of lines) {
-        const e = JSON.parse(l);
-        if (e.event === 'step') {
-          if (live) dashboard.step(live, e); for (const [n, t] of Object.entries(e.tracked)) (state.history[n] ??= []).push({ step: e.step, ...t });
-          const vals = Object.entries(e.values).map(([n, v]) => `${n} ${v === null ? 'not finite' : v.toPrecision(5)}`).join('  '); log(train ? `step ${e.step}  ${vals}  gradient norm ${e.norms.map(x => x.toPrecision(4)).join(' / ')}` : `forward pass  ${vals}`); $('status').textContent = train ? `step ${e.step}  ${vals}` : `test  ${vals}`; $('status').className = '';
-        } else if (e.event === 'begin') log(`runs on core ${e.cpus.join(', ')}`); else if (e.event === 'note') log(e.text, true);
-        else { state.returned = e.outputs || {}; if (e.ok) report(e, train); for (const [n, t] of Object.entries(state.returned)) log(`returned ${n} [${t.shape.join(', ')}]${state.model.outputs_dir ? ' in ' + state.model.outputs_dir : ''}`); if (e.saved_step !== undefined) { tensors.trained.step = e.saved_step; } log(e.ok ? (e.stopped ? 'run stopped, its model is kept' : 'run finished') : e.error, !e.ok); if (e.ok && !train) tab('tensors'); if (!e.ok) { $('status').textContent = e.error; $('status').className = 'bad'; } }
-      }
-    }
+    const r = await fetch('/api/run', { method: 'POST', body: JSON.stringify({ model: state.model, id: 1, train, start: from.start, more: from.more, decision: decision.use, machine: machine.routeFile || '' }), signal: stop.signal });
+    for await (const e of events(r)) ran(e, live, train);
   } catch (e) { log(e.name === 'AbortError' ? 'run stopped' : String(e), e.name !== 'AbortError'); }
   if (live) live.live = false; dashboard.later(); state.running = null; $('run').textContent = 'Run'; $('run').disabled = false; tensors.draw(); markValues();
 }
@@ -201,4 +212,5 @@ Object.assign(window, { agree: { state, editor, graph, dashboard, tensors, machi
 
 tab('both'); state.catalog = await ask({ cmd: 'catalog' }); graph.fillPalette();
 { const c = state.cores = await (await fetch('/api/cores')).json(); $('core').textContent = `core ${c.core}`; $('core').title = `Runs, probes and measurements run one at a time on core ${c.core} (${c.how})${c.shield ? ', shielded' : ''}${c.governor ? ', performance governor' : ''}. ${c.siblings.length ? `Its sibling ${c.siblings.join(', ')} is kept idle. ` : ''}${c.warning || `The editor uses the other cores: ${c.rest.join(', ')}.`}`; if (c.warning) log(c.warning, true); else log(`timing on core ${c.core} (${c.how}); the editor stays on ${c.rest.join(', ')}`); }
-const file = await (await fetch('/api/opened')).json(); tensors.folder = file.folder || ''; await open(file.name || 'demo.agree', file.text || START);
+const file = await (await fetch('/api/opened')).json(); tensors.folder = file.folder || ''; if (!file.follow || file.text) await open(file.name || 'demo.agree', file.text || START);
+if (file.follow) watch();

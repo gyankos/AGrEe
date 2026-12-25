@@ -40,6 +40,8 @@ std::vector<Diagnostic> check_graph(const ModelConfig& c, const std::shared_ptr<
     std::vector<Diagnostic> out; std::set<std::string> bad;
     auto at = [&](const std::string& n) { auto l = lines.find(n); return l == lines.end() ? 0 : l->second; };
     auto attempt = [&](const std::string& node, auto&& f) { try { f(); return true; } catch (const std::exception& e) { out.push_back({at(node), 0, e.what(), node}); bad.insert(node); return false; } };
+    for (auto& p : c.parameters) if (std::find(p.shape.begin(), p.shape.end(), 0) != p.shape.end()) return out;      // a named size still open: shapes are checked once the tensors are loaded
+    for (auto& s : c.states) if (std::find(s.shape.begin(), s.shape.end(), 0) != s.shape.end()) return out;
     TapeBuilder<A> t(b);
     for (auto& i : c.inputs) attempt(i.name, [&] { if (i.kind == InputKind::Sequence) t.declare_sequence(i.name, i.shape, i.requires_grad); else t.register_input(i.name, i.shape); });
     for (auto& s : c.states) attempt(s.name, [&] { t.declare_state(s.name, b->zeros(s.shape), s.requires_grad); });

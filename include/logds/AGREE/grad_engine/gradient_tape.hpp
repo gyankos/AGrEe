@@ -108,10 +108,7 @@ public:
                 throw ShapeValidationError(std::format("Rango fallito per l'input '{}': Atteso {}, Ricevuto {}", name, repr(proto), repr(real)));
             for (std::size_t i = 0; i < proto.size(); ++i) {
                 if (auto* sym = std::get_if<std::string>(&proto[i])) {
-                    auto it = symbol_env.find(*sym);
-                    if (it != symbol_env.end() && it->second != real[i])
-                        throw ShapeValidationError(std::format("Incoerenza sul parametro dinamico '{}': mappato a {} ma l'input richiede {}", *sym, it->second, real[i]));
-                    symbol_env[*sym] = real[i];
+                    bind_symbol(symbol_env, *sym, real[i]);
                 } else if (std::get<std::int64_t>(proto[i]) != real[i]) {
                     throw ShapeValidationError(std::format("Dimensione rigida violata per '{}': Atteso {}, Ricevuto {}", name, std::get<std::int64_t>(proto[i]), real[i]));
                 }

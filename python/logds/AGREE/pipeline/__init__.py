@@ -12,14 +12,15 @@ if the module was built with ``-DLOGDS_WITH_TORCH=ON``, ``"torch"``. Tensors cro
     tape = b.build(optimize=True)      # JIT: chain / algebraic / single-loop pointwise fusion
     print(tape.jit_report())
 
-Whole models - a program of the AGrEe language or a YAML file, compiled, trained and tested in one call - are in `pipeline.model`:
+Whole models - a program of the AGrEe language or a YAML file - are used through `pipeline.model` (the same calls as the C++ pipeline/model.hpp):
 
-    m = agree.compile(open("model.agree").read(), h=4)      # or agree.load("model.agree" | "model.yaml")
-    r = m.run({"X": x, "Y": y}, steps=300)                  # r.outputs["P"], r.parameters["W"]
+    m = agree.load("model.agree", checkpoint_folder="run1")
+    trained = m.fit(X=x, target=y)
+    y = trained(X=x)["y"]
 """
 from . import _core
 from ._core import available_backends
-from .model import Model, ProgramError, compile, from_yaml, load
+from .model import Fitted, Model, ProgramError, Tensor, compile, from_yaml, ide_on_browser, load, sparse, tensor
 
 _BACKENDS = [n.strip() for n in available_backends().split(",")]
 

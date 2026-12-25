@@ -77,23 +77,39 @@ When it ends, the tab shows the fitted model and the runs use it; *Runs use* goe
 
 `a / b` is drawn as a fraction, and cells written in the program (`gradless C [1,h] := [0, 2.5, 0]`, rows separated by `;`) as a matrix; the text appears when the cursor is on it. LaTeX is accepted as input: `\frac{a}{b}`, `\begin{bmatrix} 1 & 2 \\ 3 & 4 \end{bmatrix}` and names such as `\sum` become the notation of the language, which is described in `language/NOTATION.md`.
 
-## From Python
+## Models from Python and from C++
 
-The nanobind module compiles and runs the same programs:
-
-    cmake -S . -B build -DLOGDS_BUILD_PYTHON=ON && cmake --build build --target logds_core
-    PYTHONPATH=build/python python cores.py run python train.py       # pinned, one thread
+One model is used the same way in both languages (`python/logds/AGREE/pipeline/model.py` binds `include/logds/AGREE/pipeline/model.hpp`):
 
 ```python
 from logds import AGREE as agree
-
-m = agree.load("model.agree", h=4)                    # or agree.compile(text, h=4), agree.load("model.yaml")
-r = m.run({"X": x, "target": y}, steps=300, every=10, on_step=lambda s: print(s.step, s.losses))
-r.outputs["y"], r.parameters["W"], r.ms_per_step, r.routes
-m.run({"X": new_x}, train=False).outputs["y"]         # forward only, with the trained parameters
+m = agree.load("model.agree", checkpoint_folder="run1", lr=0.05)    # hyperparameters; h=4 only for a size no tensor has
+agree.ide_on_browser(m, ip="127.0.0.1", port=8765).url              # optional: the dashboard, live
+m.hyperparameters["AdamW"]["lr"] = 0.01                             # optimizers by name, "training", "loop", losses
+trained = m.fit(X=x, target=y)                                      # continues from run1 when it holds a checkpoint
+trained.save_weights("weights.yaml")
+trained = m.load_weights("weights.yaml")                            # checked against the model
+w = trained.weights["W"]
+y = trained(X=x)["y"]
 ```
 
-Tensors are NumPy arrays, SciPy sparse matrices, `(coordinates, values, shape)` or file paths. A program that does not compile raises `agree.ProgramError`, whose `diagnostics` have line, column, message and tensor. `save=` and `resume=` keep a model with its optimizer states; `on_step` may return `False` to stop. Python runs wherever it was started: `cores.py run` pins it.
+```cpp
+#include "logds/AGREE/pipeline/model.hpp"      // link logds_lang
+namespace pl = logds::AGREE::pipeline;
+auto m = pl::load("model.agree", {.checkpoint_folder = "run1"});
+auto ide = pl::ide_on_browser(m, "127.0.0.1", 8765);
+m.hyperparameters["AdamW"]["lr"] = 0.01;
+auto trained = m.fit({{"X", pl::dense({32, 4}, cells)}, {"target", pl::load_tensor("y.npy")}});
+trained.save_weights("weights.yaml");
+auto again = m.load_weights("weights.yaml");
+const auto& w = trained.weights["W"];
+auto y = trained({{"X", pl::sparse({32, 4}, coords, values)}})["y"];
+```
+
+- **Tensors** are the std backend's `Tensor<NdVec>`, dense or sparse; a sparse one is not made dense on the way in. In Python a NumPy array, a SciPy sparse matrix or a .npy / .csv path is accepted too.
+- **Named sizes** (`h` in `X [N,h]` and `W [h,1]`) are bound from the loaded tensors by the engine's compliance rule.
+- **Live view**: the server ends with the process that started it (`ide.wait()` keeps it). Browsers refuse ports 6665-6669 and a few others, so these are rejected. From another machine (`ip="0.0.0.0"`) only the dashboard is served.
+- **Ctrl-C** during `fit` ends the training in order, with the checkpoint written.
 
 ## Files
 

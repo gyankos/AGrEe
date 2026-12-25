@@ -28,7 +28,7 @@ struct Program {
 };
 
 // `dims`: the sizes of the named axes of parameters and states (`par: rand W [h,m]` needs h and m); an input may keep a symbolic axis (its size is bound with the data).
-Program compile(std::string_view source, const std::map<std::string, std::int64_t>& dims = {});
+Program compile(std::string_view source, const std::map<std::string, std::int64_t>& dims = {}, Sizes sizes = Sizes::Now);
 
 // The other direction: a configuration as a program. camel_names first renames every tensor to a name the language accepts (X_Input -> XInput; the YAML then uses the same names) and returns
 // old -> new; to_program prints it. compile(to_program(c).source) is the same graph up to the numbering of the implicit nodes. What a program cannot say (backend, data, checkpoint, ordering-only
@@ -46,6 +46,6 @@ Emitted to_program(const ModelConfig& c);
 void carry_over(const ModelConfig& from, ModelConfig& to);
 
 // A model file of either kind: *.agree is a program, anything else YAML. Throws std::invalid_argument with the diagnostics of a program that does not compile.
-std::shared_ptr<ModelConfig> load_model(const std::string& path, const std::map<std::string, std::int64_t>& dims = {});
+std::shared_ptr<ModelConfig> load_model(const std::string& path, const std::map<std::string, std::int64_t>& dims = {}, Sizes sizes = Sizes::Now);
 
 }  // namespace logds::AGREE::lang

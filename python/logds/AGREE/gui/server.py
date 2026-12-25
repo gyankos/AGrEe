@@ -7,9 +7,12 @@ the server and what it starts besides stay off that core and its SMT siblings.
 
 The page (web/index.html, web/dist/app.js) sends JSON requests to /api; one long-lived agree_service answers them (program <-> model <-> YAML, checks, compilation). /api/run starts a process
 of its own for every run, so that a training run never blocks editing, and streams its lines (one per logged step). /api/machine asks machine_service.py (the simulated machine of the Hardware tab and
-the decision model); /api/probes runs the calibration and streams what every probe sets. Listens on 127.0.0.1 only.
+the decision model); /api/probes runs the calibration and streams what every probe sets. Listens on 127.0.0.1 unless --host says otherwise.
+
+With --follow EVENTS (what ide_on_browser starts, from C++ or Python) the page only watches: the dashboard shows the steps that the fitting process writes to EVENTS. Nothing is run or timed, and no
+core is measured or taken. A page opened from another machine (--host) gets the dashboard and nothing else: no program conversion, no files.
 """
-import argparse, json, mimetypes, os, pathlib, select, signal, socket, subprocess, sys, tempfile, threading, time, urllib.parse
+import argparse, ctypes, json, mimetypes, os, pathlib, select, signal, socket, subprocess, sys, tempfile, threading, time, urllib.parse, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -116,7 +119,18 @@ def fit(command, machine, work, report, quick, send, env):
             p.terminate(); p.wait()
 
 
-def handler(service, opened, base, machine, calibrate, trained, cores, training):
+class Watching:
+    """Stands for Cores and Training when the page only follows a model being fitted: nothing is measured or started."""
+    core = None
+
+    def describe(self):
+        return {"core": "-", "how": "watching a fit", "siblings": [], "rest": [], "shield": False, "governor": False, "warning": ""}
+
+    def stop(self):
+        pass
+
+
+def handler(service, opened, base, machine, calibrate, trained, cores, training, follow=None, host="127.0.0.1"):
     work = trained.parent; validate = [*calibrate[:2], str(pathlib.Path(calibrate[2]).with_name("validate_machine.py")), *calibrate[3:]]
     running = {}                                # the current run: /api/stop asks it to finish in order (by the pid it reports: inside the shield the process started here is sudo)
 
@@ -132,13 +146,37 @@ def handler(service, opened, base, machine, calibrate, trained, cores, training)
             self.end_headers(); self.wfile.write(body)
 
         def local(self):                       # requests of other sites (a page open in the same browser) are refused
-            host = self.headers.get("Host", "").rsplit(":", 1)[0]; origin = self.headers.get("Origin")
-            return host in ("127.0.0.1", "localhost") and (origin is None or origin.split("//")[-1].rsplit(":", 1)[0] in ("127.0.0.1", "localhost"))
+            named = self.headers.get("Host", "").rsplit(":", 1)[0]; origin = self.headers.get("Origin")
+            allowed = ("127.0.0.1", "localhost") if host == "127.0.0.1" else None      # --host: any name of this machine, but still only pages of this server
+            return (allowed is None or named in allowed) and (origin is None or origin.split("//")[-1].rsplit(":", 1)[0] == named or origin.split("//")[-1].rsplit(":", 1)[0] in ("127.0.0.1", "localhost"))
+
+        def here(self):                        # the request comes from this machine
+            return self.client_address[0].startswith("127.")
+
+        def followed(self):                    # the events written so far, then each new one, until the page goes away
+            self.send_response(200); self.send_header("Content-Type", "application/x-ndjson; charset=utf-8"); self.send_header("Connection", "close"); self.end_headers(); self.close_connection = True
+            try:
+                with open(follow, encoding="utf-8") as f:
+                    rest = ""
+                    while True:
+                        rest += f.read()
+                        *lines, rest = rest.split("\n")
+                        for line in lines:
+                            self.wfile.write((line + "\n").encode())
+                        self.wfile.flush()
+                        if select.select([self.connection], [], [], 0.2)[0] and not self.connection.recv(1, socket.MSG_PEEK):
+                            return
+            except OSError:
+                pass
 
         def do_GET(self):
             if not self.local():
                 return self.reply("{}", status=403)
             path = self.path.split("?")[0]
+            if follow and path == "/api/follow":
+                return self.followed()
+            if follow and not self.here() and path.startswith("/api/") and path not in ("/api/opened", "/api/cores"):
+                return self.reply("{}", status=403)
             if path == "/api/opened":
                 return self.reply(json.dumps(opened))
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
@@ -171,6 +209,8 @@ def handler(service, opened, base, machine, calibrate, trained, cores, training)
             if not self.local():
                 return self.reply("{}", status=403)
             request = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+            if follow and not (self.path == "/api" and self.here() and request.get("cmd") in ("catalog", "program", "model", "yaml", "compile")):      # watching: nothing runs
+                return self.reply('{"ok": false, "error": "this page only watches a model being fitted"}', status=403)
             if self.path == "/api/machine":
                 return self.reply(machine.ask(request))
             if self.path == "/api/stop":
@@ -243,17 +283,32 @@ def main():
     a.add_argument("--core", help="the core every timed job runs on: a cpu number, or auto to measure which physical core is the fastest (default: $LOGDS_TIMING_CPU, else the core chosen last time, else auto)")
     a.add_argument("--shield", action="store_true", default=None, help="isolate that core and its SMT siblings during every timed job, as SHIELD=1 (sudo)"); a.add_argument("--governor", action="store_true", default=None, help="performance governor on them meanwhile, as GOVERNOR=1 (sudo)")
     a.add_argument("--python", help="python with numpy, pandas, scikit-learn and torch, for the training of the decision model (default: $PYTHON, else this one)")
+    a.add_argument("--follow", help="events file of a model being fitted: watch only (ide_on_browser)"); a.add_argument("--host", default="127.0.0.1", help="address to listen on; other than 127.0.0.1 only with --follow")
+    a.add_argument("--open", action="store_true", help="open a web browser on the page")
     o = a.parse_args()
+    if o.host != "127.0.0.1" and not o.follow:
+        a.error("--host: the full editor runs programs and reads files, so it listens on 127.0.0.1 only")
+    if o.follow:                                    # ends with the process that is fitting
+        ctypes.CDLL(None).prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
     opened, base = {}, pathlib.Path.cwd()
     if o.file:
         base = pathlib.Path(o.file).resolve().parent
         opened = {"name": pathlib.Path(o.file).name, "text": pathlib.Path(o.file).read_text(encoding="utf-8"), "folder": str(base)}
     here, binary = pathlib.Path(__file__).resolve().parent, str(pathlib.Path(o.service).resolve())
     calibrate = [sys.executable, "-I", str(here.parent / "train_models/cost_model/kernel_descriptors/machine_sim/portable/calibrate_machine.py"), "--build", str(pathlib.Path(o.build or pathlib.Path(binary).parent).resolve())]
-    cores = Cores(o.core, o.shield, o.governor); cores.step_aside(); training = Training(cores, calibrate[-1], o.python or os.environ.get("PYTHON") or sys.executable)
+    if o.follow:
+        opened["follow"] = True; cores = training = Watching()
+    else:
+        cores = Cores(o.core, o.shield, o.governor); cores.step_aside(); training = Training(cores, calibrate[-1], o.python or os.environ.get("PYTHON") or sys.executable)
     trained = pathlib.Path(tempfile.mkdtemp(prefix="agree_model_")) / "trained.yaml"
-    s = ThreadingHTTPServer(("127.0.0.1", o.port), handler(Service(binary), opened, base, Service(o.python or os.environ.get("PYTHON") or sys.executable, "-I", str(here / "machine_service.py")), calibrate, trained, cores, training)); s.daemon_threads = True
-    d = cores.describe(); print(f"AGrEe editor: http://127.0.0.1:{s.server_address[1]}\ntimed jobs on core {d['core']} ({d['how']}){', shielded' if d['shield'] else ''}; editor on {d['rest'] or 'the same core'}{'. ' + d['warning'] if d['warning'] else ''}", flush=True)
+    s = ThreadingHTTPServer((o.host, o.port), handler(Service(binary), opened, base, Service(o.python or os.environ.get("PYTHON") or sys.executable, "-I", str(here / "machine_service.py")), calibrate, trained, cores, training, o.follow, o.host)); s.daemon_threads = True
+    d = cores.describe(); url = f"http://{'127.0.0.1' if o.host == '0.0.0.0' else o.host}:{s.server_address[1]}"
+    if o.follow:
+        print(f"AGrEe editor, watching the fit: {url}", flush=True)
+    else:
+        print(f"AGrEe editor: {url}\ntimed jobs on core {d['core']} ({d['how']}){', shielded' if d['shield'] else ''}; editor on {d['rest'] or 'the same core'}{'. ' + d['warning'] if d['warning'] else ''}", flush=True)
+    if o.open:
+        threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
     try:
         s.serve_forever()
     except KeyboardInterrupt:

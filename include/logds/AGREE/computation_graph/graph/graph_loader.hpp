@@ -15,6 +15,7 @@ public:
         : cfg_(std::move(cfg)), b_(std::move(backend)), builder_(std::move(builder)) {}
 
     std::unique_ptr<GradientTape<A>> load(bool optimize = false) {
+        bind_sizes();
         if (cfg_->grad_clip) builder_->set_grad_clip(*cfg_->grad_clip);   // before the operators: each one captures the policy when it is added
         for (auto& in : cfg_->inputs) {
             switch (in.kind) {
@@ -49,6 +50,36 @@ public:
         for (auto* v : {&cfg_->outputs, &cfg_->tracked}) for (auto& n : *v) builder_->keep(n);
         if (!cfg_->training.watch.empty()) builder_->keep(cfg_->training.watch);
         return builder_->build(optimize);
+    }
+    // The named sizes of parameters and states that were left open (Sizes::WithTheData): taken from `axes` and from every tensor that has cells - inputs, and parameters that were given (weights) -
+    // with the rule of the compliance check (bind_symbol). They are recorded in `axes`, so that the bound model serialises as a complete one.
+    void bind_sizes() {
+        auto open = [](const IntShape& s) { return std::find(s.begin(), s.end(), 0) != s.end(); };
+        if (std::none_of(cfg_->parameters.begin(), cfg_->parameters.end(), [&](const ParamSpec& p) { return open(p.shape); }) && std::none_of(cfg_->states.begin(), cfg_->states.end(), [&](const StateSpec& s) { return open(s.shape); })) return;
+        auto env = cfg_->axes;
+        auto take = [&](const Shape& names, IntShape got, bool sequence) {
+            if (sequence && !got.empty()) got.erase(got.begin());
+            if (got.size() != names.size()) return;                      // a wrong rank is reported where the tensor is bound
+            for (std::size_t i = 0; i < got.size(); ++i) if (auto* s = std::get_if<std::string>(&names[i])) bind_symbol(env, *s, got[i]);
+        };
+        auto look = [&](const std::string& name, const Shape& names, bool sequence) {
+            Shape any = names; if (sequence) any.insert(any.begin(), Dim{std::string("T")});
+            if (const TensorValue* t = external(name, Shape(any.size(), Dim{std::string("?")}))) take(names, t->shape, sequence);
+            else if (const auto d = cfg_->data.find(name); d != cfg_->data.end() && names.size() == 2) take(names, {static_cast<std::int64_t>(d->second.size()), static_cast<std::int64_t>(d->second.empty() ? 0 : d->second[0].size())}, false);
+        };
+        for (auto& i : cfg_->inputs) look(i.name, i.declared.empty() ? i.shape : i.declared, i.kind == InputKind::Sequence);
+        for (auto& p : cfg_->parameters) if (!p.declared.empty()) look(p.name, p.declared, false);
+        for (auto& s : cfg_->states) if (!s.declared.empty()) look(s.name, s.declared, false);
+        auto fill = [&](IntShape& shape, const Shape& declared, const std::string& who) {
+            for (std::size_t i = 0; i < shape.size(); ++i) if (shape[i] == 0) {
+                const auto& n = std::get<std::string>(declared.at(i)); const auto a = env.find(n);
+                if (a == env.end()) throw std::invalid_argument("the size of the axis '" + n + "' of '" + who + "' is not known (give it in `axes`, or load a tensor that has it)");
+                shape[i] = a->second;
+            }
+        };
+        for (auto& p : cfg_->parameters) fill(p.shape, p.declared, p.name);
+        for (auto& s : cfg_->states) fill(s.shape, s.declared, s.name);
+        cfg_->axes = env;
     }
     // the value a tensor was given by the caller or by a file (nullptr: neither); a file is read once
     const TensorValue* external(const std::string& name, const Shape& declared) const {

@@ -228,9 +228,9 @@ int main(int argc, char** argv) {
         std::shared_ptr<ModelConfig> cfg;
         if (!o.config.empty()) {
 #ifdef LOGDS_LANG
-            cfg = lang::load_model(o.config, o.dims);
+            cfg = lang::load_model(o.config, o.dims, Sizes::WithTheData);
 #else
-            cfg = ModelConfig::from_file(o.config);
+            cfg = ModelConfig::from_file(o.config, Sizes::WithTheData);
 #endif
             if (!o.data.empty()) for (auto& [k, v] : ModelConfig::from_file(o.data)->data) cfg->data[k] = v;
             for (auto& [k, v] : o.files) cfg->files[k] = v;
