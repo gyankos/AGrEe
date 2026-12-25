@@ -7,7 +7,7 @@ Expression notation is the preferred form and composes freely in a one-liner (`l
 |---|---|---|
 | `Y[i,k] := Σ_j A[i,j] B[j,k]`, any product of ≥2 indexed tensors | EinsteinSum | equation from the labels: summed labels vanish, the others stay in the order of the left-hand side (else first appearance) |
 | `A B` (plain 2-D tensors, juxtaposed) | EinsteinSum `ij,jk->ik`; `A B + C` with a bias `C` → Linear | – |
-| `Σ T`, `Σ_j T[i,j]`, `Π`, `max_i`, `min_i` (one tensor) | Aggregate SUM / PRODUCT / MAX / MIN | `retained_axes` = the axes whose label is not reduced; no label = all axes |
+| `Σ T`, `Σ_j T[i,j]`, `Π`, `max _i`, `min _i` (a space: `max_i` is a name) (one tensor) | Aggregate SUM / PRODUCT / MAX / MIN | `retained_axes` = the axes whose label is not reduced; no label = all axes |
 | `A + B + …` | CellWiseSum | – |
 | `A ⊙ B ⊙ …`, `A · B` (tensors) | HadamardProduct | – |
 | `A + s`, `A - s`, `s - A`, `A · s`, `A / s`, `-A` (s a number or an `int`/`float` constant) | ScalarAlgebra ADD / SUB / MUL | `scalar`, `lhs` (`A / s` is MUL by 1/s; `-A` is MUL by −1) |

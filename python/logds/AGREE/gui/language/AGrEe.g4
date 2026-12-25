@@ -54,8 +54,8 @@ indexItem    : ident ((PLUS | MINUS) INT)? | INT ;
 sliceSpec    : INT? ':' INT? ;
 
 atom         : number                                          # Num
+             | ident '(' NL* callArgs? NL* ')'                 # Call        // Name(T1,...,Tn; param=value, ...); listed before Name so `ReLU(A)` is a call (a declared tensor followed by a parenthesis is a product, decided when lowering)
              | ident                                           # Name
-             | ident '(' NL* callArgs? NL* ')'                 # Call        // Name(T1,...,Tn; param=value, ...)
              | fn atom                                         # MathFn      // ln x, log₂ x, tanh x : one argument
              | SQRT atom                                       # Sqrt
              | SQRT '{' expr '}'                               # Sqrt

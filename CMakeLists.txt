@@ -194,7 +194,7 @@ target_compile_definitions(logds_deps INTERFACE NUMCPP_NO_USE_BOOST)   # NumCpp 
 # under src/ and goes into one static library; operators / losses / optimisers / JIT kernels are header-only templates.
 # ---------------------------------------------------------------------------------------------------------------------
 file(GLOB_RECURSE LOGDS_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
-list(FILTER LOGDS_SOURCES EXCLUDE REGEX "/src/(examples|python)/")
+list(FILTER LOGDS_SOURCES EXCLUDE REGEX "/src/(examples|python|language)/")   # src/language: the program language, its own library (logds_lang) below
 if(NOT LOGDS_WITH_TORCH)
   list(FILTER LOGDS_SOURCES EXCLUDE REGEX "torch_backend\\.cpp$")
 endif()
@@ -241,6 +241,30 @@ endif()
 target_include_directories(logds_agree PUBLIC include)
 target_include_directories(logds_agree PRIVATE src)   # Highway re-includes csf_simd.cpp once per target (HWY_TARGET_INCLUDE is relative to src/)
 target_link_libraries(logds_agree PUBLIC logds_deps)
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The program language (gui/language/AGrEe.g4): ANTLR 4.13.2 C++ runtime (submodules/antlr4, else third_party/antlr4) + the parser generated from the grammar
+# (src/language/gen, regenerate with scripts/gen_language.sh) + the lowering of expressions to a ModelConfig.
+# ---------------------------------------------------------------------------------------------------------------------
+set(_antlr_rt "${CMAKE_CURRENT_SOURCE_DIR}/submodules/antlr4/runtime/Cpp/runtime/src")
+if(NOT EXISTS "${_antlr_rt}/antlr4-runtime.h")
+  set(_antlr_rt "${LOGDS_THIRD_PARTY}/antlr4/runtime/Cpp/runtime/src")
+endif()
+if(EXISTS "${_antlr_rt}/antlr4-runtime.h")
+  file(GLOB_RECURSE _antlr_src CONFIGURE_DEPENDS "${_antlr_rt}/*.cpp")
+  add_library(antlr4_runtime STATIC ${_antlr_src})
+  target_include_directories(antlr4_runtime SYSTEM PUBLIC "${_antlr_rt}")
+  target_compile_definitions(antlr4_runtime PUBLIC ANTLR4CPP_STATIC)
+  target_compile_options(antlr4_runtime PRIVATE -w)
+  add_library(logds_lang STATIC src/language/lower.cpp src/language/gen/AGrEeLexer.cpp src/language/gen/AGrEeParser.cpp src/language/gen/AGrEeVisitor.cpp src/language/gen/AGrEeBaseVisitor.cpp
+              src/language/gen/AGrEeListener.cpp src/language/gen/AGrEeBaseListener.cpp)
+  target_link_libraries(logds_lang PUBLIC logds_agree antlr4_runtime)
+  set_source_files_properties(src/language/gen/AGrEeLexer.cpp src/language/gen/AGrEeParser.cpp PROPERTIES COMPILE_OPTIONS "-w")
+  logds_apply_cxx_standard(logds_lang)
+  set(LOGDS_HAVE_LANG ON)
+else()
+  message(STATUS "[logds] program language disabled: submodules/antlr4 not checked out (git submodule update --init submodules/antlr4)")
+endif()
 # optional Intel MKL sparse BLAS route (cmake -DLOGDS_MKL_ROOT=<prefix containing include/mkl.h and lib/libmkl_rt.so.3>)
 if(LOGDS_MKL_ROOT AND EXISTS "${LOGDS_MKL_ROOT}/include/mkl_spblas.h")
   target_compile_definitions(logds_agree PUBLIC LOGDS_WITH_MKL)
@@ -311,6 +335,11 @@ if(LOGDS_BUILD_TESTS)
   add_subdirectory(submodules/catch2)
   include(Catch)
   add_executable(logds_tests tests/test_merge.cpp tests/test_proposals.cpp tests/test_grad_clip.cpp tests/test_inplace.cpp tests/test_einsum.cpp tests/test_coo.cpp tests/test_equation.cpp tests/test_cart.cpp tests/test_dense_fused.cpp tests/test_tape.cpp tests/test_gbm.cpp tests/test_layouts.cpp tests/test_layout_ops.cpp tests/test_machine.cpp tests/test_index_sketch.cpp tests/test_experts_binary.cpp tests/test_plan.cpp tests/test_model_config.cpp tests/test_query_class.cpp tests/test_plan_phases.cpp tests/test_plan_mimic.cpp tests/test_equation_canon.cpp tests/test_route_index.cpp tests/test_cycles.cpp tests/test_language_prereqs.cpp)
+  if(LOGDS_HAVE_LANG)
+    target_sources(logds_tests PRIVATE tests/test_language.cpp)
+    target_link_libraries(logds_tests PRIVATE logds_lang)
+    target_compile_definitions(logds_tests PRIVATE LOGDS_LANG_EXAMPLES="${CMAKE_CURRENT_SOURCE_DIR}/python/logds/AGREE/gui/language/examples")
+  endif()
   target_link_libraries(logds_tests PRIVATE logds_agree Catch2::Catch2WithMain MKL::MKL)
   if(LOGDS_WITH_TORCH)
     target_sources(logds_tests PRIVATE tests/test_torch_backend.cpp tests/test_coo_torch.cpp)   # Backend<torch::Tensor> against the std backend (+ JIT on torch tensors)

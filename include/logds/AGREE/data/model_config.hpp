@@ -86,6 +86,9 @@ struct ModelConfig {
     std::optional<LoopConfig> loop;     // YAML `loop:` (absent = the defaults of LoopConfig)
     std::vector<std::string> record;    // nodes whose output is kept at every step (recurrence)
     std::vector<LossSpec> losses;
+    std::vector<std::string> minimize;   // program language `out: AdamW(loss)`: nodes whose value is minimised (the gradient of their sum is 1 at every cell)
+    std::vector<std::string> outputs;    // program language `out: name`: tensors returned
+    std::vector<std::string> tracked;    // program language `track:`: tensors whose values are logged across steps
     OptimizerSpec optimizer;
     TrainingSpec training;
     std::optional<GradClip> grad_clip;   // YAML `grad_clip`: absent = the tape's default policy (GradClip{}: contribution 2, node 5)

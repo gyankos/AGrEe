@@ -62,6 +62,8 @@ public:
         for (std::size_t step = start; step < T.steps; ++step) {
             tape->forward(feed);
             for (auto& l : losses) { if (l.has_target) tape->add_loss(l.node, l.fn, l.target); else tape->add_loss(l.node, l.fn); }
+            for (const auto& node : cfg_->minimize)   // a node to minimise: dL/dnode = 1 at every cell
+                tape->add_loss(node, LossFn<A>([](const A& pred, const A*, const Backend<A>& b) { return b.ones_like(pred); }));
             tape->backward();
             const double raw_norm = opt->clip_grad_and_step(T.max_norm);
             if (T.log_every && (step % T.log_every == 0 || step + 1 == T.steps)) {

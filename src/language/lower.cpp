@@ -1,0 +1,628 @@
+// lower.cpp - parse tree of an AGrEe program -> ModelConfig (see program.hpp, gui/language/NOTATION.md).
+#include "logds/AGREE/language/program.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <format>
+#include <limits>
+#include <optional>
+#include <set>
+#include <magic_enum/magic_enum.hpp>
+#include "logds/AGREE/utilities/catalog.hpp"
+#include "gen/AGrEeLexer.h"
+#include "gen/AGrEeParser.h"
+
+namespace logds::AGREE::lang {
+namespace {
+
+using P = AGrEeParser;
+using antlr4::tree::TerminalNode;
+using Labels = std::vector<std::string>;
+
+struct CompileError {
+    Diagnostic d;
+};
+
+// the value of a sub-expression: a graph node (with its axis labels when known) or a compile-time number
+struct Val {
+    bool scalar = false;
+    double s = 0;
+    std::string node;
+    std::optional<Labels> labels;   // "" = an axis without a name
+    bool indexed = false;           // the use carried an explicit index list (T[i,j])
+    bool is_state = false;
+};
+
+class Lowerer {
+public:
+    Lowerer(const std::map<std::string, std::int64_t>& dims, std::vector<Diagnostic>& diags) : dims_(dims), diags_(diags) {
+        for (auto& e : Catalog::instance().entries()) {
+            by_name_[e.name] = e;
+            for (auto& a : e.aliases) by_name_[a] = e;
+        }
+        cfg_ = std::make_shared<ModelConfig>();
+    }
+    std::shared_ptr<ModelConfig> cfg() { return cfg_; }
+
+    void program(P::ProgramContext* ctx) {
+        name_ = ctx->name->getText();
+        guard([&] { if (ctx->inSec()) inSec(ctx->inSec()); });
+        guard([&] { if (ctx->parSec()) for (auto* d : ctx->parSec()->parDecl()) guard([&] { parDecl(d, false); }); });
+        guard([&] { if (ctx->statesSec()) for (auto* d : ctx->statesSec()->parDecl()) guard([&] { parDecl(d, true); }); });
+        body(ctx->body());
+        if (ctx->outSec()) outSec(ctx->outSec());
+        if (ctx->trainingSec()) guard([&] { training(ctx->trainingSec()); });
+    }
+    std::string name_;
+
+private:
+    const std::map<std::string, std::int64_t>& dims_;
+    std::vector<Diagnostic>& diags_;
+    std::shared_ptr<ModelConfig> cfg_;
+    std::map<std::string, CatalogEntry> by_name_;
+    std::map<std::string, Val> env_;
+    std::set<std::string> node_names_;
+    std::map<std::string, std::string> producer_;   // state -> the node that refills it
+    std::set<std::string> sequences_;
+    int counter_ = 0;
+    struct LoopCtx { bool fixpoint; int steps; double tol; };
+    std::vector<LoopCtx> loops_;
+    bool loop_seen_ = false;
+
+    // ------------------------------------------------------------------------------------------------------------ diagnostics
+    [[noreturn]] void fail(antlr4::ParserRuleContext* c, const std::string& msg) { throw CompileError{{static_cast<int>(c->getStart()->getLine()), static_cast<int>(c->getStart()->getCharPositionInLine()), msg}}; }
+    template <class F> void guard(F&& f) {
+        try { f(); } catch (const CompileError& e) { diags_.push_back(e.d); }
+    }
+    static std::string text(antlr4::tree::ParseTree* t) { return t->getText(); }
+    static double num(P::NumberContext* n) { return std::stod(n->getText()); }
+    static double snum(P::SignedNumContext* n) { return (n->MINUS() ? -1.0 : 1.0) * num(n->number()); }
+
+    // ------------------------------------------------------------------------------------------------------------ nodes
+    std::string fresh(const std::string* hint) {
+        if (hint && !node_names_.count(*hint) && !env_.count(*hint)) return *hint;
+        std::string n;
+        do n = std::format("_n{}", ++counter_); while (node_names_.count(n) || env_.count(n));
+        return n;
+    }
+    Val make(const std::string& type, std::vector<std::string> inputs, OpParams params, std::optional<Labels> labels, const std::string* hint) {
+        OpSpec op; op.type = type; op.name = fresh(hint); op.inputs = std::move(inputs); op.params = std::move(params);
+        node_names_.insert(op.name); cfg_->operations.push_back(op);
+        Val v; v.node = op.name; v.labels = std::move(labels); return v;
+    }
+    static std::vector<std::string> nodes_of(const std::vector<Val>& vs) { std::vector<std::string> r; for (auto& v : vs) r.push_back(v.node); return r; }
+    Val tensorArg(antlr4::ParserRuleContext* c, const Val& v, const char* what) { if (v.scalar) fail(c, std::string(what) + ": a tensor is needed here, got a number"); return v; }
+    // a scalar as a tensor is not possible: operators that take numbers (ScalarAlgebra, Filter, Clip) get them as parameters
+    Val scale(const Val& t, double k, const std::string* hint) {
+        return make("ScalarAlgebra", {t.node}, {{"mode", "MUL"}, {"scalar", k}, {"lhs", true}}, t.labels, hint);
+    }
+    Val shift(const Val& t, double k, const std::string* hint) {
+        return make("ScalarAlgebra", {t.node}, {{"mode", "ADD"}, {"scalar", k}, {"lhs", true}}, t.labels, hint);
+    }
+    // the last node made takes the assigned name when it is still implicit (no identity node is needed)
+    Val adopt(Val v, const std::string& name) {
+        if (!v.scalar && v.node.rfind("_n", 0) == 0 && !cfg_->operations.empty() && cfg_->operations.back().name == v.node && !node_names_.count(name)) {
+            node_names_.erase(v.node); cfg_->operations.back().name = name; node_names_.insert(name); v.node = name; return v;
+        }
+        return materialize(v, name);
+    }
+    // the value under a given name: an alias needs no node; an existing node gets an identity under the new name
+    Val materialize(const Val& v, const std::string& name) {
+        if (v.scalar) return v;
+        if (v.node == name) return v;
+        return scale(v, 1.0, &name);
+    }
+
+    // ------------------------------------------------------------------------------------------------------------ declarations
+    Dim dim_of(P::DimContext* d, bool need_number, Labels& labels) {
+        if (d->INT()) { labels.push_back(""); return static_cast<std::int64_t>(std::stoll(d->INT()->getText())); }
+        const std::string n = d->ident()->getText(); labels.push_back(n);
+        if (auto it = dims_.find(n); it != dims_.end()) return it->second;
+        if (need_number) fail(d, std::format("the size of the axis '{}' is not known (give it in the dimensions)", n));
+        return n;
+    }
+    void inSec(P::InSecContext* c) {
+        for (auto* d : c->tensorDecl()) guard([&] {
+            InputSpec in; in.name = d->name->getText(); Labels labels;
+            if (auto* sh = d->shape(); sh->INT_T() || sh->FLOAT_T()) in.shape = {};
+            else for (auto* x : sh->dim()) in.shape.push_back(dim_of(x, false, labels));
+            const bool seq = d->SEQUENCE() != nullptr;
+            if (seq) {
+                if (in.shape.empty()) fail(d, "a sequence needs a leading time axis");
+                in.shape.erase(in.shape.begin()); labels.erase(labels.begin());      // the shape of ONE step
+                in.kind = InputKind::Sequence; in.requires_grad = d->GRAD() != nullptr; sequences_.insert(in.name);
+            }
+            declare(d, in.name, Val{false, 0, in.name, labels});
+            cfg_->inputs.push_back(std::move(in));
+        });
+    }
+    void declare(antlr4::ParserRuleContext* c, const std::string& name, Val v) {
+        if (env_.count(name)) fail(c, std::format("'{}' is already declared", name));
+        node_names_.insert(name); env_[name] = std::move(v);
+    }
+    void parDecl(P::ParDeclContext* d, bool state) {
+        const std::string name = d->name->getText(); Labels labels; IntShape shape;
+        if (!(d->shape()->INT_T() || d->shape()->FLOAT_T()))
+            for (auto* x : d->shape()->dim()) shape.push_back(std::get<std::int64_t>(dim_of(x, true, labels)));
+        InitSpec init;
+        if (d->RAND()) { init.type = "randn"; if (d->seed) init.seed = static_cast<std::uint32_t>(std::stoul(d->seed->getText())); if (d->scale) init.scale = num(d->scale); }
+        Val v; v.node = name; v.labels = labels; v.is_state = state;
+        declare(d, name, v);
+        if (state) { StateSpec s; s.name = name; s.shape = shape; s.init = init; cfg_->states.push_back(s); }
+        else { ParamSpec p; p.name = name; p.shape = shape; p.init = init; p.requires_grad = d->GRADLESS() == nullptr; cfg_->parameters.push_back(p); }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------ body and loops
+    void body(P::BodyContext* b) {
+        for (auto* st : b->statement()) guard([&] {
+            if (st->loop()) loop(st->loop());
+            else if (st->assignment()) assignment(st->assignment());
+            else { Val v = expr(st->expr(), nullptr); (void)v; }      // an implicit node
+        });
+    }
+    void loop(P::LoopContext* l) {
+        LoopCtx lc{l->FIXPOINT() != nullptr, 1, -1};
+        if (l->TOL()) lc.tol = num(l->number());
+        if (l->FOR()) lc.steps = std::stoi(l->INT()->getText());          // <= 0: the length of the sequence inputs
+        if (l->DO()) lc.steps = 1;                                         // `do steps` is steps = 1
+        if (!loop_seen_) {
+            LoopConfig cfgl; cfgl.mode = lc.fixpoint ? LoopMode::FixedPoint : LoopMode::Recurrence;
+            cfgl.warm_start = l->WARM_START() != nullptr; cfgl.throw_if_not_converged = l->THROW() != nullptr;
+            if (!lc.fixpoint) cfgl.steps = lc.steps;
+            cfg_->loop = cfgl; loop_seen_ = true;
+        }
+        loops_.push_back(lc);
+        body(l->body());
+        loops_.pop_back();
+    }
+    // `h[t] := expr` refills the state h (the producer is a node named h_next); `Y[i,k] := expr` names the axes (a different order is a Permute)
+    void assignment(P::AssignmentContext* a) {
+        auto* lhs = a->lhs(); const std::string name = lhs->ident()->getText();
+        std::optional<Labels> out_labels; bool timed = false;
+        for (auto* il : lhs->indexList()) {
+            if (is_time(il)) { timed = true; continue; }
+            Labels ls; for (auto* it : il->indexItem()) { if (!it->ident()) fail(il, "an index of the left-hand side must be a name"); ls.push_back(it->ident()->getText()); }
+            out_labels = ls;
+        }
+        if (timed) {
+            if (loops_.empty()) fail(lhs, "a time index needs an enclosing loop");
+            auto it = env_.find(name);
+            if (it == env_.end() || !it->second.is_state) fail(lhs, std::format("'{}[t]' needs a declaration of '{}' in states:", name, name));
+            std::string pname = name + "_next"; int k = 1; while (node_names_.count(pname) || env_.count(pname)) pname = std::format("{}_next{}", name, ++k);
+            Val v = expr(a->expr(), &pname);
+            tensorArg(a, v, "state update");
+            v = materialize(v, pname);
+            if (!producer_.count(name)) {
+                FeedbackSpec fb; fb.state = name; fb.producer = v.node; const auto& lc = loops_.back();
+                fb.delay = lc.fixpoint ? 0 : 1; fb.steps = lc.fixpoint ? -1 : lc.steps; fb.tol = lc.tol;
+                cfg_->feedbacks.push_back(fb);
+            } else fail(lhs, std::format("the state '{}' is already updated", name));
+            producer_[name] = v.node; return;
+        }
+        if (env_.count(name)) fail(lhs, std::format("'{}' is already defined", name));
+        Val v = expr(a->expr(), out_labels ? nullptr : &name);
+        if (v.scalar) { v.node.clear(); env_[name] = v; return; }      // a number: a compile-time constant
+        if (out_labels && v.labels) {
+            if (out_labels->size() != v.labels->size()) fail(lhs, std::format("'{}' has {} axes, the expression {}", name, out_labels->size(), v.labels->size()));
+            if (*out_labels != *v.labels) {
+                IntShape perm; for (auto& l : *out_labels) { auto p = std::find(v.labels->begin(), v.labels->end(), l); if (p == v.labels->end()) fail(lhs, std::format("the axis '{}' is not in the expression", l)); perm.push_back(p - v.labels->begin()); }
+                v = make("Permute", {v.node}, {{"permutation", perm}}, *out_labels, &name);
+            } else v = adopt(v, name);
+        } else {
+            v = materialize(v, name); if (out_labels) v.labels = out_labels;
+        }
+        v.node = v.node.empty() ? name : v.node; env_[name] = v;
+    }
+    static bool is_time(P::IndexListContext* il) {
+        return il->indexItem().size() == 1 && !il->sliceSpec() && il->indexItem(0)->ident() && il->indexItem(0)->ident()->getText() == "t";
+    }
+
+    // ------------------------------------------------------------------------------------------------------------ expressions
+    Val expr(P::ExprContext* c, const std::string* hint) {
+        if (auto* ite = dynamic_cast<P::IfThenElseContext*>(c)) {
+            Val cnd = tensorArg(c, expr(ite->cond, nullptr), "if"), a = tensorArg(c, expr(ite->a, nullptr), "then"), b = tensorArg(c, expr(ite->b, nullptr), "else");
+            return make("Where", {cnd.node, a.node, b.node}, {}, a.labels, hint);
+        }
+        return impl(dynamic_cast<P::PlainContext*>(c)->implExpr(), hint);
+    }
+    static std::string sub_text(P::SubContext* s) { return s ? s->getText().substr(1) : ""; }       // "_P" -> "P"; "_{0.1}" keeps the braces
+    static std::string strip(std::string t) { if (!t.empty() && t.front() == '{') t = t.substr(1, t.size() - 2); return t; }
+    Val impl(P::ImplExprContext* c, const std::string* hint) {
+        if (!c->IMPL()) return orE(c->orExpr(), hint);
+        Val a = tensorArg(c, orE(c->orExpr(), nullptr), "implication"), b = tensorArg(c, impl(c->implExpr(), nullptr), "implication");
+        const std::string m = strip(sub_text(c->sub()));
+        const std::string mode = (m == "G") ? "Goedel" : "Lukasiewicz";
+        return make("FuzzyImplication", {a.node, b.node}, {{"mode", mode}}, a.labels, hint);
+    }
+    // operands and operators of a left-associative chain, in source order
+    template <class Operand> struct Chain { std::vector<Operand*> operands; std::vector<std::pair<size_t, P::SubContext*>> ops; };
+    template <class Operand> Chain<Operand> chain(antlr4::ParserRuleContext* c) {
+        Chain<Operand> r; P::SubContext* pending = nullptr; size_t pending_type = 0; bool have = false;
+        for (auto* ch : c->children) {
+            if (auto* t = dynamic_cast<TerminalNode*>(ch)) { if (t->getSymbol()->getType() != P::NL) { if (have) r.ops.push_back({pending_type, pending}); pending_type = t->getSymbol()->getType(); pending = nullptr; have = true; } }
+            else if (auto* s = dynamic_cast<P::SubContext*>(ch)) pending = s;
+            else if (auto* o = dynamic_cast<Operand*>(ch)) r.operands.push_back(o);
+        }
+        if (have) r.ops.push_back({pending_type, pending});
+        return r;
+    }
+    Val binary_logic(antlr4::ParserRuleContext* c, std::vector<Val> vals, const std::vector<std::pair<size_t, P::SubContext*>>& ops, bool is_or, const std::string* hint) {
+        Val acc = tensorArg(c, vals[0], "logic");
+        for (size_t i = 1; i < vals.size(); ++i) {
+            Val b = tensorArg(c, vals[i], "logic"); const auto [tok, sub] = ops[i - 1]; const std::string m = strip(sub_text(sub));
+            const std::string* h = (i + 1 == vals.size()) ? hint : nullptr;
+            if (tok == P::LAND) acc = make("LukasiewiczAnd", {acc.node, b.node}, {}, acc.labels, h);
+            else if (tok == P::LOR) { OpParams p; if (!m.empty()) { try { p.set("eps", std::stod(m)); } catch (...) { fail(c, "⊕_ε: ε must be a number"); } } acc = make("LukasiewiczOr", {acc.node, b.node}, p, acc.labels, h); }
+            else if (tok == P::TAND || tok == P::TOR) acc = make("AlternativeFuzzy", {acc.node, b.node}, {{"t_norm", m == "G" ? "Goedel" : "Product"}, {"op_type", is_or ? "OR" : "AND"}}, acc.labels, h);
+            else if (m == "P") acc = make(is_or ? "ProductOr" : "ProductAnd", {acc.node, b.node}, {}, acc.labels, h);
+            else if (m == "G") acc = make(is_or ? "GoedelOr" : "GoedelAnd", {acc.node, b.node}, {}, acc.labels, h);
+            else if (m.empty()) acc = make("Logical", {acc.node, b.node}, {{"mode", is_or ? "or" : "and"}}, acc.labels, h);
+            else fail(c, std::format("unknown subscript '{}' (P: product, G: Gödel)", m));
+        }
+        return acc;
+    }
+    Val orE(P::OrExprContext* c, const std::string* hint) {
+        if (c->andExpr().size() == 1) return andE(c->andExpr(0), hint);
+        auto ch = chain<P::AndExprContext>(c); std::vector<Val> v; for (auto* o : ch.operands) v.push_back(andE(o, nullptr));
+        return binary_logic(c, v, ch.ops, true, hint);
+    }
+    Val andE(P::AndExprContext* c, const std::string* hint) {
+        if (c->cmpExpr().size() == 1) return cmp(c->cmpExpr(0), hint);
+        auto ch = chain<P::CmpExprContext>(c); std::vector<Val> v; for (auto* o : ch.operands) v.push_back(cmp(o, nullptr));
+        return binary_logic(c, v, ch.ops, false, hint);
+    }
+    Val cmp(P::CmpExprContext* c, const std::string* hint) {
+        if (!c->cmpOp()) return add(c->addExpr(0), hint);
+        Val a = add(c->addExpr(0), nullptr), b = add(c->addExpr(1), nullptr);
+        std::string mode = c->cmpOp()->getText();
+        static const std::map<std::string, std::string> canon = {{"≥", ">="}, {"\\ge", ">="}, {"≤", "<="}, {"\\le", "<="}, {"≠", "!="}, {"\\ne", "!="}, {"==", "="}};
+        if (auto k = canon.find(mode); k != canon.end()) mode = k->second;
+        OpParams p; p.set("mode", mode);
+        if (c->sub()) { try { p.set("temperature", std::stod(strip(sub_text(c->sub())))); } catch (...) { fail(c, "the temperature must be a number"); } }
+        if (a.scalar && b.scalar) fail(c, "a comparison of two numbers is not a tensor");
+        if (!a.scalar && b.scalar) { p.set("constant", b.s); return make("Filter", {a.node}, p, a.labels, hint); }
+        if (a.scalar && !b.scalar) {                                               // c < T  ==  T > c
+            static const std::map<std::string, std::string> flip = {{">", "<"}, {">=", "<="}, {"<", ">"}, {"<=", ">="}, {"=", "="}, {"!=", "!="}};
+            p.set("mode", flip.at(mode)); p.set("constant", a.s); return make("Filter", {b.node}, p, b.labels, hint);
+        }
+        Val neg = scale(b, -1.0, nullptr); Val diff = make("CellWiseSum", {a.node, neg.node}, {}, a.labels, nullptr);   // A > B  ==  A - B > 0
+        p.set("constant", 0.0); return make("Filter", {diff.node}, p, a.labels, hint);
+    }
+    Val add(P::AddExprContext* c, const std::string* hint) {
+        if (c->mulExpr().size() == 1) return mul(c->mulExpr(0), hint);
+        auto ch = chain<P::MulExprContext>(c); std::vector<Val> terms; std::vector<double> sign{1.0};
+        for (auto& o : ch.ops) sign.push_back(o.first == P::MINUS ? -1.0 : 1.0);
+        double k = 0; std::vector<Val> tensors; std::optional<Labels> labels;
+        for (size_t i = 0; i < ch.operands.size(); ++i) {
+            Val v = mul(ch.operands[i], nullptr);
+            if (v.scalar) k += sign[i] * v.s;
+            else { if (!labels) labels = v.labels; tensors.push_back(sign[i] < 0 ? scale(v, -1.0, nullptr) : v); }
+        }
+        if (tensors.empty()) { Val r; r.scalar = true; r.s = k; return r; }
+        const bool last_k = k != 0;
+        Val sum = tensors.size() == 1 ? tensors[0] : make("CellWiseSum", nodes_of(tensors), {}, labels, last_k ? nullptr : hint);
+        return last_k ? shift(sum, k, hint) : sum;
+    }
+    Val mul(P::MulExprContext* c, const std::string* hint) {
+        if (c->prodExpr().size() == 1) return prod(c->prodExpr(0), hint, {});
+        auto ch = chain<P::ProdExprContext>(c); double k = 1; std::vector<Val> tensors; std::optional<Labels> labels;
+        for (size_t i = 0; i < ch.operands.size(); ++i) {
+            Val v = prod(ch.operands[i], nullptr, {});
+            const bool div = i > 0 && ch.ops[i - 1].first == P::DIV;
+            if (v.scalar) { if (div && v.s == 0) fail(c, "division by zero"); k *= div ? 1.0 / v.s : v.s; }
+            else { if (div) fail(c, "a tensor cannot be a divisor (no elementwise division node)"); if (!labels) labels = v.labels; tensors.push_back(v); }
+        }
+        if (tensors.empty()) { Val r; r.scalar = true; r.s = k; return r; }
+        const bool scaled = k != 1;
+        Val h = tensors.size() == 1 ? tensors[0] : make("HadamardProduct", nodes_of(tensors), {}, labels, scaled ? nullptr : hint);
+        return scaled ? scale(h, k, hint) : h;
+    }
+
+    // ---- products: juxtaposition = matrix / einsum product; Σ over labels turns it into an EinsteinSum
+    static char letter(size_t i) { return i < 26 ? static_cast<char>('a' + i) : static_cast<char>('A' + (i - 26)); }
+    Val prod(P::ProdExprContext* c, const std::string* hint, const std::set<std::string>& summed) {
+        if (c->unaryExpr().size() == 1 && summed.empty()) return unary(c->unaryExpr(0), hint);     // one factor: it takes the name itself
+        std::vector<Val> f; for (auto* u : c->unaryExpr()) f.push_back(unary(u, nullptr));
+        return combine(c, std::move(f), hint, summed);
+    }
+    Val combine(antlr4::ParserRuleContext* c, std::vector<Val> f, const std::string* hint, const std::set<std::string>& summed) {
+        double k = 1; std::vector<Val> t;
+        for (auto& v : f) { if (v.scalar) k *= v.s; else t.push_back(v); }
+        if (t.empty()) { if (!summed.empty()) fail(c, "Σ over a number"); Val r; r.scalar = true; r.s = k; return r; }
+        const bool scaled = k != 1;
+        if (t.size() == 1) {
+            if (!summed.empty()) return t[0];                        // the caller aggregates
+            return scaled ? scale(t[0], k, hint) : t[0];
+        }
+        const bool any_indexed = std::any_of(t.begin(), t.end(), [](const Val& v) { return v.indexed; });
+        std::vector<Labels> ls; Labels out;
+        if (any_indexed) {                                           // index notation: the labels are the contraction pattern
+            for (auto& v : t) { if (!v.labels || std::any_of(v.labels->begin(), v.labels->end(), [](const std::string& s) { return s.empty(); })) fail(c, "every factor of an index-notation product needs named axes"); ls.push_back(*v.labels); }
+            for (auto& l : ls) for (auto& x : l) if (!summed.count(x) && std::find(out.begin(), out.end(), x) == out.end()) out.push_back(x);
+            for (auto& s : summed) if (std::none_of(ls.begin(), ls.end(), [&](const Labels& l) { return std::find(l.begin(), l.end(), s) != l.end(); })) fail(c, std::format("the axis '{}' of Σ is not in the product", s));
+        } else {                                                     // plain juxtaposition: a matrix chain, the last axis of a factor meets the first of the next
+            size_t next = 0;
+            for (size_t i = 0; i < t.size(); ++i) {
+                if (!t[i].labels) fail(c, "the rank of a factor is unknown: write the axes (A[i,j] B[j,k]) or call EinsteinSum");
+                const size_t r = t[i].labels->size(); if (r == 0 || r > 2) fail(c, "plain juxtaposition is the matrix product of vectors and matrices: use index notation for higher ranks");
+                Labels l;
+                for (size_t a = 0; a < r; ++a) l.push_back((a == 0 && i > 0) ? ls.back().back() : std::string(1, letter(next++)));
+                ls.push_back(l);
+            }
+            if (!summed.empty()) fail(c, "inside Σ_j write the factors with their axes: Σ_j A[i,j] B[j,k]");
+            if (ls.front().size() == 2) out.push_back(ls.front().front());
+            if (ls.back().size() == 2) out.push_back(ls.back().back());
+            if (ls.size() == 2 && ls[0].size() == 1 && ls[1].size() == 1) out.clear();      // vector . vector
+        }
+        std::map<std::string, char> code; size_t n = 0;
+        auto enc = [&](const std::string& s) { auto it = code.find(s); if (it == code.end()) it = code.emplace(s, letter(n++)).first; return it->second; };
+        std::string eq;
+        for (size_t i = 0; i < ls.size(); ++i) { if (i) eq += ','; for (auto& x : ls[i]) eq += enc(x); }
+        eq += "->"; for (auto& x : out) eq += enc(x);
+        std::optional<Labels> out_named = any_indexed ? std::optional<Labels>(out) : std::nullopt;
+        if (!any_indexed) { Labels nl; if (t.front().labels->size() == 2) nl.push_back((*t.front().labels)[0]); if (t.back().labels->size() == 2) nl.push_back((*t.back().labels)[1]); if (t.size() == 2 && t[0].labels->size() == 1 && t[1].labels->size() == 1) nl.clear(); out_named = nl; }
+        Val e = make("EinsteinSum", nodes_of(t), {{"equation", eq}}, out_named, scaled ? nullptr : hint);
+        e.indexed = false;
+        return scaled ? scale(e, k, hint) : e;
+    }
+
+    Val unary(P::UnaryExprContext* c, const std::string* hint) {
+        if (auto* n = dynamic_cast<P::NegContext*>(c)) {
+            Val v = unary(n->unaryExpr(), nullptr);
+            if (v.scalar) { v.s = -v.s; return v; }
+            return scale(v, -1.0, hint);
+        }
+        if (auto* n = dynamic_cast<P::NotContext*>(c)) {
+            Val v = tensorArg(c, unary(n->unaryExpr(), nullptr), "¬");
+            return make("Logical", {v.node}, {{"mode", "not"}}, v.labels, hint);
+        }
+        if (auto* r = dynamic_cast<P::ReduceContext*>(c)) return reduce(r, hint);
+        return power(dynamic_cast<P::PowerContext*>(c)->powExpr(), hint);
+    }
+    Val reduce(P::ReduceContext* c, const std::string* hint) {
+        auto* rd = c->reducer(); std::vector<std::string> names; std::vector<int> ints;
+        if (auto* ax = c->axes()) {
+            auto take = [&](P::IdentContext* id, TerminalNode* n) { if (id) names.push_back(id->getText()); else ints.push_back(std::stoi(n->getText())); };
+            if (ax->axis().empty()) take(ax->ident(), ax->INT()); else for (auto* a : ax->axis()) take(a->ident(), a->INT());
+        }
+        const std::set<std::string> named(names.begin(), names.end());
+        std::vector<Val> f; for (auto* u : c->prodExpr()->unaryExpr()) f.push_back(unary(u, nullptr));
+        const size_t tensors = std::count_if(f.begin(), f.end(), [](const Val& v) { return !v.scalar; });
+        if (rd->SUM() && tensors >= 2 && ints.empty() && !names.empty()) return combine(c, std::move(f), hint, named);     // a contraction: one EinsteinSum
+        Val body = combine(c, std::move(f), nullptr, {});
+        tensorArg(c, body, "reduction");
+        std::set<int> red;
+        const bool all_axes = names.empty() && ints.empty();
+        if (all_axes && (rd->FORALL() || rd->EXISTS())) { if (!body.labels) fail(c, "the rank of the operand is unknown: name the axes to quantify"); for (size_t i = 0; i < body.labels->size(); ++i) red.insert(static_cast<int>(i)); }
+        for (auto& nme : names) {
+            if (!body.labels) fail(c, "the axes of the operand are unknown"); auto p = std::find(body.labels->begin(), body.labels->end(), nme);
+            if (p == body.labels->end()) fail(c, std::format("the operand has no axis '{}'", nme)); red.insert(static_cast<int>(p - body.labels->begin()));
+        }
+        for (int i : ints) red.insert(i);
+        IntShape keep, drop; std::optional<Labels> out;
+        if (body.labels) { out = Labels{}; for (size_t i = 0; i < body.labels->size(); ++i) if (!red.count(static_cast<int>(i))) { keep.push_back(i); out->push_back((*body.labels)[i]); } }
+        for (int i : red) drop.push_back(i);
+        if (rd->FORALL() || rd->EXISTS())
+            return make("LogicalQuantifier", {body.node}, {{"mode", rd->FORALL() ? "AllCount" : "AllExist"}, {"reduce_axes", drop}}, out, hint);
+        const char* mode = rd->SUM() ? "SUM" : rd->PROD() ? "PRODUCT" : rd->MAX() ? "MAX" : "MIN";
+        if (all_axes) { keep.clear(); out = Labels{}; }                          // every axis: a scalar (the operand's rank is not needed)
+        return make("Aggregate", {body.node}, {{"mode", mode}, {"retained_axes", keep}}, out, hint);
+    }
+    Val power(P::PowExprContext* c, const std::string* hint) {
+        auto* post = c->postfix();
+        if (c->SUP2()) { Val b = tensorArg(c, postfix(post, nullptr), "x²"); return make("Square", {b.node}, {}, b.labels, hint); }
+        if (!c->powArg()) return postfix(post, hint);
+        auto* pa = c->powArg();
+        // e^x is Exp (e is the base unless a tensor e is declared); 2^x is Exp2
+        auto* name = dynamic_cast<P::NameContext*>(post->atom());
+        const bool euler = name && post->indexList().empty() && name->getText() == "e" && !env_.count("e");
+        auto exponent = [&]() -> Val {
+            if (pa->INT() || pa->FLOAT()) { Val v; v.scalar = true; v.s = std::stod((pa->INT() ? pa->INT() : pa->FLOAT())->getText()); return v; }
+            if (pa->ident()) return lookup(pa, pa->ident()->getText());
+            return expr(pa->expr(), nullptr);
+        };
+        if (euler) { Val x = tensorArg(c, exponent(), "e^x"); return make("Exp", {x.node}, {}, x.labels, hint); }
+        Val b = postfix(post, nullptr); Val x = exponent();
+        if (b.scalar && x.scalar) { Val r; r.scalar = true; r.s = std::pow(b.s, x.s); return r; }
+        if (b.scalar && !x.scalar) { if (b.s != 2) fail(c, "only e^x and 2^x have a node (Exp, Exp2)"); return make("Exp2", {x.node}, {}, x.labels, hint); }
+        if (!b.scalar && x.scalar) {
+            if (x.s == 2) return make("Square", {b.node}, {}, b.labels, hint);
+            if (x.s == 0.5) return make("Sqrt", {b.node}, {}, b.labels, hint);
+            fail(c, "a tensor power is only available for 2 (Square) and 1/2 (Sqrt)");
+        }
+        fail(c, "a power of two tensors has no node");
+    }
+    Val lookup(antlr4::ParserRuleContext* c, const std::string& name) {
+        auto it = env_.find(name);
+        if (it == env_.end()) fail(c, std::format("'{}' is not defined", name));
+        Val v = it->second;
+        if (v.is_state) {
+            if (!loops_.empty()) fail(c, std::format("inside a loop write {0}[t-1] (the previous value) or {0}[t] (the new one)", name));
+            auto p = producer_.find(name); if (p != producer_.end()) { v.node = p->second; v.is_state = false; }
+        }
+        return v;
+    }
+    Val postfix(P::PostfixContext* c, const std::string* hint) {
+        Val v; size_t first = 0; const auto& ils = c->indexList();
+        auto* name = dynamic_cast<P::NameContext*>(c->atom());
+        if (name && !ils.empty() && is_time(ils[0])) {                               // h[t-1], h[t], x[t]
+            const std::string n = name->getText(); auto it = env_.find(n);
+            if (it == env_.end()) fail(c, std::format("'{}' is not defined", n));
+            if (loops_.empty()) fail(ils[0], "a time index needs an enclosing loop");
+            auto* ti = ils[0]->indexItem(0); int off = 0;
+            if (ti->INT()) off = (ti->MINUS() ? -1 : 1) * std::stoi(ti->INT()->getText());
+            v = it->second;
+            if (v.is_state) {
+                if (off == -1) v.is_state = false;                                    // the state itself: its previous value
+                else if (off == 0) { auto p = producer_.find(n); if (p == producer_.end()) fail(ils[0], std::format("'{0}[t]' is read before it is defined", n)); v.node = p->second; v.is_state = false; }
+                else fail(ils[0], std::format("{0}[t{1:+}]: only the previous step ([t-1]) and the new value ([t]) are available", n, off));
+            } else if (sequences_.count(n)) { if (off != 0) fail(ils[0], std::format("a sequence is read at the current step: {}[t]", n)); }
+            else fail(ils[0], std::format("'{}' is neither a state nor a sequence: it has no time index", n));
+            first = 1;
+        } else v = atom(c->atom(), ils.empty() ? hint : nullptr);
+        for (size_t i = first; i < ils.size(); ++i) v = index(ils[i], v);
+        return v;
+    }
+    Val index(P::IndexListContext* il, Val v) {
+        tensorArg(il, v, "index");
+        if (il->sliceSpec()) {                                                      // T[dim; start:end]
+            if (il->indexItem().size() != 1 || !il->indexItem(0)->INT()) fail(il, "a slice is T[dim; start:end] with the axis as a number");
+            auto* ss = il->sliceSpec(); OpParams p; p.set("dim", static_cast<std::int64_t>(std::stoll(il->indexItem(0)->INT()->getText())));
+            auto ints = ss->INT();
+            const bool colon_first = ss->children.size() > 0 && ss->children[0]->getText() == ":";
+            if (ints.size() == 2) { p.set("start", static_cast<std::int64_t>(std::stoll(ints[0]->getText()))); p.set("end", static_cast<std::int64_t>(std::stoll(ints[1]->getText()))); }
+            else if (ints.size() == 1) { if (colon_first) p.set("end", static_cast<std::int64_t>(std::stoll(ints[0]->getText()))); else p.set("start", static_cast<std::int64_t>(std::stoll(ints[0]->getText()))); }
+            return make("Slice", {v.node}, p, v.labels, nullptr);
+        }
+        Labels ls;
+        for (auto* it : il->indexItem()) { if (!it->ident() || it->PLUS() || it->MINUS()) fail(il, "an axis label is a name (a time index is [t] or [t-1])"); ls.push_back(it->ident()->getText()); }
+        if (v.labels && v.labels->size() != ls.size()) fail(il, std::format("{} axis labels for a tensor of {} axes", ls.size(), v.labels->size()));
+        v.labels = ls; v.indexed = true; return v;
+    }
+    Val atom(P::AtomContext* a, const std::string* hint) {
+        if (auto* n = dynamic_cast<P::NumContext*>(a)) { Val v; v.scalar = true; v.s = num(n->number()); return v; }
+        if (auto* n = dynamic_cast<P::NameContext*>(a)) return lookup(a, n->ident()->getText());
+        if (auto* n = dynamic_cast<P::ParenContext*>(a)) return expr(n->expr(), hint);
+        if (auto* n = dynamic_cast<P::MathFnContext*>(a)) {
+            Val x = tensorArg(a, atom(n->atom(), nullptr), "function"); auto* f = n->fn();
+            return make(f->LN() ? "Log" : f->LOG2() ? "Log2" : f->LOG10() ? "Log10" : "Tanh", {x.node}, {}, x.labels, hint);
+        }
+        if (auto* n = dynamic_cast<P::SqrtContext*>(a)) {
+            Val x = n->atom() ? atom(n->atom(), nullptr) : expr(n->expr(), nullptr);
+            if (x.scalar) { x.s = std::sqrt(x.s); return x; }
+            return make("Sqrt", {x.node}, {}, x.labels, hint);
+        }
+        if (auto* n = dynamic_cast<P::AbsContext*>(a)) {
+            Val x = expr(n->expr(), nullptr); if (x.scalar) { x.s = std::fabs(x.s); return x; }
+            return make("Abs", {x.node}, {}, x.labels, hint);
+        }
+        if (auto* n = dynamic_cast<P::ClipBracketContext*>(a)) {
+            Val x = tensorArg(a, expr(n->expr(), nullptr), "clip");
+            return make("Clip", {x.node}, {{"min_val", snum(n->signedNum(0))}, {"max_val", snum(n->signedNum(1))}}, x.labels, hint);
+        }
+        return call(dynamic_cast<P::CallContext*>(a), hint);
+    }
+    // Name(T1,...,Tn; param=value, ...): any catalogue operator, its parameters checked against the catalogue
+    Val call(P::CallContext* c, const std::string* hint) {
+        std::string nm = c->ident()->getText();
+        if (auto d = env_.find(nm); d != env_.end() && !by_name_.count(nm)) {       // `W (x + y)`: a declared tensor followed by a parenthesis is a product
+            auto* ca = c->callArgs();
+            if (!ca || !ca->exprList() || ca->paramList() || ca->exprList()->expr().size() != 1) fail(c, std::format("'{}' is a tensor, not an operator", nm));
+            std::vector<Val> f{lookup(c, nm), expr(ca->exprList()->expr(0), nullptr)};
+            return combine(c, std::move(f), hint, {});
+        }
+        static const std::map<std::string, std::string> alias = {{"σ", "Sigmoid"}, {"sigma", "Sigmoid"}, {"sigmoid", "Sigmoid"}, {"exp", "Exp"}, {"abs", "Abs"}, {"sqrt", "Sqrt"}, {"relu", "ReLU"}, {"softmax", "Softmax"}};
+        if (!by_name_.count(nm)) if (auto k = alias.find(nm); k != alias.end()) nm = k->second;
+        auto e = by_name_.find(nm);
+        if (e == by_name_.end() || e->second.kind != CatalogKind::Operator) fail(c, std::format("unknown operator '{}'", nm));
+        const CatalogEntry& ent = e->second;
+        std::vector<Val> args; OpParams params; std::set<std::string> given;
+        if (auto* ca = c->callArgs()) {
+            if (ca->exprList()) for (auto* x : ca->exprList()->expr()) args.push_back(tensorArg(c, expr(x, nullptr), "argument"));
+            if (ca->paramList()) for (auto* pr : ca->paramList()->param()) {
+                const std::string pn = pr->name->getText(); auto pi = std::find_if(ent.params.begin(), ent.params.end(), [&](const ParamInfo& q) { return q.name == pn; });
+                if (pi == ent.params.end()) fail(pr, std::format("{} has no parameter '{}'", ent.name, pn));
+                given.insert(pn); params.set(pn, param_value(pr, *pi, pr->paramValue()));
+            }
+        }
+        for (auto& pi : ent.params) if (pi.required && !given.count(pi.name)) fail(c, std::format("{}: the parameter '{}' is required", ent.name, pi.name));
+        if (args.empty()) fail(c, std::format("{} needs at least one tensor argument", ent.name));
+        std::optional<Labels> labels; if (args.size() == 1 && ent.name != "Reshape" && ent.name != "Permute" && ent.name != "Squeeze" && ent.name != "OneHot" && ent.name != "Aggregate" && ent.name != "Stack" && ent.name != "EinsteinSum" && ent.name != "Slice") labels = args[0].labels;
+        return make(ent.name, nodes_of(args), params, labels, hint);
+    }
+    ParamValue param_value(antlr4::ParserRuleContext* at, const ParamInfo& pi, P::ParamValueContext* v) {
+        auto check_choice = [&](const std::string& s) {
+            if (pi.choices.empty()) return s;
+            for (auto& ch : pi.choices) if (ch.size() == s.size() && std::equal(ch.begin(), ch.end(), s.begin(), [](char a, char b) { return std::tolower(a) == std::tolower(b); })) return s;
+            fail(at, std::format("'{}' is not a choice of {} ({})", s, pi.name, [&] { std::string j; for (auto& ch : pi.choices) j += (j.empty() ? "" : ", ") + ch; return j; }()));
+        };
+        switch (pi.type) {
+            case ParamType::Text:
+                if (v->STRING()) { std::string t = v->STRING()->getText(); return check_choice(t.substr(1, t.size() - 2)); }
+                if (v->ident()) return check_choice(v->ident()->getText());
+                if (v->cmpOp()) return check_choice(v->cmpOp()->getText());
+                fail(at, std::format("{} expects text", pi.name));
+            case ParamType::Float: if (!v->signedNum().empty() && !v->STRING() && !v->ident()) return snum(v->signedNum(0)); fail(at, std::format("{} expects a number", pi.name));
+            case ParamType::Int: if (!v->signedNum().empty() && !v->STRING() && !v->ident()) return static_cast<std::int64_t>(snum(v->signedNum(0))); fail(at, std::format("{} expects an integer", pi.name));
+            case ParamType::Bool: if (v->TRUE()) return true; if (v->FALSE()) return false; fail(at, std::format("{} expects true or false", pi.name));
+            case ParamType::IntList: { std::vector<std::int64_t> r; for (auto* s : v->signedNum()) r.push_back(static_cast<std::int64_t>(snum(s))); return r; }
+        }
+        fail(at, "unsupported parameter");
+    }
+
+    // ------------------------------------------------------------------------------------------------------------ out / training
+    std::string tensor_name(P::IdentContext* id) {
+        const std::string n = id->getText(); auto it = env_.find(n);
+        if (it == env_.end()) fail(id, std::format("'{}' is not defined", n));
+        if (it->second.scalar) fail(id, std::format("'{}' is a number, not a tensor", n));
+        if (it->second.is_state) { auto p = producer_.find(n); if (p != producer_.end()) return p->second; }
+        return it->second.node;
+    }
+    void outSec(P::OutSecContext* o) {
+        for (auto* it : o->outItem()) guard([&] {
+            if (!it->tensorList()) { cfg_->outputs.push_back(tensor_name(it->ident())); return; }
+            const std::string nm = it->ident()->getText(); auto e = by_name_.find(nm);
+            if (e == by_name_.end() || e->second.kind == CatalogKind::Operator) fail(it, std::format("'{}' is neither an optimizer nor a loss", nm));
+            std::vector<std::string> ts; for (auto* id : it->tensorList()->ident()) ts.push_back(tensor_name(id));
+            if (e->second.kind == CatalogKind::Optimizer) {
+                if (!cfg_->minimize.empty()) fail(it, "one optimizer per program (parameter groups are not available yet)");
+                cfg_->optimizer.name = nm;
+                if (it->optParams()) for (auto* p : it->optParams()->optParam()) {
+                    const std::string pn = p->name->getText(); if (std::none_of(e->second.params.begin(), e->second.params.end(), [&](const ParamInfo& q) { return q.name == pn; })) fail(p, std::format("{} has no parameter '{}'", nm, pn));
+                    set_param(cfg_->optimizer.params, pn, snum(p->signedNum()));
+                }
+                cfg_->minimize = ts;
+            } else {
+                LossSpec l; l.node = ts[0]; l.type = nm; if (ts.size() > 1) l.target = ts[1];
+                if (ts.size() > 2) fail(it, "a loss takes a prediction and, optionally, a target");
+                if (it->optParams()) for (auto* p : it->optParams()->optParam()) {
+                    const std::string pn = p->name->getText(); if (std::none_of(e->second.params.begin(), e->second.params.end(), [&](const ParamInfo& q) { return q.name == pn; })) fail(p, std::format("{} has no parameter '{}'", nm, pn));
+                    l.params.set(pn, snum(p->signedNum()));
+                }
+                if (it->DENSE()) l.input = loss_coo::LossInput::Dense; else if (it->COO()) l.input = loss_coo::LossInput::Coo; else if (it->STREAM()) l.input = loss_coo::LossInput::Stream;
+                cfg_->losses.push_back(l);
+            }
+        });
+    }
+    static double grad_value(P::GradValueContext* g) { return (g->OFF() || g->INF()) ? std::numeric_limits<double>::infinity() : num(g->number()); }
+    void training(P::TrainingSecContext* t) {
+        auto ints = t->INT(); auto steps = t->STEPS(); size_t k = 0;
+        // order of appearance: `N steps`, then `logging every N steps`
+        const bool has_steps = steps.size() >= 1 && (!t->LOGGING() ? !ints.empty() : ints.size() == 2);
+        if (has_steps) cfg_->training.steps = std::stoull(ints[k++]->getText());
+        if (t->LOGGING()) cfg_->training.log_every = std::stoull(ints[k++]->getText());
+        if (t->MAX()) cfg_->training.max_norm = num(t->number());
+        if (auto* g = t->gradClip()) {
+            GradClip gc; auto vals = g->gradValue();
+            size_t i = 0; if (g->CONTRIBUTION()) gc.contribution = grad_value(vals[i++]); if (g->NODE()) gc.node = grad_value(vals[i++]);
+            cfg_->grad_clip = gc;
+        }
+        if (t->trackSec()) for (auto* id : t->trackSec()->tensorList()->ident()) guard([&] { cfg_->tracked.push_back(tensor_name(id)); });
+    }
+};
+
+struct Collect : antlr4::BaseErrorListener {
+    std::vector<Diagnostic>& out;
+    explicit Collect(std::vector<Diagnostic>& o) : out(o) {}
+    void syntaxError(antlr4::Recognizer*, antlr4::Token*, size_t line, size_t col, const std::string& msg, std::exception_ptr) override { out.push_back({static_cast<int>(line), static_cast<int>(col), msg}); }
+};
+
+}  // namespace
+
+Program compile(std::string_view source, const std::map<std::string, std::int64_t>& dims) {
+    Program prog;
+    antlr4::ANTLRInputStream input{std::string(source)};
+    Collect listener{prog.diagnostics};
+    AGrEeLexer lexer(&input); lexer.removeErrorListeners(); lexer.addErrorListener(&listener);
+    antlr4::CommonTokenStream tokens(&lexer);
+    AGrEeParser parser(&tokens); parser.removeErrorListeners(); parser.addErrorListener(&listener);
+    auto* tree = parser.program();
+    if (!prog.diagnostics.empty()) return prog;
+    Lowerer low(dims, prog.diagnostics);
+    low.program(tree);
+    prog.name = low.name_;
+    if (prog.diagnostics.empty()) prog.config = low.cfg();
+    return prog;
+}
+
+}  // namespace logds::AGREE::lang
