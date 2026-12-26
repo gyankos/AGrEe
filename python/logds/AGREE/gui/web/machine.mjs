@@ -25,7 +25,7 @@ export class Machine {
     this.work = q('select', {}, ...WORK.map(([v, t]) => q('option', { value: v, textContent: t }))); this.work.setAttribute('aria-label', 'access pattern');
     this.runButton = q('button', { textContent: 'Auto', onclick: () => this.toggle() }); this.source = q('span', { className: 'hint' }); this.slider = q('input', { type: 'range', min: 0, max: 0, value: 0 }); this.slider.setAttribute('aria-label', 'constants applied'); this.slider.oninput = () => { this.apply(+this.slider.value); }; this.when = q('div', { className: 'when' });
     this.play = q('button', { textContent: 'Replay the calibration', onclick: () => this.replay() }); this.liveButton = q('button', { textContent: 'Run the probes', onclick: () => this.probes() }); this.quick = q('input', { type: 'checkbox', checked: true });
-    this.cards = q('div', { className: 'mcards' }); this.svg = el('svg', { viewBox: '0 0 900 420', preserveAspectRatio: 'xMidYMid meet', role: 'img', 'aria-label': 'the probed machine' }); this.trace = q('div', { className: 'trace' }); this.fitBox = q('div', { className: 'fit' }); this.pairBox = q('div', { className: 'fit kernels' }); this.paired = null; this.saveButton = q('button', { textContent: 'Save constants', onclick: () => this.download('/api/constants', 'machine_constants.json') }); this.rows = this.before = null; this.report = null; this.side = q('aside');
+    this.cards = q('div', { className: 'mcards' }); this.svg = el('svg', { viewBox: '0 0 900 420', preserveAspectRatio: 'xMidYMid meet', role: 'img', 'aria-label': 'the probed machine' }); this.trace = q('div', { className: 'trace' }); this.fitBox = q('div', { className: 'fit' }); this.pairBox = q('div', { className: 'fit kernels' }); this.paired = this.adapted = null; this.saveButton = q('button', { textContent: 'Save constants', onclick: () => this.download('/api/constants') }); this.rows = this.before = null; this.report = null; this.side = q('aside');
     this.root.append(q('div', { className: 'mwork' }, q('div', { className: 'row' }, this.work, q('button', { className: 'primary', textContent: 'Step', onclick: () => this.step(1) }), this.runButton, q('button', { textContent: 'Flush', onclick: () => this.flush() }), q('span', { className: 'grow' }), this.source, this.saveButton, q('button', { textContent: 'Open constants…', onclick: () => this.choose(p => this.load(p)) })),
       q('div', { className: 'row' }, this.play, this.slider, this.liveButton, q('label', {}, this.quick, ' quick')), this.when, this.cards, q('div', { className: 'mcanvas' }, this.svg), this.fitBox, this.pairBox, this.trace), this.side); this.build();
   }
@@ -77,11 +77,11 @@ export class Machine {
       h('h3', { textContent: 'Not drawn' }), h('div', { className: 'row wrap' }, ...others.map(c => h('button', { textContent: c, onclick: () => { this.picked = c; this.panel(); this.mark(); } }))));
   }
 
-  download(href, name) { const a = h('a', { href, download: name }); a.click(); }
+  download(href) { const a = h('a', { href, download: '' }); a.click(); }
   // ---- does the model fit: the times of access patterns on this computer against the simulator (validate_machine.py); a constant can then be refined and compared with the same times
   fit() {
     const pc = v => `${(100 * v).toFixed(1)}%`, med = l => { const s = [...l].sort((a, b) => a - b); return s.length ? (s[Math.floor((s.length - 1) / 2)] + s[Math.floor(s.length / 2)]) / 2 : null; }, err = (rows, f) => med((rows || []).filter(f).map(r => Math.abs(r.err))), out = [], names = Object.keys(this.constants || {}).filter(n => typeof this.constants[n].value === 'number' || typeof this.constants[n].value === 'string');
-    const busy = !!this.fitting; out.push(h('div', { className: 'row' }, h('strong', { textContent: 'Does the model fit this computer?' }), h('span', { className: 'grow' }), h('button', { textContent: busy ? 'Stop' : 'Measure the fit', onclick: () => busy ? this.fitting.abort() : this.measure(null) }), h('button', { textContent: 'Open measurements…', disabled: busy, onclick: () => this.choose(p => this.measure(p)) }), h('button', { textContent: 'Save measurements', disabled: !this.report?.endsWith('measured.json'), onclick: () => this.download('/api/measured?report=' + encodeURIComponent(this.report), 'validation_report.json') })));
+    const busy = !!this.fitting; out.push(h('div', { className: 'row' }, h('strong', { textContent: 'Does the model fit this computer?' }), h('span', { className: 'grow' }), h('button', { textContent: busy ? 'Stop' : 'Measure the fit', onclick: () => busy ? this.fitting.abort() : this.measure(null) }), h('button', { textContent: 'Open measurements…', disabled: busy, onclick: () => this.choose(p => this.measure(p)) }), h('button', { textContent: 'Save measurements', disabled: !this.report?.endsWith('measured.json'), onclick: () => this.download('/api/measured?report=' + encodeURIComponent(this.report)) })));
     out.push(this.progress = h('div', { className: 'hint', textContent: busy ? 'Working…' : this.rows ? '' : 'Times access patterns the probes did not use, runs the same patterns through the simulator and compares the two.' }));
     if (this.rows) {
       const fams = [...new Set(this.rows.map(r => r.role + '|' + r.family))].sort((a, b) => b.localeCompare(a)), t = h('table', {}, h('tr', {}, ...['Pattern', 'Used by the probes', 'Cases', 'Median error', ...(this.before ? ['Before the change'] : []), 'Simulator is'].map(x => h('th', { textContent: x }))));
@@ -96,11 +96,11 @@ export class Machine {
   // ---- every probed kernel: its measured time against the prediction on the simulated machine and by the pricer (pair_hw.py); the export is what the model is improved from
   kernels(status) {
     const busy = !!this.pairing, x = v => v === null || v === undefined ? '' : `${v.toFixed(2)}×`, ns = v => v ? Number(v.toPrecision(4)).toLocaleString('en') : '';
-    const save = (label, file) => h('button', { textContent: label, disabled: busy || !this.paired, onclick: () => this.download('/api/pairing?file=' + file, file) });
+    const save = (label, file) => h('button', { textContent: label, disabled: busy || !this.paired, onclick: () => this.download('/api/pairing?file=' + file) });
     const out = [h('div', { className: 'row' }, h('strong', { textContent: 'Kernels: predicted against measured' }), h('span', { className: 'grow' }),
       h('button', { textContent: busy ? 'Stop' : 'Time the kernels', onclick: () => busy ? this.pairing.abort() : this.pair(null) }),
       h('button', { textContent: 'Predict again', title: 'the same measured times, the constants as they are now', disabled: busy || !this.paired, onclick: () => this.pair(this.paired.report) }),
-      h('button', { textContent: 'Open timings…', disabled: busy, onclick: () => this.choose(p => this.pair(p)) }), save('Save log', 'pairing.log'), save('Save JSON', 'pairing.json'), save('Save CSV', 'pairing.csv'))];
+      h('button', { textContent: 'Open timings…', disabled: busy, onclick: () => this.choose(p => this.pair(p)) }), h('button', { textContent: 'Adapt until converged', title: 'adapt the probe extraction and the simulator to traces of the kernels (needs valgrind)', disabled: busy, onclick: () => this.adapt() }), save('Save log', 'pairing.log'), save('Save JSON', 'pairing.json'), save('Save CSV', 'pairing.csv'))];
     out.push(this.pairStatus = h('div', { className: 'hint', textContent: status ?? (busy ? 'Working…' : this.paired ? 'Predicted time ÷ measured time: 1.00× is exact. Nothing is fitted to these timings.' : 'Times the ForeSum kernels of probe_kernel_cost, derives a probe program of each from its source, and prices it on the constants shown above.') }));
     if (this.from === 'example') out.push(h('div', { className: 'hint warn', textContent: 'The constants shown are the example’s, of another computer: run the probes (or open this computer’s constants) before comparing times taken here.' }));
     if (this.paired) {
@@ -118,15 +118,32 @@ export class Machine {
         out.push(h('div', { className: 'fitrows' }, c), h('p', { className: 'hint', textContent: 'What this kernel’s probe program leaves out: ' + ([...new Set(shown.flatMap(r => r.notes || []))].join('; ') || 'nothing recorded') + '.' }));
       }
     }
+    if (this.adapted) {
+      const a = this.adapted, two = (b, n) => `${b.toFixed(2)}× → ${n.toFixed(2)}×`, pc = v => `${(100 * v).toFixed(0)}%`, on = Object.keys(a.rules).filter(r => a.rules[r]);
+      const t = h('table', {}, h('tr', {}, ...['Kernel', 'Cases', 'Machine: replayed trace ÷ measured', 'Extraction: program ÷ replayed trace', 'Program: median error'].map(v => h('th', { textContent: v }))));
+      for (const [name, s] of Object.entries(a.table).sort(([x], [y]) => (y === 'all') - (x === 'all') || x.localeCompare(y))) t.append(h('tr', { className: name === 'all' ? 'all' : '' }, h('td', { textContent: name === 'all' ? 'All kernels' : name }), h('td', { textContent: s.n }), h('td', { textContent: two(s.machine_before, s.machine) }), h('td', { textContent: two(s.extraction_before, s.extraction) }), h('td', { textContent: `${pc(s.error_before)} → ${pc(s.error)}` })));
+      const moved = Object.entries(a.moved).map(([k, [was, now]]) => `${k} ${Number(was.toPrecision(4))} → ${Number(now.toPrecision(4))}`);
+      out.push(h('div', { className: 'row' }, h('strong', { textContent: 'After adapting (AVX2, traced cases)' }), h('span', { className: 'grow' }), h('button', { textContent: 'Use the adapted constants', disabled: busy, onclick: () => this.load(a.constants) }),
+        h('button', { textContent: 'Save adaptation log', onclick: () => this.download('/api/pairing?file=converge.log') }), h('button', { textContent: 'Save adaptation JSON', onclick: () => this.download('/api/pairing?file=converge.json') })), h('div', { className: 'fitrows' }, t),
+        h('p', { className: 'hint', textContent: `Extraction rules switched on: ${on.join(', ') || 'none'}. Constants moved: ${moved.join(', ') || 'none'}. ${a.adopted ? 'Later predictions use these rules.' : 'They made the predictions worse, so they are not used.'}` }));
+    }
     this.pairBox.replaceChildren(...out);
   }
-  async pair(report) {                                                   // report: reuse its measured times
-    this.stop(); this.pairing = new AbortController(); this.kernels(); let done = null; this.log(report ? `kernels: predicting again for the timings of ${report}` : 'kernels: timing');
+  async adapt() {
+    const done = await this.stream('/api/converge', { quick: this.quick.checked }, 'kernels: adapting extraction and simulator');
+    if (done?.ok) this.adapted = done; this.kernels(done ? (done.ok ? undefined : done.error) : 'Stopped.');
+  }
+  async stream(url, body, what) {                                        // a timed job of the kernels box: its lines, then its result (null: stopped)
+    this.stop(); this.pairing = new AbortController(); this.kernels(); let done = null; this.log(what);
     try {
-      const r = await fetch('/api/pair', { method: 'POST', body: JSON.stringify({ report, quick: this.quick.checked }), signal: this.pairing.signal }), reader = r.body.pipeThrough(new TextDecoderStream()).getReader(); let rest = '';
+      const r = await fetch(url, { method: 'POST', body: JSON.stringify(body), signal: this.pairing.signal }), reader = r.body.pipeThrough(new TextDecoderStream()).getReader(); let rest = '';
       for (;;) { const { done: end, value } = await reader.read(); if (end) break; rest += value; const l = rest.split('\n'); rest = l.pop(); for (const v of l) { const e = JSON.parse(v); if (e.event === 'done') done = e; else if (e.event === 'line') { this.pairStatus.textContent = e.text; this.log(e.text, / FAILED /.test(e.text)); } else if (e.text) this.log(e.text); } }
     } catch (e) { if (e.name !== 'AbortError') done = { ok: false, error: String(e) }; }
-    this.pairing = null; if (done?.ok) this.paired = done; this.kernels(done ? (done.ok ? undefined : done.error) : 'Stopped.'); if (done && !done.ok) this.log(done.error, true);
+    this.pairing = null; if (done && !done.ok) this.log(done.error, true); return done;
+  }
+  async pair(report) {                                                   // report: reuse its measured times
+    const done = await this.stream('/api/pair', { report, quick: this.quick.checked }, report ? `kernels: predicting again for the timings of ${report}` : 'kernels: timing');
+    if (done?.ok) this.paired = done; this.kernels(done ? (done.ok ? undefined : done.error) : 'Stopped.');
   }
 
   // ---- the same constants in the route decision: a copy of its machine file, used by the runs when asked (route_machine.py)

@@ -1,0 +1,1092 @@
+{
+ "meta": {
+  "compiler": {
+   "build": "/tmp/mb_build",
+   "binary": "/tmp/mb_build/probe_machine",
+   "buildinfo": "gcc 13.3.0",
+   "optimized": "1",
+   "target": "AVX3_SPR"
+  },
+  "cpu": "x86_64",
+  "python": "3.13.18",
+  "core": 1,
+  "environment": {
+   "core": 1,
+   "smt_siblings": "1",
+   "governor": null,
+   "load1": 0.14404296875,
+   "warnings": [],
+   "selected_by": "$LOGDS_TIMING_CPU",
+   "shielded": false,
+   "governor_set": false,
+   "siblings_idle": []
+  },
+  "quick": false,
+  "thp": "always [madvise] never",
+  "note": "not measured (generic defaults in the simulator): prefetcher geometry, page-walk cache, walkers, nested factor, associativity where sysfs is silent"
+ },
+ "constants": {
+  "vector_bytes": {
+   "value": 64,
+   "prov": "measured",
+   "method": "bytes of one Highway vector (the widest the CPU supports, run-time dispatch)"
+  },
+  "line": {
+   "value": 64,
+   "prov": "os",
+   "method": "sysfs coherency_line_size (64 if absent)"
+  },
+  "page_size": {
+   "value": 4096,
+   "prov": "os",
+   "method": "sysconf"
+  },
+  "huge_page_size": {
+   "value": 2097152,
+   "prov": "os",
+   "method": "sysfs transparent_hugepage"
+  },
+  "clock_ghz": {
+   "value": 3.0939,
+   "prov": "measured",
+   "method": "dependent register-add chain (1 cycle each)"
+  },
+  "fma_lat_ns": {
+   "value": 1.236768,
+   "prov": "measured",
+   "method": "dependent vector FMA chain"
+  },
+  "fma_tp_ns": {
+   "value": 0.196923,
+   "prov": "measured",
+   "method": "8 independent vector FMA chains"
+  },
+  "l1_size_bytes": {
+   "value": 49152,
+   "prov": "os",
+   "method": "sysfs"
+  },
+  "l2_size_bytes": {
+   "value": 2097152,
+   "prov": "os",
+   "method": "sysfs"
+  },
+  "llc_size_bytes": {
+   "value": 11863283,
+   "prov": "measured",
+   "method": "end of the last cache plateau of the latency ladder (effective for this process / VM; sysfs may report the whole socket: 272629760)"
+  },
+  "l1_ns": {
+   "value": 1.9061805,
+   "prov": "measured",
+   "method": "ladder below half of L1"
+  },
+  "l2_ns": {
+   "value": 5.553636,
+   "prov": "measured",
+   "method": "ladder between 2 x L1 and L2 / 2"
+  },
+  "llc_ns": {
+   "value": 32.0434015,
+   "prov": "measured",
+   "method": "ladder between 2 x L2 and LLC / 2"
+  },
+  "dram_ns": {
+   "value": 119.49502749999999,
+   "prov": "measured",
+   "method": "ladder beyond 8 x LLC (huge pages: no TLB cost)"
+  },
+  "l1_assoc": {
+   "value": 12,
+   "prov": "os",
+   "method": "sysfs"
+  },
+  "l2_assoc": {
+   "value": 16,
+   "prov": "os",
+   "method": "sysfs"
+  },
+  "llc_assoc": {
+   "value": 20,
+   "prov": "os",
+   "method": "sysfs"
+  },
+  "mshr_entries": {
+   "value": 20,
+   "prov": "fitted",
+   "method": "miss-handling entries: simulator (entries hold a miss until its line returns; full pool delays the next miss, Van den Steen eq. 4.4) fitted to the huge-page chain sweep at the DRAM span (mean |err| 7.5%)"
+  },
+  "frame_contiguity": {
+   "value": 0.9851,
+   "prov": "measured",
+   "method": "fraction of consecutive 4 KiB pages that get consecutive physical frames at first touch (/proc/self/pagemap)"
+  },
+  "dram_bandwidth_gbps": {
+   "value": 19.679964,
+   "prov": "measured",
+   "method": "sequential vector read beyond the LLC, one core"
+  },
+  "dtlb_l1_entries": {
+   "value": 64,
+   "prov": "measured",
+   "method": "pages at which the dependent chase first slows (data cache resident)"
+  },
+  "dtlb_l2_latency_ns": {
+   "value": 2.327297,
+   "prov": "measured",
+   "method": "second-level TLB hit time: plateau after the first knee minus the resident plateau"
+  },
+  "dtlb_l2_entries": {
+   "value": 512,
+   "prov": "measured",
+   "method": "pages at which the chase leaves the second plateau"
+  },
+  "page_walk_ns": {
+   "value": 41.051395,
+   "prov": "measured",
+   "method": "largest page count of the ladder minus the resident plateau"
+  },
+  "dtlb_l2_index": {
+   "value": "XOR_FOLD",
+   "prov": "measured",
+   "method": "first walk at m = 14: inconsistent with every linear index (entries 512): hashed set index (XOR fold)"
+  },
+  "rob_entries": {
+   "value": 448,
+   "prov": "measured",
+   "method": "NOPs between two independent misses at which the pair time reaches the midpoint between overlapped and serialized"
+  },
+  "dram_channel_queue": {
+   "value": true,
+   "prov": "fitted",
+   "method": "rule flag: DRAM lines share one transfer channel (Van den Steen eq. 4.5); model selection on the huge-page chain sweep: mean |err| {True: 7.5, False: 7.5} (on when tied: the composition so far)"
+  },
+  "dram_spacing_model": {
+   "value": "NONE",
+   "prov": "fitted",
+   "method": "rule flag, model selection on the set-crowding rows with k >= 2 and the huge-page chain sweep (not used to build the curve): mean |err| {'NONE': 24.7, 'CURVE': 24.7}"
+  },
+  "pwc_walkers": {
+   "value": 2,
+   "prov": "fitted",
+   "method": "concurrent page walks, selected with the walk rule below on the 4 KiB-page chains (DRAM span and LLC/2; mean |err| 11.5%)"
+  },
+  "pwc_starts_at": {
+   "value": "L2",
+   "prov": "fitted",
+   "method": "rule flag: the walker reads the page table through L1 or from L2 (model selection, same data)"
+  },
+  "pwc_walk_fb": {
+   "value": false,
+   "prov": "fitted",
+   "method": "rule flag: a walk that misses L1 holds a fill-buffer entry (the PTE line is filled into L1; model selection, same data)"
+  },
+  "mshr_alloc_before_walk": {
+   "value": false,
+   "prov": "fitted",
+   "method": "rule flag: the fill-buffer entry is taken at the TLB miss and held through the walk (RIDL: page-table entries are read through the LFB); model selection on the 4 KiB-page spacing curve: mean |err| {False: 85.9, True: 86.6}"
+  },
+  "op_tp_ns_FMA": {
+   "value": 0.196923,
+   "prov": "derived",
+   "method": "vector FMA throughput (8 independent chains), measured above"
+  },
+  "op_lat_ns_FMA": {
+   "value": 1.236768,
+   "prov": "derived",
+   "method": "vector FMA latency, measured above"
+  },
+  "op_tp_ns_FP_ADD": {
+   "value": 0.1742,
+   "prov": "measured",
+   "method": "`op add tp`: ns per operation, 8 independent chains (native-width vector)"
+  },
+  "op_lat_ns_FP_ADD": {
+   "value": 1.032,
+   "prov": "measured",
+   "method": "`op add lat`: ns per operation in one dependent chain"
+  },
+  "op_tp_ns_FP_DIV": {
+   "value": 3.0436,
+   "prov": "measured",
+   "method": "`op div tp`: ns per operation, 8 independent chains (native-width vector)"
+  },
+  "op_lat_ns_FP_DIV": {
+   "value": 5.1079,
+   "prov": "measured",
+   "method": "`op div lat`: ns per operation in one dependent chain"
+  },
+  "op_tp_ns_FP_SQRT": {
+   "value": 3.6414,
+   "prov": "measured",
+   "method": "`op sqrt tp`: ns per operation, 8 independent chains (native-width vector)"
+  },
+  "op_lat_ns_FP_SQRT": {
+   "value": 7.0058,
+   "prov": "measured",
+   "method": "`op sqrt lat`: ns per operation in one dependent chain"
+  },
+  "op_tp_ns_SHUFFLE": {
+   "value": 0.3392,
+   "prov": "measured",
+   "method": "`op shuffle tp`: ns per operation, 8 independent chains (native-width vector)"
+  },
+  "op_lat_ns_SHUFFLE": {
+   "value": 2.1801,
+   "prov": "measured",
+   "method": "`op shuffle lat`: ns per operation in one dependent chain"
+  },
+  "op_tp_ns_VEC_ALU": {
+   "value": 0.1564,
+   "prov": "measured",
+   "method": "`op valu tp`: ns per operation, 8 independent chains (native-width vector)"
+  },
+  "op_lat_ns_VEC_ALU": {
+   "value": 0.3052,
+   "prov": "measured",
+   "method": "`op valu lat`: ns per operation in one dependent chain"
+  },
+  "op_tp_ns_MASKED": {
+   "value": 0.1655,
+   "prov": "measured",
+   "method": "`op masked tp`: ns per operation, 8 independent chains (native-width vector)"
+  },
+  "op_lat_ns_MASKED": {
+   "value": 1.2799,
+   "prov": "measured",
+   "method": "`op masked lat`: ns per operation in one dependent chain"
+  },
+  "op_tp_ns_INT_DIV": {
+   "value": 3.0885,
+   "prov": "measured",
+   "method": "`iop idiv tp`: ns per operation, 8 independent chains (scalar)"
+  },
+  "op_lat_ns_INT_DIV": {
+   "value": 4.5962,
+   "prov": "measured",
+   "method": "`iop idiv lat`: ns per operation in one dependent chain"
+  },
+  "op_tp_ns_BIT": {
+   "value": 0.5099,
+   "prov": "measured",
+   "method": "`iop bit tp`: ns per operation, 8 independent chains (scalar)"
+  },
+  "op_lat_ns_BIT": {
+   "value": 2.1556,
+   "prov": "measured",
+   "method": "`iop bit lat`: ns per operation in one dependent chain"
+  },
+  "op_tp_ns_TRANSCENDENTAL": {
+   "value": 2.8288,
+   "prov": "measured",
+   "method": "`iop exp tp`: ns per operation, 8 independent chains (scalar)"
+  },
+  "op_lat_ns_TRANSCENDENTAL": {
+   "value": 11.7267,
+   "prov": "measured",
+   "method": "`iop exp lat`: ns per operation in one dependent chain"
+  },
+  "load_ports_per_cycle": {
+   "value": 3.03,
+   "prov": "measured",
+   "method": "`ports load`: independent L1-resident scalar loads per cycle"
+  },
+  "store_ports_per_cycle": {
+   "value": 2.05,
+   "prov": "measured",
+   "method": "`ports store`: independent L1-resident scalar stores per cycle"
+  },
+  "issue_per_cycle": {
+   "value": 5.59,
+   "prov": "measured",
+   "method": "`issue`: NOPs per cycle in a hot loop (allocation / front-end width)"
+  },
+  "mispredict_penalty_ns": {
+   "value": 7.649,
+   "prov": "measured",
+   "method": "branch loop on random bits (50% mispredicted, 4.30 ns/element) minus sorted bits (0.48), per misprediction"
+  },
+  "l2_serve_bytes_per_cycle": {
+   "value": 47.67,
+   "prov": "measured",
+   "method": "`bw` at half of the L2 size: sequential read, bytes per cycle that level delivers"
+  },
+  "llc_serve_bytes_per_cycle": {
+   "value": 10.05,
+   "prov": "measured",
+   "method": "`bw` at half of the LLC size: sequential read, bytes per cycle that level delivers"
+  },
+  "llc_effective_bytes": {
+   "value": 134217728,
+   "prov": "measured",
+   "method": "largest span whose sequential-read bandwidth is >= 1.3 x the 512 MiB one (17.5 GB/s): the capacity that really serves reads (a VM host may have a larger cache than it reports)"
+  },
+  "minor_fault_ns": {
+   "value": 1328.2,
+   "prov": "measured",
+   "method": "first touch of fresh 4 KiB anonymous pages (THP off): minor fault + page zeroing"
+  },
+  "store_buffer_entries": {
+   "value": 0,
+   "prov": "fitted",
+   "method": "rule flag: store-buffer capacity (0 = stores are waited for like loads); one cold store + n hot stores per iteration, mean |err| % by (capacity, in-order drain) {(0, False): 79.5, (24, False): 84.0, (24, True): 83.9, (32, False): 84.0, (32, True): 84.0, (48, False): 84.0, (48, True): 84.0, (56, False): 84.0, (56, True): 84.0, (64, False): 84.0, (64, True): 84.0, (72, False): 84.0, (72, True): 84.0, (96, False): 84.0, (96, True): 84.0, (114, False): 84.0, (114, True): 84.0, (128, False): 84.0, (128, True): 84.0}; kept only when it beats 0 by 10%"
+  },
+  "store_drain_in_order": {
+   "value": false,
+   "prov": "fitted",
+   "method": "rule flag: the buffer drains in program order (total store order); same selection"
+  },
+  "dram_writeback": {
+   "value": true,
+   "prov": "fitted",
+   "method": "rule flag: dirty lines leaving the last level are written to DRAM; store and read-modify-write streams, mean |err| % by (writeback, prefetch_stores) {(False, False): 48.5, (True, False): 14.4, (False, True): 100.9, (True, True): 14.4}; ties keep the simpler variant"
+  },
+  "prefetch_stores": {
+   "value": false,
+   "prov": "fitted",
+   "method": "rule flag: the prefetch engines also train on store streams (same selection)"
+  },
+  "nt_stores_bypass_cache": {
+   "value": true,
+   "prov": "fitted",
+   "method": "rule flag: a non-temporal store is write-combined (no read, no fill); non-temporal store stream, |err| % {False: 47.5, True: 5.1}"
+  },
+  "sw_prefetch_level": {
+   "value": 0,
+   "prov": "fitted",
+   "method": "rule flag: first cache level a software prefetch fills (None = ignored); random load + NOPs per iteration, prefetch distance 0..32, mean |err| % {None: 277.2, 0: 35.3, 1: 35.3}; kept only when it beats None by 10%"
+  }
+ },
+ "tables": {
+  "thp_mode": "always [madvise] never",
+  "sysfs_caches": {
+   "1": {
+    "bytes": 49152,
+    "ways": 12,
+    "line": 64
+   },
+   "2": {
+    "bytes": 2097152,
+    "ways": 16,
+    "line": 64
+   },
+   "3": {
+    "bytes": 272629760,
+    "ways": 20,
+    "line": 64
+   }
+  },
+  "latency_ladder": [
+   [
+    4096,
+    2.06041
+   ],
+   [
+    5792,
+    1.772911
+   ],
+   [
+    8192,
+    1.809183
+   ],
+   [
+    11585,
+    1.849108
+   ],
+   [
+    16384,
+    1.963253
+   ],
+   [
+    23170,
+    1.987383
+   ],
+   [
+    32768,
+    1.820733
+   ],
+   [
+    46340,
+    1.846258
+   ],
+   [
+    65536,
+    5.078355
+   ],
+   [
+    92681,
+    5.135092
+   ],
+   [
+    131072,
+    5.561389
+   ],
+   [
+    185363,
+    5.881218
+   ],
+   [
+    262144,
+    5.553636
+   ],
+   [
+    370727,
+    5.351129
+   ],
+   [
+    524288,
+    5.15446
+   ],
+   [
+    741455,
+    5.161685
+   ],
+   [
+    1048576,
+    5.603956
+   ],
+   [
+    1482910,
+    5.089557
+   ],
+   [
+    2097152,
+    11.069452
+   ],
+   [
+    2965820,
+    31.664988
+   ],
+   [
+    4194304,
+    32.525149
+   ],
+   [
+    5931641,
+    31.561654
+   ],
+   [
+    8388608,
+    31.437577
+   ],
+   [
+    11863283,
+    32.151164
+   ],
+   [
+    16777216,
+    43.680092
+   ],
+   [
+    23726566,
+    82.404479
+   ],
+   [
+    33554432,
+    113.293578
+   ],
+   [
+    47453132,
+    115.15254
+   ],
+   [
+    67108864,
+    116.841654
+   ],
+   [
+    94906265,
+    118.32518
+   ],
+   [
+    134217728,
+    115.567688
+   ],
+   [
+    189812531,
+    120.664875
+   ],
+   [
+    268435456,
+    123.247891
+   ]
+  ],
+  "plateaus": [
+   [
+    4096,
+    46340,
+    1.847683
+   ],
+   [
+    65536,
+    1482910,
+    5.256407
+   ],
+   [
+    2965820,
+    11863283,
+    31.664988
+   ],
+   [
+    33554432,
+    268435456,
+    116.841654
+   ]
+  ],
+  "sysfs_llc_bytes": 272629760,
+  "chain_sweep": [
+   [
+    1,
+    117.881528
+   ],
+   [
+    2,
+    60.628342
+   ],
+   [
+    3,
+    40.344466
+   ],
+   [
+    4,
+    29.994133
+   ],
+   [
+    6,
+    20.607134
+   ],
+   [
+    8,
+    15.751673
+   ],
+   [
+    10,
+    12.435449
+   ],
+   [
+    12,
+    10.579989
+   ],
+   [
+    14,
+    9.279348
+   ],
+   [
+    16,
+    8.217438
+   ],
+   [
+    20,
+    7.510226
+   ],
+   [
+    24,
+    6.656975
+   ],
+   [
+    32,
+    6.293519
+   ],
+   [
+    48,
+    6.258923
+   ]
+  ],
+  "chain_sweep_4k": [
+   [
+    16,
+    10.140322
+   ],
+   [
+    32,
+    9.150365
+   ],
+   [
+    48,
+    9.2081
+   ]
+  ],
+  "chain_sweep_4k_llc": [
+   5931641,
+   [
+    [
+     8,
+     4.712506
+    ],
+    [
+     16,
+     2.357781
+    ],
+    [
+     32,
+     1.94077
+    ]
+   ]
+  ],
+  "far_span": 134217728,
+  "spacing_curve": [
+   [
+    64,
+    6.969304
+   ],
+   [
+    128,
+    8.248956
+   ],
+   [
+    256,
+    4.2787
+   ],
+   [
+    512,
+    4.201997
+   ],
+   [
+    1024,
+    4.124809
+   ],
+   [
+    2048,
+    3.983013
+   ],
+   [
+    4096,
+    3.984318
+   ],
+   [
+    8192,
+    3.8658
+   ],
+   [
+    16384,
+    4.551614
+   ],
+   [
+    32768,
+    4.556854
+   ],
+   [
+    65536,
+    4.944044
+   ]
+  ],
+  "spacing_curve_4k": [
+   [
+    64,
+    9.436176
+   ],
+   [
+    256,
+    10.501868
+   ],
+   [
+    1024,
+    5.45609
+   ],
+   [
+    4096,
+    5.72626
+   ],
+   [
+    16384,
+    5.917512
+   ],
+   [
+    65536,
+    4.606718
+   ]
+  ],
+  "set_crowding": {
+   "L1": [
+    [
+     1,
+     3.899032
+    ],
+    [
+     2,
+     3.912087
+    ],
+    [
+     4,
+     3.942808
+    ],
+    [
+     8,
+     4.094659
+    ],
+    [
+     16,
+     3.987643
+    ],
+    [
+     64,
+     6.805653
+    ]
+   ],
+   "L2": [
+    [
+     1,
+     4.925381
+    ],
+    [
+     2,
+     5.011342
+    ],
+    [
+     4,
+     4.565114
+    ],
+    [
+     8,
+     4.549624
+    ],
+    [
+     16,
+     3.903727
+    ],
+    [
+     64,
+     4.14599
+    ]
+   ]
+  },
+  "set_crowding_L2_bits": 11,
+  "dram_probe_raw": "machine_constants_dram_probe.txt",
+  "dram_probe": {
+   "pairs": 12720,
+   "frame_contiguity": 0.9851,
+   "fast_ns": 130.0,
+   "slow_ns": 156.1,
+   "slow_fraction": 0.1979,
+   "accepted": false,
+   "reason": "no row-conflict cluster (slow fraction 0.198, gap 26.1 ns)"
+  },
+  "tlb_ladder": [
+   [
+    8,
+    1.89688
+   ],
+   [
+    16,
+    1.93874
+   ],
+   [
+    32,
+    2.036755
+   ],
+   [
+    64,
+    2.009137
+   ],
+   [
+    128,
+    3.954145
+   ],
+   [
+    256,
+    4.245107
+   ],
+   [
+    512,
+    4.434104
+   ],
+   [
+    1024,
+    7.698486
+   ],
+   [
+    2048,
+    12.727656
+   ],
+   [
+    4096,
+    30.622416
+   ],
+   [
+    8192,
+    38.208744
+   ],
+   [
+    16384,
+    42.969205
+   ]
+  ],
+  "stlb_index_probe": [
+   [
+    0,
+    1.94828
+   ],
+   [
+    1,
+    1.94541
+   ],
+   [
+    2,
+    4.253442
+   ],
+   [
+    3,
+    3.96708
+   ],
+   [
+    4,
+    3.865968
+   ],
+   [
+    5,
+    3.86148
+   ],
+   [
+    6,
+    4.234529
+   ],
+   [
+    7,
+    4.273244
+   ],
+   [
+    8,
+    4.183927
+   ],
+   [
+    9,
+    3.870298
+   ],
+   [
+    10,
+    3.897468
+   ],
+   [
+    11,
+    4.216542
+   ],
+   [
+    12,
+    3.85807
+   ],
+   [
+    13,
+    6.679416
+   ],
+   [
+    14,
+    18.07287
+   ]
+  ],
+  "rob_ladder": [
+   [
+    0,
+    27.303005
+   ],
+   [
+    16,
+    28.486172
+   ],
+   [
+    32,
+    31.350295
+   ],
+   [
+    64,
+    40.6336
+   ],
+   [
+    96,
+    49.843245
+   ],
+   [
+    128,
+    59.004418
+   ],
+   [
+    192,
+    66.481215
+   ],
+   [
+    256,
+    87.300945
+   ],
+   [
+    320,
+    87.836388
+   ],
+   [
+    384,
+    92.09723
+   ],
+   [
+    448,
+    103.91912
+   ],
+   [
+    512,
+    148.40332
+   ],
+   [
+    640,
+    158.606777
+   ],
+   [
+    768,
+    161.999395
+   ],
+   [
+    1024,
+    178.628745
+   ]
+  ],
+  "rs_ladder": [],
+  "stream": {
+   "0": 16.74558,
+   "1": 8.571506,
+   "2": 18.7286,
+   "3": 11.434896
+  },
+  "stream_span": 268435456,
+  "sbuf": [
+   [
+    0,
+    3.85907
+   ],
+   [
+    1,
+    10.953907
+   ],
+   [
+    2,
+    25.889233
+   ],
+   [
+    4,
+    43.170733
+   ],
+   [
+    8,
+    54.576933
+   ],
+   [
+    12,
+    59.82022
+   ],
+   [
+    16,
+    61.921887
+   ],
+   [
+    24,
+    49.213653
+   ],
+   [
+    32,
+    54.14241
+   ],
+   [
+    40,
+    71.44655
+   ],
+   [
+    48,
+    75.446833
+   ],
+   [
+    56,
+    140.237747
+   ],
+   [
+    64,
+    136.167723
+   ],
+   [
+    80,
+    113.903537
+   ],
+   [
+    96,
+    162.4602
+   ],
+   [
+    128,
+    169.909467
+   ]
+  ],
+  "swpf": [
+   [
+    0,
+    3,
+    128,
+    41.027977
+   ],
+   [
+    4,
+    3,
+    128,
+    24.336805
+   ],
+   [
+    8,
+    3,
+    128,
+    13.142307
+   ],
+   [
+    16,
+    3,
+    128,
+    12.22199
+   ],
+   [
+    32,
+    3,
+    128,
+    10.257582
+   ],
+   [
+    0,
+    3,
+    256,
+    70.075613
+   ],
+   [
+    4,
+    3,
+    256,
+    31.88507
+   ],
+   [
+    8,
+    3,
+    256,
+    23.54048
+   ],
+   [
+    16,
+    3,
+    256,
+    17.1276
+   ],
+   [
+    32,
+    3,
+    256,
+    16.842065
+   ],
+   [
+    16,
+    2,
+    128,
+    10.9987
+   ],
+   [
+    16,
+    1,
+    128,
+    12.161583499999999
+   ],
+   [
+    16,
+    0,
+    128,
+    15.1189835
+   ]
+  ]
+ }
+}

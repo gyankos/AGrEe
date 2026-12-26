@@ -24,7 +24,7 @@ class Training:
             with open(table) as f: head = f.readline().rstrip("\n").split(",")
             missing = [c for c in ("case", "route", "want", "ms", "status") if c not in head]
             if missing: raise ValueError(f"{pathlib.Path(table).name} is not a route table (a CSV written by tune_routes): no column {', '.join(missing)}")
-        missing = subprocess.run([self.python, "-c", "import importlib.util as u; print(*[m for m in ('numpy', 'pandas', 'sklearn', 'torch') if u.find_spec(m) is None])"], capture_output=True, text=True)
+        missing = subprocess.run([self.python, "-c", "import importlib.util as u; print(*[m for m in ('numpy', 'pandas', 'sklearn', 'torch', 'yaml') if u.find_spec(m) is None])"], capture_output=True, text=True)
         if missing.returncode or missing.stdout.strip(): raise ValueError(f"{self.python} has no {', '.join(missing.stdout.split()) or 'usable interpreter'}: start the editor with --python PYTHON that has them")
         for b in ("tune_routes", *(["fit_gate"] if request.get("gate") else [])):
             if not os.access(os.path.join(self.build, b), os.X_OK): raise ValueError(f"no {b} in {self.build}: cmake --build {self.build} --target {b}")

@@ -2,6 +2,8 @@
 
 A local page over the C++ engine: a program and its graph side by side, the tensors, the compiled graph, runs with a dashboard, the probed machine, the route decision model.
 
+**What to install, for each feature, in C++ and in Python: [DEPENDENCIES.md](DEPENDENCIES.md).**
+
     cmake --build BUILD --target agree_service probe_machine tune_routes
     scripts/run_gui.sh BUILD model.agree          # or model.yaml, or nothing for the demo; then open http://127.0.0.1:8765
 
@@ -63,6 +65,25 @@ prices it twice: on the simulated machine (`hw.py`) and from the probe tables al
     python -I train_models/cost_model/kernel_descriptors/pair_hw.py --probe BUILD/probe_kernel_cost --constants machine_constants.json --out DIR [--quick] [--measured DIR/pairing.json]
 
 Compare on this computer's constants (*Run the probes* first): the example constants are of another one. The Python that runs it needs `tree_sitter` and `tree_sitter_cpp` (`--python`).
+
+### Adapt until converged
+
+*Adapt until converged* (needs valgrind and binutils) adapts the two sides of that prediction against the memory trace of the real kernel, so that one cannot hide the other's error:
+
+| Side | What may change | Judged by | Never by |
+|---|---|---|---|
+| extraction | general lowering rules: registers held in local arrays are not memory; non-innermost loops count; rows picked through an index array start at random | load bytes, store bytes and floating-point instructions of the program against the trace's (the third rule, which moves no count, by the program against the replayed trace) | measured time |
+| machine | constants of the simulator, each within a third to three times its probed value | the trace replayed in `hw.py` against the measured time, on half of the cases | the probe programs |
+
+Both sides only accept a strict improvement, so it ends. The selected rules are used by later predictions only if the program's error against the measured times does not rise (held-out cases and all cases). Two guards reject the moved constants: a rise of the error on the other half of the cases, and a rise of the error on the microbenchmark patterns of *Measure the fit*.
+Traces, timings and constants are AVX2, the widest valgrind executes: the loop calibrates the computer for AVX2 first when the constants are of another width. Only cases with at most 2 MiB of arrays are traced, so
+main-memory behaviour is **not** adapted. It takes tens of minutes. *Use the adapted constants* loads the result into the tab, and later predictions use the selected rules when they were adopted. Without the page:
+
+    python -I train_models/cost_model/kernel_descriptors/converge.py --probe BUILD/probe_kernel_cost --out DIR [--constants machine_constants.json] [--quick]
+
+**What one full run gave** (`kernel_descriptors/results/converge_*avx2*`, a 2-core AVX-512 virtual machine, 30 cases of 8 kernels, 34 minutes): each side fitted its own evidence better (count mismatch 0.44 → 0.18; replay error on held-out cases, mean |log|, 1.35 → 0.30), but the moved constants raised the microbenchmark error from 10% to 39%, and the rules raised the median prediction error from 41% to 49%. Both were rejected. With the probed constants the replayed traces take about 4× the measured time: the simulator itself is off on these kernels, which changing its constants does not repair.
+
+Every export (constants, validation report, pairing and adaptation logs) is named `<what>_<processor>_<vector width>_<date>-<time the run started>.<ext>`; the duration of a run is written inside.
 
 ## Decision model tab: training it
 

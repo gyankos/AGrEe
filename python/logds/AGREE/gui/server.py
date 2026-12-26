@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from cores import STATE, Busy, Cores
+from logds.AGREE.train_models.cost_model.kernel_descriptors import export_names as names
 from training import Training
 
 WEB = pathlib.Path(__file__).resolve().parent / "web"
@@ -119,23 +120,33 @@ def fit(command, machine, work, report, quick, send, env):
             p.terminate(); p.wait()
 
 
+def newest(folder_, pattern):
+    """the last written file of that name pattern, or None"""
+    found = sorted(folder_.glob(pattern), key=lambda f: f.stat().st_mtime_ns)
+    return found[-1] if found else None
+
+
 def pair(command, machine, work, report, quick, send, env):
     """pair_hw.py with the constants as they are now: every probed kernel case, measured against its prediction on the simulated machine and by the pricer. report None: the kernels are timed on this
     computer; else the times of that export are used again and only the predictions are made."""
     constants, out = work / "constants.json", work / "pairing"
+    rules = work / "converge" / "extraction_rules.json"
+    if rules.exists():
+        command = [*command, "--rules", str(rules)]
     a = json.loads(machine.ask({"cmd": "write", "path": str(constants)}))
     if not a["ok"]:
         return send({"event": "done", "ok": False, "error": a["error"]})
     more = ["--measured", str(report)] if report else (["--quick"] if quick else [])
-    result = out / "pairing.json"
-    before = result.stat().st_mtime_ns if result.exists() else None
+    before = set(out.glob("pairing_*.json"))
     p = subprocess.Popen([*command, "--constants", str(constants), "--out", str(out), *more], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, cwd=work, env={**env, "PYTHONUNBUFFERED": "1"})
     try:
         last = ""
         for line in p.stdout:
             last = line.strip() or last
             send({"event": "line", "text": line.rstrip()})
-        if p.wait() or not result.exists() or result.stat().st_mtime_ns == before:
+        code = p.wait(); new = sorted(set(out.glob("pairing_*.json")) - before)      # a run writes its own, named after the processor and its start
+        result = new[-1] if new else None
+        if code or result is None:
             return send({"event": "done", "ok": False, "error": f"pair_hw.py: {last}"})
         r = json.loads(result.read_text())
         keys = ("kernel", "args", "level", "measured_ns", "hw_ns", "pricer_ns", "error", "notes")
@@ -143,6 +154,30 @@ def pair(command, machine, work, report, quick, send, env):
     finally:
         if p.poll() is None:
             p.terminate(); p.wait()
+
+
+def converge(command, machine, work, quick, send, env):
+    """converge.py: the extraction rules against the traces of the kernels, the machine constants against their replay, until neither improves"""
+    constants, out = work / "constants.json", work / "converge"
+    a = json.loads(machine.ask({"cmd": "write", "path": str(constants)}))
+    if not a["ok"]:
+        return send({"event": "done", "ok": False, "error": a["error"]})
+    before = set(out.glob("converge_*.json"))
+    p = subprocess.Popen([*command, "--constants", str(constants), "--out", str(out), *(["--quick", "--per-kernel", "2", "--rounds", "2"] if quick else [])], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, cwd=work, env={**env, "PYTHONUNBUFFERED": "1"}, start_new_session=True)
+    try:
+        last = ""
+        for line in p.stdout:
+            last = line.strip() or last
+            send({"event": "line", "text": line.rstrip()})
+        code = p.wait(); new = sorted(set(out.glob("converge_*.json")) - before)
+        result = new[-1] if new else None
+        if code or result is None:
+            return send({"event": "done", "ok": False, "error": f"converge.py: {last}"})
+        r = json.loads(result.read_text())
+        send({"event": "done", "ok": True, "table": r["table"], "rules": r["rules"], "adopted": r["rules_adopted"], "moved": r["moved"], "constants": r["refined_constants"]})
+    finally:
+        if p.poll() is None:                   # stopped from the page: the tracer and the workers go with it
+            os.killpg(p.pid, signal.SIGTERM); p.wait()
 
 
 class Watching:
@@ -156,7 +191,7 @@ class Watching:
         pass
 
 
-def handler(service, opened, base, machine, calibrate, pairing, trained, cores, training, follow=None, host="127.0.0.1"):
+def handler(service, opened, base, machine, calibrate, pairing, converging, trained, cores, training, follow=None, host="127.0.0.1"):
     work = trained.parent; validate = [*calibrate[:2], str(pathlib.Path(calibrate[2]).with_name("validate_machine.py")), *calibrate[3:]]
     running = {}                                # the current run: /api/stop asks it to finish in order (by the pid it reports: inside the shield the process started here is sudo)
 
@@ -166,9 +201,12 @@ def handler(service, opened, base, machine, calibrate, pairing, trained, cores, 
         def log_message(self, *a):
             pass
 
-        def reply(self, body, kind="application/json; charset=utf-8", status=200):
+        def reply(self, body, kind="application/json; charset=utf-8", status=200, save_as=None):
             body = body if isinstance(body, bytes) else body.encode()
-            self.send_response(status); self.send_header("Content-Type", kind); self.send_header("Content-Length", str(len(body))); self.send_header("Cache-Control", "no-store")
+            self.send_response(status)
+            if save_as:                        # an export: the name says the processor and when (export_names.py)
+                self.send_header("Content-Disposition", f'attachment; filename="{save_as}"')
+            self.send_header("Content-Type", kind); self.send_header("Content-Length", str(len(body))); self.send_header("Cache-Control", "no-store")
             self.end_headers(); self.wfile.write(body)
 
         def local(self):                       # requests of other sites (a page open in the same browser) are refused
@@ -211,14 +249,18 @@ def handler(service, opened, base, machine, calibrate, pairing, trained, cores, 
                     return self.reply("{}", status=404)
                 return self.reply(trained.read_bytes(), "application/yaml")
             if path == "/api/constants":            # what the Hardware tab saves
-                f = work / "constants.json"; machine.ask({"cmd": "write", "path": str(f)})
-                return self.reply(f.read_bytes())
+                f = work / "constants.json"; machine.ask({"cmd": "write", "path": str(f)}); data = f.read_bytes()
+                return self.reply(data, save_as=names.of_constants("machine_constants", json.loads(data)))
             if path == "/api/measured":
                 f = pathlib.Path(query.get("report", [str(work / "measured.json")])[0])
-                return self.reply(f.read_bytes()) if f.name == "measured.json" and f.parent == work and f.exists() else self.reply("{}", status=404)
+                if not (f.name == "measured.json" and f.parent == work and f.exists()):
+                    return self.reply("{}", status=404)
+                c = work / "constants.json"; vb = json.loads(c.read_text())["constants"].get("vector_bytes", {}).get("value") if c.exists() else 32
+                return self.reply(f.read_bytes(), save_as=names.name("validation_report", names.cpu_model(), vb, names.stamp(f.stat().st_mtime), "json"))
             if path == "/api/pairing":              # the export of the last kernel pairing
-                name = query.get("file", ["pairing.json"])[0]; f = work / "pairing" / name
-                return self.reply(f.read_bytes()) if name in ("pairing.json", "pairing.csv", "pairing.log") and f.exists() else self.reply("{}", status=404)
+                what, _, ext = query.get("file", ["pairing.json"])[0].partition(".")
+                f = newest(work / ("converge" if what == "converge" else "pairing"), f"{what}_*.{ext}") if what in ("pairing", "converge") and ext in ("json", "csv", "log") else None
+                return self.reply(f.read_bytes(), save_as=f.name) if f else self.reply("{}", status=404)
             if path == "/api/cores":
                 return self.reply(json.dumps(cores.describe()))
             if path == "/api/train":                # what happened since event number `from`
@@ -254,7 +296,7 @@ def handler(service, opened, base, machine, calibrate, pairing, trained, cores, 
                     return self.reply(json.dumps({"ok": False, "error": str(e)}))
             if self.path == "/api/route_machine":    # the refined constants as a machine file the runs can be told to use
                 f = STATE / "refined_machine.conf"; return self.reply(machine.ask({"cmd": "write_route_machine", "path": str(f), "params": request.get("params")}))
-            if self.path not in ("/api/run", "/api/probes", "/api/fit", "/api/pair"):
+            if self.path not in ("/api/run", "/api/probes", "/api/fit", "/api/pair", "/api/converge"):
                 return self.reply(service.ask(request))
             self.send_response(200); self.send_header("Content-Type", "application/x-ndjson; charset=utf-8"); self.send_header("Connection", "close"); self.end_headers()
             self.close_connection = True
@@ -268,7 +310,7 @@ def handler(service, opened, base, machine, calibrate, pairing, trained, cores, 
                     return fit(cores.anywhere(validate + core), machine, work, request["report"], request.get("quick"), send, os.environ)
                 if self.path == "/api/pair" and request.get("report"):         # only the predictions are made: nothing is timed
                     return pair(cores.anywhere(pairing + core), machine, work, request["report"], False, send, os.environ)
-                with cores.timed({"/api/run": "a run of the model", "/api/probes": "the hardware probes", "/api/fit": "the access patterns of the fit", "/api/pair": "the kernel timings"}[self.path], own=self.path != "/api/run") as job:
+                with cores.timed({"/api/run": "a run of the model", "/api/probes": "the hardware probes", "/api/fit": "the access patterns of the fit", "/api/pair": "the kernel timings", "/api/converge": "the adaptation of the model"}[self.path], own=self.path != "/api/run") as job:
                     others = cores.others()
                     if others:
                         send({"event": "note", "text": "also running on this computer, times are less reliable: " + "; ".join(o[:90] for o in others[:3])})
@@ -278,6 +320,8 @@ def handler(service, opened, base, machine, calibrate, pairing, trained, cores, 
                         return fit(job.command(validate + core), machine, work, None, request.get("quick"), send, job.env)
                     if self.path == "/api/pair":
                         return pair(job.command(pairing + core), machine, work, None, request.get("quick"), send, job.env)
+                    if self.path == "/api/converge":
+                        return converge(job.command(converging + core), machine, work, request.get("quick"), send, job.env)
                     self.train(request, job)
             except (Busy, SystemExit) as e:
                 try:
@@ -331,12 +375,13 @@ def main():
     calibrate = [sys.executable, "-I", str(here.parent / "train_models/cost_model/kernel_descriptors/machine_sim/portable/calibrate_machine.py"), "--build", str(pathlib.Path(o.build or pathlib.Path(binary).parent).resolve())]
     python = o.python or os.environ.get("PYTHON") or sys.executable
     pairing = [python, "-I", str(here.parent / "train_models/cost_model/kernel_descriptors/pair_hw.py"), "--probe", str(pathlib.Path(o.build or pathlib.Path(binary).parent).resolve() / "probe_kernel_cost")]
+    converging = [python, "-I", str(pathlib.Path(pairing[2]).with_name("converge.py")), *pairing[3:], "--build", calibrate[-1]]
     if o.follow:
         opened["follow"] = True; cores = training = Watching()
     else:
         cores = Cores(o.core, o.shield, o.governor); cores.step_aside(); training = Training(cores, calibrate[-1], o.python or os.environ.get("PYTHON") or sys.executable)
     trained = pathlib.Path(tempfile.mkdtemp(prefix="agree_model_")) / "trained.yaml"
-    s = ThreadingHTTPServer((o.host, o.port), handler(Service(binary), opened, base, Service(o.python or os.environ.get("PYTHON") or sys.executable, "-I", str(here / "machine_service.py")), calibrate, pairing, trained, cores, training, o.follow, o.host)); s.daemon_threads = True
+    s = ThreadingHTTPServer((o.host, o.port), handler(Service(binary), opened, base, Service(o.python or os.environ.get("PYTHON") or sys.executable, "-I", str(here / "machine_service.py")), calibrate, pairing, converging, trained, cores, training, o.follow, o.host)); s.daemon_threads = True
     d = cores.describe(); url = f"http://{'127.0.0.1' if o.host == '0.0.0.0' else o.host}:{s.server_address[1]}"
     if o.follow:
         print(f"AGrEe editor, watching the fit: {url}", flush=True)

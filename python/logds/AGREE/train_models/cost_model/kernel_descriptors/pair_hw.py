@@ -6,16 +6,17 @@ Nothing is fitted. What the source walker does not give (which symbol of a case 
 gap of the program is written next to the case in the export.
 usage: pair_hw.py --probe BUILD/probe_kernel_cost --constants machine_constants.json [--out DIR] [--reps K] [--quick] [--kernels a,b] [--measured pairing.json]
   --measured  reuse the measured times of an earlier export (re-predict only: after a change to hw.py, the lowering or the constants)
-Writes DIR/pairing.json (schema agree.pairing/1), DIR/pairing.csv, DIR/pairing.log."""
+Writes DIR/pairing_<processor>_<vector width>_<start of the run>.json (schema agree.pairing/1), .csv and .log (export_names.py)."""
 import argparse, csv, json, math, os, subprocess, sys, tempfile, time
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(HERE, 'machine_sim', 'portable'))
 import build_machine as bm
+import export_names as xn
 import timing_core as tc
 from features import evaluate
 from probe_cases import BASE, GRIDS, cases
 from machine_sim.hw import AccessKind
 from machine_sim.lowering import loop_to_probe_loop
-from machine_sim.probecalls import Access, Program, Seq, State, simulate
+from machine_sim.probecalls import Access, ArrayClass, Program, Seq, State, simulate
 from machine_sim.pricer import Pricer
 
 REPO = HERE
@@ -65,17 +66,43 @@ def symbols_missing(node, env):
     return bad
 
 
-def build(desc, kernel, a, L):
+RULES = ('register_arrays', 'outer_loops', 'random_runs')
+RULES_FILE = os.path.join(HERE, 'extraction_rules.json')
+
+
+def load_rules(path=RULES_FILE):
+    """the lowering rules that converge.py selected against the traces (none when the file is absent)"""
+    return json.load(open(path))['rules'] if os.path.exists(path) else {}
+
+
+def random_runs(kernel, a):
+    """a property of the DATA of a probe case (probe_kernel_cost's generators), not of the source: which arrays are read in contiguous runs that start at random rows -> {array: elements per run}"""
+    if kernel == 'dot_rows': return dict(B=a[1], **({'A': a[1]} if len(a) > 3 and a[3] == 1 else {}))
+    if kernel == 'dot_blocked': return dict(B=a[1])
+    if kernel == 'csc': return dict(G=a[2], **({'val': 1} if len(a) > 4 and a[4] == 1 else {}))
+    if kernel == 'axpy': return dict(x=a[1], y=a[1])
+    return {}
+
+
+def own_work(l): return any(v for o in (l.get('array_ops') or {}).values() for v in o.values()) or any((l.get('classes') or {}).get(k) for k in ('arith', 'div', 'sqrt', 'reduce'))
+
+
+def build(desc, kernel, a, L, rules=None):
     """-> (Program, env, loop provenance, notes) from the descriptors; every loop carries its own symbol values (two functions may name different things alike)"""
-    parts, arrays, notes = bindings(kernel, a, L); nodes, prov, notes = [], [], list(notes)
+    parts, arrays, notes = bindings(kernel, a, L); nodes, prov, notes = [], [], list(notes); rules = rules or {}; runs = random_runs(kernel, a) if rules.get('random_runs') else {}
+    if runs: notes = [n for n in notes if 'random' not in n]
     for p in parts:
         d = desc.get(p['fn'])
         if d is None: notes.append(f"no descriptor for {p['fn']}"); continue
         env = dict(p['env'], L=L)
-        for l in [x for x in d.get('loops', []) if x.get('leaf')]:
+        pointers = {x['name'] for x in d.get('params', []) if x.get('pointer')}
+        for l in [x for x in d.get('loops', []) if x.get('leaf') or (rules.get('outer_loops') and own_work(x))]:
             node = loop_to_probe_loop(l, (), notes); bad = symbols_missing(node, env)
             if bad: notes.append(f"{p['fn']} loop {l['id']} left out: unbound symbol in {', '.join(bad)}"); continue
             trips = evaluate(node.trips, env) * p['calls']
+            if rules.get('register_arrays'): node.body = [x for x in node.body if not isinstance(x, Access) or x.array in pointers]      # a local array of vectors is a set of registers
+            for x in node.body:
+                if isinstance(x, Access) and x.array in runs: x.cls, x.run, x.stride, x.extent = ArrayClass.UNIT, int(runs[x.array]), '1', None
             for x in node.body:
                 if isinstance(x, Access):
                     if x.cls.name == 'STRIDED': x.stride = repr(evaluate(x.stride, env))
@@ -129,10 +156,15 @@ def summary(rows, key):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0]); ap.add_argument('--probe'); ap.add_argument('--constants', required=True); ap.add_argument('--out', default='.')
-    ap.add_argument('--descriptors'); ap.add_argument('--reps', type=int, default=3); ap.add_argument('--quick', action='store_true'); ap.add_argument('--kernels'); ap.add_argument('--measured'); ap.add_argument('--core', default='auto')
+    ap.add_argument('--descriptors'); ap.add_argument('--reps', type=int, default=3); ap.add_argument('--quick', action='store_true'); ap.add_argument('--kernels'); ap.add_argument('--measured'); ap.add_argument('--rules', default=RULES_FILE); ap.add_argument('--core', default='auto')
     a = ap.parse_args(); os.makedirs(a.out, exist_ok=True)
     if not a.probe and not a.measured: ap.error('--probe (to time) or --measured (to reuse times) is needed')
-    log = open(os.path.join(a.out, 'pairing.log'), 'w')
+    started = time.time(); when = xn.stamp(started)
+    K = json.load(open(a.constants)); C = {k: v['value'] for k, v in K['constants'].items() if v['value'] is not None}; vb = int(C.get('vector_bytes', 32)); L = vb // 4
+    old = json.load(open(a.measured)) if a.measured else None
+    timed_on = old.get('timed_on') if old else xn.cpu_model()      # the processor the measured times are of: the names say it
+    out = lambda ext: os.path.join(a.out, xn.name('pairing', timed_on, vb, when, ext))
+    log = open(out('log'), 'w')
     def say(msg):
         print(msg, flush=True); log.write(msg + '\n'); log.flush()
     path = a.descriptors
@@ -140,12 +172,14 @@ def main():
         path = os.path.join(a.out, 'descriptors.json')
         subprocess.run([sys.executable, os.path.join(HERE, 'extract.py'), '--root', KERNELS, '--out', path], check=True, capture_output=True)
     desc = {f"{d['file']}::{d['function']}": d for d in json.load(open(path))}
-    K = json.load(open(a.constants)); C = {k: v['value'] for k, v in K['constants'].items() if v['value'] is not None}; vb = int(C.get('vector_bytes', 32)); L = vb // 4
-    reuse = {}
+    reuse = {}; rules = load_rules(a.rules)
     if a.measured:
-        old = json.load(open(a.measured)); reuse = {(r['kernel'], tuple(r['args'])): r['measured_reps_ns'] for r in old['cases'] if r.get('measured_reps_ns')}
+        if old.get('vector_bytes', vb) != vb: raise SystemExit(f"the times of {a.measured} were taken with {old['vector_bytes']}-byte vectors, these constants are for {vb}: time the kernels again")
+        reuse = {(r['kernel'], tuple(r['args'])): r['measured_reps_ns'] for r in old['cases'] if r.get('measured_reps_ns')}
+    if vb == 32: os.environ['LOGDS_PROBE_NO_AVX512'] = '1'      # the kernels are timed with the vector width the constants were calibrated with
     core = None if a.measured else tc.cpu(a.core)
     todo = all_cases(a.quick, set(a.kernels.split(',')) if a.kernels else None)
+    say(f'timed on: {timed_on}; {xn.width(vb)}; started {when}')
     say(f'{len(todo)} cases; constants {a.constants}; ' + (f'measured times reused from {a.measured}' if a.measured else f'timing on cpu {core}, {a.reps} processes per case'))
     rows = []
     for i, (name, base, args) in enumerate(todo):
@@ -155,7 +189,7 @@ def main():
             elif a.measured: continue
             else: r['measured_reps_ns'] = measure(a.probe, core, base, args, a.reps)
             r['measured_ns'] = median(r['measured_reps_ns'])
-            prog, env, r['loops'], r['notes'] = build(desc, base, args, L)
+            prog, env, r['loops'], r['notes'] = build(desc, base, args, L, rules)
             if not prog.root.children: raise RuntimeError('no loop of this kernel could be lowered')
             prog.state, r['level'] = declared_state(prog, C); r['array_bytes'] = {k: float(v) for k, v in prog.arrays.items()}
             hp, _, _ = bm.platform_from_constants(a.constants)
@@ -174,14 +208,15 @@ def main():
         if not h['n'] and not p['n']: continue
         text = lambda m: f"median |err| {100 * m['median_abs_err']:5.1f}%, predicted/measured {m['median_ratio']:5.2f}, within 2x {100 * m['within_2x']:3.0f}%" if m['n'] else 'no prediction'
         say(f"{n:14s} n={max(h['n'], p['n']):3d}  hw.py: {text(h)}   pricer: {text(p)}")
-    meta = dict(schema='agree.pairing/1', created=time.strftime('%Y-%m-%dT%H:%M:%S%z'), constants_file=os.path.abspath(a.constants), machine=K.get('meta'), constants={k: dict(value=v['value'], prov=v.get('prov')) for k, v in K['constants'].items()},
-                probe=a.probe, reps=a.reps, core=core, measured_from=a.measured, vector_bytes=vb, quick=a.quick)
-    json.dump(dict(meta, summary=summ, cases=rows), open(os.path.join(a.out, 'pairing.json'), 'w'), indent=1)
-    with open(os.path.join(a.out, 'pairing.csv'), 'w', newline='') as f:
+    meta = dict(schema='agree.pairing/1', created=time.strftime('%Y-%m-%dT%H:%M:%S%z', time.localtime(started)), duration_s=round(time.time() - started, 1), timed_on=timed_on, predicted_on=xn.cpu_model(), constants_file=os.path.abspath(a.constants), machine=K.get('meta'), constants={k: dict(value=v['value'], prov=v.get('prov')) for k, v in K['constants'].items()},
+                probe=a.probe, rules=rules, reps=a.reps, core=core, measured_from=a.measured, vector_bytes=vb, quick=a.quick)
+    json.dump(dict(meta, summary=summ, cases=rows), open(out('json'), 'w'), indent=1)
+    with open(out('csv'), 'w', newline='') as f:
         w = csv.writer(f); w.writerow(['kernel', 'args', 'level', 'measured_ns', 'hw_ns', 'pricer_ns', 'hw_over_measured', 'pricer_over_measured', 'error', 'notes'])
         for r in rows:
             m = r.get('measured_ns'); w.writerow([r['kernel'], ' '.join(map(str, r['args'])), r.get('level'), m, r.get('hw_ns'), r.get('pricer_ns'), r['hw_ns'] / m if m and r.get('hw_ns') else '', r['pricer_ns'] / m if m and r.get('pricer_ns') else '', r.get('error', ''), '; '.join(r.get('notes', []))])
-    say(f'written: {a.out}/pairing.json, pairing.csv, pairing.log')
+    say(f'duration {time.time() - started:.0f} s')
+    say(f"written: {out('json')} (and .csv, .log)")
 
 
 if __name__ == '__main__': main()

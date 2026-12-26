@@ -1,6 +1,6 @@
 """Drives the editor in a browser: python test_app.py AGREE_SERVICE [SCREENSHOT_DIR]. With TABLE=route_table.csv, BUILD (a CMake build with tune_routes) and PYTHON (with pandas, scikit-learn, torch) in the
 environment, the decision model is also trained from that table (about 2 minutes). Needs playwright and a Chrome; checks that the two editors follow each other and that errors show in both."""
-import json, os, pathlib, subprocess, sys, tempfile
+import json, os, pathlib, re, subprocess, sys, tempfile
 from playwright.sync_api import sync_playwright
 
 here = pathlib.Path(__file__).resolve().parent; service = sys.argv[1]; shots = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else None
@@ -111,7 +111,8 @@ try:
         for button, name in (("Save log", "pairing.log"), ("Save JSON", "pairing.json"), ("Save CSV", "pairing.csv")):
             with page.expect_download() as d:
                 page.click(box + " >> text=" + button)
-            got = pathlib.Path(d.value.path()).read_text(); ok("the export " + name, "dot_rows" in got and len(got) > 500, got[:200])
+            got = pathlib.Path(d.value.path()).read_text(); called = d.value.suggested_filename; stem, ext = name.split(".")
+            ok("the export " + name, "dot_rows" in got and len(got) > 500 and bool(re.fullmatch(stem + r"_[A-Za-z0-9.-]+_(sse|avx2|avx512)_\d{8}-\d{6}\." + ext, called)), (called, got[:200]))
         # the refined machine in the route decision
         page.select_option('select[aria-label="constant"]', "llc_size_bytes"); page.fill('input[aria-label="value of the constant"]', str(4 << 20)); page.evaluate("agree.machine.report = null"); page.evaluate("agree.machine.refine('llc_size_bytes', 4194304)"); page.wait_for_selector('input[aria-label="llc_cells"]:checked', timeout=60000)
         page.check(".fit >> text=Runs use these values"); page.wait_for_function("agree.machine.routeFile", timeout=20000); conf = pathlib.Path(page.evaluate("agree.machine.routeFile")).read_text(); ok("the refined cache size reaches the machine file of the runs", "param llc_cells 1048576\n" in conf and "param plan.l3_bytes 4194304" in conf); shot("21_route_machine")

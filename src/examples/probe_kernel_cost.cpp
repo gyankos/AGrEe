@@ -27,6 +27,8 @@
 #include <vector>
 #include <new>
 #include <sys/mman.h>
+#include <hwy/highway.h>
+#include <hwy/targets.h>
 
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/kernels/csf_simd.hpp"
 #include "logds/AGREE/hw/machine.hpp"
@@ -79,6 +81,8 @@ static std::vector<float, HugeAlloc<float>> rnd(std::size_t n, std::mt19937& g) 
 
 int main(int argc, char** argv) {
     if (argc < 5) { std::fprintf(stderr, "usage: see the header of probe_kernel_cost.cpp\n"); return 2; }
+    if (std::getenv("LOGDS_PROBE_NO_AVX512"))      // trace protocol (as probes.cpp): valgrind emulates AVX2 at most, and the timed run must dispatch to the same target as the traced one
+        hwy::SetSupportedTargetsForTest(hwy::SupportedTargets() & ~static_cast<int64_t>(HWY_AVX3 | HWY_AVX3_DL | HWY_AVX3_ZEN4 | HWY_AVX3_SPR));
     const std::string k = argv[1]; std::mt19937 g(7); g_sketch_only = std::string(argv[argc - 1]) == "--sketch-only";
     if (k == "profile_lat_ext") {  // the 12-chain latency curve beyond the 64 MiB end of the profile: spans 2^27..2^29 on 4 KiB pages (and huge pages), with the machine's own chain count; argv[2] = chains
         const int chains = argc > 2 ? int(std::atoi(argv[2])) : 12;
