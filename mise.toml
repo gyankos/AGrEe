@@ -125,7 +125,7 @@ env = { NODE_PATH = "{{config_root}}/.cache/web/node_modules" }
 run = "esbuild app.mjs --bundle --minify --format=esm --outfile=dist/app.js --log-level=warning"
 
 [tasks.submodules]
-description = "The submodules of DEPENDENCIES.md (dynamorio is not needed)"
+description = "The submodules of DEPENDENCIES.md (dynamorio comes with build:dynamorio)"
 run = [
   "git submodule update --init submodules/antlr4 submodules/highway submodules/lemon submodules/yaml submodules/numcpp submodules/indicators submodules/magic_enum submodules/json",
   "git submodule update --init --recursive submodules/nanobind",
@@ -180,9 +180,21 @@ run = [
   "python scripts/toolchain.py run -- cmake --build BUILD-hw --target agree_service probe_machine tune_routes fit_gate probe_kernel_cost",
 ]
 
+[tasks."build:dynamorio"]
+description = "DynamoRIO from submodules/dynamorio into BUILD-dynamorio: traces the real binary at its own vector width (AVX-512 too); several minutes, only the first time"
+# DynamoRIO is plain C / C++: the system's gcc builds it, whichever compiler builds the library
+env = { CC = "gcc", CXX = "g++" }
+run = """
+if [ ! -x BUILD-dynamorio/bin64/drrun ]; then
+  git submodule update --init --recursive submodules/dynamorio &&
+  cmake -S submodules/dynamorio -B BUILD-dynamorio -DCMAKE_BUILD_TYPE=Release -DBUILD_DOCS=OFF -DBUILD_TESTS=OFF -DBUILD_SAMPLES=OFF &&
+  cmake --build BUILD-dynamorio
+fi
+"""
+
 [tasks.hw]
-description = "Run the hardware fitting experiments: mise run hw [calibrate] [validate] [pair] [converge]  (HW_QUICK=1 for a short check)"
-depends = ["deps-hw", "build:hw"]
+description = "Run the hardware fitting experiments: mise run hw [calibrate] [validate] [pair] [cachecheck] [converge]  (HW_QUICK=1 for a short check)"
+depends = ["deps-hw", "build:hw", "build:dynamorio"]
 env = { BUILD_DIR = "BUILD-hw" }
 # extra arguments are appended to the line
 run = "python scripts/toolchain.py run -- python scripts/hw_experiments.py"

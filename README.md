@@ -42,13 +42,14 @@ CPU=3 mise run gui               # choose the timing core
 SHIELD=1 GOVERNOR=1 mise run gui # quieter timings, needs sudo
 ```
 
-The hardware fitting experiments (Linux on x86-64) run as one task, which builds its own `BUILD-hw`, runs the probes, validates the simulator, times every probed kernel against its prediction and runs the adaptation loop:
+The hardware fitting experiments (Linux on x86-64) run as one task, which builds its own `BUILD-hw`, runs the probes, validates the simulator, times every probed kernel against its prediction, checks the simulator's cache and TLB misses against [drcachesim](https://dynamorio.org/sec_drcachesim_tools.html) and runs the adaptation loop. Kernels are traced with DynamoRIO, built once from `submodules/dynamorio` into `BUILD-dynamorio`: the real binary at its own vector width, AVX-512 and oneAPI builds included.
 
 ```bash
-mise bootstrap packages apply            # valgrind, binutils, llvm (llvm-mca)
+mise bootstrap packages apply            # binutils, llvm (llvm-mca), valgrind (only used without DynamoRIO)
 mise run hw                              # long: leave the computer otherwise idle
 HW_QUICK=1 mise run hw                   # shorter, only to check the set-up (about 40 minutes on a 2-core VM, builds excluded)
-mise run hw pair converge                # single stages, continuing the newest run
+mise run hw cachecheck converge          # single stages, continuing the newest run
+mise run build:dynamorio                 # the tracer alone (mise run hw does it)
 CPU=3 SHIELD=1 GOVERNOR=1 mise run hw    # choose and isolate the timing core (sudo)
 LOGDS_TOOLCHAIN=generic mise run hw      # GCC even when oneAPI is installed
 CC=clang CXX=clang++ LOGDS_TOOLCHAIN=generic mise run hw

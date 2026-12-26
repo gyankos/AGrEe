@@ -36,7 +36,7 @@ Without root, MKL can come from the pip wheels: `scripts/bootstrap_deps.sh --wit
 | `magic_enum` | enum names (header only) |
 | `json` (nlohmann) | the service protocol (header only) |
 
-`submodules/dynamorio` is not needed. The generated parsers (C++ and TypeScript) are committed, so neither Java nor Node is needed to build.
+`submodules/dynamorio` is only needed to trace kernels for the hardware experiments (`mise run build:dynamorio`; CMake and a C++ compiler, several minutes, once). Without it, *Adapt until converged* traces with `valgrind`, which runs AVX2 at most. The generated parsers (C++ and TypeScript) are committed, so neither Java nor Node is needed to build.
 
 ### Build and start
 
@@ -60,7 +60,7 @@ The compiler comes from `CC` / `CXX`, or from oneAPI when it is found (`scripts/
 | Edit, check, compile, run, train a model; Tensors; Dashboard | none | | `agree_service` |
 | Hardware: probes, replay, *Measure the fit*, constants, route values | none | | + `probe_machine` |
 | Hardware: *Time the kernels*, *Predict again* | `tree_sitter`, `tree_sitter_cpp` | | + `probe_kernel_cost` |
-| Hardware: *Adapt until converged* | `tree_sitter`, `tree_sitter_cpp` | `valgrind`; `objdump`, `nm` (`binutils`) | + `probe_kernel_cost`, `probe_machine` |
+| Hardware: *Adapt until converged* | `tree_sitter`, `tree_sitter_cpp` | DynamoRIO (`mise run build:dynamorio`) or `valgrind`; `objdump`, `nm` (`binutils`) | + `probe_kernel_cost`, `probe_machine` |
 | Decision model tab: training | `numpy`, `pandas`, `scikit-learn`, `torch`, `PyYAML` (`scipy` comes with scikit-learn) | | + `tune_routes`, `fit_gate` |
 
 The server passes `--python` (the script uses `$PYTHON`) to everything that needs packages, so one environment serves all rows:

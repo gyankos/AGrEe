@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""The hardware fitting experiments, one after the other, into one folder and one archive to report. Run through mise:  mise run hw  [calibrate] [validate] [pair] [converge]
+"""The hardware fitting experiments, one after the other, into one folder and one archive to report. Run through mise:  mise run hw  [calibrate] [validate] [pair] [cachecheck] [converge]
 
     calibrate   probes this computer                      -> machine_constants_*.json (with the OS view and llvm-mca's port wiring)
     validate    simulator against microbenchmarks         -> validation_report_*.json
     pair        every probed kernel: measured vs predicted -> pairing_*.{json,csv,log}
-    converge    adapts probe rules and constants against kernel traces (valgrind, AVX2)  -> converge_*.{json,log}
+    cachecheck  hw.py's cache and TLB misses against drcachesim on the same traces (no timing) -> cachecheck/cache_check_*.{json,log}
+    converge    adapts probe rules and constants against kernel traces                    -> converge_*.{json,log}
+
+Traces come from DynamoRIO (mise run build:dynamorio; the real binary, AVX-512 too), else from valgrind (AVX2 at most; cachecheck is then skipped).
 
 Environment (mise.toml): BUILD_DIR, HW_OUT, HW_QUICK=1 (shorter probes, fewer cases: to check the set-up, not to report), CPU (the timing core), SHIELD, GOVERNOR.
 A later run of single stages continues in the newest folder of this computer; `all` or no stage starts a new one."""
@@ -15,8 +18,9 @@ ROOT = Path(__file__).resolve().parent.parent
 K = ROOT / 'python/logds/AGREE/train_models/cost_model/kernel_descriptors'
 sys.path.insert(0, str(K))
 import export_names as xn  # noqa: E402
+import converge  # noqa: E402
 
-STAGES = ('calibrate', 'validate', 'pair', 'converge')
+STAGES = ('calibrate', 'validate', 'pair', 'cachecheck', 'converge')
 
 
 def first_line(cmd):
@@ -52,7 +56,7 @@ def main():
     out = old if old and stages != list(STAGES) else base / f'hw_{model}_{xn.stamp()}'
     out.mkdir(parents=True, exist_ok=True)
     info = dict(cpu=xn.cpu_model(), kernel=platform.release(), commit=first_line(['git', '-C', str(ROOT), 'rev-parse', 'HEAD']), compiler=compiler_of(build),
-                compiler_version=first_line([compiler_of(build), '--version']), python=platform.python_version(), valgrind=first_line(['valgrind', '--version']),
+                compiler_version=first_line([compiler_of(build), '--version']), python=platform.python_version(), valgrind=first_line(['valgrind', '--version']), dynamorio=first_line([converge.find_drrun(), '-version']) if converge.find_drrun() else 'not found',
                 llvm_mca=shutil.which('llvm-mca') or 'not found', quick=bool(quick), perf_core=os.environ.get('CPU', 'auto'))
     (out / 'environment.txt').write_text(''.join(f'{k}: {v}\n' for k, v in info.items()))
     constants = lambda: newest(out, f'machine_constants_{model}_*[0-9].json')
@@ -69,8 +73,11 @@ def main():
             cmd = [K / 'machine_sim/portable/validate_machine.py', '--constants', constants(), '--out', out / name, '--build', build, *core, *quick]
         elif stage == 'pair':
             cmd = [K / 'pair_hw.py', '--probe', build / 'probe_kernel_cost', '--constants', constants(), '--out', out, *core, *quick]
+        elif stage == 'cachecheck':
+            if not converge.find_drrun(): status[stage] = 'skipped: no DynamoRIO (mise run build:dynamorio)'; continue
+            cmd = [K / 'cache_check.py', '--probe', build / 'probe_kernel_cost', '--constants', constants(), '--out', out / 'cachecheck', *quick]
         else:
-            missing = [t for t in ('valgrind', 'objdump', 'nm') if not shutil.which(t)]
+            missing = [t for t in (() if converge.find_drrun() else ('valgrind',)) + ('objdump', 'nm') if not shutil.which(t)]
             if missing: status[stage] = f'skipped: {", ".join(missing)} not on PATH'; continue
             cmd = [K / 'converge.py', '--probe', build / 'probe_kernel_cost', '--build', build, '--constants', constants(), '--out', out / 'converge', *core, *quick]
         print(f'\n===== {stage} =====', flush=True)
