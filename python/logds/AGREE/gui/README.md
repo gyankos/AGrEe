@@ -81,7 +81,7 @@ main-memory behaviour is **not** adapted. It takes tens of minutes. *Use the ada
 
     python -I train_models/cost_model/kernel_descriptors/converge.py --probe BUILD/probe_kernel_cost --out DIR [--constants machine_constants.json] [--quick]
 
-**What one full run gave** (`kernel_descriptors/results/converge_*avx2*`, a 2-core AVX-512 virtual machine, 30 cases of 8 kernels, 34 minutes): each side fitted its own evidence better (count mismatch 0.44 → 0.18; replay error on held-out cases, mean |log|, 1.35 → 0.30), but the moved constants raised the microbenchmark error from 10% to 39%, and the rules raised the median prediction error from 41% to 49%. Both were rejected. With the probed constants the replayed traces take about 4× the measured time: the simulator itself is off on these kernels, which changing its constants does not repair.
+**What one full run gave** (`kernel_descriptors/results/converge_*avx2*`, a 2-core AVX-512 virtual machine, 30 cases of 8 kernels, 34 minutes): each side fitted its own evidence better (count mismatch 0.44 → 0.18; replay error on held-out cases, mean |log|, 1.35 → 0.30), but the moved constants raised the microbenchmark error from 10% to 39%, and the rules raised the median prediction error from 41% to 49%. Both were rejected. With the probed constants the replayed traces take about 4× the measured time: either the simulator or the way a trace is replayed in it (only part of the dependences are reconstructed) is off on these kernels, and this run does not tell which.
 
 Every export (constants, validation report, pairing and adaptation logs) is named `<what>_<processor>_<vector width>_<date>-<time the run started>.<ext>`; the duration of a run is written inside.
 
