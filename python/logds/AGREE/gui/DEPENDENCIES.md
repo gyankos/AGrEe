@@ -4,14 +4,16 @@ Linux on x86-64. The editor uses `/proc`, `/sys`, `taskset` and `prctl`; the ker
 
 ## 1. Always: build and open the editor
 
+**With [mise](https://mise.jdx.dev/)** (see `mise.toml`): `mise install`, `mise bootstrap packages apply`, then `mise run gui` for the editor or `mise run hw` for the hardware fitting experiments. The rest of this page says what those tasks install and why.
+
 ### System packages
 
 | What | For | Debian / Ubuntu |
 |---|---|---|
-| C++23 compiler | everything. `CMakeLists.txt` selects Intel `icx`/`icpx` (see below); the Linux checks of this document used GCC 13.3 | `g++` (13 or newer) or oneAPI |
+| C++23 compiler | everything. Intel `icx`/`icpx`, GCC (13 or newer) or Clang; GCC 13.3 and Clang 18.1 were checked here | `g++`, `clang` or oneAPI |
 | CMake ≥ 3.25 | build | `cmake` |
 | git | the submodules | `git` |
-| Intel oneMKL | **required** to configure: `find_package(MKL CONFIG REQUIRED)` | `intel-oneapi-mkl-devel` (Intel's apt repository, see `install_dependencies.sh`) |
+| Intel oneMKL | **optional**: without it the MKL sparse routes are compiled out | `mise run setup:mkl` or `mise run setup:mkl-pip` |
 | util-linux | `taskset`, `lscpu`: every timed job is pinned | `util-linux` (normally present) |
 | Python 3.12 – 3.14 | the server. **No Python package is needed** to edit, run a model, run the hardware probes or *Measure the fit* | `python3` |
 | A web browser | the page | |
@@ -42,7 +44,7 @@ Without root, MKL can come from the pip wheels: `scripts/bootstrap_deps.sh --wit
     cmake --build BUILD --target agree_service probe_machine tune_routes fit_gate probe_kernel_cost
     scripts/run_gui.sh BUILD [model.agree|model.yaml]          # http://127.0.0.1:8765
 
-`CMakeLists.txt` sets the compilers to `/opt/intel/oneapi/2026.2/bin/icx` / `icpx` and uses fixed oneAPI, CUDA and libTorch paths. These are `set()` calls, which `-D` options do not override: on a computer laid out differently, edit those lines.
+The compiler comes from `CC` / `CXX`, or from oneAPI when it is found (`scripts/toolchain.py`). The same is done by `mise run build`; GCC 13 and Clang 18 were checked.
 
 | Target | Needed for |
 |---|---|

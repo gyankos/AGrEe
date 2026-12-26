@@ -84,9 +84,11 @@ std::size_t count(const ParamValue& v, const std::string& who) {
 void apply(ModelConfig& c, const Hyperparameters& h, std::string& engine, bool& jit) {
     const Hyperparameters known = defaults_of(c);
     auto specs = optimizers_of(c);
-    for (auto& [group, values] : h) {
+    for (auto& entry : h) {      // named members, not a structured binding: the lambdas below capture them, which Clang rejects for a binding under OpenMP
+        auto& group = entry.first; auto& values = entry.second;
         const auto g = known.find(group);
-        for (auto& [k, v] : values) {
+        for (auto& kv : values) {
+            auto& k = kv.first; auto& v = kv.second;
             const std::string who = group + "." + k;
             const bool loss = std::any_of(c.losses.begin(), c.losses.end(), [&](const LossSpec& l) { return l.node == group; });
             if (g == known.end() || (!g->second.count(k) && !loss)) throw std::invalid_argument("the model has no hyperparameter " + who + " (it has: " + names_in(known) + ")");
@@ -125,7 +127,8 @@ void set_sizes(ModelConfig& c, const Sizes_& sizes) {
     }
 }
 void give(ModelConfig& c, const Tensors& data) {
-    for (auto& [name, t] : data) {
+    for (auto& entry : data) {
+        auto& name = entry.first; auto& t = entry.second;
         const bool known = std::any_of(c.inputs.begin(), c.inputs.end(), [&](const InputSpec& i) { return i.name == name; })
             || std::any_of(c.parameters.begin(), c.parameters.end(), [&](const ParamSpec& p) { return p.name == name; }) || std::any_of(c.states.begin(), c.states.end(), [&](const StateSpec& s) { return s.name == name; });
         if (!known) { std::string in; for (auto& i : c.inputs) in += (in.empty() ? "" : ", ") + i.name; throw std::invalid_argument("'" + name + "' is not a tensor of the model that can be given (inputs: " + in + ")"); }

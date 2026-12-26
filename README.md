@@ -42,6 +42,20 @@ CPU=3 mise run gui               # choose the timing core
 SHIELD=1 GOVERNOR=1 mise run gui # quieter timings, needs sudo
 ```
 
+The hardware fitting experiments (Linux on x86-64) run as one task, which builds its own `BUILD-hw`, runs the probes, validates the simulator, times every probed kernel against its prediction and runs the adaptation loop:
+
+```bash
+mise bootstrap packages apply            # valgrind, binutils, llvm (llvm-mca)
+mise run hw                              # about 40 minutes; leave the computer otherwise idle
+HW_QUICK=1 mise run hw                   # shorter, only to check the set-up
+mise run hw pair converge                # single stages, continuing the newest run
+CPU=3 SHIELD=1 GOVERNOR=1 mise run hw    # choose and isolate the timing core (sudo)
+LOGDS_TOOLCHAIN=generic mise run hw      # GCC even when oneAPI is installed
+CC=clang CXX=clang++ LOGDS_TOOLCHAIN=generic mise run hw
+```
+
+It ends by printing the archive to report: `hw_results/hw_<processor>_<date>-<time>.tar.gz`.
+
 The tests can be run as follows:
 
 ```bash

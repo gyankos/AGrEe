@@ -25,14 +25,18 @@ _.python.venv = { path = ".venv", create = true }
 # npm command-line tools (antlr-ng, esbuild) on PATH
 _.path = ["{{config_root}}/.cache/web/node_modules/.bin"]
 CMAKE_GENERATOR = "Ninja"
-CC  = "{% if os() == 'linux' %}gcc-16{% else %}gcc{% endif %}"
-CXX = "{% if os() == 'linux' %}g++-16{% else %}g++{% endif %}"
+# your shell's CC / CXX win (CC=clang CXX=clang++ mise run ...); else gcc-16 where it exists, else the system's gcc
+CC  = "{% if env.CC is defined %}{{ env.CC }}{% elif os() == 'linux' %}{{ exec(command='command -v gcc-16 || echo gcc') | trim }}{% else %}gcc{% endif %}"
+CXX = "{% if env.CXX is defined %}{{ env.CXX }}{% elif os() == 'linux' %}{{ exec(command='command -v g++-16 || echo g++') | trim }}{% else %}g++{% endif %}"
 # only the conda compilers need their C++ runtime linked into the binaries
 LDFLAGS = "{% if os() != 'linux' %}-static-libstdc++ -static-libgcc{% endif %}"
 BUILD_DIR = "{{ env.BUILD_DIR | default(value='BUILD') }}"
 # auto (oneAPI if found, else CC / CXX above) | oneapi | generic; see scripts/toolchain.py
 LOGDS_TOOLCHAIN = "{{ env.LOGDS_TOOLCHAIN | default(value='auto') }}"
 PORT = "{{ env.PORT | default(value='8765') }}"
+# hardware experiments (tasks "hw"): where results go; HW_QUICK=1 only checks the set-up. CPU, SHIELD, GOVERNOR apply as for the editor
+HW_OUT = "{{ env.HW_OUT | default(value=config_root ~ '/hw_results') }}"
+HW_QUICK = "{{ env.HW_QUICK | default(value='0') }}"
 
 # system packages: mise bootstrap packages apply
 [bootstrap.packages]
@@ -83,6 +87,7 @@ description = "Show which compiler would be used"
 run = "python scripts/toolchain.py info"
 
 [tasks.deps-py]
+env = { UV_PYTHON = "{{config_root}}/.venv" }   # into .venv: the global UV_PYTHON names mise's own interpreter, which the tasks do not run
 description = "Python packages into .venv"
 run = [
   "uv pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu",
@@ -93,6 +98,7 @@ run = [
 ]
 
 [tasks.bindings]
+env = { UV_PYTHON = "{{config_root}}/.venv" }   # into .venv: the global UV_PYTHON names mise's own interpreter, which the tasks do not run
 description = "Compile the nanobind module (needs pyproject.toml)"
 depends = ["deps-py", "submodules"]
 run = "python scripts/toolchain.py run -- uv pip install --no-deps -e ."
@@ -157,6 +163,29 @@ run = [
   "python scripts/toolchain.py configure -DCMAKE_BUILD_TYPE=Release -DLOGDS_BUILD_TESTS=OFF",
   "python scripts/toolchain.py run -- cmake --build BUILD-oneapi --target agree_service probe_machine tune_routes fit_gate probe_kernel_cost",
 ]
+
+# ---- hardware fitting experiments (Linux, x86-64); results in HW_OUT, one archive per run ----
+# Their own build, BUILD-hw, without -xHost / -march=native: the kernels then pick their vector width at run time, which the AVX2 traces of "converge" need (valgrind executes no AVX-512).
+[tasks."deps-hw"]
+env = { UV_PYTHON = "{{config_root}}/.venv" }   # into .venv: the global UV_PYTHON names mise's own interpreter, which the tasks do not run
+description = "The two Python packages the experiments need"
+run = "uv pip install tree-sitter tree-sitter-cpp"
+
+[tasks."build:hw"]
+description = "Build the probe programs into BUILD-hw (any compiler: LOGDS_TOOLCHAIN=generic|oneapi|auto)"
+depends = ["submodules"]
+env = { BUILD_DIR = "BUILD-hw" }
+run = [
+  "python scripts/toolchain.py configure -DCMAKE_BUILD_TYPE=Release -DLOGDS_BUILD_TESTS=OFF -DLOGDS_XHOST=OFF -DLOGDS_MARCH_NATIVE=OFF",
+  "python scripts/toolchain.py run -- cmake --build BUILD-hw --target agree_service probe_machine tune_routes fit_gate probe_kernel_cost",
+]
+
+[tasks.hw]
+description = "Run the hardware fitting experiments: mise run hw [calibrate] [validate] [pair] [converge]  (HW_QUICK=1 for a short check)"
+depends = ["deps-hw", "build:hw"]
+env = { BUILD_DIR = "BUILD-hw" }
+# extra arguments are appended to the line
+run = "python scripts/toolchain.py run -- python scripts/hw_experiments.py"
 
 # ---- only for developing the editor (DEPENDENCIES.md section 4) ----
 [tasks."test:cpp"]

@@ -185,7 +185,7 @@ std::shared_ptr<ModelConfig> from_node(YAML::Node y, Sizes when) {
 
 // ---- serialisation: one ordered JSON document, printed as JSON or as YAML (one line per declaration, like the files in config/)
 using J = nlohmann::ordered_json;
-J bag(const ParamBag& b) { J j = J::object(); for (auto& [k, v] : b.items()) std::visit([&](const auto& x) { j[k] = x; }, v.variant()); return j; }
+J bag(const ParamBag& b) { J j = J::object(); for (auto& kv : b.items()) std::visit([&](const auto& x) { j[kv.first] = x; }, kv.second.variant()); return j; }   // no structured binding: Clang cannot capture one under OpenMP
 J shape(const Shape& s) { J j = J::array(); for (auto& d : s) std::visit([&](const auto& x) { j.push_back(x); }, d); return j; }
 J init(const InitSpec& i) { J j; j["type"] = i.type; if (i.seed) j["seed"] = *i.seed; if (i.scale != 1.0) j["scale"] = i.scale; return j; }
 std::string lower(std::string_view s) { std::string r(s); for (char& c : r) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c))); return r; }
