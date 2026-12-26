@@ -46,8 +46,8 @@ The hardware fitting experiments (Linux on x86-64) run as one task, which builds
 
 ```bash
 mise bootstrap packages apply            # valgrind, binutils, llvm (llvm-mca)
-mise run hw                              # about 40 minutes; leave the computer otherwise idle
-HW_QUICK=1 mise run hw                   # shorter, only to check the set-up
+mise run hw                              # long: leave the computer otherwise idle
+HW_QUICK=1 mise run hw                   # shorter, only to check the set-up (about 40 minutes on a 2-core VM, builds excluded)
 mise run hw pair converge                # single stages, continuing the newest run
 CPU=3 SHIELD=1 GOVERNOR=1 mise run hw    # choose and isolate the timing core (sudo)
 LOGDS_TOOLCHAIN=generic mise run hw      # GCC even when oneAPI is installed
