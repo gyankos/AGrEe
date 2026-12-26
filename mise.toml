@@ -1,0 +1,184 @@
+# Single entry point: tools, environment and tasks
+[tools]
+node   = "24"
+npm    = "11"
+uv     = "latest"   # exact version is recorded in mise.lock
+python = "3.14"   # pyproject.toml requires <3.15
+cmake  = "4"
+ninja  = "1"
+# Linux uses the system GCC 16; conda is only for macOS and Windows
+"conda:gcc" = { version = "16", os = ["macos", "windows"] }
+"conda:gxx" = { version = "16", os = ["macos", "windows"] }
+
+[settings]
+lockfile = true
+
+[env]
+# downloads (weights, browsers, package caches) stay inside the project
+HF_HOME = "{{config_root}}/.cache/huggingface"
+TORCH_HOME = "{{config_root}}/.cache/torch"
+PLAYWRIGHT_BROWSERS_PATH = "{{config_root}}/.cache/playwright"
+UV_CACHE_DIR = "{{config_root}}/.cache/uv"
+npm_config_cache = "{{config_root}}/.cache/npm"
+UV_PYTHON = { value = "{{ tools.python.path }}", tools = true }
+_.python.venv = { path = ".venv", create = true }
+# npm command-line tools (antlr-ng, esbuild) on PATH
+_.path = ["{{config_root}}/.cache/web/node_modules/.bin"]
+CMAKE_GENERATOR = "Ninja"
+CC  = "{% if os() == 'linux' %}gcc-16{% else %}gcc{% endif %}"
+CXX = "{% if os() == 'linux' %}g++-16{% else %}g++{% endif %}"
+# only the conda compilers need their C++ runtime linked into the binaries
+LDFLAGS = "{% if os() != 'linux' %}-static-libstdc++ -static-libgcc{% endif %}"
+BUILD_DIR = "{{ env.BUILD_DIR | default(value='BUILD') }}"
+# auto (oneAPI if found, else CC / CXX above) | oneapi | generic; see scripts/toolchain.py
+LOGDS_TOOLCHAIN = "{{ env.LOGDS_TOOLCHAIN | default(value='auto') }}"
+PORT = "{{ env.PORT | default(value='8765') }}"
+
+# system packages: mise bootstrap packages apply
+[bootstrap.packages]
+doxygen = { names = { winget = "DimitriVanHeesch.Doxygen" } }   # apt, brew or winget
+"apt:g++-16"     = "latest"
+"apt:libomp-dev" = "latest"
+"brew:libomp"    = { os = "macos" }
+# DEPENDENCIES.md: git, taskset / lscpu, and for "Adapt until converged" valgrind, objdump / nm
+"apt:git"        = "latest"
+"apt:util-linux" = "latest"
+"apt:binutils"   = "latest"
+"apt:valgrind"   = "latest"
+"apt:llvm"       = "latest"   # optional: llvm-mca, execution ports of the simulated core
+# SHIELD=1 also needs sudo and systemd with cgroup v2 (or the cpuset package)
+
+[tasks."setup:oneapi"]
+description = "Intel oneAPI toolkit (Linux and Windows)"
+run = '''
+{% if os() == "linux" %}
+wget -qO- https://apt.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB \
+  | gpg --dearmor | sudo tee /usr/share/keyrings/oneapi-archive-keyring.gpg >/dev/null
+echo "deb [signed-by=/usr/share/keyrings/oneapi-archive-keyring.gpg] https://apt.repos.intel.com/oneapi all main" \
+  | sudo tee /etc/apt/sources.list.d/oneAPI.list >/dev/null
+sudo apt update
+sudo apt install -y intel-oneapi-toolkit
+{% else %}
+echo "Intel oneAPI toolkit is not available for macOS" >&2
+exit 1
+{% endif %}
+'''
+run_windows = [
+  'winget install -e --id Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"',
+  "winget install -e --id Intel.OneAPI.Toolkit",
+]
+
+[tasks."setup:mkl"]
+description = "Only oneMKL, for GCC / Clang builds (needs Intel's apt repository, added by setup:oneapi)"
+run = "sudo apt install -y intel-oneapi-mkl-devel"
+run_windows = "winget install -e --id Intel.oneMKL"
+
+[tasks."setup:mkl-pip"]
+description = "oneMKL from pip wheels into third_party/, no root"
+depends = ["submodules"]
+run = "scripts/bootstrap_deps.sh --with-mkl"
+
+[tasks.toolchain]
+description = "Show which compiler would be used"
+run = "python scripts/toolchain.py info"
+
+[tasks.deps-py]
+description = "Python packages into .venv"
+run = [
+  "uv pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu",
+  """uv pip install \
+  numpy==2.5.3 scipy==1.18.1 pandas==3.0.5 PyYAML==6.0.3 scikit-learn==1.9.1 pytest==9.1.1 \
+  "tqdm>=4.60" "lightgbm>=4.0" "optuna>=3.0" \
+  tree-sitter tree-sitter-cpp playwright""",
+]
+
+[tasks.bindings]
+description = "Compile the nanobind module (needs pyproject.toml)"
+depends = ["deps-py", "submodules"]
+run = "python scripts/toolchain.py run -- uv pip install --no-deps -e ."
+
+[tasks.browsers]
+description = "Chromium for Playwright (may ask for sudo on Linux)"
+depends = ["deps-py"]
+run = "python -m playwright install --with-deps chromium"
+
+[tasks.deps-js]
+description = "npm packages, kept under .cache/web"
+run = """npm install --prefix .cache/web \
+  codemirror@6 @codemirror/state@6 @codemirror/view@6 @codemirror/language@6 \
+  @codemirror/autocomplete@6 @codemirror/lint@6 @codemirror/commands@6 \
+  @viz-js/viz@3 esbuild antlr-ng"""
+
+[tasks.deps]
+depends = ["deps-py", "deps-js"]
+
+[tasks.gui-web]
+depends = ["deps-js"]
+dir = "{{config_root}}/python/logds/AGREE/gui/web"
+env = { NODE_PATH = "{{config_root}}/.cache/web/node_modules" }
+run = "esbuild app.mjs --bundle --minify --format=esm --outfile=dist/app.js --log-level=warning"
+
+[tasks.submodules]
+description = "The submodules of DEPENDENCIES.md (dynamorio is not needed)"
+run = [
+  "git submodule update --init submodules/antlr4 submodules/highway submodules/lemon submodules/yaml submodules/numcpp submodules/indicators submodules/magic_enum submodules/json",
+  "git submodule update --init --recursive submodules/nanobind",
+]
+
+[tasks."submodules:test"]
+run = "git submodule update --init submodules/catch2"
+
+[tasks.configure]
+depends = ["deps", "submodules"]
+run = "python scripts/toolchain.py configure -DCMAKE_BUILD_TYPE=Release -DLOGDS_BUILD_TESTS=OFF"
+
+[tasks.build]
+depends = ["configure"]
+run = "python scripts/toolchain.py run -- cmake --build {{env.BUILD_DIR}} --target agree_service probe_machine tune_routes fit_gate probe_kernel_cost"
+
+[tasks.gui]
+description = "Build everything and start the editor: mise run gui [model] [server options]"
+depends = ["build", "gui-web"]
+# extra arguments are appended to the last line
+run = '''
+if [ "${SHIELD:-0}" = 1 ] || [ "${GOVERNOR:-0}" = 1 ]; then sudo -v; fi
+python scripts/toolchain.py run -- python -I python/logds/AGREE/gui/server.py --service "$BUILD_DIR/agree_service" --python python --port "$PORT" ${CPU:+--core "$CPU"}'''
+run_windows = "python scripts/toolchain.py run -- python -I python/logds/AGREE/gui/server.py --service %BUILD_DIR%\\agree_service.exe --python python --port %PORT%{% if env.CPU is defined %} --core {{ env.CPU }}{% endif %}"
+
+[tasks.test]
+depends = ["deps-py"]
+run = "python -m pytest python/logds/AGREE/tests -p no:cacheprovider --ignore=python/logds/AGREE/tests/test_agree.py"
+
+[tasks."build:oneapi"]
+description = "Build with the Intel compiler into BUILD-oneapi (Linux, Windows)"
+depends = ["deps", "submodules"]
+env = { LOGDS_TOOLCHAIN = "oneapi", BUILD_DIR = "BUILD-oneapi" }
+run = [
+  "python scripts/toolchain.py configure -DCMAKE_BUILD_TYPE=Release -DLOGDS_BUILD_TESTS=OFF",
+  "python scripts/toolchain.py run -- cmake --build BUILD-oneapi --target agree_service probe_machine tune_routes fit_gate probe_kernel_cost",
+]
+
+# ---- only for developing the editor (DEPENDENCIES.md section 4) ----
+[tasks."test:cpp"]
+description = "C++ unit tests (Catch2), in BUILD-tests"
+depends = ["deps-py", "submodules", "submodules:test"]
+env = { BUILD_DIR = "BUILD-tests" }
+run = [
+  "python scripts/toolchain.py configure -DCMAKE_BUILD_TYPE=Release -DLOGDS_BUILD_TESTS=ON",
+  "python scripts/toolchain.py run -- cmake --build BUILD-tests",
+  "python scripts/toolchain.py run -- ctest --test-dir BUILD-tests --output-on-failure",
+]
+
+[tasks."test:gui"]
+description = "Browser tests of the editor"
+depends = ["build", "gui-web", "browsers"]
+dir = "{{config_root}}/python/logds/AGREE/gui"
+run = 'python "{{config_root}}/scripts/toolchain.py" run -- python web/test_app.py "{{config_root}}/{{env.BUILD_DIR}}/agree_service"'
+
+[tasks."gen:language"]
+description = "Regenerate the parsers after a grammar change (bash)"
+depends = ["deps-js"]
+run = [
+  "scripts/gen_language.sh",
+  "python/logds/AGREE/gui/language/build_ts.sh",
+]

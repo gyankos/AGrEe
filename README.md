@@ -8,4 +8,44 @@ This project provides some improvements over state-of-the-art Artificial Intelli
 
 ## Set up
 
-This project runs under Linux-based environments for many of the utilities and ideas behind it. All the dependencies are installed through `install_dependencies.sh`. What the editor (GUI) needs, feature by feature, is listed in [python/logds/AGREE/gui/DEPENDENCIES.md](python/logds/AGREE/gui/DEPENDENCIES.md). `experiments.md` Provides an outlook for reproducing the same experiments as in the paper.
+You can download the current repository by invoking the following command:
+
+```bash
+git clone --recurse-submodules -j8 https://github.com/gyankos/AGrEe
+```
+
+This project supports [mise-en-place](mise.jdx.dev/) for managing all the dependencies across C++, Python, and Node.js. 
+
+ ```bash
+ mise install                  # Installing the node.js and python versions
+ mise bootstrap packages apply # This installs the main C++ compiler (MacOS, mainly, or fallback for non-Intel Windows/Linux)
+ mise run setup:oneapi         # Installing the Intel compiler for Linux and Windows
+ mise run setup:mkl-pip        # Optional: Installing MKL if the Intel compiler is not supported
+ mise bootstrap packages apply # Should print 'oneapi' on Linux and Windows
+ mise run build                # Installing Python's dependencies and compiling the C++ project
+ mise run bindings             # Optionally installing the AGrEe Python module
+ ```
+
+If the intel compiler is not supported in your environment, you can replace the build passage with the following
+
+```bash
+export LOGDS_TOOLCHAIN=generic   # uses g++-16
+```
+
+The browser GUI can be run as follows:
+
+```bash
+mise run gui                     # demo model
+mise run gui model.agree         # or your own .agree / .yaml file
+PORT=9000 mise run gui           # another port
+CPU=3 mise run gui               # choose the timing core
+SHIELD=1 GOVERNOR=1 mise run gui # quieter timings, needs sudo
+```
+
+The tests can be run as follows:
+
+```bash
+mise run test                    # Python tests
+mise run test:cpp                # C++ tests
+```
+
