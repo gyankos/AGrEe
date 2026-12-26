@@ -40,6 +40,8 @@ def parameters(constants):
     for a in ('load_ports', 'store_ports', 'issue_width'):
         if f'{a}_per_cycle' in c: put(a, c[f'{a}_per_cycle'], pv[f'{a}_per_cycle'])
         elif a == 'issue_width' and 'issue_per_cycle' in c: put(a, c['issue_per_cycle'], pv['issue_per_cycle'])
+    ports = ((constants.get('layout') or {}).get('ports') or {}).get('classes')          # which ports each class may use (layout.py, llvm-mca's table); probes keep the per-class limits
+    if ports: put('port_map', {k: (tuple(v['ports']), v['uops']) for k, v in ports.items()}, 'table (llvm-mca), classes that agree with the probes')
     for a in ('store_buffer_entries', 'store_drain_in_order', 'dram_writeback', 'nt_stores_bypass_cache', 'sw_prefetch_level', 'prefetch_stores'):          # store path and software prefetch: rule flags chosen by calibration (absent = off)
         if a in c: put(a, c[a], pv[a])
     if 'fma_tp_ns' in c: put('fma_units', max(1, round(1.0 / (c['fma_tp_ns'] * clock))), 'derived (1 / (throughput ns x clock))')

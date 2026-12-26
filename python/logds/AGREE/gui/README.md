@@ -81,7 +81,24 @@ main-memory behaviour is **not** adapted. It takes tens of minutes. *Use the ada
 
     python -I train_models/cost_model/kernel_descriptors/converge.py --probe BUILD/probe_kernel_cost --out DIR [--constants machine_constants.json] [--quick]
 
-**What one full run gave** (`kernel_descriptors/results/converge_*avx2*`, a 2-core AVX-512 virtual machine, 30 cases of 8 kernels, 34 minutes): each side fitted its own evidence better (count mismatch 0.44 → 0.18; replay error on held-out cases, mean |log|, 1.35 → 0.30), but the moved constants raised the microbenchmark error from 10% to 39%, and the rules raised the median prediction error from 41% to 49%. Both were rejected. With the probed constants the replayed traces take about 4× the measured time: either the simulator or the way a trace is replayed in it (only part of the dependences are reconstructed) is off on these kernels, and this run does not tell which.
+**How a trace is replayed.** The whole previous call first leaves its lines in the simulated caches and TLBs, in order of last use. Then windows spread over the whole call are timed (every instruction of
+short calls). A dependence chain ends when its register is written afresh, and the lanes valgrind reports for one vector operand are one load.
+
+**What one full run gave** (`kernel_descriptors/results/converge_*avx2_20261226-021809`, a 2-core AVX-512 virtual machine, 30 cases of 8 kernels, 22 minutes):
+
+* With the probed constants and nothing adapted, the replayed traces take a median 0.93 x the measured time; median error 17%, 29 of 30 cases within 2 x.
+* Adapting the constants brought the held-out replay error (mean |log|) from 0.24 to 0.13 but raised the error on the microbenchmark patterns from 9% to 26%: rejected.
+* The extraction rules agree better with the traces' counts and predict worse (median error 35% to 42%): not adopted.
+
+So the simulator follows a kernel's real trace fairly well; the larger error is in how the probe programs describe the kernels. (An earlier run, `..._20261226-002412`, had a faulty replay: see its `INVALID.md`.)
+
+## The layout the machine starts from
+
+`machine_sim/portable/layout.py` (run by the calibration, stored under `layout` in the constants file) records what the OS says (caches, which CPUs share them, SMT, NUMA, whether a hypervisor is underneath) and,
+when `llvm-mca` is installed, which execution ports LLVM's model of this CPU gives each operation class. `hw.py` then makes classes that name the same port wait for each other. **Probes overrule both**: a measured
+cache size replaces the reported one (the virtual machine above reports a 260 MiB last-level cache; 11 MiB behaves as one), and a class whose ports would make it slower than measured is left out (FMA at
+AVX-512 there: the table allows 1.0 cycles per operation, the probe measured 0.61). The port limits changed none of the 152 predictions of the baseline pairing: the existing per-class limits were already tighter.
+Scalar integer and branch instructions are not in the port model. To add a layout to older constants: `python -I machine_sim/portable/layout.py --constants FILE`.
 
 Every export (constants, validation report, pairing and adaptation logs) is named `<what>_<processor>_<vector width>_<date>-<time the run started>.<ext>`; the duration of a run is written inside.
 

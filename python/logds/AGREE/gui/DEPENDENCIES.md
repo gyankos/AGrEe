@@ -68,6 +68,10 @@ The server passes `--python` (the script uses `$PYTHON`) to everything that need
     ~/agree-env/bin/pip install torch --index-url https://download.pytorch.org/whl/cpu      # CPU is enough
     PYTHON=~/agree-env/bin/python scripts/run_gui.sh BUILD
 
+### Optional: execution ports of the simulated core
+
+`llvm-mca` (package `llvm`; checked with LLVM 18) lets the hardware probes record which ports each operation class shares. Without it every class keeps its own units; nothing else changes. No root and no Python package is needed for the OS part of the layout (it reads `/sys`).
+
 ### Optional: quieter timings
 
 | Setting | Needs |

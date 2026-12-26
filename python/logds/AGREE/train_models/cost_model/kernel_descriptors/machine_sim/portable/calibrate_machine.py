@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Measure the constants of THIS machine for the generic machine simulator (machine_sim/hw.py). Needs Python 3 and the project's CMake build (target probe_machine, built with the compiler of that build, SIMD through Highway); Linux.
 usage: calibrate_machine.py [--out machine_constants.json] [--core N] [--quick] [--build DIR]
-Every constant is written with its provenance (os = sysfs / sysconf, measured = a probe, derived = computed from measured values) and the method. Nothing is taken from a table of CPUs.
+Every constant is written with its provenance (os = sysfs / sysconf, measured = a probe, derived = computed from measured values) and the method. No constant is taken from a table of CPUs. The one
+table used is the port WIRING: which execution ports a class may use, from llvm-mca's scheduling model when it is installed, stored apart under "layout" with the OS's view of the hierarchy (layout.py).
 What is measured: latency ladder (cache sizes by knee, plateau latencies, DRAM latency), memory-level parallelism (fill buffers), DRAM bandwidth, TLB reach and latencies, L1 associativity
 (only if sysfs lacks it), FMA latency / throughput, core clock, reorder window and scheduler (waiting-uop) window. What is NOT measured (generic defaults in the simulator, reported as such): L2 / LLC associativity when sysfs
 lacks them, prefetcher geometry, page-walk cache size, number of page walkers, nested-walk factor."""
@@ -291,6 +292,12 @@ def run(a, pin):
     json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
     cc.select(a.out, C, T, put, a.quick)
     json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
+    import layout                                                                          # OS view + port wiring; what contradicts a probe is left out
+    lay = layout.layout(C)
+    for line in lay['disagreements']: print('  layout:', line)
+    for cls, why in (lay.get('ports') or {}).get('left_out', {}).items(): print(f'  layout: ports of {cls} not used: {why}')
+    print(f"  layout: port wiring from {lay['ports']['source']}" if lay.get('ports') else '  layout: llvm-mca not found, every operation class keeps its own units')
+    json.dump(dict(meta=meta, constants=C, tables=T, layout=lay), open(a.out, 'w'), indent=1)
     print('wrote', a.out)
 
 

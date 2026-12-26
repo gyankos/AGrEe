@@ -2,7 +2,7 @@
 """Adapts the probe extraction and the machine simulator until neither improves. The two sides share no evidence, so one cannot hide the other's error:
   ground truth   the ordered memory trace of the real kernel (valgrind lackey on probe_kernel_cost, AVX2 dispatch) and its measured time (same dispatch)
   extraction     general lowering rules (pair_hw.RULES) switched on while they bring the program's load bytes, store bytes and FP instructions closer to the trace's. No time is involved.
-  machine        constants moved while the REPLAY OF THE TRACE in hw.py gets closer to the measured time on the training cases. No extraction is involved. Every other case is held out.
+  machine        constants moved while the REPLAY OF THE TRACE in hw.py (after the whole previous call) gets closer to the measured time on the training cases. No extraction is involved. Every other case is held out.
 Both only accept a strict improvement, so the loop ends. Per kernel it then reports: machine error = replay / measured, extraction error = program / replay.
 usage: converge.py --probe BUILD/probe_kernel_cost --constants machine_constants.json --out DIR [--per-kernel 4] [--rounds 4] [--jobs N]
 The constants should be calibrated for the same dispatch: LOGDS_PROBE_NO_AVX512=1 calibrate_machine.py. Needs valgrind, objdump, nm (binutils).
@@ -19,7 +19,9 @@ from machine_sim.probecalls import Access, Ops, simulate
 
 VG_BASE = 0x108000            # where valgrind maps a position-independent executable on x86-64; checked: a trace without a kernel instruction there stops the run
 CHUNK = 64                    # kernel instructions per replayed "iteration"
-CAP = 200                     # replayed chunks per case (the call's time is cycles per chunk x all its chunks)
+WINDOW = 25                   # the timed part of a call: windows of this many chunks, evenly spread over the whole call ...
+WINDOWS = 16                  # ... at most this many (when a call has more, every other one is dropped and the spacing doubles)
+LINE = 64
 ACCESS_CAP = 1_500_000        # a case is traced only when its program has at most this many accesses
 BYTES_CAP = 2 << 20           # ... and its arrays at most this size: the probe fills them under valgrind too, which dominates the time of a trace. Larger (DRAM) cases are NOT attributed.
 STEPS = (0.7, 1.4)
@@ -29,7 +31,8 @@ KNOBS = ('issue_per_cycle', 'load_ports_per_cycle', 'store_ports_per_cycle', 'ro
 
 
 def kernel_code(probe):
-    """(sorted starts, ends) of every function compiled for the AVX2 target, and {offset: (op class or None, destination register if it accumulates, is FP arithmetic)} from objdump"""
+    """(sorted starts, ends) of every function compiled for the AVX2 target, and {offset: (op class or None, register it accumulates into or None, is FP arithmetic, register it writes or None)} from objdump.
+    Registers are numbered without their width: xmm3, ymm3 and zmm3 are the same one."""
     spans = []
     for l in subprocess.run(['nm', '-C', '-S', '--defined-only', probe], capture_output=True, text=True, check=True).stdout.splitlines():
         m = re.match(r'([0-9a-f]+) ([0-9a-f]+) [TtWw] (.*)', l)
@@ -46,50 +49,71 @@ def kernel_code(probe):
             elif re.match(r'v?(shuf|perm|unpck|extract|insert|hadd|broadcast|movhl|movlh)', op): cls = 'SHUFFLE'
             elif op.startswith('vp') or op.startswith('vxor') or op.startswith('vand'): cls = 'VEC_ALU'
             acc = args[-1] if fp and len(args) > 1 and ('231' in op or (cls == 'FP_ADD' and args[-1] in args[:-1])) else None
-            ins[int(m[1], 16)] = (cls, acc, fp)
+            number = lambda r: (re.match(r'%[xyz]mm(\d+)', r) or [None, None])[1]
+            ins[int(m[1], 16)] = (cls, number(acc) if acc else None, fp, number(args[-1]) if args[-1][-1:].isdigit() else None)
     return [s for s, _ in spans], [e for _, e in spans], ins
 
 
-def trace(probe, base, args, code):
-    """One call of the kernel under lackey -> (first CAP chunks, last 2 x CAP chunks, number of instructions, (load bytes, store bytes, FP instructions)). Read as a stream: only the replayed slices are
-    kept, so memory does not grow with the kernel. The last instructions of a call are what a repeated call starts from."""
+def add_access(mem, kind, addr, size, width):
+    """appends one access of an instruction. valgrind reports a vector access of an FMA, gather or masked move lane by lane; lanes that are adjacent in memory are one access of the machine."""
+    if mem and mem[-1][0] == kind and mem[-1][1] + mem[-1][2] == addr and mem[-1][2] + size <= width: mem[-1] = (kind, mem[-1][1], mem[-1][2] + size)
+    else: mem.append((kind, addr, size))
+
+
+def trace(probe, base, args, code, width=32):
+    """One call of the kernel under lackey -> (instructions of the timed windows, lines of the call, number of instructions, (load bytes, store bytes, FP instructions)). Read as a stream, so memory
+    does not grow with the kernel. `lines`: every cache line the call touches -> was it written, in the order of LAST use: replaying it leaves an LRU cache as the whole previous call would."""
     starts, ends, ins = code; rfd, wfd = os.pipe()
     env = {**os.environ, 'LOGDS_PROBE_CALLS': '1', 'LOGDS_PROBE_NO_AVX512': '1'}
     p = subprocess.Popen(['valgrind', '--tool=lackey', '--trace-mem=yes', f'--log-fd={wfd}', probe, base] + [str(x) for x in args] + (['x'] if base == 'outer' else []), pass_fds=(wfd,), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
-    os.close(wfd); head = []; tail = collections.deque(maxlen=2 * CAP * CHUNK); cur = None; n = lb = sb = fp = 0
+    os.close(wfd); kept = {}; lines = {}; every = 1; window = -1; part = None; cur = None; n = lb = sb = fp = 0; size = WINDOW * CHUNK
     try:
         with os.fdopen(rfd, 'rb', buffering=1 << 20) as f:
             for l in f:
                 if l[0] == 73:                                   # 'I  pc,size'
                     off = int(l[3:l.index(b',')], 16) - VG_BASE; k = bisect.bisect_right(starts, off) - 1
                     if k < 0 or off >= ends[k]: cur = None; continue
-                    cur = []; item = (off, cur); n += 1; fp += ins.get(off, (None, None, False))[2]; tail.append(item)
-                    if n <= CAP * CHUNK: head.append(item)
+                    cur = []
+                    if n % size == 0:                            # a new window of the call: is it one of the timed ones?
+                        window += 1
+                        if len(kept) >= WINDOWS: every *= 2; kept = {i: v for i, v in kept.items() if i % every == 0}
+                        part = kept.setdefault(window, []) if window % every == 0 else None
+                    n += 1; fp += ins[off][2] if off in ins else 0
+                    if part is not None: part.append((off, cur))
                 elif cur is not None and l[0] == 32:             # ' L addr,size'
-                    a, sz = l[3:].split(b','); kind = l[1:2].decode(); sz = int(sz); cur.append((kind, int(a, 16), sz))
+                    a, sz = l[3:].split(b','); kind = l[1:2].decode(); a = int(a, 16); sz = int(sz); wrote = kind != 'L'
+                    add_access(cur, kind, a, sz, width)
                     if kind in 'LM': lb += sz
                     if kind in 'SM': sb += sz
+                    for line in range(a // LINE, (a + sz - 1) // LINE + 1): lines[line] = lines.pop(line, False) or wrote
         if p.wait(): raise RuntimeError(f'valgrind: exit {p.returncode}')
     finally:
         if p.poll() is None: p.kill(); p.wait()
     if not n: raise RuntimeError('no kernel instruction in the trace (dispatch target or load address differs)')
-    return head, list(tail), n, (lb, sb, fp)
+    return [item for i in sorted(kept) for item in kept[i]], lines, n, (lb, sb, fp)
 
 
 def chunks(stream, ins):
-    """the instruction stream as LoopIterations of CHUNK instructions: its accesses in order, its operation classes, and the longest accumulation chain (instructions adding into one register)"""
+    """the instruction stream as LoopIterations of CHUNK instructions: its accesses in order, its operation classes, and the longest accumulation chain (instructions adding into one register
+    with no other write of that register in between: a register that is written afresh starts a new chain)"""
     out = []; sid = {}
     for i in range(0, len(stream), CHUNK):
-        part = stream[i:i + CHUNK]; gs = []; ops = collections.Counter(); acc = {}; loads = stores = 0
+        part = stream[i:i + CHUNK]; gs = []; ops = collections.Counter(); run = collections.Counter(); longest = collections.Counter(); loads = stores = 0
         for off, mem in part:
-            cls, dst, _ = ins.get(off, (None, None, False))
+            cls, acc, _, written = ins.get(off, (None, None, False, None))
             if cls: ops[OpClass[cls]] += 1
-            if dst: acc.setdefault(OpClass[cls], collections.Counter())[dst] += 1
+            if acc: run[acc] += 1; longest[OpClass[cls]] = max(longest[OpClass[cls]], run[acc])
+            elif written: run.pop(written, None)
             for k, a, s in mem:
                 st = k != 'L'; loads += not st; stores += st
                 gs.append(GatherDescriptor(a, [1], [0], s, sid.setdefault((off, st), len(sid) + 1), st, AccessKind.STORE if st else AccessKind.LOAD))
-        out.append(LoopIteration(gs, 0.0, max(2, len(part)), 0, ops=dict(ops), chain={c: max(v.values()) for c, v in acc.items()}, loads=loads, stores=stores))
+        out.append(LoopIteration(gs, 0.0, max(2, len(part)), 0, ops=dict(ops), chain=dict(longest), loads=loads, stores=stores))
     return out
+
+
+def warm_up(lines):
+    """the previous call, as far as the caches and TLBs remember it: each of its lines once, in the order of last use"""
+    return [LoopIteration([GatherDescriptor(l * LINE, [1], [0], LINE, 0, w, AccessKind.STORE if w else AccessKind.LOAD) for l, w in lines.items()], 0.0, 2, 0)]
 
 
 def program_counts(prog, vb):
@@ -164,6 +188,11 @@ def main():
             if p.wait(): raise SystemExit('the AVX2 calibration failed')
         a.constants = target
     K = json.load(open(a.constants)); vb = 32; L = 8
+    if 'layout' not in K:                                                                 # constants calibrated before layout.py: the OS view and the port wiring are added to the copy used here
+        import layout
+        K['layout'] = layout.layout(K['constants']); a.constants = os.path.join(os.path.abspath(a.out), 'constants_with_layout.json'); json.dump(K, open(a.constants, 'w'), indent=1)
+    wiring = (K['layout'].get('ports') or {})
+    say(f"port wiring: {wiring['source']}" + ''.join(f'; {c} not used ({w})' for c, w in wiring.get('left_out', {}).items()) if wiring else 'port wiring: none (llvm-mca not found): every class keeps its own units')
     # ---- cases: per kernel, small enough to trace, spread over the sizes
     by = {}
     for name, base, args in P.all_cases(False, set(a.kernels.split(',')) if a.kernels else None):
@@ -182,10 +211,10 @@ def main():
         c['measured_ns'] = P.median(P.measure(a.probe, core, c['base'], c['args'], a.reps)); say(f"timed {c['kernel']:14s} {' '.join(map(str, c['args'])):22s} {c['measured_ns']:12.0f} ns")
     code = kernel_code(a.probe); ins = code[2]
     for c in chosen:
-        head, tail, n_ins, c['true'] = trace(a.probe, c['base'], c['args'], code); n = n_ins / CHUNK
-        c['truncated'] = n > CAP; c['chunks'] = n
-        c['replay'] = chunks(head, ins); c['warm'] = chunks(tail, ins); del head, tail
-        say(f"traced {c['kernel']:14s} {' '.join(map(str, c['args'])):22s} {n_ins:9d} instructions, loads {c['true'][0]} B, stores {c['true'][1]} B, FP {c['true'][2]}" + (' (replay uses a prefix)' if c['truncated'] else ''))
+        timed, lines, n_ins, c['true'] = trace(a.probe, c['base'], c['args'], code)
+        c['replay'] = chunks(timed, ins); c['warm'] = warm_up(lines)
+        c['truncated'] = len(timed) < n_ins; c['chunks'] = n_ins / len(timed) * len(c['replay']); del timed, lines      # call time = cycles per timed chunk x the chunks of the whole call
+        say(f"traced {c['kernel']:14s} {' '.join(map(str, c['args'])):22s} {n_ins:9d} instructions, loads {c['true'][0]} B, stores {c['true'][1]} B, FP {c['true'][2]}" + (f' (timed on windows: {100 * len(c["replay"]) / c["chunks"]:.0f}% of the call)' if c['truncated'] else ''))
     G['cases'] = chosen
     jobs = a.jobs or max(1, len(os.sched_getaffinity(0)))
     gc.freeze()                                      # the traced cases are shared with the workers, not copied by their collector
@@ -209,6 +238,11 @@ def main():
 
     K_now = json.loads(json.dumps(K)); rules = {r: False for r in P.RULES}
     every = list(range(len(chosen))); rep0 = replays(K_now, every); json.dump(K_now, open(tmp, 'w')); prog0 = program_ns(tmp, rules)
+    ports = None
+    if wiring:                                                                            # what the shared ports are worth on their own, before anything is adapted
+        own = json.loads(json.dumps(K_now)); del own['layout']['ports']; without = replays(own, every); json.dump(K_now, open(tmp, 'w'))
+        ports = dict(replay_log_err_without=score(without, every), replay_log_err_with=score(rep0, every), median_ratio_without=median([without[i] / chosen[i]['measured_ns'] for i in every]), median_ratio_with=median([rep0[i] / chosen[i]['measured_ns'] for i in every]))
+        say(f"shared ports: replay |log err| {ports['replay_log_err_without']:.3f} without, {ports['replay_log_err_with']:.3f} with; median replay/measured {ports['median_ratio_without']:.2f} -> {ports['median_ratio_with']:.2f}")
     history = []; e_ext = extraction(rules)
     say(f"start: extraction count mismatch {e_ext:.3f}; replay |log err| train {score(rep0, train):.3f} held-out {score(rep0, held):.3f}")
     best = score(rep0, train); rep = dict(rep0)
@@ -275,7 +309,7 @@ def main():
     for n, t in table.items(): say(f"{n:14s} {t['n']:2d}  {t['machine_before']:6.2f} -> {t['machine']:6.2f}  {t['extraction_before']:6.2f} -> {t['extraction']:6.2f}  {100 * t['error_before']:5.0f}% -> {100 * t['error']:4.0f}%")
     changes = lambda K_: {k: [K['constants'][k]['value'], v['value']] for k, v in K_['constants'].items() if v['value'] != K['constants'][k]['value']}
     moved = changes(K_now)
-    json.dump(dict(schema='agree.converge/1', machine=model, started=when, duration_s=round(time.time() - started, 1), refined_constants=refined, rules=rules, rules_adopted=adopted, program_held_log_err=program_held, program_all_log_err=program_all, moved=moved, tried=changes(tried) if tried else None, microbenchmark_guard=guard, history=history, table=table, cases=cases, missing=missing), open(out('converge'), 'w'), indent=1)
+    json.dump(dict(schema='agree.converge/1', machine=model, started=when, duration_s=round(time.time() - started, 1), refined_constants=refined, layout=K['layout'], shared_ports=ports, rules=rules, rules_adopted=adopted, program_held_log_err=program_held, program_all_log_err=program_all, moved=moved, tried=changes(tried) if tried else None, microbenchmark_guard=guard, history=history, table=table, cases=cases, missing=missing), open(out('converge'), 'w'), indent=1)
     say(f"duration {time.time() - started:.0f} s")
     say(f"written: {out('converge')} (and .log), {os.path.basename(refined)}" + (", extraction_rules.json" if adopted else ""))
 
