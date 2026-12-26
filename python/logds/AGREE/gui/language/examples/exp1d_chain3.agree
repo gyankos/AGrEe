@@ -1,0 +1,5 @@
+program exp1dchain3:
+in: static X [B,I];
+par: zero W1 [I,H]
+     zero W2 [H,K];
+outValue := X W1 W2

@@ -2,7 +2,8 @@
 // Non-template code lives in src/shape.cpp.
 #pragma once
 #include <cstdint>
-#include <cstdint>
+#include <format>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <variant>
@@ -41,6 +42,12 @@ struct ShapeValidationError : std::runtime_error {
 };
 
 std::size_t element_count(const IntShape& s);
+
+// The one rule for a named size: the first tensor that has it fixes it, every other one must agree.
+inline void bind_symbol(std::map<std::string, std::int64_t>& env, const std::string& sym, std::int64_t size) {
+    const auto [it, fresh] = env.emplace(sym, size);
+    if (!fresh && it->second != size) throw ShapeValidationError(std::format("Incoerenza sul parametro dinamico '{}': mappato a {} ma l'input richiede {}", sym, it->second, size));
+}
 
 // Normalises a possibly negative axis (NumPy semantics); throws std::invalid_argument when out of range.
 int normalize_axis(int axis, int rank);

@@ -34,6 +34,7 @@ class Access:
     extent: Optional[str] = None    # elements of the array that an INDIRECT access draws from (default: the array's declared size)
     clustered: str = '0'            # INDIRECT: probability that a draw repeats one of the last 16 indices (locality of the index data)
     lanes: int = 1                  # a gather: this many element accesses per count (vgather)
+    run: int = 0                    # elements: the stream is cut into contiguous runs of this many elements, each starting at a random run of the array (rows picked through an index array)
     wrap: Optional[str] = None      # STRIDED over a 2-D traversal: iteration i is element (i mod wrap) of the strided direction and block (i div wrap) of the unit direction (a column sum)
 
 
@@ -137,21 +138,26 @@ def instantiate(loop: Loop, env, base: Dict[str, int], arrays: Dict[str, str], e
     def addr(a: Access, i, j=0):
         i = i * a.count + j                                    # an unrolled body of `count` accesses covers consecutive elements: iteration i, copy j is element i * count + j
         step = vector_bytes if a.vector else elem
+        span = int(ev(arrays[a.array], env, 0.0)) if a.array in arrays else 0          # a stream never leaves its array: a loop longer than the array passes over it again
+        inside = lambda off: off % (span - span % step) if span >= step else off
         if a.cls is ArrayClass.STRIDED:
             if a.wrap:
-                w = max(1, int(ev(a.wrap, env, 1.0))); return base[a.array] + (i % w) * int(ev(a.stride, env, 1.0)) * elem + (i // w) * step
-            return base[a.array] + i * int(ev(a.stride, env, 1.0)) * elem
+                w = max(1, int(ev(a.wrap, env, 1.0))); return base[a.array] + inside((i % w) * int(ev(a.stride, env, 1.0)) * elem + (i // w) * step)
+            return base[a.array] + inside(i * int(ev(a.stride, env, 1.0)) * elem)
         if a.cls is ArrayClass.INDIRECT:
             e = int(ev(a.extent, env, 0.0)) if a.extent else int(ext.get(a.array, 0)) or (1 << 20); r = recent.setdefault(a.array, [])
             idx = rng.choice(r) if r and rng.random() < ev(a.clustered, env) else rng.randrange(max(1, e)); r.append(idx); del r[:-16]; return base[a.array] + idx * elem
-        return base[a.array] + i * step
+        if a.run and span >= 2 * a.run * elem:
+            size = a.run * elem; k, off = divmod(i * step, size); r = random.Random(f'{seed} {a.array} {k}')      # the same run of the stream always lands on the same row
+            return base[a.array] + r.randrange(span // size) * size + off
+        return base[a.array] + inside(i * step)
     its = []; sid = {a.array: k + 1 for k, a in enumerate(acc)}; seen_pages: set = set()
     for i in range(n):
         gs = []; loads = stores = 0; new_pages = 0
         for a in acc:
             st = a.kind in (AccessKind.STORE, AccessKind.NT_STORE); sz = vector_bytes if a.vector else elem
             for _c in range(a.count):
-                for _l in range(max(1, a.lanes)):
+                for _l in range(a.lanes or max(1, vector_bytes // elem)):
                     ad = addr(a, i, _c); gs.append(GatherDescriptor(ad, [1], [0], sz, sid[a.array] + (100 if st else 0) + (200 if a.kind is AccessKind.PREFETCH else 0), st, a.kind))
                     if a.array in loop.fresh:
                         for pg in {ad // page, (ad + sz - 1) // page}:

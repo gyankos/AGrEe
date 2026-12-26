@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+"""Adapts the probe extraction and the machine simulator until neither improves. The two sides share no evidence, so one cannot hide the other's error:
+  ground truth   the ordered memory trace of the real kernel (valgrind lackey on probe_kernel_cost, AVX2 dispatch) and its measured time (same dispatch)
+  extraction     general lowering rules (pair_hw.RULES) switched on while they bring the program's load bytes, store bytes and FP instructions closer to the trace's. No time is involved.
+  machine        constants moved while the REPLAY OF THE TRACE in hw.py (after the whole previous call) gets closer to the measured time on the training cases. No extraction is involved. Every other case is held out.
+Both only accept a strict improvement, so the loop ends. Per kernel it then reports: machine error = replay / measured, extraction error = program / replay.
+usage: converge.py --probe BUILD/probe_kernel_cost --constants machine_constants.json --out DIR [--per-kernel 4] [--rounds 4] [--jobs N]
+The constants should be calibrated for the same dispatch: LOGDS_PROBE_NO_AVX512=1 calibrate_machine.py. Needs valgrind, objdump, nm (binutils).
+Writes, each name carrying the processor, avx2 and the start of the run (export_names.py): DIR/converge_*.json and .log, machine_constants_refined_*.json, extraction_rules_*.json;
+and, only if neither the held-out predictions nor all of them get worse with them, DIR/extraction_rules.json: the same rules under the name pair_hw.py --rules reads (copy it next to pair_hw.py to use it)."""
+import argparse, bisect, collections, concurrent.futures, gc, glob, json, math, multiprocessing, os, pickle, re, shutil, subprocess, sys, time
+HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(HERE, 'machine_sim', 'portable'))
+import export_names as xn
+import pair_hw as P
+import build_machine as bm
+import timing_core as tc
+from machine_sim.hw import AccessKind, GatherDescriptor, LoopIteration, OpClass
+from machine_sim.probecalls import Access, Ops, simulate
+
+VG_BASE = 0x108000            # where valgrind maps a position-independent executable on x86-64; checked: a trace without a kernel instruction there stops the run
+CHUNK = 64                    # kernel instructions per replayed "iteration"
+WINDOW = 25                   # the timed part of a call: windows of this many chunks, evenly spread over the whole call ...
+WINDOWS = 16                  # ... at most this many (when a call has more, every other one is dropped and the spacing doubles)
+LINE = 64
+ACCESS_CAP = 1_500_000        # a case is traced only when its program has at most this many accesses
+BYTES_CAP = 2 << 20           # ... and its arrays at most this size: the probe fills them under valgrind too, which dominates the time of a trace. Larger (DRAM) cases are NOT attributed.
+STEPS = (0.7, 1.4)
+# constants that may be moved (those the simulator reads for the core and the hierarchy); the probed value stays in the output next to the moved one
+KNOBS = ('issue_per_cycle', 'load_ports_per_cycle', 'store_ports_per_cycle', 'rob_entries', 'mshr_entries', 'l1_ns', 'l2_ns', 'llc_ns', 'dram_ns', 'l2_serve_bytes_per_cycle', 'llc_serve_bytes_per_cycle',
+         'dram_bandwidth_gbps', 'op_tp_ns_FMA', 'op_lat_ns_FMA', 'op_tp_ns_FP_ADD', 'op_lat_ns_FP_ADD', 'op_tp_ns_SHUFFLE', 'op_tp_ns_VEC_ALU')
+
+
+def kernel_code(probe):
+    """(sorted starts, ends) of every function compiled for the AVX2 target, and {offset: (op class or None, register it accumulates into or None, is FP arithmetic, register it writes or None)} from objdump.
+    Registers are numbered without their width: xmm3, ymm3 and zmm3 are the same one."""
+    spans = []
+    for l in subprocess.run(['nm', '-C', '-S', '--defined-only', probe], capture_output=True, text=True, check=True).stdout.splitlines():
+        m = re.match(r'([0-9a-f]+) ([0-9a-f]+) [TtWw] (.*)', l)
+        if m and '::N_AVX2::' in m[3]: spans.append((int(m[1], 16), int(m[1], 16) + int(m[2], 16)))
+    spans.sort(); ins = {}
+    for lo, hi in spans:
+        text = subprocess.run(['objdump', '-d', '--no-show-raw-insn', f'--start-address={lo:#x}', f'--stop-address={hi:#x}', probe], capture_output=True, text=True, check=True).stdout
+        for l in text.splitlines():
+            m = re.match(r'\s*([0-9a-f]+):\s+(\S+)\s*(.*)', l)
+            if not m: continue
+            op, args = m[2], re.split(r',(?![^()]*\))', m[3].split('#')[0].strip()); fp = bool(re.match(r'v?(fn?m(add|sub)\d+|add|sub|mul|div|sqrt|max|min)[ps][sd]$', op))
+            cls = None
+            if fp: cls = 'FMA' if ('fm' in op or 'mul' in op) else 'FP_DIV' if 'div' in op else 'FP_SQRT' if 'sqrt' in op else 'FP_ADD'
+            elif re.match(r'v?(shuf|perm|unpck|extract|insert|hadd|broadcast|movhl|movlh)', op): cls = 'SHUFFLE'
+            elif op.startswith('vp') or op.startswith('vxor') or op.startswith('vand'): cls = 'VEC_ALU'
+            acc = args[-1] if fp and len(args) > 1 and ('231' in op or (cls == 'FP_ADD' and args[-1] in args[:-1])) else None
+            number = lambda r: (re.match(r'%[xyz]mm(\d+)', r) or [None, None])[1]
+            ins[int(m[1], 16)] = (cls, number(acc) if acc else None, fp, number(args[-1]) if args[-1][-1:].isdigit() else None)
+    return [s for s, _ in spans], [e for _, e in spans], ins
+
+
+def add_access(mem, kind, addr, size, width):
+    """appends one access of an instruction. valgrind reports a vector access of an FMA, gather or masked move lane by lane; lanes that are adjacent in memory are one access of the machine."""
+    if mem and mem[-1][0] == kind and mem[-1][1] + mem[-1][2] == addr and mem[-1][2] + size <= width: mem[-1] = (kind, mem[-1][1], mem[-1][2] + size)
+    else: mem.append((kind, addr, size))
+
+
+def trace(probe, base, args, code, width=32):
+    """One call of the kernel under lackey -> (instructions of the timed windows, lines of the call, number of instructions, (load bytes, store bytes, FP instructions)). Read as a stream, so memory
+    does not grow with the kernel. `lines`: every cache line the call touches -> was it written, in the order of LAST use: replaying it leaves an LRU cache as the whole previous call would."""
+    starts, ends, ins = code; rfd, wfd = os.pipe()
+    env = {**os.environ, 'LOGDS_PROBE_CALLS': '1', 'LOGDS_PROBE_NO_AVX512': '1'}
+    p = subprocess.Popen(['valgrind', '--tool=lackey', '--trace-mem=yes', f'--log-fd={wfd}', probe, base] + [str(x) for x in args] + (['x'] if base == 'outer' else []), pass_fds=(wfd,), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+    os.close(wfd); kept = {}; lines = {}; every = 1; window = -1; part = None; cur = None; n = lb = sb = fp = 0; size = WINDOW * CHUNK
+    try:
+        with os.fdopen(rfd, 'rb', buffering=1 << 20) as f:
+            for l in f:
+                if l[0] == 73:                                   # 'I  pc,size'
+                    off = int(l[3:l.index(b',')], 16) - VG_BASE; k = bisect.bisect_right(starts, off) - 1
+                    if k < 0 or off >= ends[k]: cur = None; continue
+                    cur = []
+                    if n % size == 0:                            # a new window of the call: is it one of the timed ones?
+                        window += 1
+                        if len(kept) >= WINDOWS: every *= 2; kept = {i: v for i, v in kept.items() if i % every == 0}
+                        part = kept.setdefault(window, []) if window % every == 0 else None
+                    n += 1; fp += ins[off][2] if off in ins else 0
+                    if part is not None: part.append((off, cur))
+                elif cur is not None and l[0] == 32:             # ' L addr,size'
+                    a, sz = l[3:].split(b','); kind = l[1:2].decode(); a = int(a, 16); sz = int(sz); wrote = kind != 'L'
+                    add_access(cur, kind, a, sz, width)
+                    if kind in 'LM': lb += sz
+                    if kind in 'SM': sb += sz
+                    for line in range(a // LINE, (a + sz - 1) // LINE + 1): lines[line] = lines.pop(line, False) or wrote
+        if p.wait(): raise RuntimeError(f'valgrind: exit {p.returncode}')
+    finally:
+        if p.poll() is None: p.kill(); p.wait()
+    if not n: raise RuntimeError('no kernel instruction in the trace (dispatch target or load address differs)')
+    return [item for i in sorted(kept) for item in kept[i]], lines, n, (lb, sb, fp)
+
+
+def chunks(stream, ins):
+    """the instruction stream as LoopIterations of CHUNK instructions: its accesses in order, its operation classes, and the longest accumulation chain (instructions adding into one register
+    with no other write of that register in between: a register that is written afresh starts a new chain)"""
+    out = []; sid = {}
+    for i in range(0, len(stream), CHUNK):
+        part = stream[i:i + CHUNK]; gs = []; ops = collections.Counter(); run = collections.Counter(); longest = collections.Counter(); loads = stores = 0
+        for off, mem in part:
+            cls, acc, _, written = ins.get(off, (None, None, False, None))
+            if cls: ops[OpClass[cls]] += 1
+            if acc: run[acc] += 1; longest[OpClass[cls]] = max(longest[OpClass[cls]], run[acc])
+            elif written: run.pop(written, None)
+            for k, a, s in mem:
+                st = k != 'L'; loads += not st; stores += st
+                gs.append(GatherDescriptor(a, [1], [0], s, sid.setdefault((off, st), len(sid) + 1), st, AccessKind.STORE if st else AccessKind.LOAD))
+        out.append(LoopIteration(gs, 0.0, max(2, len(part)), 0, ops=dict(ops), chain=dict(longest), loads=loads, stores=stores))
+    return out
+
+
+def warm_up(lines):
+    """the previous call, as far as the caches and TLBs remember it: each of its lines once, in the order of last use"""
+    return [LoopIteration([GatherDescriptor(l * LINE, [1], [0], LINE, 0, w, AccessKind.STORE if w else AccessKind.LOAD) for l, w in lines.items()], 0.0, 2, 0)]
+
+
+def program_counts(prog, vb):
+    lb = sb = fp = 0.0
+    for n in prog.root.children:
+        t = float(n.trips)
+        for x in n.body:
+            if isinstance(x, Access):
+                by = t * x.count * max(1, x.lanes if x.lanes else vb // 4) * (vb if x.vector else 4)
+                if x.kind is AccessKind.LOAD: lb += by
+                elif x.kind in (AccessKind.STORE, AccessKind.NT_STORE): sb += by
+            elif isinstance(x, Ops): fp += t * sum(v for k, v in x.counts.items() if k in (OpClass.FMA, OpClass.FP_ADD, OpClass.FP_DIV, OpClass.FP_SQRT))
+    return lb, sb, fp
+
+
+def mismatch(prog_c, true_c):
+    """mean |log ratio| of the three counts, each smoothed by 2% of the trace's own volume so that a count that is zero on both sides costs nothing"""
+    e = (0.02 * (true_c[0] + true_c[1]) + 1, 0.02 * (true_c[0] + true_c[1]) + 1, 0.02 * true_c[2] + 1)
+    return sum(abs(math.log((p + s) / (t + s))) for p, t, s in zip(prog_c, true_c, e)) / 3
+
+
+G = {}                                          # inherited by the forked workers: the traced cases
+
+
+def replay_one(job):
+    i, constants = job; c = G['cases'][i]; hp, _, _ = bm.platform_from_constants(constants)
+    its, warm = c['replay'], c['warm']
+    cyc = hp.run_loop(its, warm=True, warmup=warm)
+    return hp.cycles_to_ns(cyc) * c['chunks']
+
+
+def lerr(x, y): return abs(math.log(x / y))
+def median(v): v = sorted(v); return v[len(v) // 2] if v else None
+
+
+def microbenchmarks(probed, moved, folder, say):
+    """(median |error| with the probed constants, with the moved ones) of validate_machine.py --quick on the patterns the probes did not use; None when it cannot run"""
+    script = os.path.join(HERE, 'machine_sim', 'portable', 'validate_machine.py'); mp = os.path.join(folder, 'trial_constants.json'); json.dump(moved, open(mp, 'w'))
+    first, second = os.path.join(folder, 'guard_probed.json'), os.path.join(folder, 'guard_moved.json')
+    say('checking the moved constants on the microbenchmark patterns (validate_machine.py)')
+    for constants, out, more in ((probed, first, []), (mp, second, ['--replay', first])):
+        r = subprocess.run([sys.executable, script, '--constants', os.path.abspath(constants), '--out', os.path.abspath(out), '--quick', *([more[0], os.path.abspath(more[1])] if more else [])], capture_output=True, text=True, cwd=folder)
+        if r.returncode or not os.path.exists(out): say(f'  validate_machine.py failed, no check: {(r.stderr or r.stdout).strip()[-200:]}'); return None
+    os.remove(mp)
+    err = lambda p: median([abs(x['err']) for x in json.load(open(p))['rows'] if x.get('role') == 'heldout'])
+    e0, e1 = err(first), err(second); say(f'  median error on patterns not used by the probes: probed {100 * e0:.1f}%, moved {100 * e1:.1f}%'); return e0, e1
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0]); ap.add_argument('--probe', required=True); ap.add_argument('--constants', help='calibrated for AVX2; when absent or of another vector width, --build is calibrated for AVX2 first'); ap.add_argument('--out', required=True); ap.add_argument('--build', help='CMake build directory with probe_machine (default: the folder of --probe)'); ap.add_argument('--quick', action='store_true', help='quick calibration, when one is needed')
+    ap.add_argument('--per-kernel', type=int, default=4); ap.add_argument('--rounds', type=int, default=4); ap.add_argument('--reps', type=int, default=3); ap.add_argument('--core', default='auto'); ap.add_argument('--jobs', type=int, default=0); ap.add_argument('--kernels')
+    a = ap.parse_args(); os.makedirs(a.out, exist_ok=True)
+    for tool in ('valgrind', 'objdump', 'nm'):
+        if not shutil.which(tool): raise SystemExit(f'converge.py needs {tool} on the PATH')
+    started = time.time(); when = xn.stamp(started); model = xn.cpu_model()
+    out = lambda what, ext='json': os.path.join(a.out, xn.name(what, model, 32, when, ext))
+    log = open(out('converge', 'log'), 'w')
+    def say(m): print(m, flush=True); log.write(m + '\n'); log.flush()
+    say(f'machine: {model}; avx2; started {when}')
+    dpath = os.path.join(a.out, 'descriptors.json')
+    subprocess.run([sys.executable, os.path.join(HERE, 'extract.py'), '--root', P.KERNELS, '--out', dpath], check=True, capture_output=True)
+    desc = {f"{d['file']}::{d['function']}": d for d in json.load(open(dpath))}
+    def vector_bytes(path): return int(json.load(open(path))['constants'].get('vector_bytes', {}).get('value') or 32)
+    if not a.constants or vector_bytes(a.constants) != 32:
+        kept = sorted(glob.glob(os.path.join(a.out, f'machine_constants_{xn.slug(model)}_avx2_*.json')))      # calibrated earlier on this processor
+        target = kept[-1] if kept else out('machine_constants')
+        if not kept:
+            say('calibrating this computer for AVX2, the vector width of the traces (several minutes)')
+            cmd = [sys.executable, os.path.join(HERE, 'machine_sim', 'portable', 'calibrate_machine.py'), '--build', a.build or os.path.dirname(os.path.abspath(a.probe)), '--out', os.path.abspath(target), '--core', a.core] + (['--quick'] if a.quick else [])
+            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=a.out, env={**os.environ, 'LOGDS_PROBE_NO_AVX512': '1', 'PYTHONUNBUFFERED': '1'})
+            for line in p.stdout: say('  ' + line.rstrip())
+            if p.wait(): raise SystemExit('the AVX2 calibration failed')
+        a.constants = target
+    K = json.load(open(a.constants)); vb = 32; L = 8
+    if 'layout' not in K:                                                                 # constants calibrated before layout.py: the OS view and the port wiring are added to the copy used here
+        import layout
+        K['layout'] = layout.layout(K['constants']); a.constants = os.path.join(os.path.abspath(a.out), 'constants_with_layout.json'); json.dump(K, open(a.constants, 'w'), indent=1)
+    wiring = (K['layout'].get('ports') or {})
+    say(f"port wiring: {wiring['source']}" + ''.join(f'; {c} not used ({w})' for c, w in wiring.get('left_out', {}).items()) if wiring else 'port wiring: none (llvm-mca not found): every class keeps its own units')
+    # ---- cases: per kernel, small enough to trace, spread over the sizes
+    by = {}
+    for name, base, args in P.all_cases(False, set(a.kernels.split(',')) if a.kernels else None):
+        prog = P.build(desc, base, args, L)[0]
+        if sum(map(float, prog.arrays.values())) > BYTES_CAP: continue
+        size = sum(float(n.trips) * sum(x.count for x in n.body if isinstance(x, Access)) for n in prog.root.children)
+        if 0 < size <= ACCESS_CAP: by.setdefault(name, []).append((size, base, args))
+    chosen = []
+    for name, v in sorted(by.items()):
+        v.sort(); n = min(a.per_kernel, len(v)); picks = sorted({round(j * (len(v) - 1) / max(1, n - 1)) for j in range(n)})
+        chosen += [dict(kernel=name, base=v[j][1], args=list(v[j][2]), held=bool(k % 2)) for k, j in enumerate(picks)]
+    missing = sorted({c[0] for c in P.all_cases(False, None)} - {c['kernel'] for c in chosen})
+    say(f"{len(chosen)} cases to trace ({sum(c['held'] for c in chosen)} held out)" + (f"; no case small enough to trace: {', '.join(missing)}" if missing and not a.kernels else '') + f'; only cases with at most {BYTES_CAP >> 20} MiB of arrays are traced')
+    core = tc.cpu(a.core); os.environ['LOGDS_PROBE_NO_AVX512'] = '1'
+    for c in chosen:                                                                       # all timings first: nothing else runs beside them
+        c['measured_ns'] = P.median(P.measure(a.probe, core, c['base'], c['args'], a.reps)); say(f"timed {c['kernel']:14s} {' '.join(map(str, c['args'])):22s} {c['measured_ns']:12.0f} ns")
+    code = kernel_code(a.probe); ins = code[2]
+    for c in chosen:
+        timed, lines, n_ins, c['true'] = trace(a.probe, c['base'], c['args'], code)
+        c['replay'] = chunks(timed, ins); c['warm'] = warm_up(lines)
+        c['truncated'] = len(timed) < n_ins; c['chunks'] = n_ins / len(timed) * len(c['replay']); del timed, lines      # call time = cycles per timed chunk x the chunks of the whole call
+        say(f"traced {c['kernel']:14s} {' '.join(map(str, c['args'])):22s} {n_ins:9d} instructions, loads {c['true'][0]} B, stores {c['true'][1]} B, FP {c['true'][2]}" + (f' (timed on windows: {100 * len(c["replay"]) / c["chunks"]:.0f}% of the call)' if c['truncated'] else ''))
+    G['cases'] = chosen
+    jobs = a.jobs or max(1, len(os.sched_getaffinity(0)))
+    gc.freeze()                                      # the traced cases are shared with the workers, not copied by their collector
+    pool = concurrent.futures.ProcessPoolExecutor(jobs, mp_context=multiprocessing.get_context('fork'))      # a worker that dies (memory) raises here instead of hanging
+    tmp = os.path.join(a.out, 'trial_constants.json')
+    def replays(K_, idx):
+        json.dump(K_, open(tmp, 'w')); return dict(zip(idx, pool.map(replay_one, [(i, tmp) for i in idx])))
+    train = [i for i, c in enumerate(chosen) if not c['held']]; held = [i for i, c in enumerate(chosen) if c['held']]
+    score = lambda rep, idx: sum(lerr(rep[i], chosen[i]['measured_ns']) for i in idx) / len(idx) if idx else 0.0
+
+    def extraction(rules):
+        return sum(mismatch(program_counts(P.build(desc, c['base'], c['args'], L, rules)[0], vb), c['true']) for c in chosen) / len(chosen)
+
+    def program_ns(K_path, rules):
+        out = []
+        Cn = {k: v['value'] for k, v in json.load(open(K_path))['constants'].items() if v['value'] is not None}
+        for c in chosen:
+            prog = P.build(desc, c['base'], c['args'], L, rules)[0]; prog.state, _ = P.declared_state(prog, Cn); hp, _, _ = bm.platform_from_constants(K_path)
+            out.append(simulate(prog, hp, {}, 4, vb, 4000, 1).ns)
+        return out
+
+    K_now = json.loads(json.dumps(K)); rules = {r: False for r in P.RULES}
+    every = list(range(len(chosen))); rep0 = replays(K_now, every); json.dump(K_now, open(tmp, 'w')); prog0 = program_ns(tmp, rules)
+    ports = None
+    if wiring:                                                                            # what the shared ports are worth on their own, before anything is adapted
+        own = json.loads(json.dumps(K_now)); del own['layout']['ports']; without = replays(own, every); json.dump(K_now, open(tmp, 'w'))
+        ports = dict(replay_log_err_without=score(without, every), replay_log_err_with=score(rep0, every), median_ratio_without=median([without[i] / chosen[i]['measured_ns'] for i in every]), median_ratio_with=median([rep0[i] / chosen[i]['measured_ns'] for i in every]))
+        say(f"shared ports: replay |log err| {ports['replay_log_err_without']:.3f} without, {ports['replay_log_err_with']:.3f} with; median replay/measured {ports['median_ratio_without']:.2f} -> {ports['median_ratio_with']:.2f}")
+    history = []; e_ext = extraction(rules)
+    say(f"start: extraction count mismatch {e_ext:.3f}; replay |log err| train {score(rep0, train):.3f} held-out {score(rep0, held):.3f}")
+    best = score(rep0, train); rep = dict(rep0)
+    for rnd in range(1, a.rounds + 1):
+        changed = []
+        for r in P.RULES:                                     # ---- extraction: counts only
+            if rules[r]: continue
+            e = extraction({**rules, r: True})
+            if r == 'random_runs': continue                   # changes addresses, not counts: judged below, against the replay
+            if e < e_ext - 1e-3: say(f'  round {rnd} extraction: rule {r} ON, count mismatch {e_ext:.3f} -> {e:.3f}'); rules[r] = True; e_ext = e; changed.append(r)
+        if not rules['random_runs']:                          # locality: judged by program against REPLAY (both in the simulator on the same constants), never against the measured time
+            json.dump(K_now, open(tmp, 'w'))
+            gap = lambda rl: sum(lerr(max(p, 1e-9), rep[i]) for i, p in enumerate(program_ns(tmp, rl))) / len(chosen)
+            g0 = gap(rules); g1 = gap({**rules, 'random_runs': True})
+            if g1 < g0 - 1e-3: say(f'  round {rnd} extraction: rule random_runs ON, program/replay gap {g0:.3f} -> {g1:.3f}'); rules['random_runs'] = True; changed.append('random_runs')
+        for name in KNOBS:                                    # ---- machine: replayed traces against measured times, training cases only
+            v = K_now['constants'].get(name, {}).get('value')
+            if not isinstance(v, (int, float)) or not v: continue
+            for f in STEPS:
+                trial = json.loads(json.dumps(K_now)); nv = max(1, round(v * f)) if isinstance(v, int) else v * f
+                p0 = K['constants'][name]['value']
+                if nv == v or not 0.33 <= nv / p0 <= 3.0: continue          # a constant never leaves a third to three times its probed value
+                trial['constants'][name] = dict(trial['constants'][name], value=nv, prov='fitted', method=f'converge.py: replayed kernel traces (probed {p0})')
+                t = replays(trial, train); s = score(t, train)
+                if s < best - 0.003:
+                    say(f'  round {rnd} machine: {name} {v:.4g} -> {nv:.4g}, train |log err| {best:.3f} -> {s:.3f}'); K_now = trial; best = s; rep.update(t); changed.append(name); break
+        rep = replays(K_now, every)
+        history.append(dict(round=rnd, changed=changed, rules=dict(rules), extraction_mismatch=e_ext, replay_train=score(rep, train), replay_held=score(rep, held)))
+        say(f"round {rnd}: extraction count mismatch {e_ext:.3f}; replay |log err| train {score(rep, train):.3f} held-out {score(rep, held):.3f}")
+        if not changed: say('converged: nothing improves either side'); break
+    else: say(f'stopped after {a.rounds} rounds (still improving)')
+    if held and score(rep, held) > score(rep0, held) + 0.003:       # the guard: constants that only fit the training cases are not kept
+        say(f'machine constants REJECTED: held-out error rose {score(rep0, held):.3f} -> {score(rep, held):.3f}; the probed constants are kept'); K_now = K; rep = rep0
+    pool.shutdown(); os.remove(tmp)
+    guard = None
+    if K_now is not K:                              # second guard, on evidence neither side was adapted to: the access patterns of validate_machine.py, one set of measured times, both sets of constants
+        guard = microbenchmarks(a.constants, K_now, a.out, say)
+        if guard and guard[1] > guard[0] + 0.01:
+            say(f'machine constants REJECTED: median error on the microbenchmark patterns rose {100 * guard[0]:.1f}% -> {100 * guard[1]:.1f}%; the probed constants are kept (what was tried is under "tried")'); tried, K_now, rep = K_now, K, rep0
+        else: tried = None
+    else: tried = None
+    refined = out('machine_constants_refined'); json.dump(K_now, open(refined, 'w'), indent=1)
+    prog1 = program_ns(refined, rules)
+    # third guard: rules that agree better with the counts can still predict worse (two errors that cancelled): they are used only if the held-out PREDICTIONS do not get worse
+    off = prog0 if K_now is K else program_ns(refined, {r: False for r in P.RULES})
+    program_held = [score(dict(enumerate(off)), held or every), score(dict(enumerate(prog1)), held or every)]
+    program_all = [score(dict(enumerate(off)), every), score(dict(enumerate(prog1)), every)]      # measured times never chose a rule, so every case is evidence here
+    adopted = program_held[1] <= program_held[0] + 0.003 and program_all[1] <= program_all[0] + 0.003
+    active = os.path.join(a.out, 'extraction_rules.json')
+    for path in (out('extraction_rules'), active) if adopted else (out('extraction_rules'),):
+        json.dump(dict(rules=rules, adopted=adopted, selected_by='converge.py', created=when, machine=model), open(path, 'w'), indent=1)
+    if not adopted:
+        if os.path.exists(active): os.remove(active)        # a previous run's rules must not stay in use
+        say(f'extraction rules NOT ADOPTED: program |log err| held-out {program_held[0]:.3f} -> {program_held[1]:.3f}, all cases {program_all[0]:.3f} -> {program_all[1]:.3f} (they are recorded, predictions keep the previous lowering)')
+    cases = [dict(kernel=c['kernel'], args=c['args'], held=c['held'], truncated=c['truncated'], measured_ns=c['measured_ns'], trace_counts=c['true'], program_counts=program_counts(P.build(desc, c['base'], c['args'], L, rules)[0], vb),
+                  replay_ns_before=rep0[i], replay_ns=rep[i], program_ns_before=prog0[i], program_ns=prog1[i]) for i, c in enumerate(chosen)]
+    table = {}
+    for n in sorted({c['kernel'] for c in cases}) + ['all']:
+        v = [c for c in cases if n in ('all', c['kernel'])]
+        table[n] = {k: median([x for x in map(f, v)]) for k, f in dict(machine_before=lambda c: c['replay_ns_before'] / c['measured_ns'], machine=lambda c: c['replay_ns'] / c['measured_ns'],
+                    extraction_before=lambda c: c['program_ns_before'] / c['replay_ns_before'], extraction=lambda c: c['program_ns'] / c['replay_ns'],
+                    error_before=lambda c: abs(c['program_ns_before'] / c['measured_ns'] - 1), error=lambda c: abs(c['program_ns'] / c['measured_ns'] - 1)).items()} | dict(n=len(v))
+    say(f"{'kernel':14s} {'n':>2s}  {'replay/measured':>17s}  {'program/replay':>17s}  {'program |err|':>15s}")
+    for n, t in table.items(): say(f"{n:14s} {t['n']:2d}  {t['machine_before']:6.2f} -> {t['machine']:6.2f}  {t['extraction_before']:6.2f} -> {t['extraction']:6.2f}  {100 * t['error_before']:5.0f}% -> {100 * t['error']:4.0f}%")
+    changes = lambda K_: {k: [K['constants'][k]['value'], v['value']] for k, v in K_['constants'].items() if v['value'] != K['constants'][k]['value']}
+    moved = changes(K_now)
+    json.dump(dict(schema='agree.converge/1', machine=model, started=when, duration_s=round(time.time() - started, 1), refined_constants=refined, layout=K['layout'], shared_ports=ports, rules=rules, rules_adopted=adopted, program_held_log_err=program_held, program_all_log_err=program_all, moved=moved, tried=changes(tried) if tried else None, microbenchmark_guard=guard, history=history, table=table, cases=cases, missing=missing), open(out('converge'), 'w'), indent=1)
+    say(f"duration {time.time() - started:.0f} s")
+    say(f"written: {out('converge')} (and .log), {os.path.basename(refined)}" + (", extraction_rules.json" if adopted else ""))
+
+
+if __name__ == '__main__': main()

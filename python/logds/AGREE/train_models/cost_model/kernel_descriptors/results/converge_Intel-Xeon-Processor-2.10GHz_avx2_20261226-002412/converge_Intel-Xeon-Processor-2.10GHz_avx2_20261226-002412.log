@@ -1,0 +1,110 @@
+machine: Intel(R) Xeon(R) Processor @ 2.10GHz; avx2; started 20261226-002412
+30 cases to trace (15 held out); no case small enough to trace: axpy, chain_tile; only cases with at most 2 MiB of arrays are traced
+timed csc            2000 4 64 128                 20647 ns
+timed csc            2000 4 256 32                 81369 ns
+timed csc            2000 4 256 512               123889 ns
+timed csc            2000 32 64 2048              210443 ns
+timed csc_shuf       2000 4 64 128 1               23367 ns
+timed csc_shuf       2000 4 256 32 1               85085 ns
+timed csc_shuf       2000 4 256 512 1             123098 ns
+timed csc_shuf       2000 32 64 2048 1            214316 ns
+timed dot_blocked    20000 16 256 1                41854 ns
+timed dot_blocked    20000 16 8192 1               47878 ns
+timed dot_blocked    20000 64 256 4                72256 ns
+timed dot_blocked    20000 256 256 4              293801 ns
+timed dot_cells      20000 16 1024 0              259573 ns
+timed dot_cells      20000 16 1024 1              262858 ns
+timed dot_cells      20000 64 1024 0              807396 ns
+timed dot_cells      20000 64 1024 1             1034934 ns
+timed dot_rows       20000 16 256                  35013 ns
+timed dot_rows       20000 64 64                   77351 ns
+timed dot_rows       20000 64 1024                111123 ns
+timed dot_rows       20000 256 256                416062 ns
+timed dot_rows_rand  20000 16 256 1                37539 ns
+timed dot_rows_rand  20000 16 4096 1               46480 ns
+timed dot_rows_rand  20000 64 64 1                 72132 ns
+timed dot_rows_rand  20000 64 1024 1              211833 ns
+timed outer          64 64                           313 ns
+timed outer          256 1024                      19554 ns
+timed star_bwd       1 64 64 16                     7598 ns
+timed star_bwd       3 64 64 16                    11990 ns
+timed star_bwd       1 64 64 64                    31892 ns
+timed star_bwd       3 64 64 64                    32462 ns
+traced csc            2000 4 64 128             310030 instructions, loads 2320104 B, stores 528056 B, FP 64000 (replay uses a prefix)
+traced csc            2000 4 256 32            1138030 instructions, loads 9040104 B, stores 2064056 B, FP 256000 (replay uses a prefix)
+traced csc            2000 4 256 512           1138030 instructions, loads 9040104 B, stores 2064056 B, FP 256000 (replay uses a prefix)
+traced csc            2000 32 64 2048          1766030 instructions, loads 18000104 B, stores 528056 B, FP 512000 (replay uses a prefix)
+traced csc_shuf       2000 4 64 128 1           310030 instructions, loads 2320104 B, stores 528056 B, FP 64000 (replay uses a prefix)
+traced csc_shuf       2000 4 256 32 1          1138030 instructions, loads 9040104 B, stores 2064056 B, FP 256000 (replay uses a prefix)
+traced csc_shuf       2000 4 256 512 1         1138030 instructions, loads 9040104 B, stores 2064056 B, FP 256000 (replay uses a prefix)
+traced csc_shuf       2000 32 64 2048 1        1766030 instructions, loads 18000104 B, stores 528056 B, FP 512000 (replay uses a prefix)
+traced dot_blocked    20000 16 256 1            890006 instructions, loads 3160096 B, stores 80080 B, FP 120000 (replay uses a prefix)
+traced dot_blocked    20000 16 8192 1           890006 instructions, loads 3160096 B, stores 80080 B, FP 120000 (replay uses a prefix)
+traced dot_blocked    20000 64 256 4            815006 instructions, loads 6840096 B, stores 200080 B, FP 220000 (replay uses a prefix)
+traced dot_blocked    20000 256 256 4          1895006 instructions, loads 26040096 B, stores 200080 B, FP 700000 (replay uses a prefix)
+traced dot_cells      20000 16 1024 0           462533 instructions, loads 2880076 B, stores 80056 B, FP 40000 (replay uses a prefix)
+traced dot_cells      20000 16 1024 1           462533 instructions, loads 2880076 B, stores 80056 B, FP 40000 (replay uses a prefix)
+traced dot_cells      20000 64 1024 0          1662533 instructions, loads 10560076 B, stores 80056 B, FP 160000 (replay uses a prefix)
+traced dot_cells      20000 64 1024 1          1662533 instructions, loads 10560076 B, stores 80056 B, FP 160000 (replay uses a prefix)
+traced dot_rows       20000 16 256              700025 instructions, loads 2880064 B, stores 80048 B, FP 120000 (replay uses a prefix)
+traced dot_rows       20000 64 64              1180025 instructions, loads 10560064 B, stores 80048 B, FP 240000 (replay uses a prefix)
+traced dot_rows       20000 64 1024            1180025 instructions, loads 10560064 B, stores 80048 B, FP 240000 (replay uses a prefix)
+traced dot_rows       20000 256 256            3100025 instructions, loads 41280064 B, stores 80048 B, FP 720000 (replay uses a prefix)
+traced dot_rows_rand  20000 16 256 1            700025 instructions, loads 2880064 B, stores 80048 B, FP 120000 (replay uses a prefix)
+traced dot_rows_rand  20000 16 4096 1           700025 instructions, loads 2880064 B, stores 80048 B, FP 120000 (replay uses a prefix)
+traced dot_rows_rand  20000 64 64 1            1180025 instructions, loads 10560064 B, stores 80048 B, FP 240000 (replay uses a prefix)
+traced dot_rows_rand  20000 64 1024 1          1180025 instructions, loads 10560064 B, stores 80048 B, FP 240000 (replay uses a prefix)
+traced outer          64 64                       3604 instructions, loads 16704 B, stores 16408 B, FP 512
+traced outer          256 1024                  167956 instructions, loads 1049664 B, stores 1048600 B, FP 32768 (replay uses a prefix)
+traced star_bwd       1 64 64 16                144558 instructions, loads 446024 B, stores 264004 B, FP 12288 (replay uses a prefix)
+traced star_bwd       3 64 64 16                185518 instructions, loads 544328 B, stores 264004 B, FP 20480 (replay uses a prefix)
+traced star_bwd       1 64 64 64                267438 instructions, loads 1232456 B, stores 1050436 B, FP 36864 (replay uses a prefix)
+traced star_bwd       3 64 64 64                308398 instructions, loads 1330760 B, stores 1050436 B, FP 45056 (replay uses a prefix)
+start: extraction count mismatch 0.436; replay |log err| train 1.287 held-out 1.354
+  round 1 extraction: rule outer_loops ON, count mismatch 0.436 -> 0.208
+  round 1 machine: issue_per_cycle 5.95 -> 4.165, train |log err| 1.287 -> 1.266
+  round 1 machine: load_ports_per_cycle 3.13 -> 4.382, train |log err| 1.266 -> 1.254
+  round 1 machine: rob_entries 448 -> 627, train |log err| 1.254 -> 1.193
+  round 1 machine: mshr_entries 16 -> 22, train |log err| 1.193 -> 1.100
+  round 1 machine: l2_ns 5.603 -> 3.922, train |log err| 1.100 -> 1.096
+  round 1 machine: dram_ns 117.3 -> 82.12, train |log err| 1.096 -> 0.891
+  round 1 machine: l2_serve_bytes_per_cycle 40.4 -> 28.28, train |log err| 0.891 -> 0.878
+  round 1 machine: dram_bandwidth_gbps 15.51 -> 21.71, train |log err| 0.878 -> 0.830
+  round 1 machine: op_lat_ns_FMA 1.216 -> 0.8511, train |log err| 0.830 -> 0.821
+round 1: extraction count mismatch 0.208; replay |log err| train 0.821 held-out 0.947
+  round 2 extraction: rule register_arrays ON, count mismatch 0.208 -> 0.183
+  round 2 machine: load_ports_per_cycle 4.382 -> 6.135, train |log err| 0.821 -> 0.813
+  round 2 machine: rob_entries 627 -> 878, train |log err| 0.813 -> 0.709
+  round 2 machine: mshr_entries 22 -> 31, train |log err| 0.709 -> 0.640
+  round 2 machine: dram_ns 82.12 -> 57.48, train |log err| 0.640 -> 0.537
+  round 2 machine: dram_bandwidth_gbps 21.71 -> 30.39, train |log err| 0.537 -> 0.460
+  round 2 machine: op_lat_ns_FMA 0.8511 -> 0.5958, train |log err| 0.460 -> 0.444
+round 2: extraction count mismatch 0.183; replay |log err| train 0.444 held-out 0.537
+  round 3 machine: issue_per_cycle 4.165 -> 5.831, train |log err| 0.444 -> 0.430
+  round 3 machine: load_ports_per_cycle 6.135 -> 8.589, train |log err| 0.430 -> 0.411
+  round 3 machine: rob_entries 878 -> 1229, train |log err| 0.411 -> 0.397
+  round 3 machine: mshr_entries 31 -> 43, train |log err| 0.397 -> 0.358
+  round 3 machine: dram_ns 57.48 -> 40.24, train |log err| 0.358 -> 0.322
+  round 3 machine: dram_bandwidth_gbps 30.39 -> 42.55, train |log err| 0.322 -> 0.253
+  round 3 machine: op_lat_ns_FMA 0.5958 -> 0.417, train |log err| 0.253 -> 0.231
+  round 3 machine: op_lat_ns_FP_ADD 0.6199 -> 0.4339, train |log err| 0.231 -> 0.207
+round 3: extraction count mismatch 0.183; replay |log err| train 0.207 held-out 0.302
+  round 4 extraction: rule random_runs ON, program/replay gap 0.336 -> 0.282
+round 4: extraction count mismatch 0.183; replay |log err| train 0.207 held-out 0.302
+stopped after 4 rounds (still improving)
+checking the moved constants on the microbenchmark patterns (validate_machine.py)
+  median error on patterns not used by the probes: probed 10.2%, moved 39.0%
+machine constants REJECTED: median error on the microbenchmark patterns rose 10.2% -> 39.0%; the probed constants are kept (what was tried is under "tried")
+kernel          n    replay/measured     program/replay    program |err|
+csc             4    5.42 ->   5.42    0.32 ->   0.42     78% ->  129%
+csc_shuf        4    7.45 ->   7.45    0.24 ->   0.33     79% ->  118%
+dot_blocked     4    3.52 ->   3.52    0.29 ->   0.29     50% ->   32%
+dot_cells       4    1.23 ->   1.23    1.05 ->   1.03     20% ->   19%
+dot_rows        4    4.09 ->   4.09    0.28 ->   0.60      4% ->  105%
+dot_rows_rand   4    4.04 ->   4.04    0.24 ->   0.56     48% ->  119%
+outer           2    6.39 ->   6.39    0.72 ->   0.72     55% ->   55%
+star_bwd        4    4.38 ->   4.38    0.16 ->   0.18     41% ->   39%
+all            30    4.09 ->   4.09    0.25 ->   0.33     41% ->   49%
+duration 2063 s
+written: /tmp/hwk/cvfull/converge_Intel-Xeon-Processor-2.10GHz_avx2_20261226-002412.json (and .log), machine_constants_refined_Intel-Xeon-Processor-2.10GHz_avx2_20261226-002412.json, extraction_rules.json
+added after the run (same numbers, the guard converge.py now applies): extraction rules NOT ADOPTED: held-out program |log err| rose 0.390 -> 0.417

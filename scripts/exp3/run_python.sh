@@ -13,6 +13,7 @@
 # Environment:  SHIELD=1 GOVERNOR=1 CPUS=3,5,7 (as run_table.sh)   PYTHON_BIN=python3 (the interpreter WITH torch)   REPS=3 (exp3 only)   BUILD=<build dir> (exp3 only, default ./build)
 # Re-run to resume (a finished session / part is skipped).  The end of the run merges everything (merge_python.py, also runnable by hand): send back python_thin.csv.gz + python_thin_cells.csv.gz (thin) or python_exp3.csv.gz + python_exp3_cells.csv.gz (exp3), plus python_env.txt, cores.log, runlog.csv.
 set -euo pipefail
+export PYTHONPATH="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/python${PYTHONPATH:+:$PYTHONPATH}"   # the logds package of this checkout (no install needed)
 WL=${1:?workload_dir or experiments_dir}; OUT=${2:?out_dir}; CORES=${3:-3}; SESSIONS=${4:-3}
 HERE=$(cd "$(dirname "$0")" && pwd); PY=${PYTHON:-python3}; PYB=${PYTHON_BIN:-python3}; WORKLOAD=${WORKLOAD:-thin}; mkdir -p "$OUT"
 "$PYB" - > "$OUT/python_env.txt" <<'PYEOF' || { echo "the interpreter needs numpy, scipy and torch (PYTHON_BIN=...)" >&2; exit 2; }

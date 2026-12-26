@@ -21,6 +21,7 @@
 #               CASE_TIMEOUT=600 MEM_GB=6   COVER=0 skips the 96 `cover` cases   CPUS=3,5,7 forces the cores (skips the selection)
 # Re-run the same command to resume. Send back: <out_dir>/run/table_reps.csv.gz, table_cells.csv.gz, meta.json, runlog.csv, check/*.log
 set -euo pipefail
+export PYTHONPATH="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/python${PYTHONPATH:+:$PYTHONPATH}"   # the logds package of this checkout (no install needed)
 WL=${1:?workload_dir}; BUILD=${2:?build_dir}; OUT=${3:?out_dir}; CORES=${4:-3}; SESSIONS=${5:-3}; REPS=${6:-5}
 HERE=$(cd "$(dirname "$0")" && pwd); PY=${PYTHON:-python3}; CROSSTALK_MAX=${CROSSTALK_MAX:-1.10}; mkdir -p "$OUT/check" "$OUT/run"
 # the timed kernels are single-threaded: MKL / OpenMP must not start their own thread pools (spinning threads pinned to one core slow every MKL call down)

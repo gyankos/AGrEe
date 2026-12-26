@@ -374,7 +374,7 @@ struct CostRule {   // the cheapest of the applicable strategies by the analytic
 // Rule the kernel); the last tensor is emitted in output order. Returns false when the query is outside what a dense program takes (an operand without a dense buffer, an empty or broadcast extent, a repeated
 // output label, too many steps / slots). The environment is read through `ProgramEnv::get()` (set once before the queries: hardware, coefficients, options).
 struct ProgramEnv {
-    static CostEnv& get() { static CostEnv e{HwFeatures{}, CostCoeffs{}, PlanOptions{}, 1}; return e; }
+    static CostEnv& get() { static CostEnv e = [] { CostEnv x; if (const double l3 = machine::current().plan_l3_bytes; l3 > 0) x.hw.l3_bytes = l3; return x; }(); return e; }
 };
 template <class Order, class Rule> struct ProgramDecompose {
     static bool decompose(const Ctx& c, Program& p) { return build(c, p, ProgramEnv::get()); }

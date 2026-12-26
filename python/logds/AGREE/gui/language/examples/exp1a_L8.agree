@@ -1,0 +1,71 @@
+program exp1aL8:
+in: static X [B,64];
+par: zero Win [64,H]
+     zero bin [1,H]
+     zero W0 [H,H]
+     zero Wu0 [H,H]
+     zero Wv0 [H,H]
+     zero b0 [1,H]
+     zero bu0 [1,H]
+     zero bv0 [1,H]
+     zero W1 [H,H]
+     zero Wu1 [H,H]
+     zero Wv1 [H,H]
+     zero b1 [1,H]
+     zero bu1 [1,H]
+     zero bv1 [1,H]
+     zero W2 [H,H]
+     zero Wu2 [H,H]
+     zero Wv2 [H,H]
+     zero b2 [1,H]
+     zero bu2 [1,H]
+     zero bv2 [1,H]
+     zero W3 [H,H]
+     zero Wu3 [H,H]
+     zero Wv3 [H,H]
+     zero b3 [1,H]
+     zero bu3 [1,H]
+     zero bv3 [1,H]
+     zero W4 [H,H]
+     zero Wu4 [H,H]
+     zero Wv4 [H,H]
+     zero b4 [1,H]
+     zero bu4 [1,H]
+     zero bv4 [1,H]
+     zero W5 [H,H]
+     zero Wu5 [H,H]
+     zero Wv5 [H,H]
+     zero b5 [1,H]
+     zero bu5 [1,H]
+     zero bv5 [1,H]
+     zero W6 [H,H]
+     zero Wu6 [H,H]
+     zero Wv6 [H,H]
+     zero b6 [1,H]
+     zero bu6 [1,H]
+     zero bv6 [1,H]
+     zero W7 [H,H]
+     zero Wu7 [H,H]
+     zero Wv7 [H,H]
+     zero b7 [1,H]
+     zero bu7 [1,H]
+     zero bv7 [1,H]
+     zero Wout [H,16]
+     zero bout [1,16];
+x0 := X Win + bin
+a0 := 0.5 · GELU(x0 W0 + b0) + 0.1
+x1 := x0 + (σ(a0 Wu0 + bu0) ⊙ tanh(a0 Wv0 + bv0)) ⊙ a0
+a1 := 0.5 · GELU(x1 W1 + b1) + 0.1
+x2 := x1 + (σ(a1 Wu1 + bu1) ⊙ tanh(a1 Wv1 + bv1)) ⊙ a1
+a2 := 0.5 · GELU(x2 W2 + b2) + 0.1
+x3 := x2 + (σ(a2 Wu2 + bu2) ⊙ tanh(a2 Wv2 + bv2)) ⊙ a2
+a3 := 0.5 · GELU(x3 W3 + b3) + 0.1
+x4 := x3 + (σ(a3 Wu3 + bu3) ⊙ tanh(a3 Wv3 + bv3)) ⊙ a3
+a4 := 0.5 · GELU(x4 W4 + b4) + 0.1
+x5 := x4 + (σ(a4 Wu4 + bu4) ⊙ tanh(a4 Wv4 + bv4)) ⊙ a4
+a5 := 0.5 · GELU(x5 W5 + b5) + 0.1
+x6 := x5 + (σ(a5 Wu5 + bu5) ⊙ tanh(a5 Wv5 + bv5)) ⊙ a5
+a6 := 0.5 · GELU(x6 W6 + b6) + 0.1
+x7 := x6 + (σ(a6 Wu6 + bu6) ⊙ tanh(a6 Wv6 + bv6)) ⊙ a6
+a7 := 0.5 · GELU(x7 W7 + b7) + 0.1
+outValue := (x7 + (σ(a7 Wu7 + bu7) ⊙ tanh(a7 Wv7 + bv7)) ⊙ a7) Wout + bout

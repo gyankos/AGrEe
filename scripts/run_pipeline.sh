@@ -34,7 +34,7 @@ set -euo pipefail
 BUILD=${1:?build_dir (cmake build with bench_yaml and tune_routes)}; W=${2:?work_dir}; PH=${3:-"env exp3tab noise exp1a 1bc exp3models exp3e2e exp3folds exp3report"}
 HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/.." && pwd); PYA=${PYTHON:-python3}; PYB=${PYTHON_BIN:-python3}; TC=${TRAIN_CORE:-1}
 CORES=${CORES:-3}; SESSIONS=${SESSIONS:-3}; REPS=${REPS:-5}; ES=${E2E_SESSIONS:-3}; ER=${E2E_REPS:-3}; K=${FOLDS:-4}; NOISE_MAX=${NOISE_MAX:-1.10}; MEM_GB=${MEM_GB:-6}
-PYV=eager,script; for v in ${PY_VARIANTS//,/ }; do [[ ",$PYV," == *",$v,"* ]] || PYV="$PYV,$v"; done   # eager and script are always timed with the extra variants: a pyplan part is replaced as a whole, so a compile-only run would drop the stored eager / JIT rows
+PYV=eager,script; EXTRA_PV=${PY_VARIANTS:-}; for v in ${EXTRA_PV//,/ }; do [[ ",$PYV," == *",$v,"* ]] || PYV="$PYV,$v"; done   # eager and script are always timed with the extra variants: a pyplan part is replaced as a whole, so a compile-only run would drop the stored eager / JIT rows
 if [ "${QUICK:-0}" = 1 ]; then CORES=1; SESSIONS=2; REPS=2; ES=1; ER=1; K=2; fi
 SH=(); [ "${SHIELD:-0}" = 1 ] && SH=(--shield)
 # ONE timing core for every timed phase (table, 1b/1c table + python + ablation, exp1a, end-to-end, folds): chosen once by bench_cores.py (or forced with CPU=n) and kept in W/env/timing_core, so the training labels, the

@@ -15,8 +15,22 @@
 
 namespace logds::AGREE {
 
+inline YAML::Node coords_to_yaml(const coo::Coo& c) {
+    YAML::Node n(YAML::NodeType::Sequence);
+    for (std::size_t j = 0; j < c.nnz(); ++j) for (auto x : c.coords_of(j)) n.push_back(x);
+    n.SetStyle(YAML::EmitterStyle::Flow);
+    return n;
+}
+// a tensor entry written with format: coo
+inline std::shared_ptr<coo::Coo> coo_from_yaml(const YAML::Node& t) {
+    const IntShape shape = yaml::int_shape_from_yaml(t["shape"]);
+    const auto coords = t["coords"].as<std::vector<std::int64_t>>(); const auto values = t["data"].as<std::vector<float>>();
+    if (coords.size() != values.size() * shape.size()) throw std::runtime_error("Tensore sparso del checkpoint: coordinate e valori non combaciano.");
+    return std::make_shared<coo::Coo>(coo::Coo::from_triplets(coo::Dims(shape.begin(), shape.end()), coords.data(), values.data(), values.size()));
+}
+
 template <class A>
-void save_checkpoint(const std::string& path, const GradientTape<A>& tape, const Optimizer<A>* optimizer, std::size_t step,
+void save_checkpoint(const std::string& path, const GradientTape<A>& tape, const std::vector<std::pair<std::string, const Optimizer<A>*>>& optimizers, std::size_t step,   // (its name in the configuration, the optimizer)
                      const std::map<std::string, double>& metrics = {}) {
     using namespace yaml;
     auto& st = *tape.state();
@@ -35,7 +49,14 @@ void save_checkpoint(const std::string& path, const GradientTape<A>& tape, const
         n["kind"] = t->kind == TensorKind::Input ? "input" : "parameter";
         n["requires_grad"] = t->requires_grad;
         n["shape"] = shape_to_yaml(t->shape_prototype);
-        if (t->kind == TensorKind::Parameter) n["data"] = floats_to_yaml(b.to_vector(value_of(*t, name)));
+        if (t->kind == TensorKind::Parameter) {
+            if (t->stored_sparse()) {   // the stored cells only: their coordinates (one row per cell) and values
+                const coo::Coo& c = *t->cache->pinned;
+                n["format"] = "coo";
+                n["coords"] = coords_to_yaml(c);
+                n["data"] = floats_to_yaml(std::vector<float>(c.val.begin(), c.val.end()));
+            } else n["data"] = floats_to_yaml(b.to_vector(value_of(*t, name)));
+        }
         tensors.push_back(n);
     }
     root["tensors"] = tensors;
@@ -75,7 +96,7 @@ void save_checkpoint(const std::string& path, const GradientTape<A>& tape, const
     }
     root["operations"] = ops;
 
-    if (optimizer) {
+    auto optimizer_node = [&](const Optimizer<A>* optimizer) {
         YAML::Node o;
         o["name"] = std::string(optimizer->type_name());
         o["params"] = map_to_yaml(params_to_map(optimizer->effective_params()));
@@ -88,7 +109,14 @@ void save_checkpoint(const std::string& path, const GradientTape<A>& tape, const
             slots[key] = s;
         }
         o["tensors"] = slots;
-        root["optimizer"] = o;
+        return o;
+    };
+    if (optimizers.size() == 1) root["optimizer"] = optimizer_node(optimizers[0].second);
+    else for (auto& [id, opt] : optimizers) {   // several: each one has its own name and lists the parameters it updates
+        YAML::Node o = optimizer_node(opt), names(YAML::NodeType::Sequence);
+        for (auto& p : opt->parameters()) names.push_back(p->name);
+        names.SetStyle(YAML::EmitterStyle::Flow);
+        o["id"] = id; o["parameters"] = names; root["optimizers"].push_back(o);
     }
     std::ofstream f(path);
     if (!f) throw std::runtime_error("Impossibile scrivere il checkpoint: " + path);
@@ -96,9 +124,15 @@ void save_checkpoint(const std::string& path, const GradientTape<A>& tape, const
 }
 
 template <class A>
+void save_checkpoint(const std::string& path, const GradientTape<A>& tape, const Optimizer<A>* optimizer, std::size_t step, const std::map<std::string, double>& metrics = {}) {
+    save_checkpoint<A>(path, tape, optimizer ? std::vector<std::pair<std::string, const Optimizer<A>*>>{{std::string(optimizer->type_name()), optimizer}} : std::vector<std::pair<std::string, const Optimizer<A>*>>{}, step, metrics);
+}
+
+template <class A>
 struct LoadedModel {
     std::unique_ptr<GradientTape<A>> tape;
-    std::unique_ptr<Optimizer<A>> optimizer;  // null if the checkpoint had no optimiser
+    std::unique_ptr<Optimizer<A>> optimizer;  // null if the checkpoint had no optimiser (or several: `optimizers`)
+    std::map<std::string, std::unique_ptr<Optimizer<A>>> optimizers;   // a checkpoint of several optimisers, by name
     std::size_t step = 0;
     std::map<std::string, double> metrics;
 };
@@ -114,6 +148,8 @@ LoadedModel<A> load_checkpoint(const std::string& path, TapeBuilder<A>& builder,
         const std::string name = t["name"].as<std::string>();
         if (t["kind"].as<std::string>() == "input") {
             builder.register_input(name, shape_from_yaml(t["shape"]));
+        } else if (t["format"]) {
+            builder.register_sparse_parameter(name, coo_from_yaml(t), {.requires_grad = t["requires_grad"].as<bool>()});
         } else {
             auto flat = t["data"].as<std::vector<float>>();
             builder.register_parameter(name, b.from_vector(flat, int_shape_from_yaml(t["shape"])), {.requires_grad = t["requires_grad"].as<bool>()});
@@ -131,10 +167,15 @@ LoadedModel<A> load_checkpoint(const std::string& path, TapeBuilder<A>& builder,
     m.tape = builder.build();
     m.step = root["step"].as<std::size_t>(0);
     if (auto me = root["metrics"]) for (auto&& kv : me) m.metrics.emplace(kv.first.as<std::string>(), kv.second.as<double>());
-    if (auto o = root["optimizer"]) {
+    auto load_optimizer = [&](const YAML::Node& o) {
         OptimizerParams hp;
         optimizer_params_from_yaml(o["params"], hp);
-        m.optimizer = m.tape->create_optimizer(o["name"].as<std::string>(), hp);
+        std::unique_ptr<Optimizer<A>> opt;
+        if (o["parameters"]) {
+            std::vector<std::shared_ptr<Tensor<A>>> ps;
+            for (auto&& n : o["parameters"]) ps.push_back(m.tape->state()->tensors.at(n.as<std::string>()));
+            opt = m.tape->create_optimizer(o["name"].as<std::string>(), hp, ps);
+        } else opt = m.tape->create_optimizer(o["name"].as<std::string>(), hp);
         std::map<std::string, A> slots;
         for (auto&& kv : o["tensors"]) {
             auto flat = kv.second["data"].as<std::vector<float>>();
@@ -142,8 +183,11 @@ LoadedModel<A> load_checkpoint(const std::string& path, TapeBuilder<A>& builder,
         }
         std::map<std::string, double> scalars;
         for (auto&& kv : o["scalars"]) scalars.emplace(kv.first.as<std::string>(), kv.second.as<double>());
-        m.optimizer->load_state(slots, scalars);
-    }
+        opt->load_state(slots, scalars);
+        return opt;
+    };
+    if (auto o = root["optimizer"]) m.optimizer = load_optimizer(o);
+    for (auto&& o : root["optimizers"]) m.optimizers.emplace(o["id"].as<std::string>(), load_optimizer(o));
     return m;
 }
 
@@ -156,7 +200,7 @@ LoadedModel<A> load_checkpoint(const std::string& path, TapeBuilder<A>& builder,
 // checkpoint written by another optimiser type is rejected (Python would fail with an obscure KeyError / ValueError or,
 // when the buffer counts happen to match, silently load another algorithm's buffers).
 template <class A>
-std::size_t restore_checkpoint(const std::string& path, GradientTape<A>& tape, Optimizer<A>* optimizer = nullptr, std::ostream& log = std::cout) {
+std::size_t restore_checkpoint(const std::string& path, GradientTape<A>& tape, const std::vector<std::pair<std::string, Optimizer<A>*>>& optimizers, std::ostream& log = std::cout) {
     using namespace yaml;
     YAML::Node root = YAML::LoadFile(path);
     if (root["format"].as<std::string>("") != "mini-checkpoint/2") throw std::runtime_error("Formato di checkpoint non riconosciuto: " + path);
@@ -171,12 +215,20 @@ std::size_t restore_checkpoint(const std::string& path, GradientTape<A>& tape, O
         }
         const IntShape saved = int_shape_from_yaml(t["shape"]);
         auto& dst = *st.tensors.at(name);  // frozen (requires_grad=false) parameters are restored too
-        if (b.shape(value_of(dst, name)) != saved)
-            throw ShapeValidationError(std::format("Il parametro '{}' ha forma {} nel checkpoint ma {} nel grafo.", name, repr(saved), repr(b.shape(dst.data))));
+        if (dst.value_shape(b) != saved)
+            throw ShapeValidationError(std::format("Il parametro '{}' ha forma {} nel checkpoint ma {} nel grafo.", name, repr(saved), repr(dst.value_shape(b))));
+        if (t["format"]) {
+            if constexpr (LayoutOps<A>::kSparse) { LayoutOps<A>::set_coo(dst, coo_from_yaml(t)); dst.fixed_mask = true; continue; }
+            else throw std::runtime_error("Il parametro '" + name + "' e' sparso e questo backend non ha tensori sparsi.");
+        }
+        dst.fixed_mask = false;
         dst.set_data(b.from_vector(t["data"].as<std::vector<float>>(), saved));
     }
-    if (optimizer && root["optimizer"]) {
-        auto o = root["optimizer"];
+    for (auto& [id, optimizer] : optimizers) {                    // one: the file's only optimizer; several: by name
+        YAML::Node o;
+        if (root["optimizer"]) { if (optimizers.size() == 1) o.reset(root["optimizer"]); }
+        else for (auto&& n : root["optimizers"]) if (n["id"].as<std::string>("") == id) o.reset(n);
+        if (!o || !o.IsMap()) { if (root["optimizer"] || root["optimizers"]) throw std::invalid_argument(std::format("Il checkpoint non contiene l'ottimizzatore '{}'.", id)); continue; }
         if (o["name"].as<std::string>() != std::string(optimizer->type_name()))
             throw std::invalid_argument(std::format("Il checkpoint contiene lo stato di '{}' ma l'ottimizzatore fornito e' '{}'.", o["name"].as<std::string>(), optimizer->type_name()));
         std::map<std::string, A> slots;
@@ -184,11 +236,16 @@ std::size_t restore_checkpoint(const std::string& path, GradientTape<A>& tape, O
         std::map<std::string, double> scalars;
         for (auto&& kv : o["scalars"]) scalars.emplace(kv.first.as<std::string>(), kv.second.as<double>());
         optimizer->load_state(slots, scalars);
-        log << "[CHECKPOINT] Stato dell'ottimizzatore '" << optimizer->type_name() << "' ripristinato.\n";
+        log << "[CHECKPOINT] Stato dell'ottimizzatore '" << id << "' ripristinato.\n";
     }
     const auto step = root["step"].as<std::size_t>(0);
     log << "[CHECKPOINT] Caricamento completato. Ripristinato dall'epoca: " << step << "\n";
     return step;
+}
+
+template <class A>
+std::size_t restore_checkpoint(const std::string& path, GradientTape<A>& tape, Optimizer<A>* optimizer = nullptr, std::ostream& log = std::cout) {
+    return restore_checkpoint<A>(path, tape, optimizer ? std::vector<std::pair<std::string, Optimizer<A>*>>{{std::string(optimizer->type_name()), optimizer}} : std::vector<std::pair<std::string, Optimizer<A>*>>{}, log);
 }
 
 // Python: save_learned_model(filepath, tape, epoch, validation_metrics)  /  load_learned_model(filepath, backend)

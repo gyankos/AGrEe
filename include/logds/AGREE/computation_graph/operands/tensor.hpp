@@ -28,6 +28,11 @@ struct Tensor {
     bool has_value() const { return layout != Layout::Absent; }        // a value in ANY layout (a Coo-resident one keeps its Coo in cache->pinned)
     bool is_sparse_layout() const { return layout != Layout::Absent && layout != Layout::Dense; }   // Coo / Csf / RowSparse / Stream: no dense buffer
     bool has_grad() const { return grad_present; }
+    // A parameter registered FROM a sparse tensor: its stored cells are the value and the mask (the optimisers update those cells only, operators that can restrict its gradient to them do).
+    bool fixed_mask = false;
+    // held as a sparse tensor by the caller or the loader, also while an operator has a dense copy of it around
+    bool stored_sparse() const { return kind != TensorKind::Intermediate && cache->pinned != nullptr; }
+    IntShape value_shape(const Backend<A>& b) const;   // the shape of the value in any layout, without converting it
     void set_data(A d) { data = std::move(d); layout = Layout::Dense; drop_facets(); }
     void drop_facets() { cache->resident = false; if (cache->pinned) cache->pinned.reset(); if (cache->rows) cache->rows.reset(); if (cache->stream) cache->stream.reset(); }
     void set_grad(A g) { grad = std::move(g); grad_present = true; }
@@ -128,7 +133,7 @@ struct Tensor {
     void materialize_compact(const Backend<A>& b) {
         if (!cg.valid) return;
         cg.realign();
-        if (!grad_present) { set_grad(b.zeros_like(value_of_data())); grad_stale = false; } else ensure_zero_grad(b);
+        if (!grad_present) { set_grad(b.zeros(value_shape(b))); grad_stale = false; } else ensure_zero_grad(b);
         b.scatter_pattern_add_(grad, *cg.pattern, cg.v);
         cg.valid = false; cg.pattern.reset();
     }
@@ -150,6 +155,12 @@ const A& value_of(const Tensor<A>& t, std::string_view what = "tensore") {
 
 template <class A>
 void Tensor<A>::densify() { LayoutOps<A>::densify(*this); }
+
+template <class A>
+IntShape Tensor<A>::value_shape(const Backend<A>& b) const {
+    if constexpr (LayoutOps<A>::kSparse) { if (is_sparse_layout()) return LayoutOps<A>::shape_of(*this); }
+    return b.shape(data);
+}
 
 }  // namespace logds::AGREE
 #include "logds/AGREE/computation_graph/operands/backends/std/layout_std.hpp"   // LayoutOps<NdVec> (the only tensor type with non-dense layouts); the generic one is below it

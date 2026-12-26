@@ -37,3 +37,6 @@
 [submodule "submodules/dynamrio"]
 	path = submodules/dynamorio
 	url = https://github.com/DynamoRIO/dynamorio.git
+[submodule "submodules/antlr4"]
+	path = submodules/antlr4
+	url = https://github.com/antlr/antlr4.git

@@ -14,13 +14,17 @@ inSec        : IN ':' NL* tensorDecl+ ';' NL* ;
 parSec       : PAR ':' NL* parDecl+ ';' NL* ;
 statesSec    : STATES ':' NL* parDecl+ ';' NL* ;
 tensorDecl   : (STATIC | GRAD? SEQUENCE) name=ident shape NL* ;
-parDecl      : (ZERO | RAND (WITH SEED seed=INT)? (SCALE scale=number)?) GRADLESS? name=ident shape NL* ;
+parDecl      : (ZERO | RAND (WITH SEED seed=INT)? (SCALE scale=number)?) (GRADLESS | GRAD)? name=ident shape NL*
+             | (GRADLESS | GRAD)? name=ident shape? ASSIGN matrix NL* ;                     // its cells: gradless C [1,h] := [0, 2.5, 0]
+matrix       : '[' NL* row (';' NL* row)* NL* ']' ;                                       // rows separated by `;`, drawn as a matrix by the editor
+row          : signedNum (',' NL* signedNum)* NL* ;
 shape        : '[' dim (',' dim)* ']' | INT_T | FLOAT_T ;
 dim          : INT | ident ;
 
 // ---------------------------------------------------------------------------------------------------------------- body
 body         : (statement | NL)* ;
-statement    : assignment NL+ | expr NL+ | loop ;
+statement    : assignment stmtEnd | expr stmtEnd | loop ;
+stmtEnd      : (';' NL*)? NL+ | ';' ;                              // a closing `;` is optional; it also separates two statements of one line
 assignment   : lhs ASSIGN NL* expr ;
 lhs          : ident ('[' indexList ']')* ;
 loop         : (FIXPOINT | RECURRENT) WARM_START? LOOP (TOL number)? (FOR STEPS INT)? (DO STEPS)? NL+
@@ -37,9 +41,8 @@ andExpr      : cmpExpr ((AND | LAND | TAND) sub? NL* cmpExpr)* ; // ∧_P ∧_G,
 cmpExpr      : addExpr (cmpOp sub? addExpr)? ;                // Filter: x > c ; subscript = temperature
 addExpr      : mulExpr ((PLUS | MINUS) NL* mulExpr)* ;        // CellWiseSum / ScalarAlgebra
 mulExpr      : prodExpr ((ODOT | CDOT | DIV) NL* prodExpr)* ; // Hadamard / ScalarAlgebra
-prodExpr     : unaryExpr+ ;                                    // juxtaposition: matrix product, einsum product, scalar product
-unaryExpr    : MINUS unaryExpr                                 # Neg
-             | NOT unaryExpr                                   # Not
+prodExpr     : MINUS prodExpr | unaryExpr+ ;                    // juxtaposition: matrix product, einsum product, scalar product. A minus only leads a product (`-A B`), so `a - b` is always a subtraction
+unaryExpr    : NOT unaryExpr                                   # Not
              | reducer axes? prodExpr                          # Reduce      // Σ_j, Π_{i,j}, max_i, min_i, ∀_i, ∃_i ; no axes: all of them
              | powExpr                                         # Power
              ;
@@ -50,43 +53,49 @@ powExpr      : postfix (SUP2 | '^' powArg)? ;                  // x², e^x -> Ex
 powArg       : INT | FLOAT | ident | '{' expr '}' ;
 postfix      : atom ('[' indexList ']')* ;                    // time index and axis labels: h[t-1][j] ; slice: T[dim; start:end]
 indexList    : indexItem (',' indexItem)* (';' sliceSpec)? ;
-indexItem    : ident ((PLUS | MINUS) INT)? | INT ;
+indexItem    : ident ((PLUS | MINUS) INT)? | INT | expr ;          // an axis name (A[i,j], h[t-1]) or a VALUE that selects cells: A[1,0], A[v], A[v+1], A[h,0] (decided when lowering)
 sliceSpec    : INT? ':' INT? ;
 
 atom         : number                                          # Num
+             | ident '(' NL* callArgs? NL* ')'                 # Call        // Name(T1,...,Tn; param=value, ...); listed before Name so `ReLU(A)` is a call (a declared tensor followed by a parenthesis is a product, decided when lowering)
              | ident                                           # Name
-             | ident '(' NL* callArgs? NL* ')'                 # Call        // Name(T1,...,Tn; param=value, ...)
              | fn atom                                         # MathFn      // ln x, log₂ x, tanh x : one argument
              | SQRT atom                                       # Sqrt
              | SQRT '{' expr '}'                               # Sqrt
              | BAR NL* expr NL* BAR                            # Abs
              | '(' NL* expr NL* ')'                            # Paren
              | '[' expr ']' '_' '{' signedNum '}' '^' '{' signedNum '}'   # ClipBracket
+             | '[' NL* exprRow (';' NL* exprRow)* NL* ']'          # Literal   // a tensor written out: [h, 0], [A[v], A[v+1]], [1,2,3; 4,5,6]
              ;
+exprRow      : expr (',' NL* expr)* NL* ;
 fn           : LN | LOG2 | LOG10 | TANH ;
 callArgs     : exprList (';' paramList?)? | ';' paramList? ;
 exprList     : expr (',' NL* expr)* ;
 paramList    : param (',' NL* param)* ;
-param        : name=ident '=' paramValue ;
-paramValue   : signedNum | STRING | ident | TRUE | FALSE | '[' (signedNum (',' signedNum)*)? ']' | cmpOp ;
-cmpOp        : GT | GE | LT | LE | EQ | NE ;
+param        : name=paramName '=' paramValue ;
+paramValue   : signedNum | STRING | paramName | TRUE | FALSE | '[' (listItem (',' listItem)*)? ']' | cmpOp ;
+listItem     : signedNum | paramName ;                             // a name: a size, a number or a constant vector
+cmpOp        : GT | GE | LT | LE | EQ | '=' | NE ;                  // '=' is also the token of `name=value`, so EQ alone never matches a single `=`
 sub          : '_' (ident | number | '{' (ident | number) '}') ;
 signedNum    : MINUS? number ;
 number       : INT | FLOAT ;
 
 // ---------------------------------------------------------------------------------------------------------------- out / training
 outSec       : OUT ':' NL* outItem+ ;
-outItem      : (DENSE | COO | STREAM)? ident '(' NL* tensorList NL* ')' optParams? NL*   // optimizer(losses){...} or loss(pred, target){...}: told apart by the catalogue
+outItem      : (id=ident ASSIGN)? (DENSE | COO | STREAM)? paramName '(' NL* tensorList NL* ')' optParams? NL*   // optimizer(losses){...} or loss(pred, target){...}: told apart by the catalogue. `slow := AdamW(a){...}` names the optimizer
              | ident NL* ;                                                                // a tensor to return
 tensorList   : ident (',' NL* ident)* ;
 optParams    : '{' NL* (optParam (',' NL* optParam)*)? NL* '}' ;
-optParam     : name=ident '=' signedNum ;
+optParam     : name=paramName '=' signedNum ;
 
 trainingSec  : TRAINING WITH (INT STEPS)? (LOGGING EVERY INT STEPS)? (MAX NORM number)? gradClip? NL* trackSec? ;
 gradClip     : GRAD CLIP (CONTRIBUTION gradValue)? (NODE gradValue)? NL* ;
 gradValue    : OFF | INF | number ;
 trackSec     : TRACK ':' tensorList NL* ;
 
+// The names of the engine (parameters `weight_decay`, losses `cross_entropy`) contain `_`; the names of a program never do: there `_` only starts a subscript (Σ_j, max_i, ∧_P).
+paramName    : paramWord ('_' paramWord)* ;
+paramWord    : ident | MAX | MIN | GRAD ;
 // soft keywords are usable as names
 ident        : ID | WITH | SEED | SCALE | GRADLESS | TOL | FOR | STEPS | DO | THROW | LOGGING | EVERY | NORM | CLIP | CONTRIBUTION | NODE | OFF | INF ;
 
@@ -103,13 +112,13 @@ TAND: '∧\u0303' | '\\tilde\\wedge';  TOR: '∨\u0303' | '\\tilde\\vee';  LAND:
 ODOT: '⊙' | '\\odot';  CDOT: '·' | '\\cdot' | '*';  DIV: '/';  PLUS: '+';  MINUS: '-';
 SQRT: '√' | '\\sqrt';  LN: 'ln' | '\\ln';  LOG2: 'log₂' | '\\log_2' | '\\log_{2}';  LOG10: 'log₁₀' | '\\log_{10}';  TANH: 'tanh' | '\\tanh';
 SUP2: '²';  BAR: '|' | '\\lvert' | '\\rvert';
-GE: '>=' | '≥' | '\\ge';  LE: '<=' | '≤' | '\\le';  NE: '!=' | '≠' | '\\ne';  EQ: '==' | '=';  GT: '>';  LT: '<';
+GE: '>=' | '≥' | '\\ge';  LE: '<=' | '≤' | '\\le';  NE: '!=' | '≠' | '\\ne';  EQ: '==';  GT: '>';  LT: '<';
 ASSIGN: ':=' | '≔';
 
 STRING : '"' (~["\r\n])* '"' ;
 FLOAT  : DIGITS '.' DIGITS? EXP? | '.' DIGITS EXP? | DIGITS EXP ;
 INT    : DIGITS ;
-ID     : [A-Za-z\u0370-\u039F\u03A1\u03A2\u03A4-\u03FF] [A-Za-z0-9_\u0370-\u039F\u03A1\u03A2\u03A4-\u03FF]* ;     // names may contain `_` (weight_decay); Greek letters are names (η, λ, σ) except Σ and Π, which are the sum and product signs
+ID     : [A-Za-z\u0370-\u039F\u03A1\u03A2\u03A4-\u03FF] [A-Za-z0-9\u0370-\u039F\u03A1\u03A2\u03A4-\u03FF]* ;     // variablesWrittenLikeThis: no `_` in names; Greek letters are names (η, λ, σ) except Σ and Π, which are the sum and product signs
 fragment DIGITS : [0-9]+ ;
 fragment EXP    : [eE] [+\-]? DIGITS ;
 NL     : ('\r'? '\n')+ ;

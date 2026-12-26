@@ -42,7 +42,9 @@ public:
             if (this->b().inplace()) return false;
             Tensor<A>& X = *this->inputs_[0]; Tensor<A>& W = *this->inputs_[1];
             const coo::Coo* c = LayoutOps<A>::facet(X);
-            if (!c || W.layout != Layout::Dense || !sparse_ew::dense_finite(W)) return false;
+            if (!c) return false;
+            value_of(W, "weight");   // the product with a sparse X reads a dense W: this operator densifies it, never X
+            if (!sparse_ew::dense_finite(W)) return false;
             auto y = sparse_ew::spmm(*c, W.data);
             if (!y) return false;
             this->output_->set_data(this->b().add(*y, this->data_of(2)));

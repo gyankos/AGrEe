@@ -9,6 +9,7 @@
 #include <functional>
 #include <array>
 #include <cstdint>
+#include <format>
 #include <map>
 #include <mutex>
 #include <string>
@@ -109,7 +110,7 @@ public:
     template <class Opt>
     static CatalogEntry make_optimizer() {
         CatalogEntry e; e.kind = CatalogKind::Optimizer; e.name = std::string(Opt::kName);
-        for (const auto& [k, slot] : Opt::kDefaults.named()) if (*slot) { ParamInfo p; p.name = std::string(k); p.type = ParamType::Float; p.default_text = std::to_string(**slot); e.params.push_back(p); }
+        for (const auto& [k, slot] : Opt::kDefaults.named()) if (*slot) { ParamInfo p; p.name = std::string(k); p.type = ParamType::Float; p.default_text = std::format("{}", **slot); e.params.push_back(p); }
         return e;
     }
 

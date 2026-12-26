@@ -28,6 +28,7 @@ class ParamValue {
 public:
     using Variant = std::variant<double, std::int64_t, bool, std::string, std::vector<std::int64_t>>;
 
+    ParamValue() = default;
     ParamValue(bool v) : v_(v) {}
     template <std::integral T>
         requires(!std::same_as<T, bool>)

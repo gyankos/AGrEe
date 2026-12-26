@@ -23,6 +23,7 @@
 # (the default) and compare rows only inside the same run. For headline numbers of the biggest shapes re-run them with --workers 1.
 # Every worker writes its own CSV (no concurrent appends); they are merged at the end into OUT/all.csv with the same schema as run_experiments.sh.
 set -euo pipefail
+export PYTHONPATH="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/python${PYTHONPATH:+:$PYTHONPATH}"   # the logds package of this checkout (no install needed)
 cd "$(dirname "$0")/.."
 NCPU=$(nproc --all 2>/dev/null || echo 2)
 WORKERS=$(( NCPU / 2 )); [ $WORKERS -ge 1 ] || WORKERS=1

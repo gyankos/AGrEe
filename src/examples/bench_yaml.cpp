@@ -123,7 +123,7 @@ int run_case(const Args& A, const YAML::Node& cfg, const YAML::Node& cs, const f
     std::vector<YAML::Node> init_params;
     for (auto&& n : model["parameters"]) {
         const auto name = n["name"].as<std::string>(); const bool rg = n["requires_grad"].as<bool>(true);
-        if (n["init"]) { init_params.push_back(n); continue; }
+        if (n["init"] && n["init"].IsScalar()) { init_params.push_back(n); continue; }   // `init: ones` / `zeros`: made here; a map (`{type: …}`, as the pipeline and AGrEe write) is a training start, the measured values are the tensor files
         const auto a = load_tensor(tdir / (name + ".npy")); bind(n["shape"], a, name);
         bd.register_parameter(name, to_tp(a), {.requires_grad = rg}); if (rg) params.push_back(name);
         if (std::find(sp_names.begin(), sp_names.end(), name) != sp_names.end()) {   // fixed-mask parameter: its stored cells are the primary representation

@@ -1,0 +1,4 @@
+program exp1dspmm:
+in: static X [B,I];
+par: zero W [I,H];
+outValue := X W

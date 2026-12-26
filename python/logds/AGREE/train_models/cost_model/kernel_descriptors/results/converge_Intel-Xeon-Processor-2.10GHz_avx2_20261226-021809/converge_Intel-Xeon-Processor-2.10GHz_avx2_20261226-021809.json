@@ -1,0 +1,1129 @@
+{
+ "schema": "agree.converge/1",
+ "machine": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+ "started": "20261226-021809",
+ "duration_s": 1338.6,
+ "refined_constants": "machine_constants_refined_Intel-Xeon-Processor-2.10GHz_avx2_20261226-021809.json",
+ "layout": {
+  "os": {
+   "source": "os: /sys/devices/system/{cpu,node}, /proc/cpuinfo",
+   "cpus": 2,
+   "smt_siblings": "0",
+   "caches": [
+    {
+     "level": 1,
+     "type": "Data",
+     "bytes": 49152,
+     "ways": 12,
+     "sets": 64,
+     "line": 64,
+     "shared_cpus": "0"
+    },
+    {
+     "level": 1,
+     "type": "Instruction",
+     "bytes": 32768,
+     "ways": 8,
+     "sets": 64,
+     "line": 64,
+     "shared_cpus": "0"
+    },
+    {
+     "level": 2,
+     "type": "Unified",
+     "bytes": 2097152,
+     "ways": 16,
+     "sets": 2048,
+     "line": 64,
+     "shared_cpus": "0"
+    },
+    {
+     "level": 3,
+     "type": "Unified",
+     "bytes": 272629760,
+     "ways": 20,
+     "sets": 212992,
+     "line": 64,
+     "shared_cpus": "0-1"
+    }
+   ],
+   "numa": {
+    "node0": {
+     "cpus": "0-1",
+     "distance": "10"
+    }
+   },
+   "virtualized": true
+  },
+  "disagreements": [
+   "L3: the OS reports 266240 KiB, 11585 KiB is used (probe)"
+  ],
+  "ports": {
+   "source": "table: Ubuntu LLVM version 18.1.3, scheduling model of sapphirerapids",
+   "classes": {
+    "FMA": {
+     "ports": [
+      "SPRPort00",
+      "SPRPort01"
+     ],
+     "uops": 1.0
+    },
+    "FP_ADD": {
+     "ports": [
+      "SPRPort01",
+      "SPRPort05"
+     ],
+     "uops": 1.0
+    },
+    "VEC_ALU": {
+     "ports": [
+      "SPRPort00",
+      "SPRPort01",
+      "SPRPort05"
+     ],
+     "uops": 1.0
+    },
+    "SHUFFLE": {
+     "ports": [
+      "SPRPort01",
+      "SPRPort05"
+     ],
+     "uops": 1.0
+    },
+    "FP_DIV": {
+     "ports": [
+      "SPRPort00"
+     ],
+     "uops": 1
+    },
+    "FP_SQRT": {
+     "ports": [
+      "SPRPort00"
+     ],
+     "uops": 1
+    },
+    "LOAD": {
+     "ports": [
+      "SPRPort02",
+      "SPRPort03",
+      "SPRPort11"
+     ],
+     "uops": 1.0
+    },
+    "STORE": {
+     "ports": [
+      "SPRPort04",
+      "SPRPort07",
+      "SPRPort08",
+      "SPRPort09"
+     ],
+     "uops": 2.0
+    }
+   },
+   "left_out": {}
+  }
+ },
+ "shared_ports": {
+  "replay_log_err_without": 0.21913815171801573,
+  "replay_log_err_with": 0.21912369043308805,
+  "median_ratio_without": 0.9348805604654572,
+  "median_ratio_with": 0.9348805604654572
+ },
+ "rules": {
+  "register_arrays": true,
+  "outer_loops": true,
+  "random_runs": true
+ },
+ "rules_adopted": false,
+ "program_held_log_err": [
+  0.3799091211251936,
+  0.41090311347101266
+ ],
+ "program_all_log_err": [
+  0.36711223109212304,
+  0.464950850011663
+ ],
+ "moved": {},
+ "tried": {
+  "l2_ns": [
+   5.603476,
+   10.982812959999999
+  ],
+  "llc_ns": [
+   31.7005695,
+   22.19039865
+  ],
+  "mshr_entries": [
+   16,
+   31
+  ],
+  "rob_entries": [
+   448,
+   314
+  ],
+  "op_lat_ns_FMA": [
+   1.215863,
+   0.4170410089999999
+  ],
+  "op_lat_ns_FP_ADD": [
+   0.6199,
+   0.43393
+  ],
+  "op_tp_ns_SHUFFLE": [
+   0.3292,
+   0.46087999999999996
+  ],
+  "load_ports_per_cycle": [
+   3.13,
+   1.5336999999999998
+  ],
+  "l2_serve_bytes_per_cycle": [
+   40.4,
+   28.279999999999998
+  ],
+  "llc_serve_bytes_per_cycle": [
+   10.21,
+   14.294
+  ]
+ },
+ "microbenchmark_guard": [
+  0.08683503895726952,
+  0.2581526878950413
+ ],
+ "history": [
+  {
+   "round": 1,
+   "changed": [
+    "outer_loops",
+    "random_runs",
+    "l2_ns",
+    "l2_serve_bytes_per_cycle",
+    "op_lat_ns_FMA",
+    "op_lat_ns_FP_ADD",
+    "op_tp_ns_SHUFFLE"
+   ],
+   "rules": {
+    "register_arrays": false,
+    "outer_loops": true,
+    "random_runs": true
+   },
+   "extraction_mismatch": 0.20820483672777604,
+   "replay_train": 0.1584709885622215,
+   "replay_held": 0.15904051219483467
+  },
+  {
+   "round": 2,
+   "changed": [
+    "register_arrays",
+    "load_ports_per_cycle",
+    "rob_entries",
+    "mshr_entries",
+    "l2_ns",
+    "llc_ns",
+    "op_lat_ns_FMA"
+   ],
+   "rules": {
+    "register_arrays": true,
+    "outer_loops": true,
+    "random_runs": true
+   },
+   "extraction_mismatch": 0.18308315217450347,
+   "replay_train": 0.11626707565529706,
+   "replay_held": 0.13191042121209426
+  },
+  {
+   "round": 3,
+   "changed": [
+    "load_ports_per_cycle",
+    "mshr_entries",
+    "llc_serve_bytes_per_cycle",
+    "op_lat_ns_FMA"
+   ],
+   "rules": {
+    "register_arrays": true,
+    "outer_loops": true,
+    "random_runs": true
+   },
+   "extraction_mismatch": 0.18308315217450347,
+   "replay_train": 0.09754809801798725,
+   "replay_held": 0.12602394687122498
+  },
+  {
+   "round": 4,
+   "changed": [],
+   "rules": {
+    "register_arrays": true,
+    "outer_loops": true,
+    "random_runs": true
+   },
+   "extraction_mismatch": 0.18308315217450347,
+   "replay_train": 0.09754809801798725,
+   "replay_held": 0.12602394687122498
+  }
+ ],
+ "table": {
+  "csc": {
+   "machine_before": 0.8596845802449439,
+   "machine": 0.8596845802449439,
+   "extraction_before": 1.7748854997251322,
+   "extraction": 2.293408926807197,
+   "error_before": 0.6167274866136854,
+   "error": 0.9716082905722523,
+   "n": 4
+  },
+  "csc_shuf": {
+   "machine_before": 0.9234566231521224,
+   "machine": 0.9234566231521224,
+   "extraction_before": 1.7760441677695513,
+   "extraction": 2.1922234185446303,
+   "error_before": 0.5810883658416681,
+   "error": 1.0157721248350264,
+   "n": 4
+  },
+  "dot_blocked": {
+   "machine_before": 0.9539759062041763,
+   "machine": 0.9539759062041763,
+   "extraction_before": 0.7856503513068225,
+   "extraction": 0.8478731583476176,
+   "error_before": 0.5724878783340887,
+   "error": 0.41101816484456155,
+   "n": 4
+  },
+  "dot_cells": {
+   "machine_before": 1.0297774540767675,
+   "machine": 1.0297774540767675,
+   "extraction_before": 1.3943856841463005,
+   "extraction": 1.2274987101892032,
+   "error_before": 0.18453679468214335,
+   "error": 0.2821354635842642,
+   "n": 4
+  },
+  "dot_rows": {
+   "machine_before": 1.2272156891501556,
+   "machine": 1.2272156891501556,
+   "extraction_before": 0.8861389550059903,
+   "extraction": 1.0768004886818667,
+   "error_before": 0.14520780478935813,
+   "error": 0.9586864766412433,
+   "n": 4
+  },
+  "dot_rows_rand": {
+   "machine_before": 1.1708995359457517,
+   "machine": 1.1708995359457517,
+   "extraction_before": 0.8981204256720619,
+   "extraction": 2.09536863741342,
+   "error_before": 0.3002588718792113,
+   "error": 0.955859713709039,
+   "n": 4
+  },
+  "outer": {
+   "machine_before": 0.7588978132012435,
+   "machine": 0.7588978132012435,
+   "extraction_before": 0.9204744379731834,
+   "extraction": 0.9204744379731834,
+   "error_before": 0.5015700241208199,
+   "error": 0.5015700241208199,
+   "n": 2
+  },
+  "star_bwd": {
+   "machine_before": 0.7677478086789471,
+   "machine": 0.7677478086789471,
+   "extraction_before": 1.019744748251779,
+   "extraction": 1.059468144511403,
+   "error_before": 0.44426293889964275,
+   "error": 0.4241471863389048,
+   "n": 4
+  },
+  "all": {
+   "machine_before": 0.9348805604654572,
+   "machine": 0.9348805604654572,
+   "extraction_before": 0.9218097486759104,
+   "extraction": 1.0768004886818667,
+   "error_before": 0.34739029188998916,
+   "error": 0.4241471863389048,
+   "n": 30
+  }
+ },
+ "cases": [
+  {
+   "kernel": "csc",
+   "args": [
+    2000,
+    4,
+    64,
+    128
+   ],
+   "held": false,
+   "truncated": true,
+   "measured_ns": 23553.3,
+   "trace_counts": [
+    2320104,
+    528056,
+    64000
+   ],
+   "program_counts": [
+    2792000.0,
+    608000.0,
+    76000.0
+   ],
+   "replay_ns_before": 19626.409119572476,
+   "replay_ns": 19626.409119572476,
+   "program_ns_before": 34834.628958002286,
+   "program_ns": 45706.541347572434
+  },
+  {
+   "kernel": "csc",
+   "args": [
+    2000,
+    4,
+    256,
+    32
+   ],
+   "held": true,
+   "truncated": true,
+   "measured_ns": 94595.9,
+   "trace_counts": [
+    9040104,
+    2064056,
+    256000
+   ],
+   "program_counts": [
+    9512000.0,
+    2144000.0,
+    268000.0
+   ],
+   "replay_ns_before": 81322.63658439268,
+   "replay_ns": 81322.63658439268,
+   "program_ns_before": 95538.90208200629,
+   "program_ns": 186506.0606941437
+  },
+  {
+   "kernel": "csc",
+   "args": [
+    2000,
+    4,
+    256,
+    512
+   ],
+   "held": false,
+   "truncated": true,
+   "measured_ns": 136489.8,
+   "trace_counts": [
+    9040104,
+    2064056,
+    256000
+   ],
+   "program_counts": [
+    9512000.0,
+    2144000.0,
+    268000.0
+   ],
+   "replay_ns_before": 139065.1914776277,
+   "replay_ns": 139065.1914776277,
+   "program_ns_before": 220666.8113024046,
+   "program_ns": 304065.1469835016
+  },
+  {
+   "kernel": "csc",
+   "args": [
+    2000,
+    32,
+    64,
+    2048
+   ],
+   "held": true,
+   "truncated": true,
+   "measured_ns": 214537.2,
+   "trace_counts": [
+    18000104,
+    528056,
+    512000
+   ],
+   "program_counts": [
+    22168000.0,
+    608000.0,
+    608000.0
+   ],
+   "replay_ns_before": 158636.09938141334,
+   "replay_ns": 158636.09938141334,
+   "program_ns_before": 543354.3450801703,
+   "program_ns": 338072.7439993394
+  },
+  {
+   "kernel": "csc_shuf",
+   "args": [
+    2000,
+    4,
+    64,
+    128,
+    1
+   ],
+   "held": false,
+   "truncated": true,
+   "measured_ns": 25488.8,
+   "trace_counts": [
+    2320104,
+    528056,
+    64000
+   ],
+   "program_counts": [
+    2792000.0,
+    608000.0,
+    76000.0
+   ],
+   "replay_ns_before": 19613.605106312996,
+   "replay_ns": 19613.605106312996,
+   "program_ns_before": 34834.628958002286,
+   "program_ns": 45707.56349286498
+  },
+  {
+   "kernel": "csc_shuf",
+   "args": [
+    2000,
+    4,
+    256,
+    32,
+    1
+   ],
+   "held": true,
+   "truncated": true,
+   "measured_ns": 92060.4,
+   "trace_counts": [
+    9040104,
+    2064056,
+    256000
+   ],
+   "program_counts": [
+    9512000.0,
+    2144000.0,
+    268000.0
+   ],
+   "replay_ns_before": 85013.78611003364,
+   "replay_ns": 85013.78611003364,
+   "program_ns_before": 95538.90208200629,
+   "program_ns": 185572.78812116245
+  },
+  {
+   "kernel": "csc_shuf",
+   "args": [
+    2000,
+    4,
+    256,
+    512,
+    1
+   ],
+   "held": false,
+   "truncated": true,
+   "measured_ns": 139566.4,
+   "trace_counts": [
+    9040104,
+    2064056,
+    256000
+   ],
+   "program_counts": [
+    9512000.0,
+    2144000.0,
+    268000.0
+   ],
+   "replay_ns_before": 138480.99273418981,
+   "replay_ns": 138480.99273418981,
+   "program_ns_before": 220666.8113024046,
+   "program_ns": 303581.2752951997
+  },
+  {
+   "kernel": "csc_shuf",
+   "args": [
+    2000,
+    32,
+    64,
+    2048,
+    1
+   ],
+   "held": true,
+   "truncated": true,
+   "measured_ns": 243221.0,
+   "trace_counts": [
+    18000104,
+    528056,
+    512000
+   ],
+   "program_counts": [
+    22168000.0,
+    608000.0,
+    608000.0
+   ],
+   "replay_ns_before": 182271.4201122156,
+   "replay_ns": 182271.4201122156,
+   "program_ns_before": 543354.3450801703,
+   "program_ns": 337040.7893479348
+  },
+  {
+   "kernel": "dot_blocked",
+   "args": [
+    20000,
+    16,
+    256,
+    1
+   ],
+   "held": false,
+   "truncated": true,
+   "measured_ns": 49016.1,
+   "trace_counts": [
+    3160096,
+    80080,
+    120000
+   ],
+   "program_counts": [
+    2800012.0,
+    160006.0,
+    60000.0
+   ],
+   "replay_ns_before": 51063.68327811482,
+   "replay_ns": 51063.68327811482,
+   "program_ns_before": 20954.976906788477,
+   "program_ns": 28484.841659264603
+  },
+  {
+   "kernel": "dot_blocked",
+   "args": [
+    20000,
+    16,
+    8192,
+    1
+   ],
+   "held": true,
+   "truncated": true,
+   "measured_ns": 54916.6,
+   "trace_counts": [
+    3160096,
+    80080,
+    120000
+   ],
+   "program_counts": [
+    2800012.0,
+    160006.0,
+    60000.0
+   ],
+   "replay_ns_before": 51340.461786857326,
+   "replay_ns": 51340.461786857326,
+   "program_ns_before": 22018.7749519265,
+   "program_ns": 32344.87984849715
+  },
+  {
+   "kernel": "dot_blocked",
+   "args": [
+    20000,
+    64,
+    256,
+    4
+   ],
+   "held": false,
+   "truncated": true,
+   "measured_ns": 82320.8,
+   "trace_counts": [
+    6840096,
+    200080,
+    220000
+   ],
+   "program_counts": [
+    7600012.0,
+    160006.0,
+    180000.0
+   ],
+   "replay_ns_before": 78532.05977945276,
+   "replay_ns": 78532.05977945276,
+   "program_ns_before": 61698.74035457544,
+   "program_ns": 66585.22555674851
+  },
+  {
+   "kernel": "dot_blocked",
+   "args": [
+    20000,
+    256,
+    256,
+    4
+   ],
+   "held": true,
+   "truncated": true,
+   "measured_ns": 334248.6,
+   "trace_counts": [
+    26040096,
+    200080,
+    700000
+   ],
+   "program_counts": [
+    26800012.0,
+    160006.0,
+    660000.0
+   ],
+   "replay_ns_before": 231822.78898951726,
+   "replay_ns": 231822.78898951726,
+   "program_ns_before": 220413.44771621775,
+   "program_ns": 218972.2639720565
+  },
+  {
+   "kernel": "dot_cells",
+   "args": [
+    20000,
+    16,
+    1024,
+    0
+   ],
+   "held": false,
+   "truncated": true,
+   "measured_ns": 207804.6,
+   "trace_counts": [
+    2880076,
+    80056,
+    40000
+   ],
+   "program_counts": [
+    2720896.0,
+    80014.0,
+    120000.0
+   ],
+   "replay_ns_before": 173479.53084241378,
+   "replay_ns": 173479.53084241378,
+   "program_ns_before": 241897.37429907836,
+   "program_ns": 212945.900353291
+  },
+  {
+   "kernel": "dot_cells",
+   "args": [
+    20000,
+    16,
+    1024,
+    1
+   ],
+   "held": true,
+   "truncated": true,
+   "measured_ns": 296638.0,
+   "trace_counts": [
+    2880076,
+    80056,
+    40000
+   ],
+   "program_counts": [
+    2720896.0,
+    80014.0,
+    120000.0
+   ],
+   "replay_ns_before": 311439.2229081714,
+   "replay_ns": 311439.2229081714,
+   "program_ns_before": 241897.37429907836,
+   "program_ns": 212945.900353291
+  },
+  {
+   "kernel": "dot_cells",
+   "args": [
+    20000,
+    64,
+    1024,
+    0
+   ],
+   "held": false,
+   "truncated": true,
+   "measured_ns": 917531.5,
+   "trace_counts": [
+    10560076,
+    80056,
+    160000
+   ],
+   "program_counts": [
+    10403584.0,
+    80014.0,
+    480000.0
+   ],
+   "replay_ns_before": 697006.061575343,
+   "replay_ns": 697006.061575343,
+   "program_ns_before": 1236894.8793496934,
+   "program_ns": 1206147.429751097
+  },
+  {
+   "kernel": "dot_cells",
+   "args": [
+    20000,
+    64,
+    1024,
+    1
+   ],
+   "held": true,
+   "truncated": true,
+   "measured_ns": 1172721.0,
+   "trace_counts": [
+    10560076,
+    80056,
+    160000
+   ],
+   "program_counts": [
+    10403584.0,
+    80014.0,
+    480000.0
+   ],
+   "replay_ns_before": 1207641.6457223608,
+   "replay_ns": 1207641.6457223608,
+   "program_ns_before": 1236894.8793496934,
+   "program_ns": 1206147.429751097
+  },
+  {
+   "kernel": "dot_rows",
+   "args": [
+    20000,
+    16,
+    256
+   ],
+   "held": false,
+   "truncated": true,
+   "measured_ns": 39219.8,
+   "trace_counts": [
+    2880064,
+    80048,
+    120000
+   ],
+   "program_counts": [
+    4640000.0,
+    80000.0,
+    90000.0
+   ],
+   "replay_ns_before": 40420.57010273449,
+   "replay_ns": 40420.57010273449,
+   "program_ns_before": 36481.09760625237,
+   "program_ns": 85284.78608288521
+  },
+  {
+   "kernel": "dot_rows",
+   "args": [
+    20000,
+    64,
+    64
+   ],
+   "held": true,
+   "truncated": true,
+   "measured_ns": 80792.4,
+   "trace_counts": [
+    10560064,
+    80048,
+    240000
+   ],
+   "program_counts": [
+    12320000.0,
+    80000.0,
+    210000.0
+   ],
+   "replay_ns_before": 147428.75337123856,
+   "replay_ns": 147428.75337123856,
+   "program_ns_before": 109443.29281875711,
+   "program_ns": 158246.98129538997
+  },
+  {
+   "kernel": "dot_rows",
+   "args": [
+    20000,
+    64,
+    1024
+   ],
+   "held": false,
+   "truncated": true,
+   "measured_ns": 120250.9,
+   "trace_counts": [
+    10560064,
+    80048,
+    240000
+   ],
+   "program_counts": [
+    12320000.0,
+    80000.0,
+    210000.0
+   ],
+   "replay_ns_before": 147573.79111442642,
+   "replay_ns": 147573.79111442642,
+   "program_ns_before": 109534.94869515237,
+   "program_ns": 158907.5303886501
+  },
+  {
+   "kernel": "dot_rows",
+   "args": [
+    20000,
+    256,
+    256
+   ],
+   "held": true,
+   "truncated": true,
+   "measured_ns": 469864.2,
+   "trace_counts": [
+    41280064,
+    80048,
+    720000
+   ],
+   "program_counts": [
+    43040000.0,
+    80000.0,
+    690000.0
+   ],
+   "replay_ns_before": 453242.96906254056,
+   "replay_ns": 453242.96906254056,
+   "program_ns_before": 401636.25096889207,
+   "program_ns": 451007.517986657
+  },
+  {
+   "kernel": "dot_rows_rand",
+   "args": [
+    20000,
+    16,
+    256,
+    1
+   ],
+   "held": false,
+   "truncated": true,
+   "measured_ns": 39379.2,
+   "trace_counts": [
+    2880064,
+    80048,
+    120000
+   ],
+   "program_counts": [
+    4640000.0,
+    80000.0,
+    90000.0
+   ],
+   "replay_ns_before": 40420.57010273449,
+   "replay_ns": 40420.57010273449,
+   "program_ns_before": 36481.09760625237,
+   "program_ns": 85121.14407788518
+  },
+  {
+   "kernel": "dot_rows_rand",
+   "args": [
+    20000,
+    16,
+    4096,
+    1
+   ],
+   "held": true,
+   "truncated": true,
+   "measured_ns": 52175.9,
+   "trace_counts": [
+    2880064,
+    80048,
+    120000
+   ],
+   "program_counts": [
+    4640000.0,
+    80000.0,
+    90000.0
+   ],
+   "replay_ns_before": 40651.144415736206,
+   "replay_ns": 40651.144415736206,
+   "program_ns_before": 36509.62312671746,
+   "program_ns": 85179.13308369734
+  },
+  {
+   "kernel": "dot_rows_rand",
+   "args": [
+    20000,
+    64,
+    64,
+    1
+   ],
+   "held": false,
+   "truncated": true,
+   "measured_ns": 80825.5,
+   "trace_counts": [
+    10560064,
+    80048,
+    240000
+   ],
+   "program_counts": [
+    12320000.0,
+    80000.0,
+    210000.0
+   ],
+   "replay_ns_before": 147428.75337123856,
+   "replay_ns": 147428.75337123856,
+   "program_ns_before": 109443.29281875711,
+   "program_ns": 158083.33929038994
+  },
+  {
+   "kernel": "dot_rows_rand",
+   "args": [
+    20000,
+    64,
+    1024,
+    1
+   ],
+   "held": true,
+   "truncated": true,
+   "measured_ns": 126061.6,
+   "trace_counts": [
+    10560064,
+    80048,
+    240000
+   ],
+   "program_counts": [
+    12320000.0,
+    80000.0,
+    210000.0
+   ],
+   "replay_ns_before": 147605.46894057898,
+   "replay_ns": 147605.46894057898,
+   "program_ns_before": 109534.94869515237,
+   "program_ns": 158165.43744172537
+  },
+  {
+   "kernel": "outer",
+   "args": [
+    64,
+    64
+   ],
+   "held": false,
+   "truncated": false,
+   "measured_ns": 281.6,
+   "trace_counts": [
+    16704,
+    16408,
+    512
+   ],
+   "program_counts": [
+    17664.0,
+    17408.0,
+    544.0
+   ],
+   "replay_ns_before": 197.89294717690598,
+   "replay_ns": 197.89294717690598,
+   "program_ns_before": 140.35788120757715,
+   "program_ns": 140.35788120757715
+  },
+  {
+   "kernel": "outer",
+   "args": [
+    256,
+    1024
+   ],
+   "held": true,
+   "truncated": true,
+   "measured_ns": 22452.7,
+   "trace_counts": [
+    1049664,
+    1048600,
+    32768
+   ],
+   "program_counts": [
+    1053696.0,
+    1052672.0,
+    32896.0
+   ],
+   "replay_ns_before": 17039.30493046356,
+   "replay_ns": 17039.30493046356,
+   "program_ns_before": 15684.244629322138,
+   "program_ns": 15684.244629322138
+  },
+  {
+   "kernel": "star_bwd",
+   "args": [
+    1,
+    64,
+    64,
+    16
+   ],
+   "held": false,
+   "truncated": true,
+   "measured_ns": 8438.3,
+   "trace_counts": [
+    446024,
+    264004,
+    12288
+   ],
+   "program_counts": [
+    352512.0,
+    319488.0,
+    8192.0
+   ],
+   "replay_ns_before": 7906.922184766399,
+   "replay_ns": 7906.922184766399,
+   "program_ns_before": 7288.677951939495,
+   "program_ns": 7978.915804281864
+  },
+  {
+   "kernel": "star_bwd",
+   "args": [
+    3,
+    64,
+    64,
+    16
+   ],
+   "held": true,
+   "truncated": true,
+   "measured_ns": 13237.1,
+   "trace_counts": [
+    544328,
+    264004,
+    20480
+   ],
+   "program_counts": [
+    385280.0,
+    319488.0,
+    8192.0
+   ],
+   "replay_ns_before": 10162.754518264092,
+   "replay_ns": 10162.754518264092,
+   "program_ns_before": 8638.659967223024,
+   "program_ns": 9328.897819565393
+  },
+  {
+   "kernel": "star_bwd",
+   "args": [
+    1,
+    64,
+    64,
+    64
+   ],
+   "held": false,
+   "truncated": true,
+   "measured_ns": 35530.4,
+   "trace_counts": [
+    1232456,
+    1050436,
+    36864
+   ],
+   "program_counts": [
+    1138944.0,
+    1105920.0,
+    32768.0
+   ],
+   "replay_ns_before": 17376.10369040746,
+   "replay_ns": 17376.10369040746,
+   "program_ns_before": 17719.190483371363,
+   "program_ns": 18409.428335713732
+  },
+  {
+   "kernel": "star_bwd",
+   "args": [
+    3,
+    64,
+    64,
+    64
+   ],
+   "held": true,
+   "truncated": true,
+   "measured_ns": 34313.3,
+   "trace_counts": [
+    1330760,
+    1050436,
+    45056
+   ],
+   "program_counts": [
+    1171712.0,
+    1105920.0,
+    32768.0
+   ],
+   "replay_ns_before": 17972.262116811937,
+   "replay_ns": 17972.262116811937,
+   "program_ns_before": 19069.17249865489,
+   "program_ns": 19759.41035099726
+  }
+ ],
+ "missing": [
+  "axpy",
+  "chain_tile"
+ ]
+}

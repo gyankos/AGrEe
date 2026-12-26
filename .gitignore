@@ -26,3 +26,6 @@ build/
 *.egg-info/
 dist/
 _skbuild/
+
+# the built page of the editor is versioned: running it needs no Node
+!python/logds/AGREE/gui/web/dist/

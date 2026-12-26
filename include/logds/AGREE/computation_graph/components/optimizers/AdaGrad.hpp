@@ -15,7 +15,7 @@ public:
     using Base = OptimizerCRTP<AdaGrad<A>, A>;
     using Base::Base;
 
-    void step() override {
+    void update() override {
         this->dense_grads();
         auto& b = *this->b_;
         [[maybe_unused]] const double lr = this->lr(), wd = this->weight_decay();

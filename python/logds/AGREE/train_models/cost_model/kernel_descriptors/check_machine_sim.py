@@ -175,15 +175,19 @@ hq = plat(); hq.mem.preload(0, nb, level=0, dirty=True); check('machine state: s
 # ---- probe-call programs: parametric in the data inputs, declared start state (default: empty caches) ---------------------------------------------------------------------------
 from machine_sim.probecalls import Program, Loop, Repeat, Seq, Access, ArrayClass, Ops, State, Branch, simulate
 from machine_sim.lowering import to_program
+# x holds the n vectors the loop reads (a stream does not leave its array: probecalls.instantiate)
 sum_loop = Loop('(n)', [Access('x', ArrayClass.UNIT), Ops({OpClass.FMA: 1})], label='sum')
-P = Program(sum_loop, arrays={'x': '(n) * 4'})
+P = Program(sum_loop, arrays={'x': '(n) * 32'})
 r_small = simulate(P, generic_platform(), dict(n=2000)); r_big = simulate(P, generic_platform(), dict(n=8000))
 check('probe-call program: one program, two data inputs: the time scales with the trip count (and the per-iteration cost is a property of the instance)', 3.5 < r_big.cycles / r_small.cycles < 4.5, f'{r_small.cycles:.0f} / {r_big.cycles:.0f} cycles')
-Pr = Program(sum_loop, arrays={'x': '(n) * 4'}, state=State(resident=(('x', 0, False),)))
-r_cold = simulate(P, generic_platform(), dict(n=2000)); r_res = simulate(Pr, generic_platform(), dict(n=2000)); r_pol = simulate(Program(sum_loop, arrays={'x': '(n) * 4'}, state=State(pollute=1.0)), generic_platform(), dict(n=2000))
+Pr = Program(sum_loop, arrays={'x': '(n) * 32'}, state=State(resident=(('x', 0, False),)))
+r_cold = simulate(P, generic_platform(), dict(n=2000)); r_res = simulate(Pr, generic_platform(), dict(n=2000)); r_pol = simulate(Program(sum_loop, arrays={'x': '(n) * 32'}, state=State(pollute=1.0)), generic_platform(), dict(n=2000))
 check('probe-call program: the declared state decides the cost (default empty caches; resident arrays are faster; polluted caches are not faster than empty ones)', r_res.cycles < r_cold.cycles and r_pol.cycles >= 0.95 * r_cold.cycles, f'resident {r_res.cycles:.0f} < empty {r_cold.cycles:.0f} <= polluted {r_pol.cycles:.0f}')
-rp = simulate(Program(Repeat('2', sum_loop), arrays={'x': '(n) * 4'}), generic_platform(), dict(n=2000))
+rp = simulate(Program(Repeat('2', sum_loop), arrays={'x': '(n) * 32'}), generic_platform(), dict(n=2000))
 check('probe-call program: a Repeat runs the second pass from the state the first left (the data is then resident)', rp.cycles < 2 * r_cold.cycles * 0.9, f'{rp.cycles:.0f} vs 2 x {r_cold.cycles:.0f}')
+wr = simulate(Program(Loop('(n)', [Access('x', ArrayClass.UNIT)]), arrays={'x': '4096'}, state=State(resident=(('x', 0, False),))), generic_platform(), dict(n=8000))
+once = simulate(Program(Loop('(n)', [Access('x', ArrayClass.UNIT)]), arrays={'x': '(n) * 32'}), generic_platform(), dict(n=8000))
+check('probe-call program: a loop longer than its array passes over the same lines again (an L1-sized array stays in L1)', wr.cycles < 0.5 * once.cycles, f'{wr.cycles:.0f} inside a resident 4 KiB array vs {once.cycles:.0f} over 256 KiB')
 gp = Program(Loop('(n)', [Access('x', ArrayClass.INDIRECT, extent='m'), Branch('1', 'p')]), arrays={'x': '(m) * 4'})
 g_small = simulate(gp, generic_platform(), dict(n=4000, m=1000, p=0.5)); g_big = simulate(gp, generic_platform(), dict(n=4000, m=1 << 24, p=0.5))
 check('probe-call program: an indirect access is parametric in the extent of the data it draws from (small extent: cache resident, large: misses)', g_big.cycles > 2 * g_small.cycles, f'{g_small.cycles:.0f} -> {g_big.cycles:.0f}')
@@ -206,9 +210,32 @@ _nf, _ = _arr(1 << 17, store=True, state=State(resident=(('x', 1, False),))); _f
 check('array loops: first touch of fresh output pages adds the minor-fault cost, one fault per page (part of it hides under the misses in flight, never more than the faults themselves)', 0.5 * ((1 << 17) * 4 / 4096) * 2000.0 < _fr.cycles - _nf.cycles <= 1.05 * ((1 << 17) * 4 / 4096) * 2000.0, f'{_fr.cycles - _nf.cycles:.0f} vs {((1 << 17) * 4 / 4096) * 2000.0:.0f}')
 _s = [{'x': a} for a in (1,)]  # placeholder to keep the section self-contained
 
+# ---- execution ports shared between classes --------------------------------------------------------------------------------------------------------------------------------
+from machine_sim.hw import CorePipeline, OpClass
+def busy(pm, ops=None, loads=0, stores=0): return CorePipeline(port_map=pm).port_cycles(LoopIteration([], 0.0, 1, ops=ops or {}, loads=loads, stores=stores))
+pm = dict(FMA=(('p0', 'p1'), 1.0), SHUFFLE=(('p1',), 1.0), LOAD=(('p2', 'p3'), 1.0), STORE=(('p4', 'p7'), 2.0))
+check('one class alone takes its operations over its ports', busy(pm, {OpClass.FMA: 8}) == 4.0)
+check('classes on the same port wait for each other: 4 FMA on {p0,p1} and 4 shuffles on {p1} need 4 cycles, not the 2 and 4 of separate units, and 8 + 4 need 6', busy(pm, {OpClass.FMA: 4, OpClass.SHUFFLE: 4}) == 4.0 and busy(pm, {OpClass.FMA: 8, OpClass.SHUFFLE: 4}) == 6.0)
+check('classes on different ports do not', busy(pm, {OpClass.FMA: 8}, loads=8) == 4.0)
+check('a store with two micro-operations on two ports takes one cycle', busy(pm, stores=3) == 3.0)
+check('a core without a port map is unchanged', busy({}, {OpClass.FMA: 8, OpClass.SHUFFLE: 8}) == 0.0)
+
+# ---- replay of a kernel trace (converge.py): the faults that once made a replay 4 x slower than the kernel ------------------------------------------------------------------
+import converge as cv
+mem = []
+for k in range(8): cv.add_access(mem, 'L', 4096 + 4 * k, 4, 32)
+cv.add_access(mem, 'L', 4128, 4, 32)
+check('the eight lanes valgrind reports for one 32-byte operand are one load; the next vector is another', mem == [('L', 4096, 32), ('L', 4128, 4)], str(mem))
+fma = ('FMA', '1', True, '1'); zero = ('VEC_ALU', None, False, '1')
+it = cv.chunks([(1, []), (1, []), (2, []), (1, []), (1, []), (1, [])], {1: fma, 2: zero})[0]
+check('a register written afresh starts a new dependence chain', it.chain == {OpClass.FMA: 3}, str(it.chain))
+hp = generic_platform(); its = [LoopIteration([g(i * 64)], 0.0, 3, 0) for i in range(4000)]
+cold = hp.run_loop(its, warm=False); warm = generic_platform().run_loop(its, warm=True, warmup=cv.warm_up({i: False for i in range(4000)}))
+check('the previous call, as its lines in order of last use, leaves data that fits resident', warm < cold / 3, f'{warm:.1f} vs {cold:.1f} cycles')
+
 # ---- the infrastructure carries no machine-specific rule: every optional mechanism is OFF in the classes themselves; a machine switches it on in its wiring (calibrated constants) ----------
 from machine_sim.hw import DRAMController, PageWalkCache, DramSpacingModel, IndexHash, TLB
 _d = DRAMController(); _m = MSHRFile(8); _p = PageWalkCache(); _c = CacheLevel.__dataclass_fields__['fills_per_set'].default if 'CacheLevel' in globals() else 0
 check('hw.py classes default to neutral mechanisms (channel queue, spacing curve, banks, allocate-before-walk, walk fill buffer, per-set fill limit, XOR index all off)',
-      not _d.channel_queue and _d.spacing_model in (None, DramSpacingModel.NONE) and not _d.bank_masks and not _m.allocate_before_walk and not _p.walk_holds_fill_buffer and _c == 0 and TLB('t', 8, 2, 1.0).index is IndexHash.LINEAR)
+      not _d.channel_queue and _d.spacing_model in (None, DramSpacingModel.NONE) and not _d.bank_masks and not _m.allocate_before_walk and not _p.walk_holds_fill_buffer and _c == 0 and TLB('t', 8, 2, 1.0).index is IndexHash.LINEAR and not CorePipeline().port_map)
 print('\n%d/%d checks passed' % (sum(OK), len(OK))); sys.exit(0 if all(OK) else 1)

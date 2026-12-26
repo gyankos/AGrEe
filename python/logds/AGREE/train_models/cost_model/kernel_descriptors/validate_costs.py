@@ -9,33 +9,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clockref
 import numpy as np
 from cost_terms import read_machine, terms
+from probe_cases import BASE, cases
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if sys.argv[1] == '--from-csv': mode, timings, descf, machf, outf = 'csv', *sys.argv[2:6]; exe = None; core = tc.cpu()
 else: mode, exe, descf, machf, outf = 'run', *sys.argv[1:5]; core = tc.cpu(sys.argv[5] if len(sys.argv) > 5 else None)
 desc = json.load(open(descf)); m = read_machine(machf); roles = json.load(open(os.path.join(HERE, 'param_roles.json')))
 by = {(d['file'], d['function']): d for d in desc}
-WS = [32 << 10, 512 << 10, 8 << 20, 128 << 20]          # working-set targets: L1 / L2 / inside the L3 window / DRAM
-BASE = {'dot_rows': 'dot_rows', 'dot_rows_rand': 'dot_rows', 'csc': 'csc', 'csc_shuf': 'csc', 'axpy': 'axpy'}
 # fraction of each array's gathers that are random starts, from HOW THE DATA WERE GENERATED (a data property: in a pipeline it is measured from the index array's sortedness)
 FRAC = {'dot_rows': {'A': 0.0, 'B': 1.0}, 'dot_rows_rand': {'A': 1.0, 'B': 1.0}, 'csc': {'G': 1.0, 'val': 0.0, 'out': 0.0}, 'csc_shuf': {'G': 1.0, 'val': 1.0, 'out': 0.0}}
-
-
-def cases():
-    out = []
-    for n in (16, 64, 256, 1024):
-        for ws in WS: out.append(('dot_rows', [20000, n, max(8, ws // (2 * n * 4))]))
-    for n in (16, 64):
-        for ws in WS: out.append(('dot_rows_rand', [20000, n, max(8, ws // (2 * n * 4)), 1]))
-    for N in (64, 256, 1024):
-        for rn in (4, 32):
-            for ws in WS: out.append(('csc', [2000, rn, N, max(8, ws // (N * 4))]))
-    for N in (64, 256):
-        for rn in (4, 32):
-            for ws in WS: out.append(('csc_shuf', [2000, rn, N, max(8, ws // (N * 4)), 1]))
-    for N in (64, 256, 1024, 4096):
-        for ws in (16 << 10, 256 << 10, 4 << 20): out.append(('axpy', [65536, N, max(4, ws // (2 * N * 4))]))
-    return out
 
 
 def predict(k, a, ws, **kw):

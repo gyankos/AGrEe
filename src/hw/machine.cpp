@@ -49,7 +49,7 @@ struct Field { const char* name; double Machine::* member; };
 constexpr Field kFields[] = {
     {"llc_cells", &Machine::llc_cells}, {"hp4_us", &Machine::hp4_us}, {"hp2_us", &Machine::hp2_us}, {"routes.min_dflops", &Machine::min_dflops},
     {"l1_bytes", &Machine::l1_bytes}, {"l2_bytes", &Machine::l2_bytes}, {"l3_bytes", &Machine::l3_bytes}, {"llc_eff_cells", &Machine::llc_eff_cells}, {"l3_knee_bytes", &Machine::l3_knee_bytes}, {"l3_sat_bytes", &Machine::l3_sat_bytes}, {"l1_ns", &Machine::l1_ns}, {"dram_ns", &Machine::dram_ns},
-    {"simd_f32_lanes", &Machine::simd_f32_lanes}, {"simd_f64_lanes", &Machine::simd_f64_lanes}};
+    {"simd_f32_lanes", &Machine::simd_f32_lanes}, {"simd_f64_lanes", &Machine::simd_f64_lanes}, {"plan.l3_bytes", &Machine::plan_l3_bytes}};
 }  // namespace
 
 // "lat_ns_<k>": the latency curve at 2^k bytes
@@ -330,7 +330,7 @@ Machine calibrate_machine(const std::string& path, std::string* note) {
       if (m.rob_uops > 0) f << "param rob_uops " << m.rob_uops << "\n";
       for (int i = 0; i < Machine::kBwN; ++i) { if (m.bw_rd[i] > 0) f << "param bw_rd_" << Machine::kBwMinLog2 + i << " " << m.bw_rd[i] << "\n"; if (m.bw_rw[i] > 0) f << "param bw_rw_" << Machine::kBwMinLog2 + i << " " << m.bw_rw[i] << "\n"; }
       for (int i = 0; i < kOpN; ++i) if (m.op_ns[i] > 0) f << "param op_" << magic_enum::enum_name(static_cast<OpKind>(i)) << " " << m.op_ns[i] << "\n";
-      for (const Field& fl : kFields) { const std::string n = fl.name; if (n == "llc_cells" || n == "hp4_us" || n == "hp2_us" || n == "routes.min_dflops") continue; f << "param " << n << " " << m.*(fl.member) << "\n"; } }
+      for (const Field& fl : kFields) { const std::string n = fl.name; if (n == "llc_cells" || n == "hp4_us" || n == "hp2_us" || n == "routes.min_dflops" || (n == "plan.l3_bytes" && m.plan_l3_bytes <= 0)) continue; f << "param " << n << " " << m.*(fl.member) << "\n"; } }
     std::filesystem::rename(tmp, path, ec);
     m.from_file = true; if (note) *note = acc.str();
     return m;

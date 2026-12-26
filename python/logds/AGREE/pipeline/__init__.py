@@ -11,9 +11,16 @@ if the module was built with ``-DLOGDS_WITH_TORCH=ON``, ``"torch"``. Tensors cro
     ...
     tape = b.build(optimize=True)      # JIT: chain / algebraic / single-loop pointwise fusion
     print(tape.jit_report())
+
+Whole models - a program of the AGrEe language or a YAML file - are used through `pipeline.model` (the same calls as the C++ pipeline/model.hpp):
+
+    m = agree.load("model.agree", checkpoint_folder="run1")
+    trained = m.fit(X=x, target=y)
+    y = trained(X=x)["y"]
 """
 from . import _core
 from ._core import available_backends
+from .model import Fitted, Model, ProgramError, Tensor, compile, from_yaml, ide_on_browser, load, sparse, tensor
 
 _BACKENDS = [n.strip() for n in available_backends().split(",")]
 
@@ -40,4 +47,4 @@ def randn(backend: str, shape, seed=None):
     return _pick("randn", backend)(list(shape), seed)
 
 
-__all__ = ["TapeBuilder", "make_loss", "randn", "available_backends"]
+__all__ = ["TapeBuilder", "make_loss", "randn", "available_backends", "Model", "ProgramError", "compile", "from_yaml", "load"]

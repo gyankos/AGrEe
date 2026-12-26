@@ -17,6 +17,7 @@ def parse(argv):
     ap.add_argument('--trees', type=int, default=30); ap.add_argument('--leaf', type=int, default=3); ap.add_argument('--max-leaf-nodes', type=int, default=64)
     ap.add_argument('--lambda', dest='lam', type=float, default=1.0); ap.add_argument('--export', default=None, help='where C++ loads the experts from: a path ending in .bin = binary (fast to load), any other = the text format'); ap.add_argument('--export-text', default=None, help='ALSO write the text format here (optional: human-readable / diffable; C++ reads either)'); ap.add_argument('--seed', type=int, default=0)
     ap.add_argument('--dump', default=None); ap.add_argument('--all', action='store_true'); ap.add_argument('--phase', choices=['all', 'fwd', 'bwd'], default='all')
+    ap.add_argument('--metrics', default=None, help='the held-out scores as JSON: the baselines of the ablation (best single route, fitted cost models) and this model')
     return ap.parse_args(argv)
 
 def load_ablation_prefix(table, test, test_est, seed, phase):
@@ -46,6 +47,9 @@ def run(argv, quiet=False):
     if b.dump: test[['sample', 'cand', 'key', 'mean', 'sd', 'pok', 'ms', 'ok']].to_csv(b.dump, index=False)
     if b.export: out.append(f'exported -> {b.export} ({C.export_experts(b.export, experts, feats) / 1e6:.1f} MB)')
     if b.export_text: out.append(f'exported (text) -> {b.export_text} ({C.write_experts(b.export_text, experts, feats) / 1e6:.1f} MB)')
+    if b.metrics:
+        import json
+        json.dump([{k: (v if isinstance(v, str) else float(v)) for k, v in x.items()} for x in ns.get('results', []) + [res]], open(b.metrics, 'w'), indent=1)
     if not quiet: print('\n'.join(out))
     ns.update(dict(R=R, train=train, test=test, F2=F2, FEATS=feats, experts=experts, picks=picks, args=b)); return ns
 

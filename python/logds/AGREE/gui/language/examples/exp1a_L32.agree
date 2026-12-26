@@ -1,0 +1,263 @@
+program exp1aL32:
+in: static X [B,64];
+par: zero Win [64,H]
+     zero bin [1,H]
+     zero W0 [H,H]
+     zero Wu0 [H,H]
+     zero Wv0 [H,H]
+     zero b0 [1,H]
+     zero bu0 [1,H]
+     zero bv0 [1,H]
+     zero W1 [H,H]
+     zero Wu1 [H,H]
+     zero Wv1 [H,H]
+     zero b1 [1,H]
+     zero bu1 [1,H]
+     zero bv1 [1,H]
+     zero W2 [H,H]
+     zero Wu2 [H,H]
+     zero Wv2 [H,H]
+     zero b2 [1,H]
+     zero bu2 [1,H]
+     zero bv2 [1,H]
+     zero W3 [H,H]
+     zero Wu3 [H,H]
+     zero Wv3 [H,H]
+     zero b3 [1,H]
+     zero bu3 [1,H]
+     zero bv3 [1,H]
+     zero W4 [H,H]
+     zero Wu4 [H,H]
+     zero Wv4 [H,H]
+     zero b4 [1,H]
+     zero bu4 [1,H]
+     zero bv4 [1,H]
+     zero W5 [H,H]
+     zero Wu5 [H,H]
+     zero Wv5 [H,H]
+     zero b5 [1,H]
+     zero bu5 [1,H]
+     zero bv5 [1,H]
+     zero W6 [H,H]
+     zero Wu6 [H,H]
+     zero Wv6 [H,H]
+     zero b6 [1,H]
+     zero bu6 [1,H]
+     zero bv6 [1,H]
+     zero W7 [H,H]
+     zero Wu7 [H,H]
+     zero Wv7 [H,H]
+     zero b7 [1,H]
+     zero bu7 [1,H]
+     zero bv7 [1,H]
+     zero W8 [H,H]
+     zero Wu8 [H,H]
+     zero Wv8 [H,H]
+     zero b8 [1,H]
+     zero bu8 [1,H]
+     zero bv8 [1,H]
+     zero W9 [H,H]
+     zero Wu9 [H,H]
+     zero Wv9 [H,H]
+     zero b9 [1,H]
+     zero bu9 [1,H]
+     zero bv9 [1,H]
+     zero W10 [H,H]
+     zero Wu10 [H,H]
+     zero Wv10 [H,H]
+     zero b10 [1,H]
+     zero bu10 [1,H]
+     zero bv10 [1,H]
+     zero W11 [H,H]
+     zero Wu11 [H,H]
+     zero Wv11 [H,H]
+     zero b11 [1,H]
+     zero bu11 [1,H]
+     zero bv11 [1,H]
+     zero W12 [H,H]
+     zero Wu12 [H,H]
+     zero Wv12 [H,H]
+     zero b12 [1,H]
+     zero bu12 [1,H]
+     zero bv12 [1,H]
+     zero W13 [H,H]
+     zero Wu13 [H,H]
+     zero Wv13 [H,H]
+     zero b13 [1,H]
+     zero bu13 [1,H]
+     zero bv13 [1,H]
+     zero W14 [H,H]
+     zero Wu14 [H,H]
+     zero Wv14 [H,H]
+     zero b14 [1,H]
+     zero bu14 [1,H]
+     zero bv14 [1,H]
+     zero W15 [H,H]
+     zero Wu15 [H,H]
+     zero Wv15 [H,H]
+     zero b15 [1,H]
+     zero bu15 [1,H]
+     zero bv15 [1,H]
+     zero W16 [H,H]
+     zero Wu16 [H,H]
+     zero Wv16 [H,H]
+     zero b16 [1,H]
+     zero bu16 [1,H]
+     zero bv16 [1,H]
+     zero W17 [H,H]
+     zero Wu17 [H,H]
+     zero Wv17 [H,H]
+     zero b17 [1,H]
+     zero bu17 [1,H]
+     zero bv17 [1,H]
+     zero W18 [H,H]
+     zero Wu18 [H,H]
+     zero Wv18 [H,H]
+     zero b18 [1,H]
+     zero bu18 [1,H]
+     zero bv18 [1,H]
+     zero W19 [H,H]
+     zero Wu19 [H,H]
+     zero Wv19 [H,H]
+     zero b19 [1,H]
+     zero bu19 [1,H]
+     zero bv19 [1,H]
+     zero W20 [H,H]
+     zero Wu20 [H,H]
+     zero Wv20 [H,H]
+     zero b20 [1,H]
+     zero bu20 [1,H]
+     zero bv20 [1,H]
+     zero W21 [H,H]
+     zero Wu21 [H,H]
+     zero Wv21 [H,H]
+     zero b21 [1,H]
+     zero bu21 [1,H]
+     zero bv21 [1,H]
+     zero W22 [H,H]
+     zero Wu22 [H,H]
+     zero Wv22 [H,H]
+     zero b22 [1,H]
+     zero bu22 [1,H]
+     zero bv22 [1,H]
+     zero W23 [H,H]
+     zero Wu23 [H,H]
+     zero Wv23 [H,H]
+     zero b23 [1,H]
+     zero bu23 [1,H]
+     zero bv23 [1,H]
+     zero W24 [H,H]
+     zero Wu24 [H,H]
+     zero Wv24 [H,H]
+     zero b24 [1,H]
+     zero bu24 [1,H]
+     zero bv24 [1,H]
+     zero W25 [H,H]
+     zero Wu25 [H,H]
+     zero Wv25 [H,H]
+     zero b25 [1,H]
+     zero bu25 [1,H]
+     zero bv25 [1,H]
+     zero W26 [H,H]
+     zero Wu26 [H,H]
+     zero Wv26 [H,H]
+     zero b26 [1,H]
+     zero bu26 [1,H]
+     zero bv26 [1,H]
+     zero W27 [H,H]
+     zero Wu27 [H,H]
+     zero Wv27 [H,H]
+     zero b27 [1,H]
+     zero bu27 [1,H]
+     zero bv27 [1,H]
+     zero W28 [H,H]
+     zero Wu28 [H,H]
+     zero Wv28 [H,H]
+     zero b28 [1,H]
+     zero bu28 [1,H]
+     zero bv28 [1,H]
+     zero W29 [H,H]
+     zero Wu29 [H,H]
+     zero Wv29 [H,H]
+     zero b29 [1,H]
+     zero bu29 [1,H]
+     zero bv29 [1,H]
+     zero W30 [H,H]
+     zero Wu30 [H,H]
+     zero Wv30 [H,H]
+     zero b30 [1,H]
+     zero bu30 [1,H]
+     zero bv30 [1,H]
+     zero W31 [H,H]
+     zero Wu31 [H,H]
+     zero Wv31 [H,H]
+     zero b31 [1,H]
+     zero bu31 [1,H]
+     zero bv31 [1,H]
+     zero Wout [H,16]
+     zero bout [1,16];
+x0 := X Win + bin
+a0 := 0.5 · GELU(x0 W0 + b0) + 0.1
+x1 := x0 + (σ(a0 Wu0 + bu0) ⊙ tanh(a0 Wv0 + bv0)) ⊙ a0
+a1 := 0.5 · GELU(x1 W1 + b1) + 0.1
+x2 := x1 + (σ(a1 Wu1 + bu1) ⊙ tanh(a1 Wv1 + bv1)) ⊙ a1
+a2 := 0.5 · GELU(x2 W2 + b2) + 0.1
+x3 := x2 + (σ(a2 Wu2 + bu2) ⊙ tanh(a2 Wv2 + bv2)) ⊙ a2
+a3 := 0.5 · GELU(x3 W3 + b3) + 0.1
+x4 := x3 + (σ(a3 Wu3 + bu3) ⊙ tanh(a3 Wv3 + bv3)) ⊙ a3
+a4 := 0.5 · GELU(x4 W4 + b4) + 0.1
+x5 := x4 + (σ(a4 Wu4 + bu4) ⊙ tanh(a4 Wv4 + bv4)) ⊙ a4
+a5 := 0.5 · GELU(x5 W5 + b5) + 0.1
+x6 := x5 + (σ(a5 Wu5 + bu5) ⊙ tanh(a5 Wv5 + bv5)) ⊙ a5
+a6 := 0.5 · GELU(x6 W6 + b6) + 0.1
+x7 := x6 + (σ(a6 Wu6 + bu6) ⊙ tanh(a6 Wv6 + bv6)) ⊙ a6
+a7 := 0.5 · GELU(x7 W7 + b7) + 0.1
+x8 := x7 + (σ(a7 Wu7 + bu7) ⊙ tanh(a7 Wv7 + bv7)) ⊙ a7
+a8 := 0.5 · GELU(x8 W8 + b8) + 0.1
+x9 := x8 + (σ(a8 Wu8 + bu8) ⊙ tanh(a8 Wv8 + bv8)) ⊙ a8
+a9 := 0.5 · GELU(x9 W9 + b9) + 0.1
+x10 := x9 + (σ(a9 Wu9 + bu9) ⊙ tanh(a9 Wv9 + bv9)) ⊙ a9
+a10 := 0.5 · GELU(x10 W10 + b10) + 0.1
+x11 := x10 + (σ(a10 Wu10 + bu10) ⊙ tanh(a10 Wv10 + bv10)) ⊙ a10
+a11 := 0.5 · GELU(x11 W11 + b11) + 0.1
+x12 := x11 + (σ(a11 Wu11 + bu11) ⊙ tanh(a11 Wv11 + bv11)) ⊙ a11
+a12 := 0.5 · GELU(x12 W12 + b12) + 0.1
+x13 := x12 + (σ(a12 Wu12 + bu12) ⊙ tanh(a12 Wv12 + bv12)) ⊙ a12
+a13 := 0.5 · GELU(x13 W13 + b13) + 0.1
+x14 := x13 + (σ(a13 Wu13 + bu13) ⊙ tanh(a13 Wv13 + bv13)) ⊙ a13
+a14 := 0.5 · GELU(x14 W14 + b14) + 0.1
+x15 := x14 + (σ(a14 Wu14 + bu14) ⊙ tanh(a14 Wv14 + bv14)) ⊙ a14
+a15 := 0.5 · GELU(x15 W15 + b15) + 0.1
+x16 := x15 + (σ(a15 Wu15 + bu15) ⊙ tanh(a15 Wv15 + bv15)) ⊙ a15
+a16 := 0.5 · GELU(x16 W16 + b16) + 0.1
+x17 := x16 + (σ(a16 Wu16 + bu16) ⊙ tanh(a16 Wv16 + bv16)) ⊙ a16
+a17 := 0.5 · GELU(x17 W17 + b17) + 0.1
+x18 := x17 + (σ(a17 Wu17 + bu17) ⊙ tanh(a17 Wv17 + bv17)) ⊙ a17
+a18 := 0.5 · GELU(x18 W18 + b18) + 0.1
+x19 := x18 + (σ(a18 Wu18 + bu18) ⊙ tanh(a18 Wv18 + bv18)) ⊙ a18
+a19 := 0.5 · GELU(x19 W19 + b19) + 0.1
+x20 := x19 + (σ(a19 Wu19 + bu19) ⊙ tanh(a19 Wv19 + bv19)) ⊙ a19
+a20 := 0.5 · GELU(x20 W20 + b20) + 0.1
+x21 := x20 + (σ(a20 Wu20 + bu20) ⊙ tanh(a20 Wv20 + bv20)) ⊙ a20
+a21 := 0.5 · GELU(x21 W21 + b21) + 0.1
+x22 := x21 + (σ(a21 Wu21 + bu21) ⊙ tanh(a21 Wv21 + bv21)) ⊙ a21
+a22 := 0.5 · GELU(x22 W22 + b22) + 0.1
+x23 := x22 + (σ(a22 Wu22 + bu22) ⊙ tanh(a22 Wv22 + bv22)) ⊙ a22
+a23 := 0.5 · GELU(x23 W23 + b23) + 0.1
+x24 := x23 + (σ(a23 Wu23 + bu23) ⊙ tanh(a23 Wv23 + bv23)) ⊙ a23
+a24 := 0.5 · GELU(x24 W24 + b24) + 0.1
+x25 := x24 + (σ(a24 Wu24 + bu24) ⊙ tanh(a24 Wv24 + bv24)) ⊙ a24
+a25 := 0.5 · GELU(x25 W25 + b25) + 0.1
+x26 := x25 + (σ(a25 Wu25 + bu25) ⊙ tanh(a25 Wv25 + bv25)) ⊙ a25
+a26 := 0.5 · GELU(x26 W26 + b26) + 0.1
+x27 := x26 + (σ(a26 Wu26 + bu26) ⊙ tanh(a26 Wv26 + bv26)) ⊙ a26
+a27 := 0.5 · GELU(x27 W27 + b27) + 0.1
+x28 := x27 + (σ(a27 Wu27 + bu27) ⊙ tanh(a27 Wv27 + bv27)) ⊙ a27
+a28 := 0.5 · GELU(x28 W28 + b28) + 0.1
+x29 := x28 + (σ(a28 Wu28 + bu28) ⊙ tanh(a28 Wv28 + bv28)) ⊙ a28
+a29 := 0.5 · GELU(x29 W29 + b29) + 0.1
+x30 := x29 + (σ(a29 Wu29 + bu29) ⊙ tanh(a29 Wv29 + bv29)) ⊙ a29
+a30 := 0.5 · GELU(x30 W30 + b30) + 0.1
+x31 := x30 + (σ(a30 Wu30 + bu30) ⊙ tanh(a30 Wv30 + bv30)) ⊙ a30
+a31 := 0.5 · GELU(x31 W31 + b31) + 0.1
+outValue := (x31 + (σ(a31 Wu31 + bu31) ⊙ tanh(a31 Wv31 + bv31)) ⊙ a31) Wout + bout

@@ -19,6 +19,7 @@
 #include "logds/AGREE/computation_graph/components/nodes/sparse_ew.hpp"
 #include "logds/AGREE/computation_graph/graph/graph_state.hpp"
 #include "logds/AGREE/computation_graph/components/losses.hpp"
+#include <set>
 #include "logds/AGREE/computation_graph/components/optimizers.hpp"
 
 namespace logds::AGREE {
@@ -39,11 +40,29 @@ public:
     std::unique_ptr<Optimizer<A>> create_optimizer(const std::string& optimizer_name, const OptimizerParams& params = {}) const {
         std::vector<TensorPtr> parameters;
         for (auto& [_, t] : g_->tracked) parameters.push_back(t);
+        return create_optimizer(optimizer_name, params, parameters);
+    }
+    // an optimizer of some parameters only (several optimizers on one tape)
+    std::unique_ptr<Optimizer<A>> create_optimizer(const std::string& optimizer_name, const OptimizerParams& params, const std::vector<TensorPtr>& parameters) const {
         auto opt = opt_registry_->create(optimizer_name, parameters, b_, params);
         if (!opt) throw std::invalid_argument(std::format("Ottimizzatore '{}' non riconosciuto.", optimizer_name));
         return opt;
     }
 
+    // the trainable parameters the given nodes depend on (through states: also by way of the feedback arcs), in declaration order
+    std::vector<TensorPtr> parameters_of(const std::vector<std::string>& nodes) const {
+        std::set<const Tensor<A>*> seen; std::vector<const Tensor<A>*> todo;
+        for (auto& n : nodes) todo.push_back(&tensor(n));
+        while (!todo.empty()) {
+            const Tensor<A>* t = todo.back(); todo.pop_back();
+            if (!seen.insert(t).second) continue;
+            if (auto p = g_->producer_of.find(t); p != g_->producer_of.end()) for (auto& i : g_->op_of[p->second]->inputs()) todo.push_back(i.get());
+            for (auto& f : g_->feedbacks) if (f.state.get() == t) todo.push_back(g_->op_of[f.producer]->output().get());
+        }
+        std::vector<TensorPtr> r;
+        for (auto& [_, t] : g_->tracked) if (seen.count(t.get())) r.push_back(t);
+        return r;
+    }
     // Explicit reset: afterwards every gradient really holds zeros.
     void zero_graph_grads() {
         reset_graph_grads();
@@ -70,22 +89,26 @@ public:
 
     // Geometric preprocessing (dry run): binds the symbolic dimensions to the real input shapes and propagates
     // the shapes through the DAG BEFORE any computation, so shape errors cannot happen during training.
-    void check_compliance_before_forward(const InputMap& inputs_mapping) const {
+    void check_compliance_before_forward(const InputMap& inputs_mapping, const SparseInputMap& sparse) const {
+        std::map<std::string, IntShape> shapes;
+        for (auto& [n, v] : inputs_mapping) shapes.emplace(n, b_->shape(v));
+        for (auto& [n, c] : sparse) shapes[n] = IntShape(c->dims.begin(), c->dims.end());
+        check_compliance_of_shapes(shapes);
+    }
+    void check_compliance_before_forward(const InputMap& inputs_mapping) const { check_compliance_before_forward(inputs_mapping, SparseInputMap{}); }
+    void check_compliance_of_shapes(const std::map<std::string, IntShape>& inputs_mapping) const {
         if (verbose_) std::cout << "[Inizializzazione] Esecuzione del Preprocessing Geometrico (Compliance Check)..." << std::endl;
         std::map<std::string, std::int64_t> symbol_env;
-        for (auto& [name, data_batch] : inputs_mapping) {
+        for (auto& [name, real_shape] : inputs_mapping) {
             if (!g_->tensors.contains(name)) continue;
             const Shape& proto = g_->tensors.at(name)->shape_prototype;
-            IntShape real = b_->shape(data_batch);
+            IntShape real = real_shape;
             if (g_->sequences.contains(name)) { if (real.empty()) throw ShapeValidationError(std::format("La sequenza '{}' deve avere un asse temporale in testa.", name)); real.erase(real.begin()); }   // checked on one step
             if (proto.size() != real.size())
                 throw ShapeValidationError(std::format("Rango fallito per l'input '{}': Atteso {}, Ricevuto {}", name, repr(proto), repr(real)));
             for (std::size_t i = 0; i < proto.size(); ++i) {
                 if (auto* sym = std::get_if<std::string>(&proto[i])) {
-                    auto it = symbol_env.find(*sym);
-                    if (it != symbol_env.end() && it->second != real[i])
-                        throw ShapeValidationError(std::format("Incoerenza sul parametro dinamico '{}': mappato a {} ma l'input richiede {}", *sym, it->second, real[i]));
-                    symbol_env[*sym] = real[i];
+                    bind_symbol(symbol_env, *sym, real[i]);
                 } else if (std::get<std::int64_t>(proto[i]) != real[i]) {
                     throw ShapeValidationError(std::format("Dimensione rigida violata per '{}': Atteso {}, Ricevuto {}", name, std::get<std::int64_t>(proto[i]), real[i]));
                 }
@@ -127,21 +150,19 @@ public:
 
     // The gradients are reset AFTER the forward sweep (same observable result: they are cleared before any backward pass), so their buffers are sized
     // from the values of THIS step. Resetting first used the previous step's shapes and broke a tape fed with a different batch size.
-    // Forward with SPARSE inputs. Each COO tensor is bound as the primary representation of its input: the einsums read it as it is (OperandCache::pinned: no nnz scan, no
-    // conversion, no re-sorting between steps) and every other consumer sees the dense buffer, a zero-copy view of the COO's persistent dense mirror (built once, shared
-    // copy-on-write: its memory is the price of the dual representation). Rebinding the name with forward(dense) drops the sparse binding.
+    // Forward with SPARSE tensors. Each one is bound AS IT IS: the tensor holds the Coo and no dense buffer (Layout::Coo); an operator that cannot read a Coo asks for the dense value (value_of, counted).
+    // A sparse SEQUENCE is split into one Coo per time step. Rebinding the name with forward(dense) drops the sparse binding.
     void forward(const InputMap& dense, const SparseInputMap& sparse) { bind_sparse(sparse); forward(dense); }
     void bind_sparse(const SparseInputMap& sparse) {
-        for (auto& [name, c] : sparse) {
-            if (!g_->tensors.contains(name)) throw std::invalid_argument(std::format("L'input '{}' non esiste nel registro del grafo.", name));
-            auto& t = *g_->tensors.at(name);
-            { logds::sync::Guard<logds::sync::Mutex> lk(t.cache->mu); if (t.cache->pinned == c) continue; }   // already bound to this very COO: nothing to rebuild (the dense mirror is the expensive part)
-            auto mirror = std::make_shared<FloatBuf>(c->dense_mirror());
-            IntShape shp(c->dims.begin(), c->dims.end());
-            t.set_data(b_->from_buffer(mirror->data(), shp, mirror));
-            logds::sync::Guard<logds::sync::Mutex> lk(t.cache->mu);
-            t.cache->pinned = c;
-        }
+        if constexpr (LayoutOps<A>::kSparse) {
+            for (auto& [name, c] : sparse) {
+                if (!g_->tensors.contains(name)) throw std::invalid_argument(std::format("L'input '{}' non esiste nel registro del grafo.", name));
+                if (g_->sequences.contains(name)) { bind_sparse_sequence(name, *c); continue; }
+                auto& t = *g_->tensors.at(name);
+                { logds::sync::Guard<logds::sync::Mutex> lk(t.cache->mu); if (t.cache->pinned == c && t.has_value()) continue; }
+                LayoutOps<A>::set_coo(t, c);
+            }
+        } else if (!sparse.empty()) throw std::invalid_argument("Questo backend non ha tensori sparsi.");
     }
     // Layout negotiation, once per graph (at the first forward; the graph is final by then): the output of an operator that can write a Coo is emitted as Coo only when EVERY
     // consumer can read one (so no conversion back is needed) and the node is not a sink (the sinks are what the caller reads: always dense). Which layout a value really has is
@@ -282,6 +303,9 @@ public:
     void add_loss(const std::string& node_name, LossFn<A> loss_backward_fn, const A& target) { add_loss_impl(node_name, std::move(loss_backward_fn), &target); }
     void add_loss(const std::string& node_name, std::shared_ptr<const LossFunction<A>> loss) { add_loss_impl(node_name, loss_fn(loss), nullptr, loss); }
     void add_loss(const std::string& node_name, std::shared_ptr<const LossFunction<A>> loss, const A& target) { add_loss_impl(node_name, loss_fn(loss), &target, loss); }
+    // A sparse target stays a Coo: a loss with a Coo kernel reads it as it is; one that needs a dense target gets a dense copy, made on first use and kept while the same Coo is registered.
+    void add_loss(const std::string& node_name, LossFn<A> loss_backward_fn, std::shared_ptr<coo::Coo> target) { add_sparse_loss(node_name, std::move(loss_backward_fn), std::move(target), nullptr); }
+    void add_loss(const std::string& node_name, std::shared_ptr<const LossFunction<A>> loss, std::shared_ptr<coo::Coo> target) { add_sparse_loss(node_name, loss_fn(loss), std::move(target), loss); }
     // The input format a loss on this node reads (default: the loss's own declaration, LossFunction::input(); YAML `input:` overrides it). Coo lets a sink deliver a Coo prediction and the loss
     // emit a Coo gradient (no dense prediction, no dense gradient, no dense target scan beyond the one conversion); Dense is the usual path. Call before the first forward (it sets the sink layouts).
     void declare_loss_input(const std::string& node_name, loss_coo::LossInput in) {
@@ -324,6 +348,13 @@ public:
     // JIT: one line per fusion performed by build(optimize=true) (empty for a plain tape).
     const std::vector<std::string>& jit_report() const { return g_->jit_log; }
     const BackendPtr& backend() const { return b_; }
+
+    // What the route decision chose for every operator that takes one (operator name -> {"route.fwd": ..., "route.bwd0": ...}), as cached by the nodes in the last runs. Empty before the first forward pass.
+    std::map<std::string, std::vector<std::pair<std::string, std::string>>> decisions() const {
+        std::map<std::string, std::vector<std::pair<std::string, std::string>>> out;
+        for (auto n : g_->nodes()) { std::vector<std::pair<std::string, std::string>> notes; g_->op_of[n]->decision_notes(notes); if (!notes.empty()) out.emplace(g_->name_of[n], std::move(notes)); }
+        return out;
+    }
 
     // ---- Graphviz export: operator + *parametric* shapes known at topology-building time ----
     std::string to_dot(const std::string& graph_name = "mini_dnn") const {
@@ -462,6 +493,7 @@ private:
             if (R.obj->needs_target() && !R.has_target) return false;
             const coo::Coo* pred = O.layout == Layout::Coo ? LayoutOps<A>::facet(O) : LayoutOps<A>::as_coo(O);
             if (!pred) return false;
+            if (R.has_target && R.target_coo && R.target_coo->dims != pred->dims) return false;
             if (R.has_target && !R.target_coo) {
                 const auto sh = R.target.shape(); coo::Dims dims(sh.begin(), sh.end());
                 if (dims != pred->dims) return false;
@@ -515,7 +547,7 @@ private:
                 A loss_term;
                 std::vector<const A*> terms;
                 if (auto l = registered_losses_.find(name); l != registered_losses_.end()) {
-                    loss_term = l->second.fn(*out_ptr, l->second.has_target ? &l->second.target : nullptr, b);
+                    loss_term = l->second.fn(*out_ptr, dense_target(l->second), b);
                     terms.push_back(&loss_term);
                 }
                 if (external) if (auto e = external->find(name); e != external->end()) terms.push_back(&e->second);
@@ -529,7 +561,7 @@ private:
             }
             A current = out_ptr ? b.zeros_like(*out_ptr) : b.zeros(out_shape);
             if (auto l = registered_losses_.find(name); l != registered_losses_.end() && !loss_in_grad)
-                current = b.add(current, l->second.fn(*out_ptr, l->second.has_target ? &l->second.target : nullptr, b));
+                current = b.add(current, l->second.fn(*out_ptr, dense_target(l->second), b));
             if (external) if (auto e = external->find(name); e != external->end()) current = b.add(current, e->second);
             if (op->output()->has_grad()) current = b.add(current, op->output()->grad);  // total accumulated by the consumers (D23)
             if (!std::isinf(g_->grad_clip.node)) current = b.clip(current, -g_->grad_clip.node, g_->grad_clip.node);
@@ -554,17 +586,19 @@ private:
         if (o.has_grad() && !o.grad_stale) return o.grad;
         return b_->zeros_like(value_of(o, "output del nodo"));
     }
-    struct GradSnap { std::optional<A> dense; std::shared_ptr<coo::Coo> coo; };
+    struct GradSnap { std::optional<A> dense; std::shared_ptr<coo::Coo> coo; typename Tensor<A>::CompactGrad compact{}; };
     GradSnap snap_grad(Tensor<A>& t) const {
         GradSnap s;
         if (t.has_grad() && !t.grad_stale) s.dense = own(t.grad);   // an independent copy: scatter_add and the in-place accumulation mutate the buffer
         if (t.has_grad_coo()) s.coo = std::make_shared<coo::Coo>(*t.cache->gcoo);
+        s.compact = t.cg;
         return s;
     }
     void restore_grad(Tensor<A>& t, const GradSnap& s) const {
         t.drop_grad_coo();
         if (s.dense) { t.set_grad(own(*s.dense)); t.grad_stale = false; } else t.zero_grad(*b_);
         if (s.coo) { t.cache->gcoo = std::make_shared<coo::Coo>(*s.coo); t.grad_layout = Layout::Coo; }
+        t.cg = s.compact;
     }
     // In-place inside the iterating components: on by default when the backend is in in-place mode (JIT); false = the value-semantic reference path (same results, tested).
     bool loop_inplace_ = true, loop_used_inplace_ = false;
@@ -574,6 +608,15 @@ public:
 private:
     // In-place buffer reuse is a property of the backend: it is switched off while a cyclic component runs and restored after (the acyclic regions around it keep it).
     struct InplaceOff { const Backend<A>& be; bool prev; explicit InplaceOff(const Backend<A>& b) : be(b), prev(b.inplace()) { be.set_inplace(false); } ~InplaceOff() { be.set_inplace(prev); } };
+    void set_initial(const typename GraphState<A>::Feedback& f) const {
+        if constexpr (LayoutOps<A>::kSparse) if (f.initial_coo) { LayoutOps<A>::set_coo(*f.state, f.initial_coo); return; }
+        f.state->set_data(f.initial);
+    }
+    // the dense numbers of a state for a comparison or a stored copy; the tensor itself stays in its layout
+    A dense_copy(const Tensor<A>& t) const {
+        if constexpr (LayoutOps<A>::kSparse) if (t.is_sparse_layout()) { std::vector<float> d(t.cache->pinned->numel()); t.cache->pinned->to_dense(d.data()); return b_->from_vector(d, LayoutOps<A>::shape_of(t)); }
+        return t.data;
+    }
     const A& state_value_checked(const typename GraphState<A>::Feedback& f) const {
         const A& out = value_of(*g_->op_of[f.producer]->output(), "output del produttore del feedback");
         if (b_->shape(out) != b_->shape(f.initial)) throw ShapeValidationError(std::format("Feedback '{}': l'output di '{}' ha forma {} ma lo stato iniziale {}", f.state->name, g_->name_of[f.producer], repr(b_->shape(out)), repr(b_->shape(f.initial))));
@@ -586,11 +629,27 @@ private:
         if (sh.empty()) throw ShapeValidationError(std::format("La sequenza '{}' deve avere un asse temporale in testa.", name));
         q.length = sh[0]; q.slice.assign(sh.begin() + 1, sh.end()); q.per_step = 1;
         for (auto d : q.slice) q.per_step *= d;
-        q.data = b_->to_vector(full);
+        q.data = b_->to_vector(full); q.sparse_steps.clear();
+        set_slice(q, 0);
+    }
+    void bind_sparse_sequence(const std::string& name, const coo::Coo& full) {
+        auto& q = g_->sequences.at(name);
+        if (full.dims.size() < 1) throw ShapeValidationError(std::format("La sequenza '{}' deve avere un asse temporale in testa.", name));
+        q.length = full.dims[0]; q.slice.assign(full.dims.begin() + 1, full.dims.end()); q.per_step = 1;
+        for (auto d : q.slice) q.per_step *= d;
+        const coo::Dims dims(full.dims.begin() + 1, full.dims.end());
+        std::vector<std::vector<std::uint64_t>> keys(static_cast<std::size_t>(q.length)); std::vector<std::vector<float>> vals(keys.size());
+        for (std::size_t j = 0; j < full.nnz(); ++j) {
+            const std::uint64_t k = full.original_key(j), t = k / static_cast<std::uint64_t>(q.per_step);
+            keys[t].push_back(k % static_cast<std::uint64_t>(q.per_step)); vals[t].push_back(full.val[j]);
+        }
+        q.data.clear(); q.sparse_steps.clear();
+        for (std::size_t t = 0; t < keys.size(); ++t) q.sparse_steps.push_back(std::make_shared<coo::Coo>(coo::Coo::from_keys(dims, keys[t], vals[t])));
         set_slice(q, 0);
     }
     void set_slice(typename GraphState<A>::Sequence& q, std::int64_t t) const {
         if (t >= q.length) throw std::out_of_range("Passo oltre la lunghezza della sequenza in ingresso.");
+        if constexpr (LayoutOps<A>::kSparse) if (!q.sparse_steps.empty()) { LayoutOps<A>::set_coo(*q.slot, q.sparse_steps[static_cast<std::size_t>(t)]); return; }
         const auto first = q.data.begin() + t * q.per_step;
         q.slot->set_data(b_->from_vector(std::vector<float>(first, first + q.per_step), q.slice));
     }
@@ -680,13 +739,14 @@ private:
             LoopInfo& info = info_[gi]; info.group = gi; info.mode = rec ? LoopMode::Recurrence : LoopMode::FixedPoint;
             const auto ws = warm_states_.find(gi);
             if (!rec && L.warm_start && ws != warm_states_.end() && same_shapes(ws->second, st.fb)) { for (std::size_t j = 0; j < st.fb.size(); ++j) g_->feedbacks[st.fb[j]].state->set_data(ws->second[j]); info.warm_started = true; }
-            else for (auto i : st.fb) g_->feedbacks[i].state->set_data(g_->feedbacks[i].initial);
+            else for (auto i : st.fb) set_initial(g_->feedbacks[i]);
             const int cap = rec ? g_->steps(L) : L.max_iter;
             std::vector<std::vector<A>> outs(st.fb.size());   // delay > 1: the producer's outputs of the steps so far
             bool converged = false; int it = 0; double delta = 0, prev_delta = 0;
             for (; it < cap; ++it) {
-                if (rec) { std::vector<A> s0; for (auto i : st.fb) s0.push_back(ip ? own(g_->feedbacks[i].state->data) : g_->feedbacks[i].state->data); hist.push_back(std::move(s0)); set_slices(it); }
-                std::vector<A> prev; if (!rec && ip) for (auto i : st.fb) prev.push_back(own(g_->feedbacks[i].state->data));   // the state may share the producer's buffer, which the forward below rewrites
+                if (rec) {   // the stored state of a step; a sparse initial value is not copied (restore_step binds its Coo again)
+                    std::vector<A> s0; for (auto i : st.fb) { auto& s = *g_->feedbacks[i].state; s0.push_back(s.is_sparse_layout() ? A{} : ip ? own(s.data) : s.data); } hist.push_back(std::move(s0)); set_slices(it); }
+                std::vector<A> prev; if (!rec && ip) for (auto i : st.fb) { auto& s = *g_->feedbacks[i].state; prev.push_back(s.is_sparse_layout() ? dense_copy(s) : own(s.data)); }   // the state may share the producer's buffer, which the forward below rewrites
                 forward_stage(st);
                 if (rec) {
                     for (auto n : st.nodes) if (g_->recorded.contains(g_->name_of[n])) {
@@ -697,12 +757,12 @@ private:
                         auto& f = g_->feedbacks[st.fb[j]]; const int d = std::max(1, f.delay);
                         if (d == 1) { if (it + 1 < cap) f.state->set_data(state_value_checked(f)); continue; }
                         outs[j].push_back(own(state_value_checked(f)));
-                        if (it + 1 < cap) f.state->set_data(it + 1 < d ? f.initial : outs[j][static_cast<std::size_t>(it + 1 - d)]);
+                        if (it + 1 < cap) { if (it + 1 < d) set_initial(f); else f.state->set_data(outs[j][static_cast<std::size_t>(it + 1 - d)]); }
                     }
                     continue;
                 }
                 prev_delta = delta; delta = 0; double scale = 0;
-                for (std::size_t j = 0; j < st.fb.size(); ++j) { const auto i = st.fb[j]; const A& nv = state_value_checked(g_->feedbacks[i]); delta = std::max(delta, max_abs_diff(b, nv, ip ? prev[j] : g_->feedbacks[i].state->data)); scale = std::max(scale, max_abs_of(b, nv)); g_->feedbacks[i].state->set_data(nv); }
+                for (std::size_t j = 0; j < st.fb.size(); ++j) { const auto i = st.fb[j]; const A& nv = state_value_checked(g_->feedbacks[i]); delta = std::max(delta, max_abs_diff(b, nv, ip ? prev[j] : dense_copy(*g_->feedbacks[i].state))); scale = std::max(scale, max_abs_of(b, nv)); g_->feedbacks[i].state->set_data(nv); }
                 if (delta <= L.tol * (1.0 + scale)) { converged = true; ++it; break; }
             }
             info.iterations = it; info.delta = rec ? 0 : delta; info.rate = (!rec && prev_delta > 0) ? delta / prev_delta : 0; info.converged = rec || converged;
@@ -771,7 +831,7 @@ private:
         std::vector<std::optional<A>> init_grad(st.fb.size());   // the gradient w.r.t. the initial value: the steps t < delay read it
         std::vector<std::map<int, A>> sg(st.fb.size());   // sg[j][t]: the gradient of state j at step t, a cotangent of the producer at step t - delay
         auto delay_of = [&](std::size_t j) { return std::max(1, g_->feedbacks[st.fb[j]].delay); };
-        auto restore_step = [&](int t) { set_slices(t); for (std::size_t j = 0; j < st.fb.size(); ++j) g_->feedbacks[st.fb[j]].state->set_data(hist[static_cast<std::size_t>(t)][j]); forward_stage(st); };
+        auto restore_step = [&](int t) { set_slices(t); for (std::size_t j = 0; j < st.fb.size(); ++j) { auto& f = g_->feedbacks[st.fb[j]]; if (f.initial_coo && t < std::max(1, f.delay)) set_initial(f); else f.state->set_data(hist[static_cast<std::size_t>(t)][j]); } forward_stage(st); };
         for (int t = T - 1; t >= 0; --t) {
             restore_step(t);
             for (std::size_t k = 0; k < st.nodes.size(); ++k) {
@@ -780,7 +840,7 @@ private:
                 put_dense_grad(*g_->op_of[st.nodes[k]]->output(), std::move(g));
             }
             for (auto i : st.fb) put_dense_grad(*g_->feedbacks[i].state, b.zeros_like(g_->feedbacks[i].initial));
-            for (auto& [nm, q] : g_->sequences) if (q.requires_grad) put_dense_grad(*q.slot, b.zeros_like(q.slot->data));   // the gradient of this step's slice
+            for (auto& [nm, q] : g_->sequences) if (q.requires_grad) put_dense_grad(*q.slot, b.zeros(q.slot->value_shape(b)));   // the gradient of this step's slice
             auto losses = std::move(registered_losses_);   // a loss belongs to the last step only
             if (t != T - 1) registered_losses_.clear(); else registered_losses_ = losses;
             // external gradients: those of the call apply to the last step; a per-step gradient of a recorded node (backward_with_sequence_grads) applies to its own step
@@ -843,9 +903,30 @@ private:
     std::shared_ptr<GraphState<A>> g_;
     BackendPtr b_;
     std::shared_ptr<const OptimizerRegistry<A>> opt_registry_;
-    struct RegisteredLoss { LossFn<A> fn; A target{}; bool has_target = false; std::shared_ptr<const LossFunction<A>> obj; std::shared_ptr<coo::Coo> target_coo; };
+    struct RegisteredLoss { LossFn<A> fn; A target{}; bool has_target = false; std::shared_ptr<const LossFunction<A>> obj; std::shared_ptr<coo::Coo> target_coo; bool dense_ready = true; };
     std::map<std::string, loss_coo::LossInput> loss_inputs_;   // the target is owned here (a copy of the tensor passed to add_loss)
     std::map<std::string, RegisteredLoss> registered_losses_;
+    mutable std::map<std::shared_ptr<coo::Coo>, A> target_cache_;   // the dense copies of sparse targets that a dense loss asked for
+    const A* dense_target(RegisteredLoss& r) const {
+        if (!r.has_target) return nullptr;
+        if constexpr (LayoutOps<A>::kSparse) if (!r.dense_ready) {
+            std::vector<float> d(r.target_coo->numel()); r.target_coo->to_dense(d.data());
+            r.target = b_->from_vector(d, IntShape(r.target_coo->dims.begin(), r.target_coo->dims.end())); r.dense_ready = true;
+            target_cache_.insert_or_assign(r.target_coo, r.target);
+            layout_stats().densified.fetch_add(1, std::memory_order_relaxed); layout_stats().densified_elems.fetch_add(r.target_coo->numel(), std::memory_order_relaxed);
+        }
+        return &r.target;
+    }
+    void add_sparse_loss(const std::string& node_name, LossFn<A> fn, std::shared_ptr<coo::Coo> target, std::shared_ptr<const LossFunction<A>> obj) {
+        if constexpr (!LayoutOps<A>::kSparse) throw std::invalid_argument("Questo backend non ha tensori sparsi.");
+        else {
+            RegisteredLoss r{std::move(fn), A{}, true, std::move(obj), target, false};
+            if (const auto kept = target_cache_.find(target); kept != target_cache_.end()) { r.target = kept->second; r.dense_ready = true; }   // losses are registered anew at every step
+            require_live_node(node_name);
+            if (!g_->node_by_name.contains(node_name)) throw std::invalid_argument(std::format("Il nodo '{}' non esiste.", node_name));
+            registered_losses_.insert_or_assign(node_name, std::move(r));
+        }
+    }
     static LossFn<A> loss_fn(std::shared_ptr<const LossFunction<A>> loss) {
         return [loss](const A& p, const A* t, const Backend<A>& be) { return loss->backward(p, t, be); };
     }

@@ -144,7 +144,7 @@ def test_errors():
     tape = t.build(True)
     tape.set_verbose(False)
     try:
-        tape.add_loss("S", agree.make_loss("std", "mae"), np.zeros((1, 3), np.float32))
+        tape.add_loss("L", agree.make_loss("std", "mae"), np.zeros((1, 3), np.float32))
         check("loss on a node absorbed by the JIT is rejected", False)
     except Exception as e:
         check("loss on a node absorbed by the JIT is rejected", any(w in str(e) for w in ("absorbed", "assorbito")), type(e).__name__)

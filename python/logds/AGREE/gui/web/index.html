@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AGrEe editor</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header>
+  <strong id="title">AGrEe</strong>
+  <nav id="tabs" role="tablist">
+    <button data-tab="both" role="tab">Program + graph</button><button data-tab="program" role="tab">Program</button><button data-tab="graph" role="tab">Graph</button><button data-tab="tensors" role="tab">Tensors</button><button data-tab="compiled" role="tab">Compiled</button><button data-tab="dashboard" role="tab">Dashboard</button><button data-tab="hardware" role="tab">Hardware</button><button data-tab="decision" role="tab">Decision model</button><button data-tab="log" role="tab">Log</button>
+  </nav>
+  <span id="status" role="status"></span>
+  <span class="grow"></span>
+  <button id="open">Open…</button><button id="save-program">Save program</button><button id="save-yaml">Save YAML</button>
+  <span id="core" class="hint"></span>
+  <label><input type="checkbox" id="train" checked> Train</label>
+  <button id="run" class="primary">Run</button>
+  <input type="file" id="file" accept=".agree,.yaml,.yml,.json" hidden>
+</header>
+<main>
+  <section id="pane-program"><div id="editor"></div></section>
+  <section id="pane-graph">
+    <aside id="palette"><input id="filter" type="search" placeholder="Find an operator"><div id="operators"></div></aside>
+    <div id="canvas"><svg id="graph" tabindex="0" aria-label="Model graph"></svg><div id="canvas-tools"><button id="arrange">Arrange</button><button id="fit">Fit</button></div></div>
+    <aside id="inspector"></aside>
+  </section>
+  <section id="pane-tensors"></section>
+  <section id="pane-compiled"><div id="compiled"></div><aside id="report"></aside></section>
+  <section id="pane-dashboard"></section>
+  <section id="pane-hardware"></section>
+  <section id="pane-decision"></section>
+  <section id="pane-log"><ol id="log"></ol></section>
+</main>
+<footer id="problems" aria-live="polite"></footer>
+<div id="preview" hidden></div>
+<dialog id="files"><h2>Choose a file</h2><div class="row"><input id="files-in" aria-label="folder" spellcheck="false"><button id="files-go">Open folder</button></div><ul id="files-list"></ul><div class="row"><button id="files-close">Cancel</button></div></dialog>
+<script type="module" src="dist/app.js"></script>
+</body>
+</html>

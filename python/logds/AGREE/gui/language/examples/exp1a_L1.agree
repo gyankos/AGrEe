@@ -1,0 +1,15 @@
+program exp1aL1:
+in: static X [B,64];
+par: zero Win [64,H]
+     zero bin [1,H]
+     zero W0 [H,H]
+     zero Wu0 [H,H]
+     zero Wv0 [H,H]
+     zero b0 [1,H]
+     zero bu0 [1,H]
+     zero bv0 [1,H]
+     zero Wout [H,16]
+     zero bout [1,16];
+x0 := X Win + bin
+a0 := 0.5 · GELU(x0 W0 + b0) + 0.1
+outValue := (x0 + (σ(a0 Wu0 + bu0) ⊙ tanh(a0 Wv0 + bv0)) ⊙ a0) Wout + bout

@@ -39,7 +39,7 @@ def basis(c):
     d, de, oc, ns, nd = F[c]; return [1.0, d] + [max(0.0, d - k) for k in KN] + [de, oc, ns, nd]
 times = collections.defaultdict(dict)
 for c, r, m in zip(t.case, t.route, t.ms): times[c][r] = m
-def load_cases(p): return set(pd.read_csv(p).case) if p else None
+def load_cases(p): return {c.split(':')[0].split('@')[0] for c in pd.read_csv(p, usecols=['case']).case} if p else None      # the base cases of a split (cf.base)
 def fit(train_bases):
     tr = [c for c in times if cf.base[c] in train_bases and cf.dflops[c] <= a.small]
     byf = collections.defaultdict(list)

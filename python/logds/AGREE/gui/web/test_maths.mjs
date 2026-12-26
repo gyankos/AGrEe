@@ -1,0 +1,22 @@
+// node test_maths.mjs: which text of a line is drawn as a fraction or a matrix, and how LaTeX is taken over
+import assert from 'node:assert/strict'; import { bare, fractions, latex, matrix, outermost, pieces } from './maths.mjs';
+let n = 0; const ok = (name, f) => { f(); n++; console.log('ok', name); };
+const sides = s => outermost(fractions(s)).sort((a, b) => a.from - b.from).map(f => [s.slice(f.from, f.bar).trim(), s.slice(f.bar + 1, f.to).trim()]), show = l => l.map(p => p.text ?? (p.num ? `{${show(p.num)}|${show(p.den)}}` : p.sub ? `_${show(p.sub)}` : `^${show(p.sup)}`)).join('');
+const turned = s => { for (const c of latex(s).reverse()) s = s.slice(0, c.from) + c.insert + s.slice(c.to); return s; };
+ok('a quotient', () => assert.deepEqual(sides('y := x / 2'), [['x', '2']]));
+ok('sums end it', () => assert.deepEqual(sides('y := a + b / 2 - c'), [['b', '2']]));
+ok('products belong to the numerator, and end the denominator', () => assert.deepEqual(sides('y := a ⊙ b c / 2 · d'), [['a ⊙ b c', '2']]));
+ok('two quotients in a row', () => { assert.deepEqual(sides('y := a / 2 / 3'), [['a / 2', '3']]); assert.equal(show(pieces('a / 2 / 3')), '{{a|2}|3}'); });
+ok('brackets', () => { assert.deepEqual(sides('y := tanh((X W) / 2) + (a + b) / (2 · 3)'), [['(X W)', '2'], ['(a + b)', '(2 · 3)']]); assert.equal(show(pieces('(a + b) / (2 · 3)')), '{a + b|2 · 3}'); assert.equal(bare('(a) (b)'), '(a) (b)'); });
+ok('indices and calls', () => assert.deepEqual(sides('h[t] := (hs[t-1] W) / 4 + ReLU(A) / 2'), [['(hs[t-1] W)', '4'], ['ReLU(A)', '2']]));
+ok('a reduction is a factor', () => assert.deepEqual(sides('loss := Σ_{i,j} (y - z)² / 8'), [['Σ_{i,j} (y - z)²', '8']]));
+ok('an exponent sign is not a minus', () => assert.deepEqual(sides('y := x / 1e-3 - z'), [['x', '1e-3']]));
+ok('absolute values', () => { assert.deepEqual(sides('y := |a / 2| + |b| / 3'), [['a', '2'], ['|b|', '3']]); });
+ok('subscripts of operators', () => assert.deepEqual(sides('y := a ∧_P b / 2 >_{0.1} c'), [['b', '2']]));
+ok('if then else', () => assert.deepEqual(sides('y := if a > b / 2 then c / 2 else d / 3'), [['b', '2'], ['c', '2'], ['d', '3']]));
+ok('comments and strings', () => { assert.deepEqual(sides('y := x // a / b'), []); assert.deepEqual(sides('# a / b'), []); assert.deepEqual(sides('X(A; mode="a/b")'), []); });
+ok('unfinished text', () => { assert.deepEqual(sides('y := x /'), []); assert.deepEqual(sides('y := / 2'), []); assert.deepEqual(sides('y := (x / 2'), [['x', '2']]); });
+ok('matrices', () => { assert.deepEqual(matrix('par: M [2,2] := [1, -2.5; 3e-1, 4]').rows, [['1', '-2.5'], ['3e-1', '4']]); assert.equal(matrix('M [2,2] := [1, 2; 3]'), null); assert.equal(matrix('y[i,j] := [A]_{0}^{1}'), null); assert.equal(matrix('zero W [2,4]'), null); });
+ok('LaTeX fractions', () => { assert.equal(turned('y := \\frac{a + b}{2 c}'), 'y := (a + b) / (2 c)'); assert.equal(turned('y := \\frac{X W}{2}'), 'y := X W / 2'); assert.equal(turned('y := \\frac{\\frac{a}{2}}{3}'), 'y := a / 2 / 3'); assert.equal(turned('y := \\frac{a}{'), 'y := \\frac{a}{'); });
+ok('LaTeX matrices', () => assert.equal(turned('M := \\begin{bmatrix} 1 & 2 \\\\ 3 & 4 \\end{bmatrix}'), 'M := [1, 2; 3, 4]'));
+console.log(n, 'passed');

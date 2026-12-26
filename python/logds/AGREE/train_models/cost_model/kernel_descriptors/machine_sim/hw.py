@@ -10,6 +10,7 @@ import heapq
 import math
 import random
 from collections import OrderedDict, deque
+import itertools
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Dict, List, Optional, Tuple
@@ -571,6 +572,18 @@ class CorePipeline:
     store_ports: float = 0.0                     # stores per cycle (0: not a limit)
     issue_width: float = 0.0                     # micro-ops per cycle the front end / allocator delivers (0: not a limit)
     mispredict_penalty_cycles: float = 0.0       # cycles from the resolution of a mispredicted branch until the front end delivers correct-path work (0: branches are free)
+    port_map: Dict[str, Tuple[Tuple[str, ...], float]] = field(default_factory=dict)   # class (OpClass name, 'LOAD', 'STORE') -> (ports its operation may use, micro-ops on them). Classes naming the same port
+                                                 # COMPETE for it; each class keeps its own limit above. Empty: every class has its own units (no sharing).
+
+    def shared_port_cycles(self, it: "LoopIteration") -> float:
+        """cycles the busiest GROUP of ports needs: for every union U of the port sets in use, the micro-ops that can only run inside U, divided by |U| (the exact bound of an ideal scheduler)"""
+        need: Dict[frozenset, float] = {}
+        for k, n in itertools.chain(((c.name, v) for c, v in it.ops.items()), (('LOAD', it.loads), ('STORE', it.stores))):
+            e = self.port_map.get(k)
+            if e and n: s = frozenset(e[0]); need[s] = need.get(s, 0.0) + n * e[1]
+        unions = set()
+        for s in need: unions |= {s | u for u in unions} | {s}
+        return max((sum(v for s, v in need.items() if s <= u) / len(u) for u in unions), default=0.0)
 
     def port_cycles(self, it: "LoopIteration") -> float:
         """cycles the iteration needs at its busiest port / unit class, and its dependence chain at the class latencies"""
@@ -581,6 +594,7 @@ class CorePipeline:
         if self.load_ports > 0 and it.loads: c = max(c, it.loads / self.load_ports)
         if self.store_ports > 0 and it.stores: c = max(c, it.stores / self.store_ports)
         if self.op_latency and it.chain: c = max(c, sum(n * self.op_latency.get(k, 0.0) for k, n in it.chain.items()))
+        if self.port_map: c = max(c, self.shared_port_cycles(it))
         return c
 
     def execute_ops(self, fmas: int, nops: int = 0) -> float: return fmas / self.fma_units + nops / 4.0 + self.loop_overhead_cycles
@@ -594,7 +608,7 @@ class CorePipeline:
         nlev = len(mem.levels); bus = mem.dram.channel_queue; xfer = mem.dram.transfer_cycles(self.clock_ghz); bus_free = 0.0
         levs = mem.levels; lvx = [(L.line_size / L.serve_bytes_per_cycle) if L.serve_bytes_per_cycle > 0 else 0.0 for L in levs]; lvl_free = [0.0] * (len(levs) + 1); crowd = any(L.fills_per_set for L in levs); set_q: Dict[Tuple[int, int], List[float]] = {}
         banks = bool(mem.dram.bank_masks) and mem.dram.bank_busy_ns > 0; busy = mem.dram.bank_busy_ns * self.clock_ghz; bank_free: Dict[int, float] = {}; open_row: Dict[int, int] = {}
-        sbn = mem.stores.buffer_entries; sb = [0.0] * sbn; heapq.heapify(sb); sb_last = 0.0; sb_ord = mem.stores.drain_in_order; ports = bool(self.op_units or self.load_ports or self.store_ports or self.op_latency or self.issue_width)
+        sbn = mem.stores.buffer_entries; sb = [0.0] * sbn; heapq.heapify(sb); sb_last = 0.0; sb_ord = mem.stores.drain_in_order; ports = bool(self.op_units or self.load_ports or self.store_ports or self.op_latency or self.issue_width or self.port_map)
         for i, (it, rs) in enumerate(zip(iters, recs)):
             k = max(1, self.rob_entries // max(1, it.uops))
             if self.scheduler_entries and it.waiting_uops: k = max(1, min(k, self.scheduler_entries // it.waiting_uops))

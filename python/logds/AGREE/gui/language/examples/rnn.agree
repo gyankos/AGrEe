@@ -1,5 +1,5 @@
 program rnn:
-in: static x [T,m]; 
+in: sequence x [T,m] static target [h];
 par: rand with seed 3 scale 0.1 W [h,h]
      rand U [h,m]
      zero b [h];

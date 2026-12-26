@@ -16,8 +16,18 @@
 #include <nanobind/stl/variant.h>
 #include <nanobind/stl/vector.h>
 
+#include <cstdlib>
+#include <optional>
+#include <set>
+#include <sstream>
+
 #include "logds/AGREE/computation_graph/components/nodes/maths/dense_kernels.hpp"
+#include "logds/AGREE/computation_graph/components/nodes/ForeSum/einsum_engine.hpp"
 #include "logds/AGREE/grad_engine/config.hpp"
+#include "logds/AGREE/pipeline/model.hpp"
+#ifdef LOGDS_LANG
+#include "logds/AGREE/language/checks.hpp"
+#endif
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -130,12 +140,12 @@ void bind_backend(nb::module_& m) {
         .def("create_optimizer", [](Tape& t, const std::string& name, nb::kwargs kw) { return t.create_optimizer(name, to_optimizer_params(kw)); }, "name"_a, "kwargs"_a)
         .def("tensor_data", [=](Tape& t, const std::string& n) -> nb::object {
             auto& x = t.tensor(n);
-            return x.data ? nb::cast(to_np(x.data)) : nb::none();
+            return x.has_value() ? nb::cast(to_np(value_of(x))) : nb::none();
         }, "name"_a)
         .def("tensor_grad", [=](Tape& t, const std::string& n) -> nb::object {
             t.materialize_grads();  // lazily reset gradients become real zeros before they are read
             auto& x = t.tensor(n);
-            return x.grad ? nb::cast(to_np(x.grad)) : nb::none();
+            return x.has_grad() ? nb::cast(to_np(x.grad)) : nb::none();
         }, "name"_a)
         .def("set_tensor_data", [=](Tape& t, const std::string& n, nb::object a) { t.tensor(n).set_data(to_A(a)); }, "name"_a, "value"_a)
         .def("set_verbose", &Tape::set_verbose, "verbose"_a)
@@ -168,11 +178,128 @@ void bind_backend(nb::module_& m) {
           "shape"_a, "seed"_a = nb::none());
 }
 
+// ---- whole models: pipeline/model.hpp as it is (load, hyperparameters, fit, weights, call), over the std tensor, dense or sparse -------------------------------------------------------------
+// logds.AGREE.pipeline.model is the thin Python face of these classes; nothing of their behaviour is written a second time there.
+namespace pl = logds::AGREE::pipeline;
+template <class T> using In = nb::ndarray<const T, nb::c_contig, nb::device::cpu>;
+nb::object numpy_of(const std::vector<float>& x, const IntShape& sh) {
+    auto* v = new std::vector<float>(x); std::vector<std::size_t> dims(sh.begin(), sh.end());
+    nb::capsule owner(v, [](void* p) noexcept { delete static_cast<std::vector<float>*>(p); });
+    return nb::cast(Out(v->data(), dims.size(), dims.data(), owner));
+}
+nb::list shape_list(const Shape& s) { nb::list l; for (auto& d : s) std::visit([&](const auto& x) { l.append(nb::cast(x)); }, d); return l; }
+nb::list shape_list(const IntShape& s) { nb::list l; for (auto d : s) l.append(nb::cast(d)); return l; }
+nb::object from_param(const ParamValue& v) { return std::visit([](const auto& x) { return nb::cast(x); }, v.variant()); }
+
+pl::Hyperparameters to_hyper(const nb::dict& d) {
+    pl::Hyperparameters h;
+    for (auto [g, values] : d) for (auto [k, v] : nb::cast<nb::dict>(values)) h[nb::cast<std::string>(g)][nb::cast<std::string>(k)] = to_param(v);
+    return h;
+}
+
+void bind_model(nb::module_& m) {
+    nb::class_<pl::StdTensor>(m, "Tensor")
+        .def_prop_ro("shape", [](const pl::StdTensor& t) { nb::list l = shape_list(pl::shape_of(t)); return nb::tuple(l); })
+        .def_prop_ro("is_sparse", [](const pl::StdTensor& t) { return pl::is_sparse(t); })
+        .def("numpy", [](const pl::StdTensor& t) { return numpy_of(pl::cells_of(t), pl::shape_of(t)); }, "the dense cells (a copy)")
+        .def("coo", [](const pl::StdTensor& t) -> nb::object {      // (coords: nonzeros x rank, values) of a sparse tensor
+            if (!pl::is_sparse(t)) return nb::none();
+            const coo::Coo& c = *t.cache->pinned; const std::size_t n = c.nnz(), r = c.dims.size();      // the stored cells, read from the tensor itself
+            auto* co = new std::vector<std::int64_t>(); auto* va = new std::vector<float>(); co->reserve(n * r); va->reserve(n);
+            for (std::size_t j = 0; j < n; ++j) { const auto at = c.coords_of(j); co->insert(co->end(), at.begin(), at.end()); va->push_back(c.val[j]); }
+            const std::size_t dims[2] = {va->size(), r}, one[1] = {va->size()};
+            nb::capsule oc(co, [](void* p) noexcept { delete static_cast<std::vector<std::int64_t>*>(p); }), ov(va, [](void* p) noexcept { delete static_cast<std::vector<float>*>(p); });
+            return nb::make_tuple(nb::ndarray<nb::numpy, std::int64_t>(co->data(), 2, dims, oc), Out(va->data(), 1, one, ov));
+        });
+    m.def("dense_tensor", [](In<float> a) { IntShape sh; for (std::size_t i = 0; i < a.ndim(); ++i) sh.push_back(static_cast<std::int64_t>(a.shape(i))); return pl::dense(sh, std::vector<float>(a.data(), a.data() + a.size())); }, "cells"_a);
+    m.def("sparse_tensor", [](In<std::int64_t> coords, In<float> values, const std::vector<std::int64_t>& shape) {
+        if (coords.ndim() != 2 || coords.shape(1) != shape.size() || coords.shape(0) != values.size()) throw std::invalid_argument("a sparse tensor needs one row of coordinates per value, one column per axis");
+        return pl::sparse(shape, std::vector<std::int64_t>(coords.data(), coords.data() + coords.size()), std::vector<float>(values.data(), values.data() + values.size()));
+    }, "coords"_a, "values"_a, "shape"_a);
+    m.def("load_tensor", &pl::load_tensor, "path"_a, "rank"_a = 2);
+
+    nb::class_<pl::Results>(m, "Results")
+        .def("__getitem__", [](const pl::Results& r, const std::string& n) { try { return r[n]; } catch (const std::out_of_range& e) { throw nb::key_error(e.what()); } })
+        .def("keys", [](const pl::Results& r) { std::vector<std::string> k; for (auto& [n, _] : r.outputs()) k.push_back(n); return k; })
+        .def("__contains__", [](const pl::Results& r, const std::string& n) { return r.outputs().count(n) > 0; });
+
+    nb::class_<pl::Fitted>(m, "Fitted")
+        .def_prop_ro("weights", [](const pl::Fitted& f) { return f.weights.all(); })
+        .def_prop_ro("step", [](const pl::Fitted& f) { return f.summary.step; })
+        .def_prop_ro("stopped", [](const pl::Fitted& f) { return f.summary.stopped; })
+        .def_prop_ro("ms_per_step", [](const pl::Fitted& f) { return f.summary.ms_per_step; })
+        .def_prop_ro("routes", [](const pl::Fitted& f) { return f.summary.routes; })
+        .def_prop_ro("log", [](const pl::Fitted& f) { return f.summary.log; })
+        .def_prop_ro("outputs", &pl::Fitted::outputs)
+        .def("call", [](const pl::Fitted& f, const pl::Tensors& in, const pl::Sizes_& sizes) { nb::gil_scoped_release free; return f(in, sizes); }, "inputs"_a, "sizes"_a)
+        .def("save_weights", &pl::Fitted::save_weights, "path"_a);
+
+    nb::class_<pl::Model>(m, "Model")
+        .def("__init__", [](pl::Model* self, const std::shared_ptr<ModelConfig>& c, const std::string& folder, const std::string& engine, std::optional<bool> jit) {
+            new (self) pl::Model(std::make_shared<ModelConfig>(*c), pl::LoadOptions{.checkpoint_folder = folder, .engine = engine, .jit = jit}); }, "config"_a, "checkpoint_folder"_a = "", "engine"_a = "", "jit"_a = nb::none())
+        .def_prop_rw("hyperparameters", [](const pl::Model& s) { nb::dict d; for (auto& [g, values] : s.hyperparameters) { nb::dict x; for (auto& [k, v] : values) x[k.c_str()] = from_param(v); d[g.c_str()] = x; } return d; },
+                     [](pl::Model& s, const nb::dict& d) { s.hyperparameters = to_hyper(d); })
+        .def("set", [](pl::Model& s, const std::string& n, nb::handle v) { s.set(n, to_param(v)); }, "name"_a, "value"_a)
+        .def("set_size", &pl::Model::set_size, "name"_a, "value"_a)
+        .def("size_names", &pl::Model::size_names)
+        .def_prop_ro("name", [](const pl::Model& s) { return s.config().name; })
+        .def_prop_ro("inputs", [](const pl::Model& s) { nb::dict d; for (auto& i : s.config().inputs) d[i.name.c_str()] = shape_list(i.shape); return d; })
+        .def_prop_ro("parameters", [](const pl::Model& s) { nb::dict d; for (auto& p : s.config().parameters) d[p.name.c_str()] = shape_list(p.declared.empty() ? to_shape(p.shape) : p.declared); return d; })
+        .def_prop_ro("states", [](const pl::Model& s) { nb::dict d; for (auto& p : s.config().states) d[p.name.c_str()] = shape_list(p.declared.empty() ? to_shape(p.shape) : p.declared); return d; })
+        .def_prop_ro("operations", [](const pl::Model& s) { nb::list l; for (auto& o : s.config().operations) l.append(nb::make_tuple(o.name, o.type, o.inputs)); return l; })
+        .def_prop_ro("outputs", [](const pl::Model& s) { return s.config().outputs; })
+        .def_prop_ro("checkpoint_folder", &pl::Model::checkpoint_folder)
+        .def("to_yaml", [](const pl::Model& s) { return s.config().to_yaml(); })
+        .def("fit", [](const pl::Model& s, const pl::Tensors& data, const pl::Sizes_& sizes, const nb::object& on_step) {
+            pl::Observer observer;
+            if (!on_step.is_none()) observer = [&](const pl::StepInfo& i) {
+                nb::gil_scoped_acquire gil; nb::dict v, n;
+                for (auto& [k, x] : i.losses) v[k.c_str()] = x; for (auto& [k, x] : i.norms) n[k.c_str()] = x;
+                nb::object go = on_step(i.step, v, n, i.tracked); return !(nb::isinstance<nb::bool_>(go) && !nb::cast<bool>(go));
+            };
+            bool interrupted = false;      // Ctrl-C: the training ends in order (the checkpoint is written), then KeyboardInterrupt is raised
+            auto stop = [&] { nb::gil_scoped_acquire gil; if (PyErr_CheckSignals()) { PyErr_Clear(); interrupted = true; } return interrupted; };
+            std::optional<pl::Fitted> f;
+            { nb::gil_scoped_release free; f = s.fit(data, sizes, observer, stop); }
+            if (interrupted) { PyErr_SetNone(PyExc_KeyboardInterrupt); throw nb::python_error(); }
+            return std::move(*f);
+        }, "data"_a, "sizes"_a, "on_step"_a = nb::none())
+        .def("load_weights", &pl::Model::load_weights, "path"_a);
+
+    nb::class_<pl::Ide>(m, "Ide")
+        .def_ro("url", &pl::Ide::url)
+        .def("wait", [](pl::Ide& i) { nb::gil_scoped_release free; i.wait(); })
+        .def("stop", &pl::Ide::stop);
+    m.def("ide_on_browser", [](pl::Model& model, const std::string& ip, int port, const std::string& python, const std::string& server, const std::string& service, bool open) {
+        return pl::ide_on_browser(model, ip, port, pl::IdeOptions{python, server, service, open});
+    }, "model"_a, "ip"_a, "port"_a, "python"_a, "server"_a, "service"_a, "open"_a);
+
+    m.def("from_yaml", [](const std::string& text) { return ModelConfig::from_yaml(text, Sizes::WithTheData); }, "text"_a);
+    m.def("from_yaml_file", [](const std::string& path) { return ModelConfig::from_file(path, Sizes::WithTheData); }, "path"_a);
+    nb::class_<ModelConfig>(m, "ModelConfig").def("to_yaml", &ModelConfig::to_yaml);
+#ifdef LOGDS_LANG
+    auto diagnostics = [](const std::vector<lang::Diagnostic>& ds) { nb::list l; for (auto& d : ds) l.append(nb::make_tuple(d.line, d.column, d.message, d.node)); return l; };
+    m.def("compile_program", [=](const std::string& text) {       // -> (configuration or None, diagnostics)
+        auto p = lang::compile(text, {}, Sizes::WithTheData); std::vector<lang::Diagnostic> d = p.diagnostics;
+        if (p.ok()) d = lang::check(*p.config, p.lines);
+        return nb::make_tuple(d.empty() && p.config ? nb::cast(p.config) : nb::none(), diagnostics(d));
+    }, "text"_a);
+    m.def("check_model", [=](const ModelConfig& c) { return diagnostics(lang::check(c)); }, "model"_a);
+    m.def("to_program", [](const std::string& yaml) {                                                                // -> (source, warnings, renamed)
+        ModelConfig x = *ModelConfig::from_yaml(yaml, Sizes::WithTheData); auto names = lang::camel_names(x); lang::fold_names(x); lang::sort_operations(x); auto e = lang::to_program(x); return nb::make_tuple(e.source, e.warnings, names);
+    }, "yaml"_a);
+    m.attr("has_language") = true;
+#else
+    m.attr("has_language") = false;      // built without submodules/antlr4: YAML models only
+#endif
+}
+
 }  // namespace
 
 NB_MODULE(_core, m) {
     m.doc() = "logds.AGREE C++ engine (tape autodiff on a Lemon DAG, 43 operators, 8 losses, 7 optimisers, JIT fusion)";
     m.def("available_backends", [] { return available_backends(); });
+    bind_model(m);
     bind_backend<StdBackend>(m);
     bind_backend<NumCppBackend>(m);
     m.def("set_threads", [](int n) { logds::AGREE::kernels::set_threads(n); }, "n"_a, "threads of the std / NumCpp backends (OpenMP + BLAS), no effect on the torch backend");

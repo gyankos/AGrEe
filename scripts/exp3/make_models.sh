@@ -4,6 +4,7 @@
 #   env: PYTHON (analysis python: numpy pandas scikit-learn torch), TRAIN_CORE=1 (never the timing core)
 # Writes: models.txt est.csv experts.bin (+ experts.txt with EXPERTS_TEXT=1) student_fwd.txt student_bwd.txt gateway.txt gateway_bwd.txt  (+ logs). Resumable: finished files are kept.
 set -euo pipefail
+export PYTHONPATH="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/python${PYTHONPATH:+:$PYTHONPATH}"   # the logds package of this checkout (no install needed)
 TAB=${1:?table.csv (work/table.csv of run_1bc.sh prep)}; OUT=${2:?model_dir}; BUILD=${3:?build_dir}
 HERE=$(cd "$(dirname "$0")" && pwd); S=$(cd "$HERE/.." && pwd); PY=${PYTHON:-python3}; C=${TRAIN_CORE:-1}; TR="$BUILD/tune_routes"; mkdir -p "$OUT"
 run() { local out=$1; shift; [ -s "$out" ] && { echo "have $(basename "$out")"; return; }; echo "make $(basename "$out")"; taskset -c "$C" "$@"; [ -s "$out" ] || { echo "FAILED: $out" >&2; exit 1; }; }

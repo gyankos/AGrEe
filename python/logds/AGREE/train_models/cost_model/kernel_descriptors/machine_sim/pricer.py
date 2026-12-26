@@ -55,11 +55,11 @@ class Pricer:
         for o in ops:
             for k, v in o.counts.items(): counts[k] = counts.get(k, 0) + v
             for k, v in o.chain.items(): chain[k] = chain.get(k, 0) + v
-        loads = sum(a.count * max(1, a.lanes) for a in acc if a.kind is AccessKind.LOAD); stores = sum(a.count for a in acc if a.kind in (AccessKind.STORE, AccessKind.NT_STORE))
+        loads = sum(a.count * (a.lanes or max(1, self.vb // 4)) for a in acc if a.kind is AccessKind.LOAD); stores = sum(a.count for a in acc if a.kind in (AccessKind.STORE, AccessKind.NT_STORE))
         nb = sum(ev(b.count, env) for b in brs); t_br = sum(ev(b.count, env) * ev(b.rate, env) for b in brs) * self.C.get('mispredict_penalty_ns', 0.0)
         t_ops = self._ops_ns(counts, chain, sum(counts.values()) + loads + stores + nb + 2, loads, stores); t_mem = 0.0; fault_pages = ev(lp.first_touch_pages, env) / max(trips, 1.0)
         for a in acc:
-            n_el = a.count * max(1, a.lanes); size = self.vb if a.vector else 4; byts = n_el * size; lvl = resident.get(a.array, steady_level)
+            n_el = a.count * (a.lanes or max(1, self.vb // 4)); size = self.vb if a.vector else 4; byts = n_el * size; lvl = resident.get(a.array, steady_level)
             if a.cls is ArrayClass.INDIRECT: lvl = min(3, max(lvl, self.level_of((ev(a.extent, env) if a.extent else arr_bytes.get(a.array, 0) / 4) * 4))) if not steady or a.array not in resident else lvl
             stride_b = int(ev(a.stride, env, 1.0)) * 4 if a.cls is ArrayClass.STRIDED else size
             distinct = a.cls is ArrayClass.INDIRECT or (a.cls is ArrayClass.STRIDED and stride_b >= self.line)

@@ -1,0 +1,4 @@
+program exp1dbatched:
+in: static X [Bb,I,K];
+par: zero D [Bb,K,J];
+outValue := Σ_k X[b,i,k] D[b,k,j]

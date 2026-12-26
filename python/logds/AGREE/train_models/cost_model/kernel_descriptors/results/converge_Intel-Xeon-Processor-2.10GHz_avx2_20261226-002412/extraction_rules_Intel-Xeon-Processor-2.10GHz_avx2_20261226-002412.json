@@ -1,0 +1,11 @@
+{
+ "rules": {
+  "register_arrays": true,
+  "outer_loops": true,
+  "random_runs": true
+ },
+ "selected_by": "converge.py",
+ "created": "20261226-002412",
+ "machine": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+ "adopted": false
+}

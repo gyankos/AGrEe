@@ -10,11 +10,13 @@ cmake .. -DCMAKE_BUILD_TYPE=Release   -DLOGDS_BLAS=MKL -DLOGDS_MKL=ON   -DLOGDS_
 
 ```{bash}
 SHIELD=1 GOVERNOR=1 PY_VARIANTS=eager,script,compile scripts/exp3/run_exp1.sh build_intel/ exp1_out_v2
-python scripts/make_manifest.py exp1_out/experiments/
-python scripts/plot_exp1.py exp1_out_v2/all.csv  --manifest exp1_out_v2/experiments/manifest_sizes.csv --out exp1_2r
-python scripts/profile_exp1.py --build build_intel \
-  --experiments exp1_out_v2/experiments --case L4_H128_B8192 --cpu 6 --out exp1_out_v2/analysis
 
+# run_exp1.sh already writes the reports and figures to exp1_out_v2/analysis/. To redo only the figure, or to profile one case:
+export PYTHONPATH=$PWD/python
+python -m logds.AGREE.data_gen.make_manifest exp1_out_v2/experiments --out exp1_out_v2/experiments/manifest_sizes.csv
+python -m logds.AGREE.experiments.exp1a.reports.plot_exp1 exp1_out_v2/all.csv --manifest exp1_out_v2/experiments/manifest_sizes.csv --out exp1_2r
+python -m logds.AGREE.experiments.exp1a.reports.profile_exp1 --build build_intel \
+  --experiments exp1_out_v2/experiments --case L4_H128_B8192 --cpu 6 --out exp1_out_v2/analysis
 ```
 
 ## 2b. Running experiment 2
@@ -23,7 +25,7 @@ First, run the training data for fitting the predictive models for ForSum:
 
 ```{bash}
 SHIELD=1 GOVERNOR=1 WORKLOAD=thin scripts/exp3/run_table.sh wl_thin build table 3 3 5
-HIELD=1 GOVERNOR=1   scripts/exp3/run_python.sh wl_thin py_thin 3 3
+SHIELD=1 GOVERNOR=1   scripts/exp3/run_python.sh wl_thin py_thin 3 3
 
 # 1) C++ route table (about 2 h per session); never run it at the same time as the Python timings
 SHIELD=1 GOVERNOR=1 WL_DIR=wl_thin TABLE_DIR=table \

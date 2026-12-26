@@ -1,14 +1,14 @@
 program mm:
-in: static A [i,j] static B [j,k];
+in: static A [i,j] static B [j,k] static a [i] static b [i];
 Y[i,k] := Σ_j A[i,j] B[j,k]
 Z := Σ_{i,j} A[i,j]
 M := max_i A[i,j]
 P := A ⊙ A + 2 · A - 1
-Q := A[j,i]
+Q[j,i] := A[i,j]
 S := A[0; 1:3]
 G := A > 0.5
 H := G ∧_P (A < 0.2) ∨_G ¬G
-W := if G then A else B
+W := if G then A else P
 F := ∀_i (A[i,j] > 0)
 X := EinsteinSum(A, B; equation="ij,jk->ik", engine="auto")
 C := [A]_{-1}^{1}
