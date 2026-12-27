@@ -29,3 +29,5 @@ _skbuild/
 
 # the built page of the editor is versioned: running it needs no Node
 !python/logds/AGREE/gui/web/dist/
+hw_results/
+BUILD-*/
