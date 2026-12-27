@@ -49,14 +49,22 @@ def parameters(constants):
     return P, src
 
 
+def component(hp, name):
+    return {'pwc': hp.mem.mmu.pwc, 'prefetcher': hp.mem.prefetcher, 'mmu': hp.mem.mmu, 'mshrs': hp.mem.mshrs, 'os': hp.os_mm, 'core': hp.core, 'dram': hp.mem.dram, 'stores': hp.mem.stores, 'mem': hp.mem,
+            'l1': hp.mem.l1_data, 'l2': hp.mem.l2_unified, 'llc': hp.mem.llc}[name]
+
+
 def platform_from_constants(path, **overrides):
-    constants = json.load(open(path)); P, src = parameters(constants); nested = {k: v for k, v in overrides.items() if '.' in k}; P.update({k: v for k, v in overrides.items() if '.' not in k})
+    """`structure` of the constants file ({component.attribute: value}: the architectural alternatives converge.py chose on this machine) is applied first, `overrides` after it"""
+    constants = json.load(open(path)); P, src = parameters(constants); overrides = {**(constants.get('structure') or {}), **overrides}; nested = {k: v for k, v in overrides.items() if '.' in k}; P.update({k: v for k, v in overrides.items() if '.' not in k})
     hp = generic_platform(**P)
     for k, v in nested.items():
-        comp, attr = k.split('.', 1); obj = {'pwc': hp.mem.mmu.pwc, 'prefetcher': hp.mem.prefetcher, 'mmu': hp.mem.mmu, 'mshrs': hp.mem.mshrs, 'os': hp.os_mm, 'core': hp.core, 'dram': hp.mem.dram, 'stores': hp.mem.stores, 'mem': hp.mem}[comp]
+        comp, attr = k.split('.', 1); obj = component(hp, comp)
+        if obj is None: continue
         old = getattr(obj, attr)
         if isinstance(old, Enum) and isinstance(v, str): v = type(old)[v.upper()]
         setattr(obj, attr, v)
+        if attr == 'replacement': obj.__post_init__()          # the level's (still empty) sets are made again with the policy
     return hp, {**P, **nested}, src
 
 

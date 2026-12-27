@@ -73,16 +73,32 @@ class FramePolicy(Enum):
     CONTIGUOUS_RUNS = 2   # first-touch allocation: page vpn gets frame(vpn - 1) + 1 with probability `contiguity` (measured from /proc/self/pagemap), else a random frame
 
 
+class Replacement(Enum):
+    """which line of a full set leaves"""
+    LRU = 0           # the least recently used
+    FIFO = 1          # the oldest resident: a hit does not renew it
+    BIT_PLRU = 2      # one "recently used" bit per way (a pseudo-LRU): the first way without it leaves; when every way has it, all but the last used lose it
+    SRRIP = 3         # 2-bit re-reference prediction (Jaleel et al., ISCA 2010): a new line is expected late (2), a hit line soon (0); a line predicted 3 leaves, ageing all until there is one
+
+
+class Inclusion(Enum):
+    """what the last cache level holds relative to the levels above it"""
+    NINE = 0          # non-inclusive non-exclusive: a demand fill enters every level, an eviction stays local
+    INCLUSIVE = 1     # a line leaving the last level leaves the upper levels too (back-invalidation)
+    VICTIM = 2        # the last level is filled by the lines the level above evicts, not by demand fills or prefetches (the non-inclusive L3 of Intel server cores)
+
+
 # ----------------------------------------------------------------------------------------------------------------------------------------------------------------
-# elementary state: set-associative LRU
+# elementary state: set-associative
 # ----------------------------------------------------------------------------------------------------------------------------------------------------------------
 class SetAssocLRU:
-    def __init__(self, entries: int, ways: int, index: "IndexHash" = None):
+    def __init__(self, entries: int, ways: int, index: "IndexHash" = None, policy: "Replacement" = None):
         """capacity `entries`, nominal associativity `ways`. Hardware indexes by address BITS: the number of sets is a power of two (floor of entries / ways); a capacity that is not a power of
         two (an effective LLC of 11.8 MB) is kept by adjusting the ways per set, so that regular strides alias exactly as they do with bit indexing."""
         entries = max(1, int(entries)); nominal = max(1, int(ways)); self.num_sets = 1 << max(0, (max(1, entries // nominal)).bit_length() - 1)
         self.ways = max(1, round(entries / self.num_sets)); self.sets = [OrderedDict() for _ in range(self.num_sets)]
         self.xor_fold = index is IndexHash.XOR_FOLD; self.bits = self.num_sets.bit_length() - 1
+        self.policy = Replacement.LRU if policy is None else policy          # a set is an OrderedDict tag -> policy state (FIFO: unused, BIT_PLRU: the bit, SRRIP: the prediction)
 
     def _set(self, i: int) -> OrderedDict:
         if self.xor_fold: i ^= i >> self.bits
@@ -90,15 +106,39 @@ class SetAssocLRU:
 
     def contains(self, set_idx: int, tag: int) -> bool:
         s = self._set(set_idx)
-        if tag in s: s.move_to_end(tag); return True
-        return False
+        if tag not in s: return False
+        self._touch(s, tag); return True
+
+    def _touch(self, s: OrderedDict, tag: int) -> None:
+        p = self.policy
+        if p is Replacement.LRU: s.move_to_end(tag)
+        elif p is Replacement.SRRIP: s[tag] = 0
+        elif p is Replacement.BIT_PLRU:
+            s[tag] = 1
+            if len(s) >= self.ways and all(s.values()):
+                for t in s: s[t] = 0
+                s[tag] = 1
+
+    def _victim(self, s: OrderedDict) -> int:
+        p = self.policy
+        if p is Replacement.BIT_PLRU: return next((t for t, v in s.items() if not v), next(iter(s)))
+        if p is Replacement.SRRIP:
+            age = 3 - max(s.values())
+            if age > 0:
+                for t in s: s[t] += age
+            return next(t for t, v in s.items() if v >= 3)
+        return next(iter(s))          # LRU: the order is the use order; FIFO: the insertion order
+
+    def remove(self, set_idx: int, tag: int) -> None: self._set(set_idx).pop(tag, None)
 
     def insert(self, set_idx: int, tag: int) -> Optional[int]:
         """installs the tag; returns the tag it evicted (None: nothing)"""
         s = self._set(set_idx); victim = None
-        if tag in s: s.move_to_end(tag); return None
-        if len(s) >= self.ways: victim = s.popitem(last=False)[0]          # evict the true least recently used
-        s[tag] = True; return victim
+        if tag in s: self._touch(s, tag); return None
+        if len(s) >= self.ways: victim = self._victim(s); del s[victim]
+        if self.policy is Replacement.SRRIP: s[tag] = 2
+        else: s[tag] = 1; self._touch(s, tag) if self.policy is Replacement.BIT_PLRU else None
+        return victim
 
     def access(self, set_idx: int, tag: int) -> bool:
         hit = self.contains(set_idx, tag)
@@ -254,7 +294,8 @@ class CacheLevel:
     has_4k_aliasing: bool = False
     alias_penalty_cycles: float = 5.0
     store_window: int = 8                    # recent stores whose 4 KiB offset a younger load can falsely match
-    def __post_init__(self): self.store = SetAssocLRU(self.size_bytes // self.line_size, self.associativity); self._stores = deque(maxlen=self.store_window)
+    replacement: Replacement = Replacement.LRU
+    def __post_init__(self): self.store = SetAssocLRU(self.size_bytes // self.line_size, self.associativity, policy=self.replacement); self._stores = deque(maxlen=self.store_window)
 
     def _key(self, vaddr: int, paddr: int) -> Tuple[int, int]:
         return ((vaddr if self.is_vipt else paddr) // self.line_size) % self.store.num_sets, paddr // self.line_size
@@ -313,6 +354,7 @@ class Prefetcher:
     distance: int = 4
     boundary_bytes: int = 4096
     trains_on_stores: bool = False       # the engines also train on, and prefetch for, store (read-for-ownership) streams (the L2 streamer does on Intel); False: stores are demand misses only
+    adjacent_line: bool = False          # a demand access also brings the other line of its aligned 128-byte pair (the spatial prefetcher of Intel's L2)
     max_stride_bytes: Optional[int] = None      # largest stride the stride engine follows (None: unlimited; 0: stride engine off)
     def __post_init__(self): self._stride: "OrderedDict[int, list]" = OrderedDict(); self._stream: "OrderedDict[int, list]" = OrderedDict(); self.issued = 0
 
@@ -326,9 +368,10 @@ class Prefetcher:
 
     def observe_and_prefetch(self, desc: GatherDescriptor, mmu: VirtualMemoryMMU, l2: CacheLevel) -> List[int]:
         out: List[int] = []; ls = l2.line_size
-        if not (self.stream_enabled or self.stride_enabled) or (desc.writes and not self.trains_on_stores) or desc.access_kind is AccessKind.PREFETCH: return out
+        if not (self.stream_enabled or self.stride_enabled or self.adjacent_line) or (desc.writes and not self.trains_on_stores) or desc.access_kind is AccessKind.PREFETCH: return out
         for a in desc.addresses():
             line = a // ls
+            if self.adjacent_line: out.append((line ^ 1) * ls)
             if self.stride_enabled:
                 e = self._table(self._stride, desc.stream)
                 if e[0] is not None:
@@ -419,6 +462,7 @@ class MemorySubsystem:
     clock_ghz: float = 3.0                                              # set by HardwarePlatform from the core
     stores: StorePath = field(default_factory=StorePath)
     sw_prefetch_level: Optional[int] = None                             # first cache level a software prefetch fills (0 = L1); None: software prefetches are ignored
+    llc_inclusion: Inclusion = Inclusion.NINE
     def __post_init__(self): self.dram_lines = 0; self.dram_line_cycles = 0.0; self._recent = deque(maxlen=max(2, self.mshrs.max_entries)); self._dirty: set = set(); self._wb = 0; self.dram_writes = 0; self._pf: Dict[int, int] = {}
 
     @property
@@ -487,6 +531,12 @@ class MemorySubsystem:
     def _fill(self, i: int, vaddr: int, paddr: int) -> None:
         """fills level i; a dirty line that leaves the last level is written back (StorePath.writeback: counted in `_wb`, charged to the next access record)"""
         lv = self.levels; v = lv[i].fill(vaddr, paddr)
+        if v is not None and len(lv) > 1:
+            if self.llc_inclusion is Inclusion.INCLUSIVE and i == len(lv) - 1:          # back-invalidation (the upper levels' set of a physical line: their index bits lie in the page offset)
+                a = v * lv[i].line_size
+                for u in lv[:i]: u.store.remove(*u._key(a, a))
+            elif self.llc_inclusion is Inclusion.VICTIM and i == len(lv) - 2:          # the evicted line moves down into the last level
+                a = v * lv[i].line_size; self._fill(i + 1, a, a)
         if i == len(lv) - 1 and v is not None and v in self._dirty: self._dirty.discard(v); self._wb += 1; self.dram_writes += 1; self.dram_lines += 1
         elif v is not None and v in self._dirty and self.stores.writeback: self._pf[i + 1] = self._pf.get(i + 1, 0) + 1          # a dirty victim moves down one level: it occupies that level's channel
 
@@ -495,7 +545,9 @@ class MemorySubsystem:
         lv = self.levels; hit = len(lv)
         for i in range(start, len(lv)):
             if lv[i].contains(vaddr, paddr): hit = i; break
-        for i in range(start, hit): self._fill(i, vaddr, paddr)
+        victim = self.llc_inclusion is Inclusion.VICTIM and len(lv) > 1
+        if victim and start <= hit == len(lv) - 1: lv[hit].store.remove(*lv[hit]._key(vaddr, paddr))          # it moves up: one copy
+        for i in range(start, min(hit, len(lv) - 1) if victim else hit): self._fill(i, vaddr, paddr)
         if hit == len(lv): self.dram_lines += 1
         return hit, self.level_cycles(hit)
 
@@ -527,7 +579,7 @@ class MemorySubsystem:
                     if lv[i].contains(a, pa): src = i; break
                 if src == len(lv): self.dram_lines += 1
                 if src > 1: self._pf[src] = self._pf.get(src, 0) + 1                    # a line already in the prefetch target (L2) moves nowhere
-                for i in range(1, len(self.levels)): self._fill(i, a, pa)
+                for i in range(1, len(self.levels) - (self.llc_inclusion is Inclusion.VICTIM)): self._fill(i, a, pa)
             if recs and self._pf: recs[-1].pf_src = tuple(self._pf.items()); self._pf = {}
         if recs and self._pf: recs[-1].pf_src = tuple(self._pf.items()) + recs[-1].pf_src; self._pf = {}          # lines moved between levels by this access's fills (prefetched lines, dirty victims)
         return recs

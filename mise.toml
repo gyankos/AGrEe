@@ -198,7 +198,7 @@ fi
 """
 
 [tasks.hw]
-description = "Run the hardware fitting experiments: mise run hw [calibrate] [validate] [pair] [cachecheck] [converge]  (HW_QUICK=1 for a short check)"
+description = "Run the hardware fitting experiments: mise run hw [calibrate] [validate] [pair] [adapt] [cachecheck] [converge]  (HW_QUICK=1 for a short check)"
 depends = ["deps-hw", "build:hw", "build:dynamorio"]
 # timings are always taken with the core isolated (SHIELD) and at the performance governor (GOVERNOR); these win over the shell's variables
 env = { BUILD_DIR = "BUILD-hw", SHIELD = "1", GOVERNOR = "1" }
@@ -208,6 +208,12 @@ raw = true
 run = '''
 if [ "${SHIELD:-0}" = 1 ] || [ "${GOVERNOR:-0}" = 1 ]; then sudo -v; fi
 python scripts/toolchain.py run -- python scripts/hw_experiments.py'''
+
+[tasks.adapt]
+description = "Adapt the simulator to this computer on the results of the last 'mise run hw': nothing is probed or timed again, no sudo: mise run adapt"
+depends = ["deps-hw"]
+env = { BUILD_DIR = "BUILD-hw", SHIELD = "0", GOVERNOR = "0" }
+run = "python scripts/hw_experiments.py adapt"
 
 # ---- only for developing the editor (DEPENDENCIES.md section 4) ----
 [tasks.unshield]
