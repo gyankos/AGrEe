@@ -1,3 +1,4 @@
+import math
 """Probe-call programs: what a kernel does, as a tree of basic operations whose parameters are expressions in the DATA INPUTS (sizes, strides, extents, rates), not numbers.
    Program = arrays (name -> bytes expr) + a declared start State + a tree
    Loop(trips, body)        one iteration = the body's basic operations; trips and every parameter are expressions evaluated with the data-input environment `env`
@@ -77,6 +78,7 @@ class State:
     resident: Tuple[Tuple[str, int, bool], ...] = ()     # (array, first level that holds it (0 = L1), dirty)
     pollute: float = 0.0                                 # fraction of every level filled with unrelated lines
     pollute_dirty: float = 0.0                           # of which dirty
+    repeated: bool = False                               # the call was already made (the probe's warm-up): what one call touches is resident where it fits
 
 
 @dataclass
@@ -168,6 +170,49 @@ def instantiate(loop: Loop, env, base: Dict[str, int], arrays: Dict[str, str], e
     return its, trips
 
 
+def footprint(loops, env, arrays: Dict[str, str], elem=4, vector_bytes=32, line=64) -> float:
+    """bytes of distinct cache lines ONE call touches, from the access patterns at `env` (not the arrays' declared sizes: a call may reach a small part of a large array)"""
+    touched: Dict[str, float] = {}
+    for loop in loops:
+        trips = ev(loop.trips, env)
+        if trips < 1: continue
+        for a in loop.body:
+            if not isinstance(a, Access): continue
+            step = vector_bytes if a.vector else elem; n = trips * a.count * max(1, a.lanes or vector_bytes // elem); span = ev(arrays.get(a.array, '0'), env)
+            if a.cls is ArrayClass.INDIRECT:
+                lines = max(1.0, (ev(a.extent, env) * elem if a.extent else span or (1 << 22)) / line); b = lines * -math.expm1(-n / lines) * line
+            elif a.run and span >= 2 * a.run * elem:
+                rows = span / (a.run * elem); b = rows * -math.expm1(-n * step / (a.run * elem) / rows) * a.run * elem
+            elif a.cls is ArrayClass.STRIDED: b = n * min(line, max(step, abs(ev(a.stride, env, 1.0)) * elem))
+            else: b = n * step
+            touched[a.array] = max(touched.get(a.array, 0.0), min(b, span) if span else b)          # several passes over one array touch it once
+    return sum(touched.values())
+
+
+def leaf_loops(node):
+    if isinstance(node, Loop): yield node
+    elif isinstance(node, Seq):
+        for c in node.children: yield from leaf_loops(c)
+    elif isinstance(node, Repeat): yield from leaf_loops(node.child)
+
+
+def resident_level(hp: HardwarePlatform, nbytes: float) -> Optional[int]:
+    """the first cache level that keeps `nbytes` of lines from one call to the next (None: none; a set that does not fit is evicted before it comes round again)"""
+    for i, l in enumerate(hp.mem.levels):
+        if nbytes <= 0.9 * l.size_bytes: return i
+    return None
+
+
+def warm_start(hp: HardwarePlatform, its: list, level: Optional[int]) -> None:
+    """the lines and translations of the timed iterations, as the previous identical call left them"""
+    if level is None: return
+    ls = hp.mem.l1_data.line_size; seen: Dict[int, None] = {}
+    for it in its:
+        for g in it.gathers:
+            for ln in g.lines(ls): seen[ln] = None
+    for ln in seen: hp.mem.preload(ln * ls, ls, level)
+
+
 def apply_state(hp: HardwarePlatform, prog: Program, env, base: Dict[str, int], elem=4) -> None:
     """declared state -> the machine: flush, then the resident arrays, then the pollution (default: empty caches)"""
     hp.mem.flush()
@@ -180,10 +225,14 @@ def apply_state(hp: HardwarePlatform, prog: Program, env, base: Dict[str, int], 
 def simulate(prog: Program, hp: HardwarePlatform, env, elem=4, vector_bytes=32, max_iterations=20000, seed=1, steady=False) -> SimResult:
     """the program on the machine from its declared state. A Loop of `trips` iterations costs (cycles per simulated iteration) x trips; a Seq adds; a Repeat runs the child from the declared
     state once and from the state it left for the other repeats. steady=True: every Loop is replayed once before it is timed (a benchmark that calls the same loop repeatedly)."""
-    base = layout(prog); apply_state(hp, prog, env, base, elem); loops: List[Tuple[str, float, float]] = []
+    base = layout(prog); apply_state(hp, prog, env, base, elem); loops: List[Tuple[str, float, float]] = []; made = {}
+    if prog.state.repeated:                  # only the lines that are timed are put in place, at the level where everything ONE call touches still fits
+        level = resident_level(hp, footprint(leaf_loops(prog.root), env, prog.arrays, elem, vector_bytes))
+        for n in leaf_loops(prog.root):
+            made[id(n)] = instantiate(n, env, base, prog.arrays, elem, vector_bytes, max_iterations, seed); warm_start(hp, made[id(n)][0], level)
     def run(n) -> float:
         if isinstance(n, Loop):
-            its, trips = instantiate(n, env, base, prog.arrays, elem, vector_bytes, max_iterations, seed)
+            its, trips = made.get(id(n)) or instantiate(n, env, base, prog.arrays, elem, vector_bytes, max_iterations, seed)
             if not its: return 0.0
             c = hp.run_loop(its, warm=steady); loops.append((n.label, c, trips)); return c * trips
         if isinstance(n, Seq): return sum(run(c) for c in n.children)

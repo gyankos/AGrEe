@@ -7,16 +7,17 @@ gap of the program is written next to the case in the export.
 usage: pair_hw.py --probe BUILD/probe_kernel_cost --constants machine_constants.json [--out DIR] [--reps K] [--quick] [--kernels a,b] [--measured pairing.json]
   --measured  reuse the measured times of an earlier export (re-predict only: after a change to hw.py, the lowering or the constants)
 Writes DIR/pairing_<processor>_<vector width>_<start of the run>.json (schema agree.pairing/1), .csv and .log (export_names.py)."""
-import argparse, contextlib, csv, json, math, os, subprocess, sys, tempfile, time
+import argparse, contextlib, csv, dataclasses, json, math, os, subprocess, sys, tempfile, time
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(HERE, 'machine_sim', 'portable'))
 import build_machine as bm
 import export_names as xn
+import static_sizes
 import timing_core as tc
 from features import evaluate
 from probe_cases import BASE, GRIDS, cases
-from machine_sim.hw import AccessKind
+from machine_sim.hw import AccessKind, PROBE_PROTOCOL
 from machine_sim.lowering import loop_to_probe_loop
-from machine_sim.probecalls import Access, ArrayClass, Program, Seq, State, simulate
+from machine_sim.probecalls import Access, ArrayClass, Program, Seq, State, footprint, leaf_loops, simulate
 from machine_sim.pricer import Pricer
 
 REPO = HERE
@@ -25,7 +26,7 @@ KERNELS = os.path.join(REPO, 'src', 'computation_graph', 'components', 'nodes', 
 NOT_INLINED = 'callee is not inlined'
 
 
-def part(fn, env, calls=1, note=None): return dict(fn=fn, env=env, calls=calls, note=note)
+def part(fn, env, calls=1, note=None, when=None): return dict(fn=fn, env=env, calls=calls, note=note, when=when or {})      # when: condition text -> how often it holds for the DATA of this case
 
 
 def bindings(kernel, a, L):
@@ -41,7 +42,10 @@ def bindings(kernel, a, L):
         return [part('tspmm/tspmm_simd.cpp::Axpy', dict(N=N), calls=R, note='l1_workspace calls Axpy once per batch entry')], dict(x=C * N * 4, y=C * N * 4), ['the R calls sweep x and y in order instead of R random rows', 'the gather of W back to the output is not in the program']
     if kernel == 'dot_blocked':
         nnz, n, rows, share = a[:4]
-        return [part('sddmm/sddmm_simd.cpp::DotRowsBlocked', dict(nnz=nnz, n=n))], dict(A=rows * n * 4, B=rows * n * 4, offA=nnz * 8, offB=nnz * 8, out=nnz * 4), ['all paths (blocked and one-cell) are priced, whatever the run length', f'DotOneBlk: {NOT_INLINED}']
+        alone = 1.0 if share < 4 else 0.0          # the probe shares an A row between `share` consecutive cells: below 4 every group takes the one-cell path, a callee
+        parts = [part('sddmm/sddmm_simd.cpp::DotRowsBlocked', dict(nnz=nnz, n=n), when={'offA[e+1]!=oa||offA[e+2]!=oa||offA[e+3]!=oa': alone})]
+        if alone: parts.append(part('sddmm/sddmm_simd.cpp::DotOneBlk', dict(n=n), calls=nnz, note='one call per cell'))
+        return parts, dict(A=rows * n * 4, B=rows * n * 4, a=rows * n * 4, b=rows * n * 4, offA=nnz * 8, offB=nnz * 8, out=nnz * 4), []   # a, b: the callees' pointers into A, B
     if kernel == 'dot_cells':
         nnz, n, W = a[:3]
         return [part('sddmm/sddmm_simd.cpp::DotCellsVec', dict(nnz=nnz, n=n, sA=W, sB=W))], dict(A=n * W * 4, B=n * W * 4, offA=nnz * 8, offB=nnz * 8, out=nnz * 4), []
@@ -52,9 +56,9 @@ def bindings(kernel, a, L):
         m, S, B, ny = a[:4]
         return [part('dense/dense_fused_simd.cpp::StarBwdRS', dict(S=S, B=B, m=m, ny=ny, r_s0=1))], dict(r=m * S * B * 4, g=S * 4, v=ny * 4, out=S * B * ny * 4), ['r_s0 bound to 1 (row sums contiguous)']
     if kernel == 'chain_tile':
-        A, B, C, D = a[:4]
-        return [part('dense/dense_fused_simd.cpp::ChainRows', dict(B=B, C=C, D=D, R=4, NV=2, cw=min(2 * L, C), ldx=B, t_s0=2 * L, t_s1=1, acc_s0=2, acc_s1=1), calls=A // 4, note='chain_tile calls ChainRows once per 4 rows')], \
-               dict(X=A * B * 4, W1=B * C * 4, W2=C * D * 4, Y=A * D * 4), ['the walker records few of the FMAs of ChainRows (register arrays acc[r][v]): arithmetic is undercounted', 'the zero-skip is not expressed']
+        A, B, C, D = a[:4]; z = a[4] / 100 if len(a) > 4 else 0.0                # share of X entries that are 0 (the zero-skip)
+        return [part('dense/dense_fused_simd.cpp::ChainRows', dict(B=B, C=C, D=D, R=4, NV=2, cw=min(2 * L, C), ldx=B, t_s0=2 * L, t_s1=1, acc_s0=2, acc_s1=1), calls=A // 4, note='chain_tile calls ChainRows once per 4 rows', when={'x!=0.f': 1 - z, '!any': z ** 4})], \
+               dict(X=A * B * 4, W1=B * C * 4, W2=C * D * 4, Y=A * D * 4), ['the walker records few of the FMAs of ChainRows (register arrays acc[r][v]): arithmetic is undercounted']
     raise KeyError(kernel)
 
 
@@ -66,7 +70,7 @@ def symbols_missing(node, env):
     return bad
 
 
-RULES = ('register_arrays', 'outer_loops', 'random_runs')
+RULES = ('register_arrays', 'outer_loops')
 RULES_FILE = os.path.join(HERE, 'extraction_rules.json')
 
 
@@ -78,7 +82,7 @@ def load_rules(path=RULES_FILE):
 def random_runs(kernel, a):
     """a property of the DATA of a probe case (probe_kernel_cost's generators), not of the source: which arrays are read in contiguous runs that start at random rows -> {array: elements per run}"""
     if kernel == 'dot_rows': return dict(B=a[1], **({'A': a[1]} if len(a) > 3 and a[3] == 1 else {}))
-    if kernel == 'dot_blocked': return dict(B=a[1])
+    if kernel == 'dot_blocked': return dict(B=a[1], b=a[1])
     if kernel == 'csc': return dict(G=a[2], **({'val': 1} if len(a) > 4 and a[4] == 1 else {}))
     if kernel == 'axpy': return dict(x=a[1], y=a[1])
     return {}
@@ -89,7 +93,7 @@ def own_work(l): return any(v for o in (l.get('array_ops') or {}).values() for v
 
 def build(desc, kernel, a, L, rules=None):
     """-> (Program, env, loop provenance, notes) from the descriptors; every loop carries its own symbol values (two functions may name different things alike)"""
-    parts, arrays, notes = bindings(kernel, a, L); nodes, prov, notes = [], [], list(notes); rules = rules or {}; runs = random_runs(kernel, a) if rules.get('random_runs') else {}
+    parts, arrays, notes = bindings(kernel, a, L); nodes, prov, notes = [], [], list(notes); rules = rules or {}; runs = random_runs(kernel, a)         # how the probe's data are laid out: the simulated addresses follow it
     if runs: notes = [n for n in notes if 'random' not in n]
     for p in parts:
         d = desc.get(p['fn'])
@@ -99,7 +103,9 @@ def build(desc, kernel, a, L, rules=None):
         for l in [x for x in d.get('loops', []) if x.get('leaf') or (rules.get('outer_loops') and own_work(x))]:
             node = loop_to_probe_loop(l, (), notes); bad = symbols_missing(node, env)
             if bad: notes.append(f"{p['fn']} loop {l['id']} left out: unbound symbol in {', '.join(bad)}"); continue
-            trips = evaluate(node.trips, env) * p['calls']
+            n, taken = static_sizes.trips(d, l, env, p['when'])                  # exact count at these sizes; branch arms they rule out run 0 times
+            trips = (n if n is not None else evaluate(node.trips, env) * taken) * p['calls']
+            if trips <= 0: continue
             if rules.get('register_arrays'): node.body = [x for x in node.body if not isinstance(x, Access) or x.array in pointers]      # a local array of vectors is a set of registers
             for x in node.body:
                 if isinstance(x, Access) and x.array in runs: x.cls, x.run, x.stride, x.extent = ArrayClass.UNIT, int(runs[x.array]), '1', None
@@ -116,13 +122,13 @@ def build(desc, kernel, a, L, rules=None):
 
 
 def declared_state(prog, C):
-    """what the previous identical call left (the probe reports the minimum of repeated calls): the arrays resident at the smallest level holding all of them, else the last level full of this kernel's own lines"""
+    """what the previous identical call left (PROBE_PROTOCOL warms up before it times): what ONE call touches is resident at the smallest level holding it, else the last level is full of this kernel's own lines"""
     written = {x.array for n in prog.root.children for x in n.body if isinstance(x, Access) and x.kind is not AccessKind.LOAD}
-    ws = sum(float(v) for v in prog.arrays.values())
+    ws = footprint(leaf_loops(prog.root), {}, prog.arrays, vector_bytes=int(C.get('vector_bytes', 32))); repeated = PROBE_PROTOCOL.warmup_calls > 0
     for lvl, key in enumerate(('l1_size_bytes', 'l2_size_bytes', 'llc_size_bytes')):
         size = max(C.get(key, 0), C.get('llc_effective_bytes', 0)) if lvl == 2 else C.get(key, 0)
-        if ws <= 0.9 * size: return State(resident=tuple((a, lvl, a in written) for a in prog.arrays)), ('L1', 'L2', 'LLC')[lvl]
-    return State(pollute=1.0, pollute_dirty=0.5 if written else 0.0), 'DRAM'
+        if ws <= 0.9 * size: return State(resident=tuple((a, lvl, a in written) for a in prog.arrays), repeated=repeated), ('L1', 'L2', 'LLC')[lvl]
+    return State(pollute=1.0, pollute_dirty=0.5 if written else 0.0, repeated=repeated), 'DRAM'
 
 
 def all_cases(quick, only):
@@ -139,7 +145,7 @@ def measure(probe, core, base, a, reps):
     ts = []
     for _ in range(reps):
         cmd = [*tc.prefix(core), probe, base] + [str(x) for x in a] + (['x'] if base == 'outer' else [])
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=600, env={**os.environ, **PROBE_PROTOCOL.env})
         if r.returncode:                  # both streams: a library that gives up (oneMKL's FATAL ERROR, for one) says why on stdout
             said = ' | '.join(l.strip() for l in (r.stdout + '\n' + r.stderr).splitlines() if l.strip() and not l.startswith(('array ', 'sketch ', 'rowlen ', 'blockeq ')))
             raise RuntimeError(f"exit {r.returncode}: {said[-600:] or 'no output'}\n    command: {' '.join(cmd)}")
@@ -219,7 +225,7 @@ def main():
         text = lambda m: f"median |err| {100 * m['median_abs_err']:5.1f}%, predicted/measured {m['median_ratio']:5.2f}, within 2x {100 * m['within_2x']:3.0f}%" if m['n'] else 'no prediction'
         say(f"{n:14s} n={max(h['n'], p['n']):3d}  hw.py: {text(h)}   pricer: {text(p)}")
     meta = dict(schema='agree.pairing/1', created=time.strftime('%Y-%m-%dT%H:%M:%S%z', time.localtime(started)), duration_s=round(time.time() - started, 1), timed_on=timed_on, predicted_on=xn.cpu_model(), constants_file=os.path.abspath(a.constants), machine=K.get('meta'), constants={k: dict(value=v['value'], prov=v.get('prov')) for k, v in K['constants'].items()},
-                probe=a.probe, rules=rules, reps=a.reps, core=core, measured_from=a.measured, vector_bytes=vb, quick=a.quick)
+                probe=a.probe, rules=rules, reps=a.reps, protocol=dataclasses.asdict(PROBE_PROTOCOL), core=core, measured_from=a.measured, vector_bytes=vb, quick=a.quick)
     json.dump(dict(meta, summary=summ, cases=rows), open(out('json'), 'w'), indent=1)
     with open(out('csv'), 'w', newline='') as f:
         w = csv.writer(f); w.writerow(['kernel', 'args', 'level', 'measured_ns', 'hw_ns', 'pricer_ns', 'hw_over_measured', 'pricer_over_measured', 'error', 'notes'])

@@ -70,11 +70,14 @@ template <class T> struct HugeAlloc {
 };
 template <class F> static double min_ns(F f) {
     if (const char* c = std::getenv("LOGDS_PROBE_CALLS")) { for (int i = 0, n = std::atoi(c); i < n; ++i) f(); return 0.0; }       // trace mode (callgrind / DynamoRIO): exactly N calls, no timing
-    f(); f();
+    // the timing protocol is defined by the simulated machine (machine_sim/hw.py, ProbeProtocol), which passes it here; the defaults are the same, for runs by hand
+    const auto knob = [](const char* name, double v) { const char* c = std::getenv(name); return c ? std::atof(c) : v; };
+    const int warmup = int(knob("LOGDS_PROBE_WARMUP", 2)), trials = std::max(1, int(knob("LOGDS_PROBE_TRIALS", 9))); const double trial_ns = knob("LOGDS_PROBE_MIN_TRIAL_NS", 2e6);
+    for (int i = 0; i < warmup; ++i) f();
     // a trial must last >= 2 ms (hypervisor / timer jitter dominates below ~50 us): short calls are repeated k times inside one trial and the trial is divided by k
     const auto c0 = Clock::now(); f(); const double one = std::max(1.0, std::chrono::duration<double, std::nano>(Clock::now() - c0).count());
-    const int k = int(std::clamp(2e6 / one, 1.0, 4096.0)); double best = 1e30;
-    for (int i = 0; i < 9; ++i) { const auto t0 = Clock::now(); for (int j = 0; j < k; ++j) f(); const auto t1 = Clock::now(); best = std::min(best, std::chrono::duration<double, std::nano>(t1 - t0).count() / k); }
+    const int k = int(std::clamp(trial_ns / one, 1.0, 4096.0)); double best = 1e30;
+    for (int i = 0; i < trials; ++i) { const auto t0 = Clock::now(); for (int j = 0; j < k; ++j) f(); const auto t1 = Clock::now(); best = std::min(best, std::chrono::duration<double, std::nano>(t1 - t0).count() / k); }
     return best;
 }
 static std::vector<float, HugeAlloc<float>> rnd(std::size_t n, std::mt19937& g) { std::vector<float, HugeAlloc<float>> v(n); std::uniform_real_distribution<float> u(-1.f, 1.f); for (auto& x : v) x = u(g); return v; }

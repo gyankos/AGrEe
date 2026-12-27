@@ -455,6 +455,16 @@ def analyse_function(fn, file):
                 c_ = strip(cn); c_ = strip(c_.child_by_field_name('value')) if c_ is not None and c_.type == 'condition_clause' and c_.child_by_field_name('value') is not None else c_
                 inside = lambda a_, b_: b_ is not None and a_.start_byte >= b_.start_byte and a_.end_byte <= b_.end_byte
                 if c_ is not None and (inside(L['_node'], cons) or inside(L['_node'], alt)): L['cond'].append((norm(txt(c_)), 'then' if inside(L['_node'], cons) else 'else'))
+            if par.type == 'compound_statement':              # an earlier `if (c) { ...; continue; }` (or break / return) of the same block: what follows it is the other arm
+                for sib in par.named_children:
+                    if sib.start_byte >= nd.start_byte: break
+                    if sib.type != 'if_statement' or sib.child_by_field_name('alternative') is not None: continue
+                    cons = sib.child_by_field_name('consequence'); last = cons
+                    while last is not None and last.type == 'compound_statement':
+                        kids = [k for k in last.named_children if k.type != 'comment']; last = kids[-1] if kids else None
+                    if last is None or last.type not in ('continue_statement', 'break_statement', 'return_statement'): continue
+                    c_ = strip(sib.child_by_field_name('condition')); c_ = strip(c_.child_by_field_name('value')) if c_ is not None and c_.type == 'condition_clause' and c_.child_by_field_name('value') is not None else c_
+                    if c_ is not None: L['cond'].append((norm(txt(c_)), 'else'))
             nd = par
     for L in loops:                                           # carried loops: empty init, the same variable driven by an earlier sibling loop
         if L['kind'] == 'for' and L['var'] and not L['init']:

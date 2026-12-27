@@ -233,6 +233,16 @@ hp = generic_platform(); its = [LoopIteration([g(i * 64)], 0.0, 3, 0) for i in r
 cold = hp.run_loop(its, warm=False); warm = generic_platform().run_loop(its, warm=True, warmup=cv.warm_up({i: False for i in range(4000)}))
 check('the previous call, as its lines in order of last use, leaves data that fits resident', warm < cold / 3, f'{warm:.1f} vs {cold:.1f} cycles')
 
+# ---- sizes known: what runs, and what the previous call left -----------------------------------------------------------------------------------------------------------------------------------
+import static_sizes
+_d = dict(loops=[dict(id=0, parent=None, var='c0', bound='C', step='K', trips_exact='((C)+(K)-1)//(K)', cond=[]),
+                 dict(id=1, parent=0, var='j', bound='cw', step='1', trips_exact='((C)+(K)-1)//(K)*(cw)', cond=[('cw==K', 'else')]),
+                 dict(id=2, parent=None, var='e', bound='n', step='1', trips_exact='(n)', cond=[('x!=0', 'then')])], locals=dict(cw='std::min<std::size_t>(K,C-c0)'))
+check('static sizes: the ragged arm never runs when the chunks divide the length, once (at its own width) when they do not', static_sizes.trips(_d, _d['loops'][1], dict(C=64, K=16, cw=16))[0] == 0 and static_sizes.trips(_d, _d['loops'][1], dict(C=70, K=16, cw=16))[0] == 6)
+check('static sizes: a condition on the data is left alone unless the case says how often it holds', static_sizes.trips(_d, _d['loops'][2], dict(n=10))[0] == 10 and static_sizes.trips(_d, _d['loops'][2], dict(n=10), {'x!=0': 0.5})[0] == 5)
+_pr = lambda rep: Program(Loop('(4096)', [Access('x', ArrayClass.UNIT)]), arrays={'x': str(4096 * 32)}, state=State(repeated=rep))
+check('a repeated call finds what one call touches where it fits; a first call does not', simulate(_pr(True), generic_platform(), {}).cycles < 0.7 * simulate(_pr(False), generic_platform(), {}).cycles)
+
 # ---- the infrastructure carries no machine-specific rule: every optional mechanism is OFF in the classes themselves; a machine switches it on in its wiring (calibrated constants) ----------
 from machine_sim.hw import DRAMController, PageWalkCache, DramSpacingModel, IndexHash, TLB
 _d = DRAMController(); _m = MSHRFile(8); _p = PageWalkCache(); _c = CacheLevel.__dataclass_fields__['fills_per_set'].default if 'CacheLevel' in globals() else 0

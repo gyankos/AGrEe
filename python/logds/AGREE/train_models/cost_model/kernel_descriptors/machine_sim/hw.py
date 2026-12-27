@@ -88,6 +88,21 @@ class Inclusion(Enum):
     VICTIM = 2        # the last level is filled by the lines the level above evicts, not by demand fills or prefetches (the non-inclusive L3 of Intel server cores)
 
 
+@dataclass(frozen=True)
+class ProbeProtocol:
+    """how a kernel case is TIMED: the one definition that the probe program and the simulated machine both follow (pair_hw.measure passes it to probe_kernel_cost, probecalls.simulate
+    starts from the state it leaves)"""
+    warmup_calls: int = 2           # identical calls before the first timed one
+    trials: int = 9                 # timed trials; the fastest is reported
+    min_trial_ns: float = 2e6       # a short call is repeated inside a trial until the trial lasts this long
+
+    @property
+    def env(self) -> Dict[str, str]: return dict(LOGDS_PROBE_WARMUP=str(self.warmup_calls), LOGDS_PROBE_TRIALS=str(self.trials), LOGDS_PROBE_MIN_TRIAL_NS=f'{self.min_trial_ns:.0f}')
+
+
+PROBE_PROTOCOL = ProbeProtocol()
+
+
 # ----------------------------------------------------------------------------------------------------------------------------------------------------------------
 # elementary state: set-associative
 # ----------------------------------------------------------------------------------------------------------------------------------------------------------------

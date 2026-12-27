@@ -59,6 +59,8 @@ After `pair`, the `adapt` stage fits the simulator to the computer on the result
 
 `mise run hw` and `mise run gui` always time with the core isolated (`SHIELD=1`) and at the `performance` governor (`GOVERNOR=1`): they ask for the `sudo` password once, at the start, and keep the ticket alive (as `scripts/exp3/run_table.sh`). This needs `sudo` and systemd with cgroup v2 (or the `cpuset` package). To time without them, remove the two variables from the task in `mise.toml`: setting them in the shell has no effect. If a run is killed hard and the system stays confined to fewer cores, `mise run unshield` gives the machine back (a reboot does too).
 
+The probe and the simulator measure the same thing. `ProbeProtocol` in `machine_sim/hw.py` says how a case is timed (two warm-up calls, the fastest of nine trials): `probe_kernel_cost` receives it through `LOGDS_PROBE_*`, and every prediction starts from the caches that warm-up leaves. Loop counts and branches follow from the case's arguments (`static_sizes.py`), and so does the layout of the probe's data (`pair_hw.random_runs`).
+
 It ends by printing the archive to report: `hw_results/hw_<processor>_<date>-<time>.tar.gz`.
 
 The tests can be run as follows:

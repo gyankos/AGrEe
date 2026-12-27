@@ -393,13 +393,7 @@ def main():
                 if s < best - 0.003: say(f'  round {rnd} extraction: rule {r} ON, train |log err| {best:.3f} -> {s:.3f}'); rules[r] = True; best = s; rep.update(t); changed.append(r)
                 continue
             e = extraction({**rules, r: True})
-            if r == 'random_runs': continue                   # changes addresses, not counts: judged below, against the replay
             if e < e_ext - 1e-3: say(f'  round {rnd} extraction: rule {r} ON, count mismatch {e_ext:.3f} -> {e:.3f}'); rules[r] = True; e_ext = e; changed.append(r)
-        if traced and not rules['random_runs']:               # locality: judged by program against REPLAY (both in the simulator on the same constants), never against the measured time
-            json.dump(K_now, open(tmp, 'w'))
-            gap = lambda rl: sum(lerr(max(p, 1e-9), rep[i]) for i, p in enumerate(program_ns(tmp, rl))) / len(chosen)
-            g0 = gap(rules); g1 = gap({**rules, 'random_runs': True})
-            if g1 < g0 - 1e-3: say(f'  round {rnd} extraction: rule random_runs ON, program/replay gap {g0:.3f} -> {g1:.3f}'); rules['random_runs'] = True; changed.append('random_runs')
         for key, values in STRUCTURE.items():                  # ---- structure before constants, so that a measured number is not moved to make up for a wrong mechanism; the best alternative of each choice
             now = current(K_now, key); tries = []
             say(f'  round {rnd} structure: trying {key} (now {now})')
