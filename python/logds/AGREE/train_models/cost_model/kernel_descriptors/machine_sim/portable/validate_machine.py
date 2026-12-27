@@ -73,7 +73,10 @@ def main():
     K = json.load(open(a.constants))
     if a.replay: return body(a, ov, K, None, json.load(open(a.replay)))     # simulator only: the real times come from an earlier report of the same machine
     core_arg = a.core if a.core is not None else K['meta'].get('core', 0)
-    sys.path.insert(0, HERE); from pinning import pinned
+    sys.path.insert(0, HERE); from pinning import pinned, tc
+    if a.core is None and str(core_arg) != 'auto' and tc.bench_cores().wait_usable([int(core_arg)]):
+        print(f'WARNING: cpu {core_arg}, where the constants were calibrated, cannot be used now: choosing another'); core_arg = 'auto'
+        os.environ.pop('LOGDS_TIMING_CPU', None)
     with pinned(core_arg, a.shield, a.governor) as pin: body(a, ov, K, pin)
 
 

@@ -45,7 +45,7 @@ def _pinned(core_arg, shield):
     bc = tc.bench_cores(); explicit = core_arg not in (None, 'auto')
     core = int(tc.cpu(core_arg)); sibs = bc.siblings_of([core])
     how = 'given' if explicit else ('$LOGDS_TIMING_CPU' if os.environ.get('LOGDS_TIMING_CPU') else 'bench_cores.rank')
-    if core not in os.sched_getaffinity(0): raise SystemExit(f'cpu {core} is not in the allowed set {sorted(os.sched_getaffinity(0))}')
+    if bc.wait_usable([core]): raise SystemExit(f'cpu {core} cannot be used (allowed now: {sorted(c for c in bc.online_cpus() if bc.usable(c))}). A shield left over from a killed run? mise run unshield')
     os.environ['LOGDS_PROBE_CPU'] = str(core)                      # exec_prefix passes LOGDS_* through the sudo / systemd-run scope
     before = os.environ.get('SHIELD')
     if shield:
