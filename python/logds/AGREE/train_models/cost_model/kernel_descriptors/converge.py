@@ -126,10 +126,11 @@ def trace_events(probe, argv, drrun):
 def trace(probe, base, args, code, width=32, drrun=None):
     """One call of the kernel, traced -> (instructions of the timed windows, lines of the call, number of instructions, (load bytes, store bytes, FP instructions)). Read as a stream, so memory
     does not grow with the kernel. `lines`: every cache line the call touches -> was it written, in the order of LAST use: replaying it leaves an LRU cache as the whole previous call would."""
-    starts, ends, ins = code; kept = {}; lines = {}; every = 1; window = -1; part = None; cur = None; n = lb = sb = fp = 0; size = WINDOW * CHUNK
+    starts, ends, ins = code; kept = {}; lines = {}; every = 1; window = -1; part = None; cur = None; n = lb = sb = fp = 0; size = WINDOW * CHUNK; seen = 0; low = high = None      # seen, low, high: only to say what was there when no instruction is the kernel's
     with trace_events(probe, [base] + [str(x) for x in args] + (['x'] if base == 'outer' else []), drrun) as (events, loaded_at):
         for kind, a, sz in events:
             if kind == 'I':
+                if not n: seen += 1; low = a if low is None or a < low else low; high = a if high is None or a > high else high
                 off = a - loaded_at; k = bisect.bisect_right(starts, off) - 1
                 if k < 0 or off >= ends[k]: cur = None; continue
                 cur = []
@@ -145,7 +146,8 @@ def trace(probe, base, args, code, width=32, drrun=None):
                 if kind in 'LM': lb += sz
                 if kind in 'SM': sb += sz
                 for line in range(a // LINE, (a + sz - 1) // LINE + 1): lines[line] = lines.pop(line, False) or wrote
-    if not n: raise RuntimeError('no kernel instruction in the trace (dispatch target or load address differs)')
+    if not n: raise RuntimeError(f'no kernel instruction in the trace (dispatch target or load address differs): {base} {args}, {seen} instructions traced'
+                               + (f' at {low:#x}..{high:#x}' if seen else '') + f'; the kernel was expected at {loaded_at + starts[0]:#x}..{loaded_at + max(ends):#x}')
     return [item for i in sorted(kept) for item in kept[i]], lines, n, (lb, sb, fp)
 
 
