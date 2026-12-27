@@ -25,6 +25,27 @@ import converge  # noqa: E402
 QUIET_MINUTES = float(os.environ.get('HW_QUIET_MINUTES', '5'))
 
 
+def sudo_for_the_whole_run():
+    """SHIELD=1 / GOVERNOR=1 need sudo again and again, hours apart, and no stage can ask for a password: check now, and keep the ticket alive"""
+    wanted = [v for v in ('SHIELD', 'GOVERNOR') if os.environ.get(v) == '1']
+    if not wanted:
+        return
+    ask = lambda *a: subprocess.run(['sudo', '-n', *a], stdin=subprocess.DEVNULL, capture_output=True).returncode == 0
+    if not ask('true'):
+        names = ' and '.join(f'{v}=1' for v in wanted)
+        sys.exit(f'{names}: sudo would ask for a password in the middle of the run.\n'
+                 f'  either   {" ".join(f"{v}=0" for v in wanted)} mise run hw        (jobs stay pinned to one core, without the isolation)\n'
+                 f'  or       sudo -v && mise run hw    (in the same terminal)')
+    print(f'{" ".join(wanted)}: using sudo, kept alive until the run ends', flush=True)
+
+    def keep():
+        while True:
+            time.sleep(60)
+            ask('-v')
+
+    threading.Thread(target=keep, daemon=True).start()
+
+
 def processes(root):
     """'pid state cpu-seconds command' of `root` and its descendants (Linux /proc); state: R running, S sleeping, D waiting for the disk / kernel, T stopped"""
     procs = {}
@@ -87,12 +108,13 @@ def main():
         if not (build / exe).exists(): sys.exit(f'{build / exe} is missing: mise run build:hw')
     model = xn.slug(xn.cpu_model()); base = Path(os.environ.get('HW_OUT') or ROOT / 'hw_results')
     quick = ['--quick'] if os.environ.get('HW_QUICK', '0') == '1' else []
+    sudo_for_the_whole_run()
     old = newest(base, f'hw_{model}_*[0-9]') if base.is_dir() else None
     out = old if old and stages != list(STAGES) else base / f'hw_{model}_{xn.stamp()}'
     out.mkdir(parents=True, exist_ok=True)
     info = dict(cpu=xn.cpu_model(), kernel=platform.release(), commit=first_line(['git', '-C', str(ROOT), 'rev-parse', 'HEAD']), compiler=compiler_of(build),
                 compiler_version=first_line([compiler_of(build), '--version']), python=platform.python_version(), valgrind=first_line(['valgrind', '--version']), dynamorio=first_line([converge.find_drrun(), '-version']) if converge.find_drrun() else 'not found',
-                llvm_mca=shutil.which('llvm-mca') or 'not found', quick=bool(quick), perf_core=os.environ.get('CPU', 'auto'))
+                llvm_mca=shutil.which('llvm-mca') or 'not found', quick=bool(quick), perf_core=os.environ.get('CPU', 'auto'), shield=os.environ.get('SHIELD', '0'), governor=os.environ.get('GOVERNOR', '0'))
     (out / 'environment.txt').write_text(''.join(f'{k}: {v}\n' for k, v in info.items()))
     constants = lambda: newest(out, f'machine_constants_{model}_*[0-9].json')
     status = {}

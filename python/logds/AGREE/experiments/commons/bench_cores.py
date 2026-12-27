@@ -30,6 +30,10 @@ from logds.AGREE.experiments.commons import select_cores as sc
 SPIN = ("import time,sys\nend=time.perf_counter()+float(sys.argv[1]);t=time.perf_counter();n=0;x=1\n"
         "while time.perf_counter()<end:\n    for _ in range(20000): x=(x*1103515245+12345)&0x7fffffff\n    n+=1\nprint(n/(time.perf_counter()-t))\n")
 
+def sudo():
+    """`sudo`, allowed to ask for a password only when there is a terminal on stdin: inside a task runner or a pipe the prompt stops the whole job (state T) instead of being seen"""
+    return ['sudo'] if sys.stdin is not None and sys.stdin.isatty() else ['sudo', '-n']
+
 def sysfs(cpu, name):
     try: return float(open(f'/sys/devices/system/cpu/cpu{cpu}/cpufreq/{name}').read()) / 1000.0     # kHz -> MHz
     except (OSError, ValueError): return 0.0
@@ -100,17 +104,17 @@ def shield(sibs, governor=False):
     if governor:
         for c in sibs:
             p = f'/sys/devices/system/cpu/cpu{c}/cpufreq/scaling_governor'
-            if os.path.exists(p) and subprocess.run(['sudo', 'tee', p], input='performance', text=True, capture_output=True).returncode != 0: print(f'warning: cannot set the governor of cpu{c}', file=sys.stderr)
+            if os.path.exists(p) and subprocess.run([*sudo(), 'tee', p], input='performance', text=True, capture_output=True).returncode != 0: print(f'warning: cannot set the governor of cpu{c}', file=sys.stderr)
     if backend() == 'systemd':
         rest = [c for c in online_cpus() if c not in set(sibs)]
         if not rest: sys.exit('shield: no cpu left for the rest of the system')
         for u in SYSTEMD_UNITS:
-            cmd = ['sudo', 'systemctl', 'set-property', '--runtime', u, f'AllowedCPUs={_cpulist(rest)}']; r = subprocess.run(cmd)
+            cmd = [*sudo(), 'systemctl', 'set-property', '--runtime', u, f'AllowedCPUs={_cpulist(rest)}']; r = subprocess.run(cmd)
             if r.returncode != 0:
                 release(); sys.exit(f"{' '.join(cmd)} failed (exit {r.returncode}): needs systemd >= 244 on cgroup v2 with the cpuset controller. Rerun with SHIELD=0 (jobs stay pinned, the SMT siblings stay idle).")
         return
     need('cset')
-    cmd = ['sudo', 'cset', 'shield', '-c', _cpulist(sibs), '-k', 'on']; r = subprocess.run(cmd)
+    cmd = [*sudo(), 'cset', 'shield', '-c', _cpulist(sibs), '-k', 'on']; r = subprocess.run(cmd)
     if r.returncode != 0:
         v2 = os.path.exists('/sys/fs/cgroup/cgroup.controllers')
         sys.exit(f"{' '.join(cmd)} failed (exit {r.returncode}).{' This machine uses cgroup v2, which the old cpuset/cset tool does not support: SHIELD_BACKEND=systemd.' if v2 else ''}\n"
@@ -118,8 +122,8 @@ def shield(sibs, governor=False):
 
 def release():
     if backend() == 'systemd':
-        for u in SYSTEMD_UNITS: subprocess.run(['sudo', 'systemctl', 'set-property', '--runtime', u, 'AllowedCPUs='], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    else: subprocess.run(['sudo', 'cset', 'shield', '-r'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for u in SYSTEMD_UNITS: subprocess.run([*sudo(), 'systemctl', 'set-property', '--runtime', u, 'AllowedCPUs='], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else: subprocess.run([*sudo(), 'cset', 'shield', '-r'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 def exec_prefix(cpu, shielded):
     """the command prefix that runs a job pinned to `cpu` (inside the shield when `shielded`)"""
@@ -129,8 +133,8 @@ def exec_prefix(cpu, shielded):
         user = os.environ.get('SUDO_USER') or os.environ.get('USER') or 'root'
         keep = [k for k in os.environ if k in ('PATH', 'HOME', 'LANG', 'TMPDIR', 'LD_LIBRARY_PATH', 'PYTHONPATH', 'VIRTUAL_ENV', 'CONDA_PREFIX') or k.startswith(('LOGDS_', 'MKL_', 'OMP_', 'KMP_', 'HWY_'))]
         # `sudo systemd-run` resets the environment and `sudo -E` would only carry root's: pass the invoking user's variables explicitly
-        return ['sudo', 'systemd-run', '--quiet', '--scope', '--slice=agree-timing', '-p', f'AllowedCPUs={cpu}', '--', 'sudo', '-n', '-u', user, 'env', '-C', os.getcwd()] + [f'{k}={os.environ[k]}' for k in keep] + pin
-    return ['sudo', 'cset', 'shield', '--exec', '--'] + pin
+        return [*sudo(), 'systemd-run', '--quiet', '--scope', '--slice=agree-timing', '-p', f'AllowedCPUs={cpu}', '--', 'sudo', '-n', '-u', user, 'env', '-C', os.getcwd()] + [f'{k}={os.environ[k]}' for k in keep] + pin
+    return [*sudo(), 'cset', 'shield', '--exec', '--'] + pin
 
 def selftest(n):
     p, sibs = rank(n, measure=False); print(f'cores {p}, with siblings {sibs}; backend {backend()}')
