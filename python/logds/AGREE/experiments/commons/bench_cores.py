@@ -38,6 +38,25 @@ def sysfs(cpu, name):
     try: return float(open(f'/sys/devices/system/cpu/cpu{cpu}/cpufreq/{name}').read()) / 1000.0     # kHz -> MHz
     except (OSError, ValueError): return 0.0
 
+def usable(cpu):
+    """can a job be pinned to `cpu` now?  Asked to the kernel by pinning to it and going back: this process's own mask (sched_getaffinity) can be narrower than what is allowed, e.g. inherited, or not
+    yet widened after a shield"""
+    if not hasattr(os, 'sched_setaffinity'): return True
+    mine = os.sched_getaffinity(0)
+    try: os.sched_setaffinity(0, {cpu})
+    except OSError: return False
+    try: os.sched_setaffinity(0, mine)
+    except OSError: pass
+    return True
+
+def wait_usable(cpus, seconds=10.0):
+    """the cpus of `cpus` that still cannot be used after waiting up to `seconds`: systemd applies a released AllowedCPUs a moment after `systemctl` has returned"""
+    end = time.monotonic() + seconds
+    while True:
+        bad = [c for c in cpus if not usable(c)]
+        if not bad or time.monotonic() >= end: return bad
+        time.sleep(0.05)
+
 def topology():
     out = subprocess.run(['lscpu', '-p=CPU,NODE,SOCKET,CORE,ONLINE,MAXMHZ'], capture_output=True, text=True, check=True).stdout; phys = {}
     for line in out.splitlines():
@@ -66,7 +85,9 @@ def spin_score(cpu, secs=0.35, rounds=3):
     return best
 
 def rank(n, measure=True, avoid0=True, log=sys.stderr):
-    cores = topology(); iso = sc.get_pre_isolated_cpus()
+    cores = [c for c in topology() if usable(c['cpus'][0])]     # only cpus a job can really be pinned to (cpuset of a container, another shield, ...)
+    if not cores: sys.exit('no usable cpu: is a shield left over from a killed run? (mise run unshield)')
+    iso = sc.get_pre_isolated_cpus()
     for c in cores: c['isolated'] = any(x in iso for x in c['cpus'])
     cand = cores
     if sum(c['isolated'] for c in cand) >= n: cand = [c for c in cand if c['isolated']]
@@ -100,7 +121,11 @@ def online_cpus():
 def _cpulist(cpus):
     return ','.join(map(str, cpus))
 
+_HELD = None      # (the cpus this process has shielded, its affinity before)
+
 def shield(sibs, governor=False):
+    global _HELD
+    if hasattr(os, 'sched_getaffinity'): _HELD = (list(sibs), os.sched_getaffinity(0))
     if governor:
         for c in sibs:
             p = f'/sys/devices/system/cpu/cpu{c}/cpufreq/scaling_governor'
@@ -124,6 +149,12 @@ def release():
     if backend() == 'systemd':
         for u in SYSTEMD_UNITS: subprocess.run([*sudo(), 'systemctl', 'set-property', '--runtime', u, 'AllowedCPUs='], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else: subprocess.run([*sudo(), 'cset', 'shield', '-r'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    global _HELD
+    if _HELD is None: return
+    cpus, before = _HELD; _HELD = None
+    if bad := wait_usable([c for c in cpus if c in before]): print(f'warning: cpu {bad} still not usable after releasing the shield: mise run unshield', file=sys.stderr, flush=True)
+    try: os.sched_setaffinity(0, before)
+    except OSError: pass
 
 def exec_prefix(cpu, shielded):
     """the command prefix that runs a job pinned to `cpu` (inside the shield when `shielded`)"""
