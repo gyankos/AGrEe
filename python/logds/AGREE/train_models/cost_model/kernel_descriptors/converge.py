@@ -37,7 +37,7 @@ STEPS = (0.7, 1.4)
 # constants that may be moved (those the simulator reads for the core and the hierarchy); the probed value stays in the output next to the moved one
 # architectural alternatives of hw.py ({component.attribute of build_machine: values}); what a core does here is not something a probe measures as a number, so it is chosen like a constant: by the fit
 STRUCTURE = {'l1.replacement': ('LRU', 'BIT_PLRU', 'FIFO', 'SRRIP'), 'l2.replacement': ('LRU', 'BIT_PLRU', 'FIFO', 'SRRIP'), 'llc.replacement': ('LRU', 'BIT_PLRU', 'FIFO', 'SRRIP'),
-             'mem.llc_inclusion': ('NINE', 'INCLUSIVE', 'VICTIM'), 'prefetcher.adjacent_line': (False, True), 'prefetcher.distance': (2, 4, 8, 16), 'prefetcher.min_train': (1, 2, 3),
+             'l1.has_4k_aliasing': (False, True), 'mem.llc_inclusion': ('NINE', 'INCLUSIVE', 'VICTIM'), 'prefetcher.adjacent_line': (False, True), 'prefetcher.distance': (2, 4, 8, 16), 'prefetcher.min_train': (1, 2, 3),
              'prefetcher.stride_enabled': (True, False), 'prefetcher.stream_enabled': (True, False), 'prefetcher.trains_on_stores': (False, True), 'pwc.walkers': (1, 2, 4),
              'stores.writeback': (False, True), 'mshrs.hits_consume_entry': (False, True),
              # chosen once by the calibration on microbenchmarks, judged again here on the kernels
