@@ -145,9 +145,13 @@ run = "python scripts/toolchain.py run -- cmake --build {{env.BUILD_DIR}} --targ
 [tasks.gui]
 description = "Build everything and start the editor: mise run gui [model] [server options]"
 depends = ["build", "gui-web"]
+# every timed job of the editor runs shielded and at the performance governor (Linux)
+env = { SHIELD = "{% if os() == 'linux' %}1{% else %}0{% endif %}", GOVERNOR = "{% if os() == 'linux' %}1{% else %}0{% endif %}" }
+# raw: the editor keeps the terminal. sudo asks once, and the ticket is kept alive as long as the editor runs (as scripts/exp3/run_table.sh)
+raw = true
 # extra arguments are appended to the last line
 run = '''
-if [ "${SHIELD:-0}" = 1 ] || [ "${GOVERNOR:-0}" = 1 ]; then sudo -v; fi
+if [ "${SHIELD:-0}" = 1 ] || [ "${GOVERNOR:-0}" = 1 ]; then sudo -v; P=$$; while kill -0 "$P" 2>/dev/null; do sudo -n true 2>/dev/null || true; sleep 45; done & fi
 python scripts/toolchain.py run -- python -I python/logds/AGREE/gui/server.py --service "$BUILD_DIR/agree_service" --python python --port "$PORT" ${CPU:+--core "$CPU"}'''
 run_windows = "python scripts/toolchain.py run -- python -I python/logds/AGREE/gui/server.py --service %BUILD_DIR%\\agree_service.exe --python python --port %PORT%{% if env.CPU is defined %} --core {{ env.CPU }}{% endif %}"
 
@@ -195,7 +199,8 @@ fi
 [tasks.hw]
 description = "Run the hardware fitting experiments: mise run hw [calibrate] [validate] [pair] [cachecheck] [converge]  (HW_QUICK=1 for a short check)"
 depends = ["deps-hw", "build:hw", "build:dynamorio"]
-env = { BUILD_DIR = "BUILD-hw" }
+# timings are always taken with the core isolated (SHIELD) and at the performance governor (GOVERNOR); these win over the shell's variables
+env = { BUILD_DIR = "BUILD-hw", SHIELD = "1", GOVERNOR = "1" }
 # raw: the task keeps the terminal, so that sudo can ask for the password (once, before the run, as scripts/exp3/run_table.sh)
 raw = true
 # extra arguments are appended to the last line

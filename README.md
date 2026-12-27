@@ -55,7 +55,7 @@ LOGDS_TOOLCHAIN=generic mise run hw      # GCC even when oneAPI is installed
 CC=clang CXX=clang++ LOGDS_TOOLCHAIN=generic mise run hw
 ```
 
-With `SHIELD=1` or `GOVERNOR=1` set in the shell, `mise run hw` asks for the `sudo` password once, at the start, and keeps the ticket alive (as `scripts/exp3/run_table.sh`); every timed stage then runs with the core isolated. No later step can prompt.
+`mise run hw` and `mise run gui` always time with the core isolated (`SHIELD=1`) and at the `performance` governor (`GOVERNOR=1`): they ask for the `sudo` password once, at the start, and keep the ticket alive (as `scripts/exp3/run_table.sh`). This needs `sudo` and systemd with cgroup v2 (or the `cpuset` package). To time without them, remove the two variables from the task in `mise.toml`: setting them in the shell has no effect.
 
 It ends by printing the archive to report: `hw_results/hw_<processor>_<date>-<time>.tar.gz`.
 
