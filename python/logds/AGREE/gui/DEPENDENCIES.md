@@ -60,7 +60,7 @@ The compiler comes from `CC` / `CXX`, or from oneAPI when it is found (`scripts/
 | Edit, check, compile, run, train a model; Tensors; Dashboard | none | | `agree_service` |
 | Hardware: probes, replay, *Measure the fit*, constants, route values | none | | + `probe_machine` |
 | Hardware: *Time the kernels*, *Predict again* | `tree_sitter`, `tree_sitter_cpp` | | + `probe_kernel_cost` |
-| Hardware: *Adapt until converged* | `tree_sitter`, `tree_sitter_cpp` | DynamoRIO (`mise run build:dynamorio`) or `valgrind`; `objdump`, `nm` (`binutils`) | + `probe_kernel_cost`, `probe_machine` |
+| Hardware: *Adapt until converged* | `tree_sitter`, `tree_sitter_cpp` | none needed; with DynamoRIO (`mise run build:dynamorio`) or `valgrind`, plus `objdump`, `nm` (`binutils`), it traces the kernels too | + `probe_kernel_cost`, `probe_machine` |
 | Decision model tab: training | `numpy`, `pandas`, `scikit-learn`, `torch`, `PyYAML` (`scipy` comes with scikit-learn) | | + `tune_routes`, `fit_gate` |
 
 The server passes `--python` (the script uses `$PYTHON`) to everything that needs packages, so one environment serves all rows:

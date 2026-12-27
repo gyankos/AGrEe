@@ -6,8 +6,10 @@
     pair        every probed kernel: measured vs predicted -> pairing_*.{json,csv,log}
     cachecheck  hw.py's cache and TLB misses against drcachesim on the same traces (no timing) -> cachecheck/cache_check_*.{json,log}
     converge    adapts probe rules and constants against kernel traces                    -> converge_*.{json,log}
+                Once with no tracer (predicted against measured), once per tracer that is there (valgrind AVX2, DynamoRIO AVX2 and native), compared -> converge/tracer_comparison_*.{md,json}
+                (HW_TRACERS=none,dynamorio_native picks some of them)
 
-Traces come from DynamoRIO (mise run build:dynamorio; the real binary, AVX-512 too), else from valgrind (AVX2 at most; cachecheck is then skipped).
+cachecheck needs DynamoRIO (mise run build:dynamorio); converge needs no tracer.
 
 Environment (mise.toml): BUILD_DIR, HW_OUT, HW_QUICK=1 (shorter probes, fewer cases: to check the set-up, not to report), CPU (the timing core), SHIELD, GOVERNOR.
 A later run of single stages continues in the newest folder of this computer; `all` or no stage starts a new one."""
@@ -77,9 +79,9 @@ def main():
             if not converge.find_drrun(): status[stage] = 'skipped: no DynamoRIO (mise run build:dynamorio)'; continue
             cmd = [K / 'cache_check.py', '--probe', build / 'probe_kernel_cost', '--constants', constants(), '--out', out / 'cachecheck', *quick]
         else:
-            missing = [t for t in (() if converge.find_drrun() else ('valgrind',)) + ('objdump', 'nm') if not shutil.which(t)]
+            missing = [t for t in ('objdump', 'nm') if not shutil.which(t)]      # the tracers are optional: compare_tracers.py runs what is there, `none` always
             if missing: status[stage] = f'skipped: {", ".join(missing)} not on PATH'; continue
-            cmd = [K / 'converge.py', '--probe', build / 'probe_kernel_cost', '--build', build, '--constants', constants(), '--out', out / 'converge', *core, *quick]
+            cmd = [K / 'compare_tracers.py', '--probe', build / 'probe_kernel_cost', '--build', build, '--constants', constants(), '--out', out / 'converge', *core, *quick]
         print(f'\n===== {stage} =====', flush=True)
         t0 = time.time(); log = out / f'{stage}.stdout.log'
         with open(log, 'w') as f:
