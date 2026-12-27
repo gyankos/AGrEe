@@ -34,14 +34,13 @@ def sudo_for_the_whole_run():
     if not ask('true'):
         names = ' and '.join(f'{v}=1' for v in wanted)
         sys.exit(f'{names}: sudo would ask for a password in the middle of the run.\n'
-                 f'  either   {" ".join(f"{v}=0" for v in wanted)} mise run hw        (jobs stay pinned to one core, without the isolation)\n'
-                 f'  or       sudo -v && mise run hw    (in the same terminal)')
+                 f'  run `sudo -v`, then the same command again in this terminal')
     print(f'{" ".join(wanted)}: using sudo, kept alive until the run ends', flush=True)
 
-    def keep():
+    def keep():                      # as scripts/exp3/run_table.sh
         while True:
-            time.sleep(60)
-            ask('-v')
+            ask('true')
+            time.sleep(45)
 
     threading.Thread(target=keep, daemon=True).start()
 

@@ -47,8 +47,12 @@ def _pinned(core_arg, shield):
     how = 'given' if explicit else ('$LOGDS_TIMING_CPU' if os.environ.get('LOGDS_TIMING_CPU') else 'bench_cores.rank')
     if core not in os.sched_getaffinity(0): raise SystemExit(f'cpu {core} is not in the allowed set {sorted(os.sched_getaffinity(0))}')
     os.environ['LOGDS_PROBE_CPU'] = str(core)                      # exec_prefix passes LOGDS_* through the sudo / systemd-run scope
+    before = os.environ.get('SHIELD')
     if shield:
         bc.shield(sibs); os.environ['SHIELD'] = '1'
     try: yield Pin(core, sibs, tc.prefix(core), shield, how)
     finally:
-        if shield: bc.release(); os.environ.pop('SHIELD', None)
+        if shield:
+            bc.release()                              # the caller's SHIELD stays: the next timed step isolates the core again
+            if before is None: os.environ.pop('SHIELD', None)
+            else: os.environ['SHIELD'] = before
