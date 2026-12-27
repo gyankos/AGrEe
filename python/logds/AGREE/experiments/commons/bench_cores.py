@@ -55,7 +55,8 @@ def siblings_of(cpus):
 def spin_score(cpu, secs=0.35, rounds=3):
     best = 0.0
     for _ in range(rounds):
-        r = subprocess.run(['taskset', '-c', str(cpu), sys.executable, '-c', SPIN, str(secs)], capture_output=True, text=True)
+        try: r = subprocess.run(['taskset', '-c', str(cpu), sys.executable, '-c', SPIN, str(secs)], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired: print(f'warning: the spin loop on cpu {cpu} did not finish in 30 s', file=sys.stderr, flush=True); return 0.0
         try: best = max(best, float(r.stdout.strip()))
         except ValueError: pass
     return best

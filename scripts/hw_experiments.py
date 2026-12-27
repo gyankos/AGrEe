@@ -13,7 +13,7 @@ cachecheck needs DynamoRIO (mise run build:dynamorio); converge needs no tracer.
 
 Environment (mise.toml): BUILD_DIR, HW_OUT, HW_QUICK=1 (shorter probes, fewer cases: to check the set-up, not to report), CPU (the timing core), SHIELD, GOVERNOR.
 A later run of single stages continues in the newest folder of this computer; `all` or no stage starts a new one."""
-import os, platform, shutil, subprocess, sys, tarfile, time
+import os, platform, shutil, subprocess, sys, tarfile, threading, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -21,6 +21,39 @@ K = ROOT / 'python/logds/AGREE/train_models/cost_model/kernel_descriptors'
 sys.path.insert(0, str(K))
 import export_names as xn  # noqa: E402
 import converge  # noqa: E402
+
+QUIET_MINUTES = float(os.environ.get('HW_QUIET_MINUTES', '5'))
+
+
+def processes(root):
+    """'pid state cpu-seconds command' of `root` and its descendants (Linux /proc); state: R running, S sleeping, D waiting for the disk / kernel, T stopped"""
+    procs = {}
+    for d in Path('/proc').glob('[0-9]*'):
+        try:
+            stat = (d / 'stat').read_text(); rest = stat[stat.rindex(')') + 2:].split(); cmd = (d / 'cmdline').read_bytes().replace(b'\0', b' ').decode(errors='replace')
+            procs[int(d.name)] = (int(rest[1]), rest[0], (int(rest[11]) + int(rest[12])) / os.sysconf('SC_CLK_TCK'), cmd.strip())
+        except (OSError, ValueError, IndexError):
+            continue
+    out, todo = [], [(root, 0)]
+    while todo:
+        pid, depth = todo.pop()
+        if pid in procs:
+            _, state, cpu, cmd = procs[pid]; out.append(f"{'  ' * depth}{pid} {state} {cpu:.0f}s {cmd[-200:]}")
+        todo += [(c, depth + 1) for c, v in procs.items() if v[0] == pid]
+    return out
+
+
+def watch(pid, heard, done, log):
+    """after QUIET_MINUTES without a line of output, and every so often after that, say what is running"""
+    told = 0.0
+    while not done.wait(min(30.0, QUIET_MINUTES * 60)):
+        now = time.time()
+        if now - max(heard[0], told) < QUIET_MINUTES * 60:
+            continue
+        told = now
+        text = f'[waiting] no output for {(now - heard[0]) / 60:.0f} min; running now:\n' + ''.join(f'    {l}\n' for l in processes(pid))
+        sys.stdout.write(text); sys.stdout.flush(); log.write(text); log.flush()
+
 
 STAGES = ('calibrate', 'validate', 'pair', 'cachecheck', 'converge')
 
@@ -85,9 +118,13 @@ def main():
         print(f'\n===== {stage} =====', flush=True)
         t0 = time.time(); log = out / f'{stage}.stdout.log'
         with open(log, 'w') as f:
-            p = subprocess.Popen([sys.executable, *map(str, cmd)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env={**os.environ, 'PYTHONPATH': str(ROOT / 'python')})
-            for line in p.stdout: sys.stdout.write(line); f.write(line)
-            code = p.wait()
+            # unbuffered, and no terminal on stdin (a child asking for a password must fail, not wait); silence is reported with what is running
+            p = subprocess.Popen([sys.executable, *map(str, cmd)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                 env={**os.environ, 'PYTHONPATH': str(ROOT / 'python'), 'PYTHONUNBUFFERED': '1'})
+            heard = [time.time()]; done = threading.Event()
+            watcher = threading.Thread(target=watch, args=(p.pid, heard, done, f), daemon=True); watcher.start()
+            for line in p.stdout: heard[0] = time.time(); sys.stdout.write(line); sys.stdout.flush(); f.write(line); f.flush()
+            code = p.wait(); done.set()
         if stage == 'calibrate' and code == 0:
             import json
             doc = json.loads((out / 'calibrating.json').read_text())
