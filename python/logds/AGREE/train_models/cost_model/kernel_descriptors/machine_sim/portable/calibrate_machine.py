@@ -21,13 +21,14 @@ def build_dir(arg=None):
 def probe_binary(build):
     """probe_machine of the project's CMake build: the target is (re)built through CMake when missing or older than its source; the compiler, flags and SIMD target are whatever that build was configured with
     (configure once, e.g.  cmake -S <repo> -B <build> -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=icpx ...) and the binary reports them itself (`probe_machine buildinfo`). Python knows nothing about compilers."""
+    print(f'probe_machine of {build}: checking', flush=True)
     exe = os.path.join(build, 'probe_machine'); src = os.path.join(HERE, 'probes.cpp')
     if not os.path.exists(os.path.join(build, 'CMakeCache.txt')): raise SystemExit(f'{build} is not a configured CMake build directory of the project')
     if not os.path.exists(exe) or os.path.getmtime(exe) < os.path.getmtime(src):
         if subprocess.run(['cmake', '--build', build, '--target', 'probe_machine']).returncode: raise SystemExit('building target probe_machine failed (is the project configured with LOGDS_BUILD_EXAMPLES=ON?)')
     if not os.path.exists(exe): raise SystemExit(f'{exe} not found after the build')
     info = {'build': build, 'binary': exe}
-    for l in subprocess.run([exe, 'buildinfo'], capture_output=True, text=True, env={k: v for k, v in os.environ.items() if k != 'LOGDS_PROBE_CPU'}).stdout.splitlines():
+    for l in subprocess.run([exe, 'buildinfo'], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL, env={k: v for k, v in os.environ.items() if k != 'LOGDS_PROBE_CPU'}).stdout.splitlines():
         k, _, v = l.partition(','); info[k] = v
     if info.get('optimized') != '1': print('WARNING: probe_machine was built without NDEBUG (not a Release build): timings are unoptimised')
     return exe, info
@@ -117,6 +118,7 @@ def main():
     ap.add_argument('--shield', action='store_true', default=None, help='isolate the core and its SMT siblings for the run (bench_cores.shield, needs sudo)'); 
     ap.add_argument('--build', default=None, help='CMake build directory of the project (default $LOGDS_BUILD or /tmp/cfg_new); its compiler builds and defines the probes'); a = ap.parse_args()
     if not hasattr(os, 'sched_setaffinity'): raise SystemExit('this platform cannot pin processes (os.sched_setaffinity missing); results would not be trustworthy')
+    print('choosing the core to time on (a few seconds per physical core)', flush=True)
     with pinned(a.core, a.shield, a.governor) as pin: run(a, pin)
 
 

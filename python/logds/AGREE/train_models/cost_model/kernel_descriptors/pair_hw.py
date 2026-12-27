@@ -138,8 +138,11 @@ def all_cases(quick, only):
 def measure(probe, core, base, a, reps):
     ts = []
     for _ in range(reps):
-        r = subprocess.run([*tc.prefix(core), probe, base] + [str(x) for x in a] + (['x'] if base == 'outer' else []), capture_output=True, text=True, timeout=600)
-        if r.returncode: raise RuntimeError(r.stderr.strip()[-200:] or f'exit {r.returncode}')
+        cmd = [*tc.prefix(core), probe, base] + [str(x) for x in a] + (['x'] if base == 'outer' else [])
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        if r.returncode:                  # both streams: a library that gives up (oneMKL's FATAL ERROR, for one) says why on stdout
+            said = ' | '.join(l.strip() for l in (r.stdout + '\n' + r.stderr).splitlines() if l.strip() and not l.startswith(('array ', 'sketch ', 'rowlen ', 'blockeq ')))
+            raise RuntimeError(f"exit {r.returncode}: {said[-600:] or 'no output'}\n    command: {' '.join(cmd)}")
         line = [l for l in r.stdout.splitlines() if l.startswith(base + ',')][-1].split(',')
         ts.append(float(line[-3]))
     return ts
@@ -200,7 +203,9 @@ def main():
             say(f"[{i + 1}/{len(todo)}] {name:14s} {' '.join(map(str, args)):22s} {r['level']:4s} measured {r['measured_ns']:12.0f} ns  hw.py {r['hw_ns']:12.0f} ({r['hw_ns'] / r['measured_ns']:5.2f}x)  pricer {r['pricer_ns']:12.0f} ({r['pricer_ns'] / r['measured_ns']:5.2f}x)")
         except Exception as e:
             r['error'] = f'{type(e).__name__}: {e}'; say(f"[{i + 1}/{len(todo)}] {name:14s} {' '.join(map(str, args)):22s} FAILED {r['error']}")
+            if i == 0 and a.probe and 'measured_ns' not in r: raise SystemExit('the probe program does not run on this computer (the first case failed, the rest would too): run the command above by hand')
         rows.append(r)
+    if not any('measured_ns' in r for r in rows): raise SystemExit('no case could be timed')
     names = sorted({r['kernel'] for r in rows}); summ = {n: {k: summary([r for r in rows if r['kernel'] == n], k) for k in ('hw_ns', 'pricer_ns')} for n in names}
     summ['all'] = {k: summary(rows, k) for k in ('hw_ns', 'pricer_ns')}
     for n, s in summ.items():

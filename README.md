@@ -56,6 +56,8 @@ LOGDS_TOOLCHAIN=generic mise run hw      # GCC even when oneAPI is installed
 CC=clang CXX=clang++ LOGDS_TOOLCHAIN=generic mise run hw
 ```
 
+With `SHIELD=1` or `GOVERNOR=1` set in the shell, run `sudo -v && mise run hw` (the run stops at once if `sudo` would ask for a password), or `SHIELD=0 GOVERNOR=0 mise run hw` to time without them.
+
 It ends by printing the archive to report: `hw_results/hw_<processor>_<date>-<time>.tar.gz`.
 
 The tests can be run as follows:

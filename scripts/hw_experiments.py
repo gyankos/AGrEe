@@ -13,7 +13,7 @@ cachecheck needs DynamoRIO (mise run build:dynamorio); converge needs no tracer.
 
 Environment (mise.toml): BUILD_DIR, HW_OUT, HW_QUICK=1 (shorter probes, fewer cases: to check the set-up, not to report), CPU (the timing core), SHIELD, GOVERNOR.
 A later run of single stages continues in the newest folder of this computer; `all` or no stage starts a new one."""
-import os, platform, shutil, subprocess, sys, tarfile, time
+import os, platform, shutil, subprocess, sys, tarfile, threading, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -21,6 +21,60 @@ K = ROOT / 'python/logds/AGREE/train_models/cost_model/kernel_descriptors'
 sys.path.insert(0, str(K))
 import export_names as xn  # noqa: E402
 import converge  # noqa: E402
+
+QUIET_MINUTES = float(os.environ.get('HW_QUIET_MINUTES', '5'))
+
+
+def sudo_for_the_whole_run():
+    """SHIELD=1 / GOVERNOR=1 need sudo again and again, hours apart, and no stage can ask for a password: check now, and keep the ticket alive"""
+    wanted = [v for v in ('SHIELD', 'GOVERNOR') if os.environ.get(v) == '1']
+    if not wanted:
+        return
+    ask = lambda *a: subprocess.run(['sudo', '-n', *a], stdin=subprocess.DEVNULL, capture_output=True).returncode == 0
+    if not ask('true'):
+        names = ' and '.join(f'{v}=1' for v in wanted)
+        sys.exit(f'{names}: sudo would ask for a password in the middle of the run.\n'
+                 f'  either   {" ".join(f"{v}=0" for v in wanted)} mise run hw        (jobs stay pinned to one core, without the isolation)\n'
+                 f'  or       sudo -v && mise run hw    (in the same terminal)')
+    print(f'{" ".join(wanted)}: using sudo, kept alive until the run ends', flush=True)
+
+    def keep():
+        while True:
+            time.sleep(60)
+            ask('-v')
+
+    threading.Thread(target=keep, daemon=True).start()
+
+
+def processes(root):
+    """'pid state cpu-seconds command' of `root` and its descendants (Linux /proc); state: R running, S sleeping, D waiting for the disk / kernel, T stopped"""
+    procs = {}
+    for d in Path('/proc').glob('[0-9]*'):
+        try:
+            stat = (d / 'stat').read_text(); rest = stat[stat.rindex(')') + 2:].split(); cmd = (d / 'cmdline').read_bytes().replace(b'\0', b' ').decode(errors='replace')
+            procs[int(d.name)] = (int(rest[1]), rest[0], (int(rest[11]) + int(rest[12])) / os.sysconf('SC_CLK_TCK'), cmd.strip())
+        except (OSError, ValueError, IndexError):
+            continue
+    out, todo = [], [(root, 0)]
+    while todo:
+        pid, depth = todo.pop()
+        if pid in procs:
+            _, state, cpu, cmd = procs[pid]; out.append(f"{'  ' * depth}{pid} {state} {cpu:.0f}s {cmd[-200:]}")
+        todo += [(c, depth + 1) for c, v in procs.items() if v[0] == pid]
+    return out
+
+
+def watch(pid, heard, done, log):
+    """after QUIET_MINUTES without a line of output, and every so often after that, say what is running"""
+    told = 0.0
+    while not done.wait(min(30.0, QUIET_MINUTES * 60)):
+        now = time.time()
+        if now - max(heard[0], told) < QUIET_MINUTES * 60:
+            continue
+        told = now
+        text = f'[waiting] no output for {(now - heard[0]) / 60:.0f} min; running now:\n' + ''.join(f'    {l}\n' for l in processes(pid))
+        sys.stdout.write(text); sys.stdout.flush(); log.write(text); log.flush()
+
 
 STAGES = ('calibrate', 'validate', 'pair', 'cachecheck', 'converge')
 
@@ -54,12 +108,13 @@ def main():
         if not (build / exe).exists(): sys.exit(f'{build / exe} is missing: mise run build:hw')
     model = xn.slug(xn.cpu_model()); base = Path(os.environ.get('HW_OUT') or ROOT / 'hw_results')
     quick = ['--quick'] if os.environ.get('HW_QUICK', '0') == '1' else []
+    sudo_for_the_whole_run()
     old = newest(base, f'hw_{model}_*[0-9]') if base.is_dir() else None
     out = old if old and stages != list(STAGES) else base / f'hw_{model}_{xn.stamp()}'
     out.mkdir(parents=True, exist_ok=True)
     info = dict(cpu=xn.cpu_model(), kernel=platform.release(), commit=first_line(['git', '-C', str(ROOT), 'rev-parse', 'HEAD']), compiler=compiler_of(build),
                 compiler_version=first_line([compiler_of(build), '--version']), python=platform.python_version(), valgrind=first_line(['valgrind', '--version']), dynamorio=first_line([converge.find_drrun(), '-version']) if converge.find_drrun() else 'not found',
-                llvm_mca=shutil.which('llvm-mca') or 'not found', quick=bool(quick), perf_core=os.environ.get('CPU', 'auto'))
+                llvm_mca=shutil.which('llvm-mca') or 'not found', quick=bool(quick), perf_core=os.environ.get('CPU', 'auto'), shield=os.environ.get('SHIELD', '0'), governor=os.environ.get('GOVERNOR', '0'))
     (out / 'environment.txt').write_text(''.join(f'{k}: {v}\n' for k, v in info.items()))
     constants = lambda: newest(out, f'machine_constants_{model}_*[0-9].json')
     status = {}
@@ -85,9 +140,13 @@ def main():
         print(f'\n===== {stage} =====', flush=True)
         t0 = time.time(); log = out / f'{stage}.stdout.log'
         with open(log, 'w') as f:
-            p = subprocess.Popen([sys.executable, *map(str, cmd)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env={**os.environ, 'PYTHONPATH': str(ROOT / 'python')})
-            for line in p.stdout: sys.stdout.write(line); f.write(line)
-            code = p.wait()
+            # unbuffered, and no terminal on stdin (a child asking for a password must fail, not wait); silence is reported with what is running
+            p = subprocess.Popen([sys.executable, *map(str, cmd)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                 env={**os.environ, 'PYTHONPATH': str(ROOT / 'python'), 'PYTHONUNBUFFERED': '1'})
+            heard = [time.time()]; done = threading.Event()
+            watcher = threading.Thread(target=watch, args=(p.pid, heard, done, f), daemon=True); watcher.start()
+            for line in p.stdout: heard[0] = time.time(); sys.stdout.write(line); sys.stdout.flush(); f.write(line); f.flush()
+            code = p.wait(); done.set()
         if stage == 'calibrate' and code == 0:
             import json
             doc = json.loads((out / 'calibrating.json').read_text())

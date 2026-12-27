@@ -24,12 +24,12 @@ def governor(cpus, on):
             g = f'/sys/devices/system/cpu/cpu{c}/cpufreq/scaling_governor'
             if not os.path.exists(g): print(f'cpu{c}: no cpufreq (nothing to set)', file=sys.stderr); continue
             saved.append((g, open(g).read().strip()))
-            if subprocess.run(['sudo', 'tee', g], input='performance', text=True, capture_output=True).returncode: print(f'cannot set the governor of cpu{c}', file=sys.stderr)
+            if subprocess.run([*tc.bench_cores().sudo(), 'tee', g], input='performance', text=True, capture_output=True).returncode: print(f'cannot set the governor of cpu{c}', file=sys.stderr)
         print(f"governor: performance on {cpus} (was: {[v for _, v in saved] or 'n/a'})")
     try: yield
     finally:
         import subprocess
-        for g, v in saved: subprocess.run(['sudo', 'tee', g], input=v, text=True, capture_output=True)
+        for g, v in saved: subprocess.run([*tc.bench_cores().sudo(), 'tee', g], input=v, text=True, capture_output=True)
 
 
 @contextlib.contextmanager
