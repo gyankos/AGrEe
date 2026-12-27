@@ -298,10 +298,12 @@ def main():
     core = tc.cpu(a.core)
     if vb == 32: os.environ['LOGDS_PROBE_NO_AVX512'] = '1'      # time (and trace) the AVX2 variant: the only one valgrind runs
     times = json.load(open(a.times)) if a.times and os.path.exists(a.times) else {}
-    for c in chosen:                                                                       # all timings first: nothing else runs beside them
-        key = f"{vb} {c['base']} {' '.join(map(str, c['args']))}"
-        if key not in times: times[key] = P.median(P.measure(a.probe, core, c['base'], c['args'], a.reps))
-        c['measured_ns'] = times[key]; say(f"timed {c['kernel']:14s} {' '.join(map(str, c['args'])):22s} {c['measured_ns']:12.0f} ns")
+    from pinning import pinned
+    with pinned(a.core):                              # SHIELD=1 / GOVERNOR=1: isolated for the timings, released before the (long) fitting
+        for c in chosen:                                                                       # all timings first: nothing else runs beside them
+            key = f"{vb} {c['base']} {' '.join(map(str, c['args']))}"
+            if key not in times: times[key] = P.median(P.measure(a.probe, core, c['base'], c['args'], a.reps))
+            c['measured_ns'] = times[key]; say(f"timed {c['kernel']:14s} {' '.join(map(str, c['args'])):22s} {c['measured_ns']:12.0f} ns")
     if a.times: json.dump(times, open(a.times, 'w'), indent=1)
     code = kernel_code(a.probe, r'AVX3\w*' if vb == 64 else 'AVX2') if traced else None
     for c in chosen if traced else ():

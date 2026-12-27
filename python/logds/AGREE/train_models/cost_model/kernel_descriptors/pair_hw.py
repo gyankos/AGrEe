@@ -7,7 +7,7 @@ gap of the program is written next to the case in the export.
 usage: pair_hw.py --probe BUILD/probe_kernel_cost --constants machine_constants.json [--out DIR] [--reps K] [--quick] [--kernels a,b] [--measured pairing.json]
   --measured  reuse the measured times of an earlier export (re-predict only: after a change to hw.py, the lowering or the constants)
 Writes DIR/pairing_<processor>_<vector width>_<start of the run>.json (schema agree.pairing/1), .csv and .log (export_names.py)."""
-import argparse, csv, json, math, os, subprocess, sys, tempfile, time
+import argparse, contextlib, csv, json, math, os, subprocess, sys, tempfile, time
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(HERE, 'machine_sim', 'portable'))
 import build_machine as bm
 import export_names as xn
@@ -185,27 +185,32 @@ def main():
     say(f'timed on: {timed_on}; {xn.width(vb)}; started {when}')
     say(f'{len(todo)} cases; constants {a.constants}; ' + (f'measured times reused from {a.measured}' if a.measured else f'timing on cpu {core}, {a.reps} processes per case'))
     rows = []
-    for i, (name, base, args) in enumerate(todo):
-        r = dict(kernel=name, args=list(args))
-        try:
-            if (name, tuple(args)) in reuse: r['measured_reps_ns'] = reuse[(name, tuple(args))]
-            elif a.measured: continue
-            else: r['measured_reps_ns'] = measure(a.probe, core, base, args, a.reps)
-            r['measured_ns'] = median(r['measured_reps_ns'])
-            prog, env, r['loops'], r['notes'] = build(desc, base, args, L, rules)
-            if not prog.root.children: raise RuntimeError('no loop of this kernel could be lowered')
-            prog.state, r['level'] = declared_state(prog, C); r['array_bytes'] = {k: float(v) for k, v in prog.arrays.items()}
-            hp, _, _ = bm.platform_from_constants(a.constants)
-            sim = simulate(prog, hp, env, 4, vb, int(os.environ.get('PAIR_MAX_ITERS', '4000')), 1, steady=False)
-            r['hw_ns'] = sim.ns; price = Pricer(K).price(prog, env, steady=False); r['pricer_ns'] = price.ns
-            for loop, (_, cyc, _t) in zip(r['loops'], sim.loops): loop['hw_cycles_per_iter'] = cyc
-            for loop, (_, ns, _t, comp) in zip(r['loops'], price.loops): loop['pricer_ns_per_iter'] = ns; loop['pricer_components_ns'] = comp
-            say(f"[{i + 1}/{len(todo)}] {name:14s} {' '.join(map(str, args)):22s} {r['level']:4s} measured {r['measured_ns']:12.0f} ns  hw.py {r['hw_ns']:12.0f} ({r['hw_ns'] / r['measured_ns']:5.2f}x)  pricer {r['pricer_ns']:12.0f} ({r['pricer_ns'] / r['measured_ns']:5.2f}x)")
-        except Exception as e:
-            r['error'] = f'{type(e).__name__}: {e}'; say(f"[{i + 1}/{len(todo)}] {name:14s} {' '.join(map(str, args)):22s} FAILED {r['error']}")
-            if i == 0 and a.probe and 'measured_ns' not in r: raise SystemExit('the probe program does not run on this computer (the first case failed, the rest would too): run the command above by hand')
-        rows.append(r)
-    if not any('measured_ns' in r for r in rows): raise SystemExit('no case could be timed')
+    if a.probe:                                   # SHIELD=1 / GOVERNOR=1: the core is isolated for the timings, as in the calibration
+        from pinning import pinned
+        timing = pinned(core)
+    else: timing = contextlib.nullcontext()
+    with timing:
+        for i, (name, base, args) in enumerate(todo):
+            r = dict(kernel=name, args=list(args))
+            try:
+                if (name, tuple(args)) in reuse: r['measured_reps_ns'] = reuse[(name, tuple(args))]
+                elif a.measured: continue
+                else: r['measured_reps_ns'] = measure(a.probe, core, base, args, a.reps)
+                r['measured_ns'] = median(r['measured_reps_ns'])
+                prog, env, r['loops'], r['notes'] = build(desc, base, args, L, rules)
+                if not prog.root.children: raise RuntimeError('no loop of this kernel could be lowered')
+                prog.state, r['level'] = declared_state(prog, C); r['array_bytes'] = {k: float(v) for k, v in prog.arrays.items()}
+                hp, _, _ = bm.platform_from_constants(a.constants)
+                sim = simulate(prog, hp, env, 4, vb, int(os.environ.get('PAIR_MAX_ITERS', '4000')), 1, steady=False)
+                r['hw_ns'] = sim.ns; price = Pricer(K).price(prog, env, steady=False); r['pricer_ns'] = price.ns
+                for loop, (_, cyc, _t) in zip(r['loops'], sim.loops): loop['hw_cycles_per_iter'] = cyc
+                for loop, (_, ns, _t, comp) in zip(r['loops'], price.loops): loop['pricer_ns_per_iter'] = ns; loop['pricer_components_ns'] = comp
+                say(f"[{i + 1}/{len(todo)}] {name:14s} {' '.join(map(str, args)):22s} {r['level']:4s} measured {r['measured_ns']:12.0f} ns  hw.py {r['hw_ns']:12.0f} ({r['hw_ns'] / r['measured_ns']:5.2f}x)  pricer {r['pricer_ns']:12.0f} ({r['pricer_ns'] / r['measured_ns']:5.2f}x)")
+            except Exception as e:
+                r['error'] = f'{type(e).__name__}: {e}'; say(f"[{i + 1}/{len(todo)}] {name:14s} {' '.join(map(str, args)):22s} FAILED {r['error']}")
+                if i == 0 and a.probe and 'measured_ns' not in r: raise SystemExit('the probe program does not run on this computer (the first case failed, the rest would too): run the command above by hand')
+            rows.append(r)
+        if not any('measured_ns' in r for r in rows): raise SystemExit('no case could be timed')
     names = sorted({r['kernel'] for r in rows}); summ = {n: {k: summary([r for r in rows if r['kernel'] == n], k) for k in ('hw_ns', 'pricer_ns')} for n in names}
     summ['all'] = {k: summary(rows, k) for k in ('hw_ns', 'pricer_ns')}
     for n, s in summ.items():

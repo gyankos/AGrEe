@@ -196,8 +196,12 @@ fi
 description = "Run the hardware fitting experiments: mise run hw [calibrate] [validate] [pair] [cachecheck] [converge]  (HW_QUICK=1 for a short check)"
 depends = ["deps-hw", "build:hw", "build:dynamorio"]
 env = { BUILD_DIR = "BUILD-hw" }
-# extra arguments are appended to the line
-run = "python scripts/toolchain.py run -- python scripts/hw_experiments.py"
+# raw: the task keeps the terminal, so that sudo can ask for the password (once, before the run, as scripts/exp3/run_table.sh)
+raw = true
+# extra arguments are appended to the last line
+run = '''
+if [ "${SHIELD:-0}" = 1 ] || [ "${GOVERNOR:-0}" = 1 ]; then sudo -v; fi
+python scripts/toolchain.py run -- python scripts/hw_experiments.py'''
 
 # ---- only for developing the editor (DEPENDENCIES.md section 4) ----
 [tasks."test:cpp"]
