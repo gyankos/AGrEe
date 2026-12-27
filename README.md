@@ -12,6 +12,7 @@ You can download the current repository by invoking the following command:
 
 ```bash
 git clone --recurse-submodules -j8 https://github.com/gyankos/AGrEe
+cd AGrEe
 ```
 
 This project supports [mise-en-place](https://mise.jdx.dev/) for managing all the dependencies across C++, Python, and Node.js. 
