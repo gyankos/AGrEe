@@ -17,7 +17,7 @@ from features import evaluate
 from probe_cases import BASE, GRIDS, cases
 from machine_sim.hw import AccessKind, PROBE_PROTOCOL
 from machine_sim.lowering import loop_to_probe_loop
-from machine_sim.probecalls import Access, ArrayClass, Program, Seq, State, footprint, leaf_loops, simulate
+from machine_sim.probecalls import Access, ArrayClass, Branch, Program, Seq, State, footprint, leaf_loops, simulate
 from machine_sim.pricer import Pricer
 
 REPO = HERE
@@ -26,7 +26,7 @@ KERNELS = os.path.join(REPO, 'src', 'computation_graph', 'components', 'nodes', 
 NOT_INLINED = 'callee is not inlined'
 
 
-def part(fn, env, calls=1, note=None, when=None): return dict(fn=fn, env=env, calls=calls, note=note, when=when or {})      # when: condition text -> how often it holds for the DATA of this case
+def part(fn, env, calls=1, note=None, when=None, rates=None): return dict(fn=fn, env=env, calls=calls, note=note, when=when or {}, rates=rates or {})      # when: condition text -> how often it holds for the DATA of this case; rates: how often a predictor gets it wrong
 
 
 def bindings(kernel, a, L):
@@ -57,7 +57,7 @@ def bindings(kernel, a, L):
         return [part('dense/dense_fused_simd.cpp::StarBwdRS', dict(S=S, B=B, m=m, ny=ny, r_s0=1))], dict(r=m * S * B * 4, g=S * 4, v=ny * 4, out=S * B * ny * 4), ['r_s0 bound to 1 (row sums contiguous)']
     if kernel == 'chain_tile':
         A, B, C, D = a[:4]; z = a[4] / 100 if len(a) > 4 else 0.0                # share of X entries that are 0 (the zero-skip)
-        return [part('dense/dense_fused_simd.cpp::ChainRows', dict(B=B, C=C, D=D, R=4, NV=2, cw=min(2 * L, C), ldx=B, t_s0=2 * L, t_s1=1, acc_s0=2, acc_s1=1), calls=A // 4, note='chain_tile calls ChainRows once per 4 rows', when={'x!=0.f': 1 - z, '!any': z ** 4})], \
+        return [part('dense/dense_fused_simd.cpp::ChainRows', dict(B=B, C=C, D=D, R=4, NV=2, cw=min(2 * L, C), ldx=B, t_s0=2 * L, t_s1=1, acc_s0=2, acc_s1=1), calls=A // 4, note='chain_tile calls ChainRows once per 4 rows', when={'x!=0.f': 1 - z, '!any': z ** 4}, rates={'x!=0.f': min(z, 1 - z)})], \
                dict(X=A * B * 4, W1=B * C * 4, W2=C * D * 4, Y=A * D * 4), ['the walker records few of the FMAs of ChainRows (register arrays acc[r][v]): arithmetic is undercounted']
     raise KeyError(kernel)
 
@@ -70,7 +70,7 @@ def symbols_missing(node, env):
     return bad
 
 
-RULES = ('register_arrays', 'outer_loops')
+RULES = ()          # lowering choices left to converge.py: none. Per-row work and register arrays follow from the source (machine_sim/THEORY.md, 5)
 RULES_FILE = os.path.join(HERE, 'extraction_rules.json')
 
 
@@ -100,19 +100,21 @@ def build(desc, kernel, a, L, rules=None):
         if d is None: notes.append(f"no descriptor for {p['fn']}"); continue
         env = dict(p['env'], L=L)
         pointers = {x['name'] for x in d.get('params', []) if x.get('pointer')}
-        for l in [x for x in d.get('loops', []) if x.get('leaf') or (rules.get('outer_loops') and own_work(x))]:
+        for l in [x for x in d.get('loops', []) if x.get('leaf') or own_work(x)]:
             node = loop_to_probe_loop(l, (), notes); bad = symbols_missing(node, env)
             if bad: notes.append(f"{p['fn']} loop {l['id']} left out: unbound symbol in {', '.join(bad)}"); continue
             n, taken = static_sizes.trips(d, l, env, p['when'])                  # exact count at these sizes; branch arms they rule out run 0 times
             trips = (n if n is not None else evaluate(node.trips, env) * taken) * p['calls']
             if trips <= 0: continue
-            if rules.get('register_arrays'): node.body = [x for x in node.body if not isinstance(x, Access) or x.array in pointers]      # a local array of vectors is a set of registers
+            node.body = [x for x in node.body if not isinstance(x, Access) or x.array in pointers or x.array in arrays]      # a local array of vectors is a set of registers
             for x in node.body:
                 if isinstance(x, Access) and x.array in runs: x.cls, x.run, x.stride, x.extent = ArrayClass.UNIT, int(runs[x.array]), '1', None
             for x in node.body:
                 if isinstance(x, Access):
                     if x.cls.name == 'STRIDED': x.stride = repr(evaluate(x.stride, env))
                     if x.cls.name == 'INDIRECT': x.extent = repr(arrays.get(x.array, 0) / 4 or float(1 << 20)); x.clustered = '0'
+            tested = {c for k in d.get('loops', []) if k.get('parent') == l['id'] for c, _ in k.get('cond') or [] if c in p['rates']}      # data-dependent tests this loop makes, once per iteration
+            node.body += [Branch('1', repr(float(p['rates'][c]))) for c in sorted(tested) if p['rates'][c] > 0]
             node.trips = repr(float(trips)); node.label = f"{p['fn'].split('::')[1]} loop {l['id']}"; nodes.append(node)
             prov.append(dict(label=node.label, trips=float(trips), calls=p['calls'], trips_expr=l.get('trips'), note=p['note']))
     used = {x.array for n in nodes for x in n.body if isinstance(x, Access)}

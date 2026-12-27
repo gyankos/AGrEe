@@ -2,7 +2,7 @@
 """Adapts the probe extraction and the machine simulator until neither improves. The two sides share no evidence, so one cannot hide the other's error:
   ground truth   the ordered memory trace of the real kernel and its measured time. Traced with DynamoRIO (drmemtrace) when it is there: the real binary at its own vector width, AVX-512 and
                  -xHost builds included; else with valgrind lackey, which executes AVX2 at most (the timing and the program then use the AVX2 variant)
-  extraction     general lowering rules (pair_hw.RULES) switched on while they bring the program's load bytes, store bytes and FP instructions closer to the trace's. No time is involved.
+  extraction     how far the program's load bytes, store bytes and FP instructions are from the trace's (reported; the lowering follows from the source and has no switches: THEORY.md, 5).
   machine        constants moved while the REPLAY OF THE TRACE in hw.py (after the whole previous call) gets closer to the measured time on the training cases. No extraction is involved. Every other case is held out.
   structure      architectural alternatives of hw.py (STRUCTURE: replacement, inclusion of the last level, prefetchers ...), judged like the constants. The choice is written into the refined constants
                  file under "structure", which build_machine applies: this computer's configuration, nothing in the source changes.
@@ -38,8 +38,8 @@ STEPS = (0.7, 1.4)
 # architectural alternatives of hw.py ({component.attribute of build_machine: values}); what a core does here is not something a probe measures as a number, so it is chosen like a constant: by the fit
 STRUCTURE = {'l1.replacement': ('LRU', 'BIT_PLRU', 'FIFO', 'SRRIP'), 'l2.replacement': ('LRU', 'BIT_PLRU', 'FIFO', 'SRRIP'), 'llc.replacement': ('LRU', 'BIT_PLRU', 'FIFO', 'SRRIP'),
              'l1.has_4k_aliasing': (False, True), 'mem.llc_inclusion': ('NINE', 'INCLUSIVE', 'VICTIM'), 'prefetcher.adjacent_line': (False, True), 'prefetcher.distance': (2, 4, 8, 16), 'prefetcher.min_train': (1, 2, 3),
-             'prefetcher.stride_enabled': (True, False), 'prefetcher.stream_enabled': (True, False), 'prefetcher.trains_on_stores': (False, True), 'pwc.walkers': (1, 2, 4),
-             'stores.writeback': (False, True), 'mshrs.hits_consume_entry': (False, True),
+             'prefetcher.stride_enabled': (True, False), 'prefetcher.stream_enabled': (True, False), 'prefetcher.trains_on_stores': (False, True), 
+             'mshrs.hits_consume_entry': (False, True),
              # chosen once by the calibration on microbenchmarks, judged again here on the kernels
              'stores.drain_in_order': (False, True), 'stores.nt_bypasses_cache': (False, True), 'mem.sw_prefetch_level': (None, 0, 1), 'dram.channel_queue': (False, True),
              'dram.spacing_model': ('NONE', 'CURVE'), 'mshrs.allocate_before_walk': (False, True), 'pwc.starts_at': ('L1', 'L2'), 'pwc.walk_holds_fill_buffer': (False, True), 'pwc.serialize_with_miss': (True, False)}

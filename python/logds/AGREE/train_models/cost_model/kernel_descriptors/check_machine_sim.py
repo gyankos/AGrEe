@@ -210,6 +210,16 @@ _nf, _ = _arr(1 << 17, store=True, state=State(resident=(('x', 1, False),))); _f
 check('array loops: first touch of fresh output pages adds the minor-fault cost, one fault per page (part of it hides under the misses in flight, never more than the faults themselves)', 0.5 * ((1 << 17) * 4 / 4096) * 2000.0 < _fr.cycles - _nf.cycles <= 1.05 * ((1 << 17) * 4 / 4096) * 2000.0, f'{_fr.cycles - _nf.cycles:.0f} vs {((1 << 17) * 4 / 4096) * 2000.0:.0f}')
 _s = [{'x': a} for a in (1,)]  # placeholder to keep the section self-contained
 
+# ---- split accesses, page walkers (THEORY.md, 1 and 4) ---------------------------------------------------------------------------------------------------------------------
+from machine_sim.probecalls import instantiate
+_lp = Loop('(n)', [Access('x', ArrayClass.UNIT)]); _ba = {'x': 4096}; _ex = {'x': 1 << 20}
+_al, _ = instantiate(_lp, dict(n=64, L=8), _ba, _ex, 4, 32); _sp, _ = instantiate(_lp, dict(n=64, L=8), {'x': 4096 + 16}, _ex, 4, 32)
+check('split accesses: a vector that crosses a cache line takes a load-port slot per line it touches, an aligned one takes one', sum(i.loads for i in _al) == 64 and sum(i.loads for i in _sp) == 96, f'{sum(i.loads for i in _al)} aligned, {sum(i.loads for i in _sp)} at offset 16')
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'machine_sim', 'portable')); import calibrate_machine as _cm
+class _Fake:                                                              # data 5 ns, a walk 30 ns, three walkers
+    def run(self, kind, pages, k, packed): return 5.0 / k if packed else max(35.0 / k, 30.0 / 3)
+check('page walkers: counted from the chains that miss the TLB and hit the cache (walk time / saturated time per load)', _cm.count_walkers(_Fake())[0] == 3, str(_cm.count_walkers(_Fake())))
+
 # ---- execution ports shared between classes --------------------------------------------------------------------------------------------------------------------------------
 from machine_sim.hw import CorePipeline, OpClass
 def busy(pm, ops=None, loads=0, stores=0): return CorePipeline(port_map=pm).port_cycles(LoopIteration([], 0.0, 1, ops=ops or {}, loads=loads, stores=stores))

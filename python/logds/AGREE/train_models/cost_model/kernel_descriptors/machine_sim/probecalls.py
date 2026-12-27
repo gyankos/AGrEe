@@ -125,7 +125,7 @@ def base_layout_for(loop: Loop) -> Dict[str, int]:
     return {a: (k + 1) * SPAN for k, a in enumerate(names)}
 
 
-def instantiate(loop: Loop, env, base: Dict[str, int], arrays: Dict[str, str], elem=4, vector_bytes=32, max_iterations=20000, seed=1, page=4096) -> Tuple[List[LoopIteration], float]:
+def instantiate(loop: Loop, env, base: Dict[str, int], arrays: Dict[str, str], elem=4, vector_bytes=32, max_iterations=20000, seed=1, page=4096, line=64) -> Tuple[List[LoopIteration], float]:
     """(iterations, real trip count): the loop's body for iteration i of at most `max_iterations`, all expressions evaluated at `env`"""
     trips = ev(loop.trips, env)
     if trips < 1: return [], 0.0
@@ -160,11 +160,11 @@ def instantiate(loop: Loop, env, base: Dict[str, int], arrays: Dict[str, str], e
             st = a.kind in (AccessKind.STORE, AccessKind.NT_STORE); sz = vector_bytes if a.vector else elem
             for _c in range(a.count):
                 for _l in range(a.lanes or max(1, vector_bytes // elem)):
-                    ad = addr(a, i, _c); gs.append(GatherDescriptor(ad, [1], [0], sz, sid[a.array] + (100 if st else 0) + (200 if a.kind is AccessKind.PREFETCH else 0), st, a.kind))
+                    ad = addr(a, i, _c); parts = (ad % line + sz - 1) // line + 1; gs.append(GatherDescriptor(ad, [1], [0], sz, sid[a.array] + (100 if st else 0) + (200 if a.kind is AccessKind.PREFETCH else 0), st, a.kind))
                     if a.array in loop.fresh:
                         for pg in {ad // page, (ad + sz - 1) // page}:
                             if (a.array, pg) not in seen_pages: seen_pages.add((a.array, pg)); new_pages += 1
-                loads += a.kind is AccessKind.LOAD; stores += st
+                    loads += parts * (a.kind is AccessKind.LOAD); stores += parts * st          # a split access takes a port slot per line (THEORY.md, 1)
         its.append(LoopIteration(gs, 0.0, max(2, int(sum(counts.values()) + loads + stores + nb + 2)), loop.dep_distance, ops=dict(counts), chain=dict(chain), loads=loads, stores=stores,
                                  branches=nb, mispredict_rate=rate, first_touch_pages=new_pages + (int(pages) if i == 0 else 0)))
     return its, trips

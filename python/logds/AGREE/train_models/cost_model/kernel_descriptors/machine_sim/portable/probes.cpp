@@ -23,6 +23,7 @@
  *   iop    <class> lat|tp                  ns per scalar operation: idiv (64-bit divide), bit (ctz), exp (libm expf call)
  *   issue                                  micro-ops per ns the front end / allocator sustains (NOPs in a hot loop: they take an allocation slot, no execution port)
  *   ports  load|store                      scalar loads / stores per ns on an L1-resident buffer (16 unrolled, independent: the port count, not a latency)
+ *   tlbchase <pages> <chains> <packed>     ns per load of <chains> pointer chains over one line per 4 KiB page (packed 1: the lines side by side): the number of page walkers
  *   branch random|sorted                   ns per element of a loop with one data-dependent branch on a 64 KiB byte array: random bits (50% mispredicted) vs sorted (predicted)
  *   stream <kind> <span> <thp>             GB/s of a streaming loop over a DRAM-sized buffer: kind 0 read, 1 store (read-for-ownership), 2 non-temporal store, 3 read-modify-write (the bytes counted are those the program moves)
  *   sbuf   <n> <span>                      one store to a random cold line of <span> bytes + <n> stores to L1-resident lines per iteration: ns per iteration (store-buffer capacity)
@@ -428,12 +429,26 @@ static double ports_probe(int store) {
     }
     core_sink += s; free(buf); return 1.0 / best;                                                                    /* operations per ns */
 }
+/* one line per 4 KiB page (spread over the cache sets), `chains` independent random pointer chains: far more pages than any TLB holds, few enough lines to stay cached, so a step
+ * costs the data latency plus a page walk and only the walkers can limit how many walks overlap. packed = 1: the same number of lines side by side (no walks): the data latency. */
+static double tlbchase_probe(size_t pages, int chains, int packed) {
+    if (chains < 1 || chains > 32 || pages < 64 * 32) return 0; const size_t bytes = pages * (packed ? 64 : 4096); char* m = (char*)mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); if (m == MAP_FAILED) return 0; madvise(m, bytes, MADV_NOHUGEPAGE);
+    auto at = [&](size_t i) { return (void**)(m + (packed ? i * 64 : i * 4096 + (i % 64) * 64)); };
+    size_t* o = (size_t*)malloc(pages * sizeof(size_t)); for (size_t i = 0; i < pages; i++) o[i] = i; for (size_t i = pages - 1; i; i--) { const size_t j = rnd() % (i + 1); const size_t t = o[i]; o[i] = o[j]; o[j] = t; }
+    for (size_t i = 0; i < pages; i++) *at(o[i]) = (void*)at(o[(i + 1) % pages]);
+    void** p[32]; for (int c = 0; c < chains; c++) p[c] = at(o[(size_t)c * (pages / chains)]);
+    const size_t steps = 2000000 / chains; double best = 1e30;
+    for (int trial = 0; trial < 6; trial++) { const double t0 = now_ns(); for (size_t s = 0; s < steps; s++) for (int c = 0; c < chains; c++) p[c] = (void**)*p[c]; const double t = (now_ns() - t0) / (double)(steps * chains); if (trial && t < best) best = t; }
+    for (int c = 0; c < chains; c++) core_sink += (uint64_t)p[c]; free(o); munmap(m, bytes); return best;
+}
+static __attribute__((noinline)) uint64_t branch_taken(uint64_t s, uint64_t i) { __asm__ volatile("" ::: "memory"); return s + i; }      /* calls the compiler cannot turn into a conditional move */
+static __attribute__((noinline)) uint64_t branch_other(uint64_t s, uint64_t i) { __asm__ volatile("" ::: "memory"); return s ^ (i * 3); }
 static double branch_probe(int sorted) {
     const size_t n = 1 << 16, reps = 400; uint8_t* b = (uint8_t*)malloc(n); for (size_t i = 0; i < n; i++) b[i] = rnd() & 1;
     if (sorted) std::sort(b, b + n); double best = 1e30; uint64_t s = 0;
     for (int trial = 0; trial < 5; trial++) {
         double t0 = now_ns();
-        for (size_t r = 0; r < reps; r++) for (size_t i = 0; i < n; i++) { if (b[i]) { __asm__ volatile("" ::: "memory"); s += i; } else { __asm__ volatile("" ::: "memory"); s ^= i; } }
+        for (size_t r = 0; r < reps; r++) for (size_t i = 0; i < n; i++) { if (b[i]) s = branch_taken(s, i); else s = branch_other(s, i); }
         double t = (now_ns() - t0) / (double)(n * reps); if (t < best) best = t;
     }
     core_sink += s; free(b); return best;
@@ -542,6 +557,7 @@ int main(int argc, char** argv) {
     else if (!strcmp(k, "iop") && argc >= 4) v = iop_probe(argv[2], !strcmp(argv[3], "tp"));
     else if (!strcmp(k, "issue")) v = issue_probe();
     else if (!strcmp(k, "ports") && argc >= 3) v = ports_probe(!strcmp(argv[2], "store"));
+    else if (!strcmp(k, "tlbchase") && argc >= 5) v = tlbchase_probe(A(2), atoi(argv[3]), atoi(argv[4]));
     else if (!strcmp(k, "branch") && argc >= 3) v = branch_probe(!strcmp(argv[2], "sorted"));
     else if (!strcmp(k, "stream") && argc >= 5) v = stream_probe(atoi(argv[2]), A(3), atoi(argv[4]));
     else if (!strcmp(k, "sbuf") && argc >= 4) v = sbuf_probe(A(2), A(3));

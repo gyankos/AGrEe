@@ -99,6 +99,18 @@ def newest(folder, pattern):
     return found[-1] if found else None
 
 
+def campaign_core(out):
+    """the ONE cpu every stage of a run folder is timed on: CPU=n, else the one the folder was started on, else the project's selection, made once here.
+    It is exported, so that the programs a stage starts (a recalibration inside converge) do not choose again"""
+    import timing_core as tc
+    env = out / 'environment.txt'
+    recorded = next((l.split(':', 1)[1].strip() for l in env.read_text().splitlines() if l.startswith('timing_cpu:')), None) if env.exists() else None
+    cpu = tc.cpu(os.environ.get('CPU') or (recorded if recorded and recorded.isdigit() else None))
+    os.environ['LOGDS_TIMING_CPU'] = cpu
+    print(f'timing core for every stage: cpu {cpu}', flush=True)
+    return cpu
+
+
 def second_run(out, times, model):
     """every case of `times` predicted again with the adapted configuration, and the two runs side by side"""
     import json
@@ -129,14 +141,14 @@ def main():
     out = old if old and stages != list(STAGES) else base / f'hw_{model}_{xn.stamp()}'
     out.mkdir(parents=True, exist_ok=True)
     compiler = compiler_of(build) if (build / 'CMakeCache.txt').exists() else 'unknown'
+    core = [] if only_adapt else ['--core', campaign_core(out)]
     info = dict(cpu=xn.cpu_model(), kernel=platform.release(), commit=first_line(['git', '-C', str(ROOT), 'rev-parse', 'HEAD']), compiler=compiler,
                 compiler_version=first_line([compiler, '--version']), python=platform.python_version(), valgrind=first_line(['valgrind', '--version']), dynamorio=first_line([converge.find_drrun(), '-version']) if converge.find_drrun() else 'not found',
-                llvm_mca=shutil.which('llvm-mca') or 'not found', quick=bool(quick), perf_core=os.environ.get('CPU', 'auto'), shield=os.environ.get('SHIELD', '0'), governor=os.environ.get('GOVERNOR', '0'))
+                llvm_mca=shutil.which('llvm-mca') or 'not found', quick=bool(quick), timing_cpu=(core or ['', 'none'])[1], shield=os.environ.get('SHIELD', '0'), governor=os.environ.get('GOVERNOR', '0'))
     if not only_adapt: (out / 'environment.txt').write_text(''.join(f'{k}: {v}\n' for k, v in info.items()))
     constants = lambda: newest(out, f'machine_constants_{model}_*[0-9].json')
     status = {}
     for stage in [s for s in STAGES if s in stages]:
-        core = ['--core', os.environ['CPU']] if os.environ.get('CPU') else []
         if stage == 'calibrate':
             tmp = out / 'calibrating.json'
             cmd = [K / 'machine_sim/portable/calibrate_machine.py', '--build', build, '--out', tmp, *core, *quick]

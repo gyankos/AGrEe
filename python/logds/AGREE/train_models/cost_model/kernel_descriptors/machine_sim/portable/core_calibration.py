@@ -7,7 +7,7 @@
   and the tables the selection below scores: T['stream'] (GB/s per kind), T['sbuf'], T['swpf'].
  select(path, C, T, put, quick): rule flags chosen by model selection on those tables, the plain model (everything off) as the fallback:
     store_buffer_entries   0 (stores are waited for like loads) vs a capacity, kept only if it lowers the error by more than 10%
-    dram_writeback, prefetch_stores   on the store and read-modify-write streams; the simpler variant wins ties
+    prefetch_stores            on the store and read-modify-write streams; the simpler variant wins ties (write-back itself is architectural: always on)
     nt_stores_bypass_cache  on the non-temporal store stream
     sw_prefetch_level      None (ignored) / 0 / 1, on the software-prefetch rows
  Nothing here changes how the simulated hardware works: each result is a parameter of a hw.py component, set by the machine wiring."""
@@ -81,12 +81,12 @@ def select(path, C, T, put, quick):
     st = T.get('stream') or {}
     if all(st.get(k) for k in (0, 1, 2, 3)):
         best = None; sc = {}
-        for wb, pf in ((False, False), (True, False), (False, True), (True, True)):               # the simpler variant first: it wins ties
+        for wb, pf in ((True, False), (True, True)):               # write-back is how the caches work (THEORY.md, 2), not a choice; the simpler variant first: it wins ties
             e = _err([(_gbs(cs.sim_stream(path, {'dram_writeback': wb, 'prefetch_stores': pf}, k)), st[k]) for k in (1, 3)]); sc[(wb, pf)] = round(100 * e, 1)
             if best is None or e < best[1] - 0.01: best = ((wb, pf), e)
         (wb, pf), _ = best
-        put('dram_writeback', wb, 'fitted', f'rule flag: dirty lines leaving the last level are written to DRAM; store and read-modify-write streams, mean |err| % by (writeback, prefetch_stores) {sc}; ties keep the simpler variant')
-        put('prefetch_stores', pf, 'fitted', 'rule flag: the prefetch engines also train on store streams (same selection)')
+        put('dram_writeback', True, 'architecture', 'write-back, write-allocate caches: an evicted dirty line is written one level down, at every boundary (THEORY.md, 2)')
+        put('prefetch_stores', pf, 'fitted', f'rule flag: the prefetch engines also train on store streams; store and read-modify-write streams, mean |err| % by (writeback, prefetch_stores) {sc}')
         sn = {nt: round(100 * _err([(_gbs(cs.sim_stream(path, {'dram_writeback': wb, 'prefetch_stores': pf, 'nt_stores_bypass_cache': nt}, 2)), st[2])]), 1) for nt in (False, True)}
         put('nt_stores_bypass_cache', sn[True] < sn[False] - 1.0, 'fitted', f'rule flag: a non-temporal store is write-combined (no read, no fill); non-temporal store stream, |err| % {sn}')
     rows = [(d, nops, v) for d, h, nops, v in T.get('swpf', []) if h == 3 and v]
