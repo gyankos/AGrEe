@@ -126,6 +126,8 @@ std::unique_ptr<WitnessCase> build_witness(const std::string& equation, const st
 // the cases that make sure every registered algorithm is measured: the witness query of each distinct (equation, operands) scaled by every factor in `scales` (all extents) and with the sparse density multiplied by every factor in `densities`
 // (names: cover.<first route of the witness>.s<scale>.d<density>). Every route whose probe accepts such a query runs on it, so an algorithm gets one case per (scale, density) at least.
 std::vector<std::unique_ptr<WitnessCase>> cover_cases(const std::vector<int>& scales, const std::vector<double>& densities);
+// one algorithm's witness query with all extents scaled until the operands reach `target_bytes` (so that every family can be driven from L1 into DRAM); null for a route with no witness
+std::unique_ptr<WitnessCase> sized_case(const std::string& route, std::size_t target_bytes);
 struct WitnessResult { std::string route, status, note; double err = -1; };   // status: ok | declined (ran, returned false) | rejected (probe refused the query) | wrong (error above tol) | error | no_witness
 std::vector<WitnessResult> run_witnesses(const std::vector<std::string>& only = {}, double tol = 2e-4);
 // per registered route, from a measured table: rows by status, distinct cases with an ok row, and whether the route is fittable / selectable (a route whose model is still the placeholder is never chosen by `auto`)

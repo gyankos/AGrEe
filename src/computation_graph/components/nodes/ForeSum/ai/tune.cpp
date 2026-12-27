@@ -799,6 +799,48 @@ std::unique_ptr<WitnessCase> build_witness(const std::string& equation, const st
     if (pattern) w->tc.out_pattern = &w->pattern;
     return w;
 }
+namespace {
+// the witness operands with every extent times `sc` and the sparse density times `df`; bytes = what the operands then occupy as dense float arrays (a sparse operand has a dense twin)
+std::string scaled_operands(const std::string& operands, std::size_t sc, double df, double* bytes = nullptr) {
+    std::string ops; double b = 0;
+    for (const std::string& tok : split_ws(operands)) {
+        const auto c1 = tok.find(':'), c2 = tok.find(':', c1 + 1); const Dims dims = parse_dims(tok.substr(c1 + 1, c2 == std::string::npos ? c2 : c2 - c1 - 1));
+        std::string t(1, tok[0]); t += ':'; double cells = 1; for (std::size_t i = 0; i < dims.size(); ++i) { t += (i ? "x" : "") + std::to_string(static_cast<std::size_t>(dims[i]) * sc); cells *= static_cast<double>(dims[i]) * static_cast<double>(sc); }
+        if (c2 != std::string::npos) { char x[32]; std::snprintf(x, sizeof x, ":%.6g", std::min(0.95, std::atof(tok.substr(c2 + 1).c_str()) * df)); t += x; }
+        if (tok[0] != 'O') b += 4 * cells;
+        ops += (ops.empty() ? "" : " ") + t;
+    }
+    if (bytes) *bytes = b;
+    return ops;
+}
+}  // namespace
+// Extents are doubled one at a time - the shortest axis of the largest operand - until the operands reach the target. Scaling every index alike would make the work grow as a power of the size
+// (a three-operand contraction never finishes at DRAM sizes); this way it grows about linearly with the bytes, and that operand keeps a balanced shape.
+std::unique_ptr<WitnessCase> sized_case(const std::string& route, std::size_t target_bytes) {
+    routes::ensure_builtin_routes();
+    const routes::Route* r = routes::find_route(route); if (!r || r->meta.witness_eq.empty()) return nullptr;
+    const std::string eq = r->meta.witness_eq; const auto arrow = eq.find("->");
+    std::vector<std::string> terms(1); for (std::size_t i = 0; i < arrow; ++i) { if (eq[i] == ',') terms.emplace_back(); else if (eq[i] != ' ') terms.back() += eq[i]; }
+    struct Operand { char kind; std::string letters, density; Dims dims; }; std::vector<Operand> operands; std::map<char, std::size_t> extent; std::size_t next = 0;
+    for (const std::string& tok : split_ws(r->meta.witness_ops)) {
+        const auto c1 = tok.find(':'), c2 = tok.find(':', c1 + 1); Operand o{tok[0], {}, c2 == std::string::npos ? "" : tok.substr(c2), parse_dims(tok.substr(c1 + 1, c2 == std::string::npos ? c2 : c2 - c1 - 1))};
+        if (o.kind == 'O') o.letters = eq.substr(arrow + 2); else if (next < terms.size()) o.letters = terms[next++];
+        if (o.letters.size() != o.dims.size()) return nullptr;
+        for (std::size_t i = 0; i < o.dims.size(); ++i) extent[o.letters[i]] = static_cast<std::size_t>(o.dims[i]);
+        operands.push_back(std::move(o));
+    }
+    const auto bytes = [&] { double b = 0; for (const Operand& o : operands) if (o.kind != 'O') { double c = 4; for (char l : o.letters) c *= static_cast<double>(extent[l]); b += c; } return b; };
+    while (bytes() < static_cast<double>(target_bytes)) {
+        const Operand* big = nullptr; double most = -1;
+        for (const Operand& o : operands) if (o.kind != 'O') { double c = 1; for (char l : o.letters) c *= static_cast<double>(extent[l]); if (c > most) { most = c; big = &o; } }
+        if (!big || big->letters.empty()) return nullptr;
+        char best = big->letters.front(); for (char l : big->letters) if (extent[l] < extent[best]) best = l;
+        extent[best] *= 2;
+    }
+    std::string ops; for (const Operand& o : operands) { std::string t(1, o.kind); t += ':'; for (std::size_t i = 0; i < o.letters.size(); ++i) t += (i ? "x" : "") + std::to_string(extent[o.letters[i]]); ops += (ops.empty() ? "" : " ") + t + o.density; }
+    char nm[160]; std::snprintf(nm, sizeof nm, "size.%s.b%zu", route.c_str(), target_bytes);
+    auto w = build_witness(eq, ops, r->meta.witness_bwd, r->meta.witness_pattern, nm); w->tc.group = "size"; return w;
+}
 std::vector<std::unique_ptr<WitnessCase>> cover_cases(const std::vector<int>& scales, const std::vector<double>& densities) {
     routes::ensure_builtin_routes();
     std::vector<std::unique_ptr<WitnessCase>> out; std::set<std::string> seen;
@@ -807,13 +849,7 @@ std::vector<std::unique_ptr<WitnessCase>> cover_cases(const std::vector<int>& sc
         const std::string key = r->meta.witness_eq + "|" + r->meta.witness_ops + "|" + std::to_string(r->meta.witness_bwd) + std::to_string(r->meta.witness_pattern);
         if (!seen.insert(key).second) continue;
         for (int sc : scales) for (double df : densities) {
-            std::string ops;
-            for (const std::string& tok : split_ws(r->meta.witness_ops)) {
-                const auto c1 = tok.find(':'), c2 = tok.find(':', c1 + 1); const Dims dims = parse_dims(tok.substr(c1 + 1, c2 == std::string::npos ? c2 : c2 - c1 - 1));
-                std::string t(1, tok[0]); t += ':'; for (std::size_t i = 0; i < dims.size(); ++i) t += (i ? "x" : "") + std::to_string(dims[i] * sc);
-                if (c2 != std::string::npos) { char b[32]; std::snprintf(b, sizeof b, ":%.6g", std::min(0.95, std::atof(tok.substr(c2 + 1).c_str()) * df)); t += b; }
-                ops += (ops.empty() ? "" : " ") + t;
-            }
+            const std::string ops = scaled_operands(r->meta.witness_ops, static_cast<std::size_t>(sc), df);
             char nm[160]; std::snprintf(nm, sizeof nm, "cover.%s.s%d.d%.3g", n.c_str(), sc, df);
             auto w = build_witness(r->meta.witness_eq, ops, r->meta.witness_bwd, r->meta.witness_pattern, nm); w->tc.group = "cover"; out.push_back(std::move(w));
         }

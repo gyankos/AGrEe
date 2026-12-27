@@ -198,7 +198,7 @@ fi
 """
 
 [tasks.hw]
-description = "Run the hardware fitting experiments: mise run hw [calibrate] [validate] [pair] [adapt] [cachecheck] [converge]  (HW_QUICK=1 for a short check)"
+description = "Run the hardware fitting experiments: mise run hw [calibrate] [validate] [routes] [pair] [adapt] [cachecheck] [converge]  (HW_QUICK=1 for a short check)"
 depends = ["deps-hw", "build:hw", "build:dynamorio"]
 # timings are always taken with the core isolated (SHIELD) and at the performance governor (GOVERNOR); these win over the shell's variables
 env = { BUILD_DIR = "BUILD-hw", SHIELD = "1", GOVERNOR = "1" }

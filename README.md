@@ -55,6 +55,8 @@ LOGDS_TOOLCHAIN=generic mise run hw      # GCC even when oneAPI is installed
 CC=clang CXX=clang++ LOGDS_TOOLCHAIN=generic mise run hw
 ```
 
+The `routes` stage (`mise run hw routes` alone) needs no table written by hand. `probegen/record.py` reads the kernel headers (tree-sitter), generates a wrapper per kernel, links them into a second copy of `tune_routes` (`tune_routes_calls`), runs every algorithm of `algorithm_entries()` once on its witness grown from 32 KB to 64 MB, and writes `routes/kernel_calls.json` (algorithm → kernels, with the sizes of each call). The ordinary `tune_routes sized` then times the same cases into `routes/timed.csv`. Calls within one source file, templates and library calls are not seen.
+
 After `pair`, the `adapt` stage fits the simulator to the computer on the results already measured, without running or timing anything: it changes the simulator's structure (cache replacement, inclusion of the last level, prefetchers, walkers, queueing ...) and the constants calibration had only fitted, until no change lowers the error; measured constants stay as measured. It then predicts every kernel again: `adapt/first_and_second_run.txt`. The configuration it chose is the `structure` entry of `adapt/machine_constants_refined_*.json`; no source file changes. `mise run adapt` does only this, on the newest results, without `sudo`.
 
 The first stage that times picks one core (`CPU=N`, else the fastest free one), and every later stage and every re-run in the same result folder uses that core (`timing_cpu` in `environment.txt`). What the simulator takes from architecture theory and what each experiment determines is written in [machine_sim/THEORY.md](python/logds/AGREE/train_models/cost_model/kernel_descriptors/machine_sim/THEORY.md).

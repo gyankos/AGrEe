@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""The hardware fitting experiments, one after the other, into one folder and one archive to report. Run through mise:  mise run hw  [calibrate] [validate] [pair] [cachecheck] [converge]
+"""The hardware fitting experiments, one after the other, into one folder and one archive to report. Run through mise:  mise run hw  [calibrate] [validate] [routes] [pair] [cachecheck] [converge]
 
     calibrate   probes this computer                      -> machine_constants_*.json (with the OS view and llvm-mca's port wiring)
     validate    simulator against microbenchmarks         -> validation_report_*.json
+    routes      every registered algorithm (tune_routes): generate the call recorder from the kernel headers, compile, record which kernels each runs with what sizes, then time the same cases
+                from L1 to DRAM sizes           -> routes/kernel_calls.json, routes/timed.csv
     pair        every probed kernel: measured vs predicted -> pairing_*.{json,csv,log}
     adapt       NOTHING is run again: on the times of calibrate / validate / pair, the simulator's configuration (structure, constants, lowering rules) is changed until no change helps,
                 then every kernel case is predicted again   -> adapt/converge_*.{json,log}, adapt/machine_constants_refined_*.json, adapt/second_run/pairing_*
@@ -77,7 +79,7 @@ def watch(pid, heard, done, log):
         sys.stdout.write(text); sys.stdout.flush(); log.write(text); log.flush()
 
 
-STAGES = ('calibrate', 'validate', 'pair', 'adapt', 'cachecheck', 'converge')
+STAGES = ('calibrate', 'validate', 'routes', 'pair', 'adapt', 'cachecheck', 'converge')
 
 
 def first_line(cmd):
@@ -152,6 +154,8 @@ def main():
         if stage == 'calibrate':
             tmp = out / 'calibrating.json'
             cmd = [K / 'machine_sim/portable/calibrate_machine.py', '--build', build, '--out', tmp, *core, *quick]
+        elif stage == 'routes':
+            cmd = [K / 'probegen/record.py', '--build', build, '--out', out / 'routes', '--time', *core, *quick]
         elif constants() is None:
             status[stage] = 'skipped: no machine constants (run calibrate)'; continue
         elif stage == 'validate':
