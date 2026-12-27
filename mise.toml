@@ -20,7 +20,8 @@ TORCH_HOME = "{{config_root}}/.cache/torch"
 PLAYWRIGHT_BROWSERS_PATH = "{{config_root}}/.cache/playwright"
 UV_CACHE_DIR = "{{config_root}}/.cache/uv"
 npm_config_cache = "{{config_root}}/.cache/npm"
-UV_PYTHON = { value = "{{ tools.python.path }}", tools = true }
+# on a new machine this file is read before python is installed: then only the version is named
+UV_PYTHON = { value = "{% if tools.python is defined %}{{ tools.python.path }}{% else %}3.14{% endif %}", tools = true }
 _.python.venv = { path = ".venv", create = true }
 # npm command-line tools (antlr-ng, esbuild) on PATH
 _.path = ["{{config_root}}/.cache/web/node_modules/.bin"]
