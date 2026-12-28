@@ -29,10 +29,16 @@ def memory_budget():
 
 
 def descriptors():
-    """key (file::function[#overload]) -> descriptor of extract.py"""
+    """key (file::function[#overload]) -> descriptor of extract.py, over every counted area (instrument.py); file names as the counters name them"""
     with tempfile.TemporaryDirectory() as t:
-        path = os.path.join(t, 'd.json'); subprocess.run([sys.executable, os.path.join(KD, 'extract.py'), '--root', KERNELS, '--out', path], check=True, capture_output=True)
-        return {f"{d['file']}::{d['function']}" + (f"#{d['index']}" if d.get('index') else ''): d for d in json.load(open(path))}
+        out = {}
+        for i, area in enumerate((I.KERNELS, I.OPERANDS)):
+            root = os.path.join(I.ROOT, area); path = os.path.join(t, f'd{i}.json')
+            subprocess.run([sys.executable, os.path.join(KD, 'extract.py'), '--root', root, '--out', path], check=True, capture_output=True)
+            for d in json.load(open(path)):
+                d['file'] = I.key_path(os.path.join(root, d['file']))
+                out[f"{d['file']}::{d['function']}" + (f"#{d['index']}" if d.get('index') else '')] = d
+        return out
 
 
 def run_counted(cmd, ctx=None, env=None, **kw):

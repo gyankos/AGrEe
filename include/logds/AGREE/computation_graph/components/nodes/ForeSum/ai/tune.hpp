@@ -61,6 +61,7 @@ struct MeasureOptions {
     std::vector<BindSpec> binds;               // each case is measured once per binding (empty = native only); non-native cases are named <case>@<form>.<fresh|pinned>
     bool stream = false;                       // also time the streamed delivery (route "stream.auto": the cursor consumed batch by batch, nothing materialised)
     std::map<std::string, std::string> skip;   // "<case>|<route>|<want>" -> status: not run, a failure row with that status is recorded instead (set by the isolating parent after a crash)
+    std::function<void(const std::string& key, bool begin)> counting;   // counting build (probegen/instrument.py): called around ONE more execution of exactly what is timed - same operands, binding and delivery - so counts and times describe the same call
     std::function<void(const std::string&)> marker;   // called with "<case>|<route>|<want>" before every run: the isolating child records what it is about to run
     double max_dense_cells = 3e7;              // never densify an operand beyond this (never OOM)
     int reps = 5;                              // warm repetitions (median); a route slower than 500 ms runs once

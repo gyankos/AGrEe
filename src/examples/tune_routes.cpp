@@ -248,6 +248,7 @@ int main(int argc, char** argv) {
         for (const std::string& w : split(opt(argc, argv, "--threads"))) mo.threads.push_back(std::atoi(w.c_str()));
         if (!parse_binds(opt(argc, argv, "--bind", kAllBinds), mo)) return 2;
         mo.stream = opt(argc, argv, "--stream", "1") == "1";
+        if (logds_counts_reset && logds_counts_dump) mo.counting = [](const std::string& k, bool begin) { if (begin) { setenv("LOGDS_CALL_CONTEXT", k.c_str(), 1); logds_counts_reset(); } else logds_counts_dump(); };
         const bool backward = opt(argc, argv, "--backward", "1") == "1";
         coo::tune::Table t; std::string why; { std::ifstream e(argv[3]); if (e) t.read_csv(argv[3], &why); }   // only to skip the cases already measured
         const bool redo = opt(argc, argv, "--redo", "0") == "1";

@@ -403,6 +403,7 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
             catch (const std::bad_alloc&) { failed(row, "any", "oom"); continue; }
             catch (const std::exception&) { failed(row, "any", "error"); continue; }
             const Row native_row = row;
+            if (opt.counting) { routes::Output oc; opt.counting(tc.name + "|" + n + "|any", true); r->run(*E, tc.args, oc); opt.counting(tc.name + "|" + n + "|any", false); }
             add_repetitions(out, std::move(row), reps_native, opt);
             if (r->parallel) for (int T : opt.threads) {   // the same route at T threads: native output only (the conversions are serial)
                 if (T <= 1) continue;
@@ -449,6 +450,7 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
                     routes::Output keep;   // the delivered result of the last run: compared with the reference like a native row (checks the conversion too)
                     std::vector<double> convs;   // the conversion alone (native output -> delivered format), per repetition
                     auto once = [&]() { routes::Output o3; const auto a = clk::now(); if (!r->run(*E, tc.args, o3)) return -1.0; const auto b = clk::now(); o3.convert(w); convs.push_back(ms_since(b)); const double ms = ms_since(a); keep = std::move(o3); return ms; };
+                    if (opt.counting) { opt.counting(tc.name + "|" + n + "|" + routes::format_name(w), true); once(); opt.counting(tc.name + "|" + n + "|" + routes::format_name(w), false); convs.clear(); }
                     const double cold = once(); if (cold < 0) continue;
                     std::vector<double> t;
                     for (int i = 0, reps = cold > 500 ? 0 : opt.reps; i < reps; ++i) t.push_back(once());
@@ -529,7 +531,8 @@ void measure_one(const TuneCase& tc, const MeasureOptions& opt, Table& out) {
 // the operands of `tc` re-bound in another form: "dense" = every operand a dense buffer, "coo" = every operand a COO tensor, "native" = as given. The conversions are timed once (median of 3): charged per call when the
 // binding is "fresh" (an unpinned operand: the tape converts each time), free when "pinned". Storage lives in `hold` for the duration of the measurement.
 struct Held { std::deque<Coo> coos; std::deque<std::vector<float>> dense; };
-bool bind_case(const TuneCase& tc, const BindSpec& b, Held& hold, TuneCase& out, double& charge_ms, double max_dense_cells) {
+bool bind_case(const TuneCase& tc, const BindSpec& b, Held& hold, TuneCase& out, double& charge_ms, double max_dense_cells, const std::function<void(const std::string&, bool)>& counting) {
+    const std::string what = tc.name + "@" + b.form + (b.fresh ? ".fresh" : ".pinned") + "|bind.";
     out = tc; charge_ms = 0;
     if (b.form == "native") return true;
     auto med = [](auto&& f) { std::vector<double> t; for (int i = 0; i < 3; ++i) { const auto a = clk::now(); f(); t.push_back(ms_since(a)); } std::sort(t.begin(), t.end()); return t[1]; };
@@ -548,10 +551,12 @@ bool bind_case(const TuneCase& tc, const BindSpec& b, Held& hold, TuneCase& out,
             hold.dense.emplace_back(static_cast<std::size_t>(cells), 0.f);
             std::vector<float>& d = hold.dense.back();
             charge_ms += med([&] { std::fill(d.begin(), d.end(), 0.f); a.sparse->to_dense(d.data()); });
+            if (counting) { counting(what + std::to_string(k) + "|dense", true); std::fill(d.begin(), d.end(), 0.f); a.sparse->to_dense(d.data()); counting(what + std::to_string(k) + "|dense", false); }
             Arg n; n.dense = d.data(); n.dense_dims = a.sparse->dims; a = std::move(n);
         } else if (r == 'S' && !a.sparse && !a.nc_sparse && a.dense) {
             hold.coos.push_back(Coo::from_dense(a.dense, a.dense_dims));
             charge_ms += med([&] { Coo x = Coo::from_dense(a.dense, a.dense_dims); (void)x; });
+            if (counting) { counting(what + std::to_string(k) + "|coo", true); { Coo x = Coo::from_dense(a.dense, a.dense_dims); (void)x; } counting(what + std::to_string(k) + "|coo", false); }
             Arg n; n.sparse = &hold.coos.back(); n.twin = a.dense; a = std::move(n);
         }
     }
@@ -571,7 +576,7 @@ void measure(const std::vector<TuneCase>& cases, const MeasureOptions& opt, Tabl
       }
       for (const BindSpec& b : bs) {
         Held hold; TuneCase tb; double charge = 0;
-        if (!bind_case(tc, b, hold, tb, charge, opt.max_dense_cells)) continue;
+        if (!bind_case(tc, b, hold, tb, charge, opt.max_dense_cells, opt.counting)) continue;
         if (b.form != "native") tb.name = tc.name + "@" + b.form + (b.fresh ? ".fresh" : ".pinned");
         const std::size_t r0 = out.rows.size();
         measure_one(tb, opt, out);

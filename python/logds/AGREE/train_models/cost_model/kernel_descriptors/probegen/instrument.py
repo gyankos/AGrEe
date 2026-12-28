@@ -11,6 +11,8 @@ import extract as X
 ROOT = KD
 while ROOT != os.path.dirname(ROOT) and not os.path.isdir(os.path.join(ROOT, 'src', 'computation_graph')): ROOT = os.path.dirname(ROOT)
 KERNELS = os.path.join('src', 'computation_graph', 'components', 'nodes', 'ForeSum', 'kernels')
+# also counted: the operand structures - format conversions (bindings, deliveries) and the row-sparse chain live there
+OPERANDS = os.path.join('src', 'computation_graph', 'operands', 'intermediate')
 TARGETS = ('tune_routes', 'probe_kernel_cost')
 SCALAR = re.compile(r'^(const\s+)?(std::)?(size_t|u?int(8|16|32|64)_t|int|unsigned|long|bool|float|double)(\s+const)?$')
 
@@ -109,6 +111,12 @@ def instrument_file(path, rel, sites):
     return '#include "logds_count.hpp"\n' + out.decode()
 
 
+def key_path(path):
+    """the file part of a function key: relative to kernels/ (as extract.py names them), else from the operands root"""
+    rel = os.path.relpath(path, os.path.join(ROOT, KERNELS))
+    return rel if not rel.startswith('..') else os.path.relpath(path, os.path.join(ROOT, 'src', 'computation_graph'))
+
+
 def put(path, text):
     """write only what differs, so that the second build compiles only what changed"""
     if os.path.exists(path) and open(path, 'rb').read() == text: return 0
@@ -125,8 +133,9 @@ def shadow(build):
         for sub, _, files in os.walk(os.path.join(ROOT, top)):
             for f in sorted(files):
                 path = os.path.join(sub, f); rel = os.path.relpath(path, ROOT)
-                if rel.startswith(KERNELS + os.sep) and f.endswith(('.cpp', '.hpp')):
-                    data = instrument_file(path, os.path.relpath(path, os.path.join(ROOT, KERNELS)), sites).encode()
+                area = next((a for a in (KERNELS, OPERANDS) if rel.startswith(a + os.sep) and f.endswith(('.cpp', '.hpp'))), None)
+                if area:
+                    data = instrument_file(path, key_path(path), sites).encode()
                 else: data = open(path, 'rb').read()
                 written += put(os.path.join(tree, rel), data)
     n_args = max([len(s.get('params', [])) for s in sites] + [1])
