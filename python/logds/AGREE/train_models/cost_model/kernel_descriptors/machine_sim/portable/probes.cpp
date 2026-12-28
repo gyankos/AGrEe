@@ -160,6 +160,26 @@ float ReadSeq(const char* buf, size_t nvec) {
     return hn::GetLane(hn::Add(hn::Add(hn::Add(a0, a1), hn::Add(a2, a3)), hn::Add(hn::Add(a4, a5), hn::Add(a6, a7))));
 }
 
+/* steps x 4 independent full-width gathers from a span of (mask + 1) floats. Each lane walks the span with its own odd stride (one add and one and per index, no index array in
+ * memory), so 4 x lanes streams are live at once. Accumulators are independent: this is gather THROUGHPUT at whatever level the span sits in. */
+float Gather(const float* buf, size_t mask, size_t steps) {
+    const D d; const hn::RebindToSigned<D> di; const size_t L = hn::Lanes(d);
+    HWY_ALIGN int32_t at[4 * HWY_MAX_BYTES / 4]; HWY_ALIGN int32_t by[4 * HWY_MAX_BYTES / 4];
+    uint32_t s = 2463534242u; auto next = [&s]() { s ^= s << 13; s ^= s >> 17; s ^= s << 5; return s; };
+    for (size_t i = 0; i < 4 * L; i++) { at[i] = static_cast<int32_t>(next() & mask); by[i] = static_cast<int32_t>((next() & mask) | 1u); }
+    const auto m = hn::Set(di, static_cast<int32_t>(mask));
+    auto i0 = hn::Load(di, at), i1 = hn::Load(di, at + L), i2 = hn::Load(di, at + 2 * L), i3 = hn::Load(di, at + 3 * L);
+    const auto s0 = hn::Load(di, by), s1 = hn::Load(di, by + L), s2 = hn::Load(di, by + 2 * L), s3 = hn::Load(di, by + 3 * L);
+    auto a0 = hn::Zero(d), a1 = a0, a2 = a0, a3 = a0;
+    for (size_t i = 0; i < steps; i++) {
+        a0 = hn::Add(a0, hn::GatherIndex(d, buf, i0)); i0 = hn::And(hn::Add(i0, s0), m);
+        a1 = hn::Add(a1, hn::GatherIndex(d, buf, i1)); i1 = hn::And(hn::Add(i1, s1), m);
+        a2 = hn::Add(a2, hn::GatherIndex(d, buf, i2)); i2 = hn::And(hn::Add(i2, s2), m);
+        a3 = hn::Add(a3, hn::GatherIndex(d, buf, i3)); i3 = hn::And(hn::Add(i3, s3), m);
+    }
+    return hn::GetLane(hn::Add(hn::Add(a0, a1), hn::Add(a2, a3)));
+}
+
 /* nruns runs of nv vectors starting at buf + off[i]; per vector one FMA fed by the loaded vector, then fma-1 more dependent FMAs */
 float Runs(const char* buf, const uint64_t* off, size_t nruns, size_t nv, int fma) {
     const D d; const size_t vb = hn::Lanes(d) * sizeof(float); auto acc = hn::Zero(d); const auto cc = hn::Set(d, 0.999f);
@@ -173,13 +193,22 @@ HWY_AFTER_NAMESPACE();
 
 #if HWY_ONCE
 namespace probes {
-HWY_EXPORT(VecBytes); HWY_EXPORT(TargetStr); HWY_EXPORT(FmaChain); HWY_EXPORT(ReadSeq); HWY_EXPORT(Runs); HWY_EXPORT(OpProbe); HWY_EXPORT(StreamLoop); HWY_EXPORT(ArrSum); HWY_EXPORT(ArrDot); HWY_EXPORT(ArrAxpy); HWY_EXPORT(ArrScale); HWY_EXPORT(ArrColSum);
+HWY_EXPORT(VecBytes); HWY_EXPORT(TargetStr); HWY_EXPORT(FmaChain); HWY_EXPORT(ReadSeq); HWY_EXPORT(Runs); HWY_EXPORT(OpProbe); HWY_EXPORT(Gather); HWY_EXPORT(StreamLoop); HWY_EXPORT(ArrSum); HWY_EXPORT(ArrDot); HWY_EXPORT(ArrAxpy); HWY_EXPORT(ArrScale); HWY_EXPORT(ArrColSum);
 static volatile float vsink;
 
 static double fma_probe(int tp) {
     size_t n = 20000000; double best = 1e30;
     for (int trial = 0; trial < 5; trial++) { double t0 = now_ns(); vsink = HWY_DYNAMIC_DISPATCH(FmaChain)(n, tp); double t = (now_ns() - t0) / (double)n; if (t < best) best = t; }
     return best;
+}
+
+static double gather_probe(size_t span, int thp) {   /* ns per gathered element; span is rounded down to a power of two of floats */
+    size_t n = 1; while (2 * n * sizeof(float) <= span) n *= 2;
+    float* buf = (float*)alloc_buf(n * sizeof(float), thp); if (!buf) return 0;
+    for (size_t i = 0; i < n; i++) buf[i] = 1.0f + (float)(i & 7);
+    const size_t L = HWY_DYNAMIC_DISPATCH(VecBytes)() / sizeof(float), steps = ((size_t)1 << 22) / (4 * L); double best = 1e30;
+    for (int trial = 0; trial < 6; trial++) { double t0 = now_ns(); vsink = HWY_DYNAMIC_DISPATCH(Gather)(buf, n - 1, steps); double t = (now_ns() - t0) / (double)(steps * 4 * L); if (trial && t < best) best = t; }   /* trial 0 warms the span */
+    free(buf); return best;
 }
 
 static double runwalk(int mode, size_t span, size_t run, size_t stride, int fma, int thp) {
@@ -533,6 +562,7 @@ int main(int argc, char** argv) {
     if (!strcmp(k, "dram") && argc >= 5) return dram_probe(A(2), atoi(argv[3]), atoi(argv[4]));
     if (!strcmp(k, "chase") && argc >= 7) v = chase(atoi(argv[2]), A(3), A(4), atoi(argv[5]), atoi(argv[6]));
     else if (!strcmp(k, "runwalk") && argc >= 8) v = runwalk(atoi(argv[2]), A(3), A(4), A(5), atoi(argv[6]), atoi(argv[7]));
+    else if (!strcmp(k, "gather") && argc >= 4) v = gather_probe(A(2), atoi(argv[3]));
     else if (!strcmp(k, "bw") && argc >= 4) v = bw(A(2), atoi(argv[3]));
     else if (!strcmp(k, "fma") && argc >= 3) v = fma_probe(!strcmp(argv[2], "tp"));
     else if (!strcmp(k, "buildinfo")) {   /* how THIS binary was built (the compiler CMake chose): provenance for the report, nothing for Python to know */

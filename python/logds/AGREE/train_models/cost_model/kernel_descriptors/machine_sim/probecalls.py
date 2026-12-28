@@ -156,7 +156,7 @@ def instantiate(loop: Loop, env, base: Dict[str, int], arrays: Dict[str, str], e
         return base[a.array] + inside(i * step)
     its = []; sid = {a.array: k + 1 for k, a in enumerate(acc)}; seen_pages: set = set()
     for i in range(n):
-        gs = []; loads = stores = 0; new_pages = 0
+        gs = []; loads = stores = gathered = 0; new_pages = 0
         for a in acc:
             st = a.kind in (AccessKind.STORE, AccessKind.NT_STORE); sz = vector_bytes if a.vector else elem
             for _c in range(a.count):
@@ -165,8 +165,8 @@ def instantiate(loop: Loop, env, base: Dict[str, int], arrays: Dict[str, str], e
                     if a.array in loop.fresh:
                         for pg in {ad // page, (ad + sz - 1) // page}:
                             if (a.array, pg) not in seen_pages: seen_pages.add((a.array, pg)); new_pages += 1
-                    loads += parts * (a.kind is AccessKind.LOAD); stores += parts * st          # a split access takes a port slot per line (THEORY.md, 1)
-        its.append(LoopIteration(gs, 0.0, max(2, int(sum(counts.values()) + loads + stores + nb + 2)), loop.dep_distance, ops=dict(counts), chain=dict(chain), loads=loads, stores=stores,
+                    gathered += a.lanes != 1 and a.kind is AccessKind.LOAD; loads += parts * (a.kind is AccessKind.LOAD); stores += parts * st          # a split access takes a port slot per line (THEORY.md, 1)
+        its.append(LoopIteration(gs, 0.0, max(2, int(sum(counts.values()) + loads + stores + nb + 2)), loop.dep_distance, ops=dict(counts), chain=dict(chain), gathered=gathered, loads=loads, stores=stores,
                                  branches=nb, mispredict_rate=rate, first_touch_pages=new_pages + (int(pages) if i == 0 else 0)))
     return its, trips
 

@@ -618,6 +618,7 @@ class LoopIteration:
     waiting_uops: int = 0                    # uops of the iteration that wait for an operand (dependent chain): they occupy the scheduler, not only the reorder buffer
     ops: Dict[OpClass, int] = field(default_factory=dict)      # operations per execution-port class (used when the core has `op_units`)
     chain: Dict[OpClass, int] = field(default_factory=dict)    # operations of the loop-carried dependence chain per class (latency-bound; used when the core has `op_latency`)
+    gathered: int = 0                        # elements loaded by gather instructions (also counted in `loads`; used when the core has `gather_cycles`)
     loads: int = 0                           # load / store micro-ops (used when the core has `load_ports` / `store_ports`)
     stores: int = 0
     branches: float = 0.0                    # conditional branches of the iteration whose outcome the front end must guess ...
@@ -635,6 +636,7 @@ class CorePipeline:
     scheduler_entries: Optional[int] = None      # reservation-station capacity for waiting uops (None: not a limit beyond the reorder buffer)
     op_units: Dict[OpClass, float] = field(default_factory=dict)       # throughput (operations per cycle) per port class; empty: the iteration's `compute_cycles` is all
     op_latency: Dict[OpClass, float] = field(default_factory=dict)     # latency (cycles) per class, for a loop-carried chain
+    gather_cycles: float = 0.0                   # cycles per gathered element, data in L1 (0: a gather costs only its load ports)
     load_ports: float = 0.0                      # loads per cycle (0: not a limit)
     store_ports: float = 0.0                     # stores per cycle (0: not a limit)
     issue_width: float = 0.0                     # micro-ops per cycle the front end / allocator delivers (0: not a limit)
@@ -658,6 +660,7 @@ class CorePipeline:
         for k, n in it.ops.items():
             u = self.op_units.get(k, 0.0)
             if u > 0 and n: c = max(c, n / u)
+        if self.gather_cycles > 0 and it.gathered: c = max(c, it.gathered * self.gather_cycles)
         if self.load_ports > 0 and it.loads: c = max(c, it.loads / self.load_ports)
         if self.store_ports > 0 and it.stores: c = max(c, it.stores / self.store_ports)
         if self.op_latency and it.chain: c = max(c, sum(n * self.op_latency.get(k, 0.0) for k, n in it.chain.items()))

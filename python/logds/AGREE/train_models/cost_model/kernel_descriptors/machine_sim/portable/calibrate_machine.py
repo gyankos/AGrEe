@@ -178,6 +178,10 @@ def run(a, pin):
             if v and base and v > 1.6 * base: break
             ways = K
         put('l1_assoc', ways, 'measured', 'K lines at a 256 KiB stride stay in L1 up to K = ways')
+    # ---- gather throughput per level: a gather is not `lanes` ordinary loads on every core, so it gets its own constant, measured where the data sits ------------------
+    for level, span in (('l1', (l1b or 32768) // 2), ('l2', (l2b or (1 << 20)) // 2), ('llc', (llc or (16 << 20)) // 2), ('dram', min(8 * (llc or (16 << 20)), 1 << 29))):
+        v = M.run('gather', int(span), thp)
+        if v: put(f'gather_{level}_ns', v, 'measured', f'ns per element, 4 independent full-width gathers over a {int(span)} byte span')
     # ---- parallelism, bandwidth ------------------------------------------------------------------------------------------------------------------------------------
     far = int(min(max(8 * (llc or (16 << 20)), 1 << 27), 1 << 29)); sweep = []
     for k in (1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 20, 24, 32, 48):
