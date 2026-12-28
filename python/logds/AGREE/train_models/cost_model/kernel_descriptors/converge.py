@@ -31,8 +31,8 @@ CHUNK = 64                    # kernel instructions per replayed "iteration"
 WINDOW = 25                   # the timed part of a call: windows of this many chunks, evenly spread over the whole call ...
 WINDOWS = 16                  # ... at most this many (when a call has more, every other one is dropped and the spacing doubles)
 LINE = 64
-ACCESS_CAP = 1_500_000        # a case is traced only when its program has at most this many accesses
-BYTES_CAP = 2 << 20           # ... and its arrays at most this size: the probe fills them under valgrind too, which dominates the time of a trace. Larger (DRAM) cases are NOT attributed.
+ACCESS_CAP = 1_500_000        # a case with more accesses than this in its program is LARGE
+BYTES_CAP = 2 << 20           # ... or with more array bytes. DynamoRIO traces the large ones too; valgrind cannot (the probe fills the arrays under it, which dominates a trace)
 STEPS = (0.7, 1.4)
 # constants that may be moved (those the simulator reads for the core and the hierarchy); the probed value stays in the output next to the moved one
 # architectural alternatives of hw.py ({component.attribute of build_machine: values}); what a core does here is not something a probe measures as a number, so it is chosen like a constant: by the fit
@@ -139,10 +139,10 @@ def trace_events(probe, argv, drrun):
         yield dynamorio_events(folder), min(m[0] for m in mods)
 
 
-def trace(probe, base, args, code, width=32, drrun=None):
-    """One call of the kernel, traced -> (instructions of the timed windows, lines of the call, number of instructions, (load bytes, store bytes, FP instructions)). Read as a stream, so memory
+def trace(probe, base, args, code, width=32, drrun=None, cap=0):
+    """One call of the kernel, traced -> ([(lines since the previous segment, timed instructions)], lines of the call, number of instructions, (load bytes, store bytes, FP instructions)). Read as a stream, so memory
     does not grow with the kernel. `lines`: every cache line the call touches -> was it written, in the order of LAST use: replaying it leaves an LRU cache as the whole previous call would."""
-    starts, ends, ins = code; kept = {}; lines = {}; every = 1; window = -1; part = None; cur = None; n = lb = sb = fp = 0; size = WINDOW * CHUNK; seen = 0; low = high = None      # seen, low, high: only to say what was there when no instruction is the kernel's
+    starts, ends, ins = code; kept = {}; lines = collections.OrderedDict(); gap = collections.OrderedDict(); every = 1; window = -1; part = None; cur = None; n = lb = sb = fp = 0; size = WINDOW * CHUNK; seen = 0; low = None; high = 0
     with trace_events(probe, [base] + [str(x) for x in args] + (['x'] if base == 'outer' else []), drrun) as (events, loaded_at):
         for kind, a, sz in events:
             if kind == 'I':
@@ -152,8 +152,15 @@ def trace(probe, base, args, code, width=32, drrun=None):
                 cur = []
                 if n % size == 0:                            # a new window of the call: is it one of the timed ones?
                     window += 1
-                    if len(kept) >= WINDOWS: every *= 2; kept = {i: v for i, v in kept.items() if i % every == 0}
-                    part = kept.setdefault(window, []) if window % every == 0 else None
+                    if len(kept) >= WINDOWS:
+                        every *= 2; thinned = {}; carry = collections.OrderedDict()
+                        for i in sorted(kept):               # a dropped window is still executed: its lines go into the history before the next kept one
+                            before, items = kept[i]; merge_lines(carry, before, cap)
+                            if i % every == 0: thinned[i] = (carry, items); carry = collections.OrderedDict()
+                            else: merge_lines(carry, window_lines(items), cap)
+                        kept = thinned; merge_lines(carry, gap, cap); gap = carry
+                    part = None
+                    if window % every == 0: kept[window] = (gap, []); part = kept[window][1]; gap = collections.OrderedDict()
                 n += 1; fp += ins[off][2] if off in ins else 0
                 if part is not None: part.append((off, cur))
             elif cur is not None:
@@ -161,10 +168,35 @@ def trace(probe, base, args, code, width=32, drrun=None):
                 add_access(cur, kind, a, sz, width)
                 if kind in 'LM': lb += sz
                 if kind in 'SM': sb += sz
-                for line in range(a // LINE, (a + sz - 1) // LINE + 1): lines[line] = lines.pop(line, False) or wrote
+                for line in range(a // LINE, (a + sz - 1) // LINE + 1):
+                    touch(lines, line, wrote, cap)
+                    if part is None: touch(gap, line, wrote, cap)
     if not n: raise RuntimeError(f'no kernel instruction in the trace (dispatch target or load address differs): {base} {args}, {seen} instructions traced'
-                               + (f' at {low:#x}..{high:#x}' if seen else '') + f'; the kernel was expected at {loaded_at + starts[0]:#x}..{loaded_at + max(ends):#x}')
-    return [item for i in sorted(kept) for item in kept[i]], lines, n, (lb, sb, fp)
+                               + (f' at {low:#x}..{high:#x}' if seen else '') + f'; the kernel was expected at {loaded_at + starts[0]:#x}..{loaded_at + ends[-1]:#x}')
+    segments = []                                            # (lines touched since the previous segment, timed instructions); windows with nothing between them are one segment
+    for i in sorted(kept):
+        before, items = kept[i]
+        if segments and not before: segments[-1][1].extend(items)
+        else: segments.append((before if segments or i else collections.OrderedDict(), list(items)))
+    return segments, lines, n, (lb, sb, fp)
+
+
+def touch(history, line, wrote, cap):
+    """history: line -> was it written, least recently used first, at most `cap` lines (what the caches can still hold)"""
+    old = history.pop(line, False); history[line] = old or wrote
+    if cap and len(history) > cap: history.popitem(last=False)
+
+
+def merge_lines(history, later, cap):
+    for line, wrote in later.items(): touch(history, line, wrote, cap)
+
+
+def window_lines(items):
+    out = collections.OrderedDict()
+    for _, mem in items:
+        for kind, a, sz in mem:
+            for line in range(a // LINE, (a + sz - 1) // LINE + 1): touch(out, line, kind != 'L', 0)
+    return out
 
 
 def chunks(stream, ins):
@@ -212,26 +244,34 @@ def mismatch(prog_c, true_c):
 G = {}                                          # inherited by the forked workers: the traced cases
 
 
-def select_cases(desc, L, per_kernel, kernels=None):
-    """per kernel, cases small enough to trace, spread over the sizes; every second one held out"""
+def lines_cap(constants):
+    """lines of history worth replaying: a quarter more than the last level holds"""
+    hp = bm.platform_from_constants(constants)[0]; llc = hp.mem.levels[-1].store
+    return int(1.25 * llc.num_sets * llc.ways)
+
+
+def select_cases(desc, L, per_kernel, kernels=None, large=True):
+    """per kernel, cases spread over the sizes, every second one held out. The large ones (arrays over BYTES_CAP or more than ACCESS_CAP accesses: where the predictions are worst) come first
+    and are chosen on their own, so that they are never crowded out; large=False leaves them out (valgrind is too slow for them)"""
     by = {}
     for name, base, args in P.all_cases(False, set(kernels.split(',')) if kernels else None):
         prog = P.build(desc, base, args, L)[0]
-        if sum(map(float, prog.arrays.values())) > BYTES_CAP: continue
         size = sum(float(n.trips) * sum(x.count for x in n.body if isinstance(x, Access)) for n in prog.root.children)
-        if 0 < size <= ACCESS_CAP: by.setdefault(name, []).append((size, base, args))
+        big = sum(map(float, prog.arrays.values())) > BYTES_CAP or size > ACCESS_CAP
+        if size > 0 and (large or not big): by.setdefault((not big, name), []).append((size, base, args))
     chosen = []
-    for name, v in sorted(by.items()):
+    for (small, name), v in sorted(by.items()):
         v.sort(); n = min(per_kernel, len(v)); picks = sorted({round(j * (len(v) - 1) / max(1, n - 1)) for j in range(n)})
-        chosen += [dict(kernel=name, base=v[j][1], args=list(v[j][2]), held=bool(k % 2)) for k, j in enumerate(picks)]
+        chosen += [dict(kernel=name, base=v[j][1], args=list(v[j][2]), held=bool(k % 2), large=not small) for k, j in enumerate(picks)]
     return chosen
 
 
 def replay_one(job):
     i, constants = job; c = G['cases'][i]; hp, _, _ = bm.platform_from_constants(constants)
-    its, warm = c['replay'], c['warm']
-    cyc = hp.run_loop(its, warm=True, warmup=warm)
-    return hp.cycles_to_ns(cyc) * c['chunks']
+    cyc = 0.0; timed = 0; warm = c['warm']
+    for before, its in c['replay']:                    # each segment starts from what the call itself left in the caches, not from the previous call alone
+        cyc += hp.run_loop(its, warm=True, warmup=warm + before) * len(its); timed += len(its); warm = []
+    return hp.cycles_to_ns(cyc / timed) * c['chunks']
 
 
 def predict_one(job):
@@ -333,11 +373,11 @@ def main():
     wiring = (K['layout'].get('ports') or {})
     say(f"port wiring: {wiring['source']}" + ''.join(f'; {c} not used ({w})' for c, w in wiring.get('left_out', {}).items()) if wiring else 'port wiring: none (llvm-mca not found): every class keeps its own units')
     # ---- cases: per kernel, small enough to trace, spread over the sizes
-    chosen = measured_cases(old, desc, L) if old else select_cases(desc, L, a.per_kernel, a.kernels)
+    chosen = measured_cases(old, desc, L) if old else select_cases(desc, L, a.per_kernel, a.kernels, large=tracer != 'valgrind')
     if old and a.kernels: chosen = [c for c in chosen if c['kernel'] in a.kernels.split(',')]
     missing = sorted({c[0] for c in P.all_cases(False, None)} - {c['kernel'] for c in chosen})
     if old: say(f"{len(chosen)} measured cases of {os.path.basename(a.measured)} ({sum(c['held'] for c in chosen)} held out; {sum(c['gap'] for c in chosen)} with an array of unknown size are reported only)")
-    else: say(f"{len(chosen)} cases to trace ({sum(c['held'] for c in chosen)} held out)" + (f"; no case small enough to trace: {', '.join(missing)}" if missing and not a.kernels else '') + f'; only cases with at most {BYTES_CAP >> 20} MiB of arrays are traced')
+    else: say(f"{len(chosen)} cases to trace ({sum(c['held'] for c in chosen)} held out)" + (f"; no case small enough to trace: {', '.join(missing)}" if missing and not a.kernels else '') + (f"; {sum(c['large'] for c in chosen)} of them large" if tracer != 'valgrind' else f'; large cases (over {BYTES_CAP >> 20} MiB of arrays or {ACCESS_CAP} accesses) are not traced by valgrind: use DynamoRIO'))
     core = None if old else tc.cpu(a.core)
     if vb == 32: os.environ['LOGDS_PROBE_NO_AVX512'] = '1'      # time (and trace) the AVX2 variant: the only one valgrind runs
     times = json.load(open(a.times)) if a.times and os.path.exists(a.times) else {}
@@ -350,9 +390,10 @@ def main():
     if a.times: json.dump(times, open(a.times, 'w'), indent=1)
     code = kernel_code(a.probe, r'AVX3\w*' if vb == 64 else 'AVX2') if traced else None
     for c in chosen if traced else ():
-        ins = code[2]; timed, lines, n_ins, c['true'] = trace(a.probe, c['base'], c['args'], code, vb, drrun)
-        c['replay'] = chunks(timed, ins); c['warm'] = warm_up(lines)
-        c['truncated'] = len(timed) < n_ins; c['chunks'] = n_ins / len(timed) * len(c['replay']); del timed, lines      # call time = cycles per timed chunk x the chunks of the whole call
+        ins = code[2]; segments, lines, n_ins, c['true'] = trace(a.probe, c['base'], c['args'], code, vb, drrun, lines_cap(a.constants))
+        timed = [x for _, items in segments for x in items]
+        c['replay'] = [(warm_up(before), chunks(items, ins)) for before, items in segments]; c['warm'] = warm_up(lines)
+        c['truncated'] = len(timed) < n_ins; c['chunks'] = n_ins / len(timed) * sum(len(its) for _, its in c['replay']); del timed, lines      # call time = cycles per timed chunk x the chunks of the whole call
         say(f"traced {c['kernel']:14s} {' '.join(map(str, c['args'])):22s} {n_ins:9d} instructions, loads {c['true'][0]} B, stores {c['true'][1]} B, FP {c['true'][2]}" + (f' (timed on windows: {100 * len(c["replay"]) / c["chunks"]:.0f}% of the call)' if c['truncated'] else ''))
     G['cases'] = chosen; G['desc'] = desc
     jobs = a.jobs or max(1, len(os.sched_getaffinity(0)))

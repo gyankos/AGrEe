@@ -99,7 +99,7 @@ def main():
     code = C.kernel_code(a.probe, r'AVX3\w*' if vb == 64 else 'AVX2')
     rows = []
     say(f"{'kernel':14s} {'arguments':22s} " + ' '.join(f'{l + " hw/dr":>17s}' for l in LEVELS))
-    for c in C.select_cases(desc, vb // 4, 1 if a.quick else a.per_kernel, a.kernels):
+    for c in C.select_cases(desc, vb // 4, 1 if a.quick else a.per_kernel, a.kernels, large=False):
         argv = [c['base']] + [str(x) for x in c['args']] + (['x'] if c['base'] == 'outer' else [])
         hp, _, _ = bm.platform_from_constants(a.constants)
         for level, key in ((hp.mem.l1_data, 'l1'), (hp.mem.l2_unified, 'l2'), (hp.mem.llc, 'llc')): level.size_bytes = geom[key][0]; level.__post_init__()
