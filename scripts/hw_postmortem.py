@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """The same analysis of every 'mise run hw' output: one results folder (or its .tar.gz) in, a report and two tables out. ONE machine at a time:
-nothing is read from any other run, so constants and formulas of different computers never meet. Nothing is timed again; the simulator is replayed to test causes (hw_hypotheses.py).
+nothing is read from any other run, so constants and formulas of different computers never meet. Nothing is timed again; the simulator is replayed to test causes (the ledger of machine_sim/hypotheses.py, reused when the run adapted).
 
     mise run postmortem hw_results/hw_..._20261228-085205[.tar.gz]        (no argument: the newest folder under HW_OUT)
 
-writes <folder>/postmortem/{postmortem.md, cases.csv, kernels.csv, hypotheses.csv}. A stage that did not run or did not finish is reported as such and its section is left short."""
+writes <folder>/postmortem/{postmortem.md, cases.csv, kernels.csv} and, when the run has no ledger, hypotheses_<machine>.json. A stage that did not run or did not finish is reported as such and its section is left short."""
 import argparse, csv, glob, itertools, json, os, re, statistics, sys, tarfile, tempfile
 from pathlib import Path
 import numpy as np
@@ -229,7 +229,7 @@ def report(folder, replay=True, jobs=None):
     parts = [head, machine, validate_section(folder, nxt), pair_section(folder, c, out_dir, nxt), adapt_section(folder), cache_section(folder, nxt), converge_section(folder), routes_section(folder, nxt)]
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from hw_hypotheses import coverage_section, hypotheses_section
-    if replay: parts.append(hypotheses_section(folder, out_dir, md, nxt, jobs))
+    parts.append(hypotheses_section(folder, out_dir, md, nxt, jobs, replay))
     parts.append(coverage_section(folder, md, nxt))
     for stage, what in status.items():
         if 'FAILED' in what: nxt.insert(0, f'stage {stage} failed: fix and run it again')

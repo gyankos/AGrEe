@@ -80,7 +80,7 @@ def main():
         folder = os.path.join(a.out, arm); os.makedirs(folder, exist_ok=True)
         constants = a.constants if arm in ('none', 'dynamorio_native') else avx2 or a.constants      # converge.py calibrates when the width is not the one it needs
         print(f'\n----- {arm} -----', flush=True)
-        r = subprocess.run([sys.executable, os.path.join(HERE, 'converge.py'), '--probe', a.probe, '--out', folder, '--times', times, *ARMS[arm], *(['--constants', constants] if constants else []), *rest])
+        r = subprocess.run([sys.executable, os.path.join(HERE, 'converge.py'), '--probe', a.probe, '--out', folder, '--times', times, '--no-hypotheses', *ARMS[arm], *(['--constants', constants] if constants else []), *rest])
         result = newest(folder, 'converge_*.json')
         if r.returncode or not result: print(f'{arm}: FAILED (exit {r.returncode}); left out of the comparison', flush=True); continue
         docs[arm] = json.load(open(result))

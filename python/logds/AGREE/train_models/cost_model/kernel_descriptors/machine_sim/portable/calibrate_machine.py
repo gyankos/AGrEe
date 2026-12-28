@@ -306,7 +306,7 @@ def run(a, pin):
     lay = layout.layout(C)
     for line in lay['disagreements']: print('  layout:', line)
     for cls, why in (lay.get('ports') or {}).get('left_out', {}).items(): print(f'  layout: ports of {cls} not used: {why}')
-    print(f"  layout: port wiring from {lay['ports']['source']}" if lay.get('ports') else '  layout: llvm-mca not found, every operation class keeps its own units')
+    print(f"  layout: port wiring from {lay['ports']['source']}" if lay.get('ports') else f"  layout: WARNING no port map ({lay.get('ports_missing')}): every operation class keeps its own units")
     json.dump(dict(meta=meta, constants=C, tables=T, layout=lay), open(a.out, 'w'), indent=1)
     print('wrote', a.out)
 

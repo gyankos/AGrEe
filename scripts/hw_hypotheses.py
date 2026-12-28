@@ -1,144 +1,79 @@
-"""Why is hw.py off on some cases, and what was never measured at all: the second half of hw_postmortem.py.
-
-Each HYPOTHESIS names one possible cause and changes exactly that in the simulated machine (or the program). Every timed case is replayed from what the results folder holds (the counted runs,
-descriptors.json, the probed constants), so it needs neither the build nor the computer the times were taken on. A cause that is real must bring the cases that are off back within TOL
-without pushing the good ones out; one that does not is ruled out for this machine. A replay is a test of the SIMULATOR's assumption, not a measurement: what survives still needs a probe."""
-import contextlib, glob, json, multiprocessing as mp, os, statistics, sys
+"""The hypothesis ledger in the post-mortem report, and what a run never measured. The testing itself is machine_sim/hypotheses.py, the same code the adaptation (converge.py) uses: a run
+that adapted already holds the verdicts (adapt/hypotheses_<machine>.json) and nothing is replayed twice; else the cases are replayed here."""
+import glob, json, os, sys
 from pathlib import Path
 
 K = Path(__file__).resolve().parents[1] / 'python/logds/AGREE/train_models/cost_model/kernel_descriptors'
-TOL = 0.30                                   # a case within this relative error is "fine" (the threshold converge.py calls unexplained)
+CAP = int(os.environ.get('SIM_FIT_ITERS', 16000))
 
 
-def _set(obj, **kw):
-    for k, v in kw.items():
-        if not hasattr(obj, k): raise AttributeError(f'{type(obj).__name__} has no {k}')      # a renamed knob must not make a silent no-op
-        setattr(obj, k, v)
+def _latest(folder, pattern):
+    found = sorted(glob.glob(str(Path(folder) / pattern)))
+    return found[-1] if found else None
 
 
-def free_translation(hp, prog):
-    hp.mem.mmu.translate = lambda va, f=hp.mem.mmu.translate: (f(va)[0], 0.0, 0.0)
-
-
-def more_overlap(hp, prog): _set(hp.mem.mshrs, max_entries=4 * hp.mem.mshrs.max_entries); _set(hp.core, rob_entries=4 * hp.core.rob_entries)
-def no_dependency(hp, prog):
-    from machine_sim.probecalls import leaf_loops
-    for l in leaf_loops(prog.root): l.dep_distance = 0
-
-
-# key -> (what would have to be true, change to the machine / program, sample size)
-HYPOTHESES = {
-    'translation':  ('address translation (TLB misses, page walks) is over-charged at all', free_translation, 4000),
-    'walkers':      ('the processor walks more page tables at once than the model says', lambda hp, p: _set(hp.mem.mmu.pwc, walkers=4), 4000),
-    'walk overlap': ('a cache miss does not wait for its own page walk', lambda hp, p: _set(hp.mem.mmu.pwc, serialize_with_miss=False), 4000),
-    'huge pages':   ('the arrays sit on 2 MiB pages', lambda hp, p: _set(hp.mem.mmu, thp_enabled=True), 4000),
-    'overlap':      ('more misses are in flight at once (4x fill buffers and reorder window)', more_overlap, 4000),
-    'DRAM latency': ('a DRAM access is cheaper (half the latency)', lambda hp, p: _set(hp.mem.dram, base_latency_ns=0.5 * hp.mem.dram.base_latency_ns), 4000),
-    'bandwidth':    ('the memory channel is the false limit (4x bandwidth)', lambda hp, p: _set(hp.mem.dram, peak_bandwidth_gbps=4 * hp.mem.dram.peak_bandwidth_gbps), 4000),
-    'prefetch':     ('the hardware prefetches further (16 lines, stores too)', lambda hp, p: _set(hp.mem.prefetcher, distance=16, trains_on_stores=True), 4000),
-    'gather':       ('the probed gather cost is wrong (none charged)', lambda hp, p: _set(hp.core, gather_cycles=0.0), 4000),
-    'dependency':   ('the addresses do not wait for earlier iterations', no_dependency, 4000),
-    'short sample': ('4000 simulated iterations are too few (16000)', lambda hp, p: None, 16000),
-}
-
-_ctx = {}
-
-
-def _load(folder):
+def _evaluate_here(folder, out_dir, jobs):
+    """replays the recorded cases -> (ledger, its file)"""
     sys.path[:0] = [str(K), str(K / 'machine_sim' / 'portable')]
-    import pair_hw as P, build_machine as bm
-    doc = json.load(open(sorted(glob.glob(f'{folder}/pairing_*.json'))[-1]))
+    import pair_hw as P, export_names as xn
+    import machine_sim.hypotheses as H
+    doc = json.load(open(_latest(folder, 'pairing_*.json')))
     named = Path(folder) / os.path.basename(doc.get('constants_file') or '')            # the constants the recorded predictions were made with
-    cf = str(named if named.is_file() else sorted(glob.glob(f'{folder}/machine_constants_*.json'))[-1])
-    C = {k: v['value'] for k, v in json.load(open(cf))['constants'].items() if v['value'] is not None}
-    desc = {f"{d['file']}::{d['function']}" + (f"#{d['index']}" if d.get('index') else ''): d for d in json.load(open(f'{folder}/descriptors.json'))}
-    cases = [r for r in doc['cases'] if r.get('counts') and r.get('measured_ns') and r.get('hw_ns')]
-    for r in cases: P._counts[(P.BASE.get(r['kernel'], r['kernel']), tuple(r['args']))] = P.from_json(r['counts'])
-    _ctx.update(P=P, bm=bm, cf=cf, C=C, desc=desc, cases=cases, vb=int(doc.get('vector_bytes') or C.get('vector_bytes', 32)), rules=doc.get('rules') or {})
+    cf = str(named if named.is_file() else _latest(folder, 'machine_constants_*.json'))
+    desc = {f"{d['file']}::{d['function']}" + (f"#{d['index']}" if d.get('index') else ''): d for d in json.load(open(Path(folder) / 'descriptors.json'))}
+    cases = []
+    for r in doc['cases']:
+        if not (r.get('counts') and r.get('measured_ns')): continue
+        base = P.BASE.get(r['kernel'], r['kernel']); P._counts[(base, tuple(r['args']))] = P.from_json(r['counts'])
+        cases.append(dict(kernel=r['kernel'], base=base, args=list(r['args']), measured_ns=r['measured_ns'], measured_huge_ns=r.get('measured_huge_ns'), instructions=r.get('instructions'), sim=r.get('sim')))
+    os.environ.setdefault('PAIR_MAX_ITERS', str(CAP))
+    H.sample_sizes(cases, desc, cf, doc.get('rules') or {}, CAP, jobs or 0)
+    judged = [c for c in cases if not c['unstable']]
+    res = H.evaluate(judged, desc, cf, doc.get('rules') or {}, jobs or 0, lambda m: print(m, flush=True))
+    mslug = xn.slug(doc.get('timed_on') or ''); path = out_dir / f'hypotheses_{mslug}.json'; ledger = H.load(path, mslug)
+    H.record(ledger, res, dict(run=doc.get('created'), stage='post-mortem', constants=os.path.basename(cf)))
+    ledger['evaluation'] = dict(stage='post-mortem', cases=[dict(kernel=c['kernel'], args=c['args'], measured_ns=c['measured_ns'], iters=c['iters']) for c in res['cases']], ns=res['ns'],
+                                unstable=[[c['kernel'], c['args']] for c in cases if c['unstable']])
+    H.save(path, ledger); return ledger, path
 
 
-def _replay(job):
-    """one case under one hypothesis ('' = as recorded) -> (case, hypothesis, ns or None, why not)"""
-    i, key = job; c = _ctx; r = c['cases'][i]; P = c['P']
-    try:
-        from machine_sim.probecalls import simulate
-        vb = c['vb']
-        prog, env, _, _ = P.build(c['desc'], P.BASE.get(r['kernel'], r['kernel']), tuple(r['args']), vb // 4, c['rules'])
-        prog.state, _ = P.declared_state(prog, c['C'])
-        hp, _, _ = c['bm'].platform_from_constants(c['cf'])
-        _, change, iters = HYPOTHESES[key] if key else ('', lambda hp, p: None, 4000)
-        change(hp, prog)
-        return i, key, simulate(prog, hp, env, 4, vb, iters, 1, steady=False).ns, ''
-    except Exception as e:
-        return i, key, None, f'{type(e).__name__}: {e}'
+def med(x): return f'{100 * sorted(x)[len(x) // 2]:.0f}%' if x else '-'
 
 
-def replay(folder, jobs=None):
-    """-> (cases, {hypothesis: [ns per case]}, failures)"""
-    _load(str(folder)); cases = _ctx['cases']
-    todo = [(i, k) for i in range(len(cases)) for k in ['', *HYPOTHESES]]
-    got = {k: [None] * len(cases) for k in ['', *HYPOTHESES]}; bad = []
-    with mp.get_context('spawn').Pool(jobs or os.cpu_count(), initializer=_load, initargs=(str(folder),)) as pool:
-        for n, (i, key, ns, why) in enumerate(pool.imap_unordered(_replay, todo, chunksize=2)):
-            got[key][i] = ns
-            if why: bad.append(why)
-            if n % 200 == 0: print(f'  hypotheses: {n}/{len(todo)} replays', flush=True)
-    return cases, got, bad
-
-
-def err(p, t): return abs(p / t - 1)
-def med(x): return f'{100 * statistics.median(x):.0f}%' if x else '-'
-
-
-def hypotheses_section(folder, out_dir, md, nxt, jobs=None):
-    title = '## Causes tested by replaying the simulator\n\n'
-    if not glob.glob(f'{folder}/pairing_*.json'): return title + '_no pairing, nothing to replay_\n'
-    cases, got, bad = replay(folder, jobs)
-    base = got['']; ok = [i for i in range(len(cases)) if base[i] is not None]
-    if not ok: return title + f'_no case could be replayed: {bad[:1]}_\n'
-    T = [r['measured_ns'] for r in cases]
-    slow = [i for i in ok if base[i] / T[i] - 1 > TOL]; fast = [i for i in ok if 1 - base[i] / T[i] > TOL]; good = [i for i in ok if i not in slow and i not in fast]
-    same = sum(err(base[i], cases[i]['hw_ns']) < 0.01 for i in ok)
-    text = [title, f'{len(ok)} cases replayed; {same} give the recorded prediction to within 1%' + ('' if same == len(ok) else ' (the rest: the code changed since the run)') + f'. Of them {len(good)} are within {TOL:.0%}, '
-            f'{len(slow)} predicted too slow, {len(fast)} too fast. "fixed": an off case brought within {TOL:.0%}; "broken": a fine case pushed outside.\n\n']
-    rows, fixes, verdicts = [], {}, {}
-    for key, (claim, _, _) in HYPOTHESES.items():
-        v = got[key]
-        if any(v[i] is None for i in ok): rows.append([key, claim, 'did not run', '', '', '', '']); continue
-        cells = []
-        for group in (slow, fast):
-            fixed = [i for i in group if err(v[i], T[i]) <= TOL]
-            cells.append(f"{len(fixed)}/{len(group)} ({med([err(base[i], T[i]) for i in group])} -> {med([err(v[i], T[i]) for i in group])})")
-        broken = sum(err(v[i], T[i]) > TOL for i in good); fixed = [i for i in slow + fast if err(v[i], T[i]) <= TOL]; fixes[key] = set(fixed)
-        unmoved = all(err(v[i], base[i]) < 0.02 for i in ok); off = len(slow) + len(fast)
-        verdict = ('no effect: ruled out' if unmoved else 'ruled out' if len(fixed) - broken <= 0.1 * off else
-                   'supported' if len(fixed) >= 0.5 * off and broken <= 0.1 * len(good) else 'explains a part')
-        verdicts[key] = (verdict, len(fixed), broken)
-        rows.append([key, claim, *cells, f'{broken}/{len(good)}', med([err(v[i], T[i]) for i in ok]), verdict])
-    text.append(f'As recorded, median error over all replayed cases: {med([err(base[i], T[i]) for i in ok])}.\n\n')
-    text.append(md(rows, ['hypothesis', 'what would have to be true', 'too slow: fixed (median error)', 'too fast: fixed (median error)', 'broken', 'median error, all', 'verdict']))
-    # per kernel: which cause, and what none of them touches
-    off = slow + fast; left = [i for i in off if not any(i in f for f in fixes.values())]
-    per = []
-    for k in sorted({cases[i]['kernel'] for i in off}):
-        mine = [i for i in off if cases[i]['kernel'] == k]
-        best = sorted(fixes, key=lambda h: -sum(i in fixes[h] for i in mine))[:3]
-        per.append([k, len(mine), sum(i in slow for i in mine), ', '.join(f"{h} {sum(i in fixes[h] for i in mine)}" for h in best if any(i in fixes[h] for i in mine)) or '-', sum(i in left for i in mine)])
-    text.append('\n### Cases that are off, per kernel\n\n' + md(per, ['kernel', 'off', 'of them too slow', 'cases fixed by (top three)', 'fixed by nothing']))
-    text.append(f'\n### Not explained: {len(left)} cases that no single hypothesis brings within {TOL:.0%}\n\n' +
-                md([[cases[i]['kernel'], ' '.join(map(str, cases[i]['args'])), f'{T[i]:.0f}', f'{base[i] / T[i]:.2f}x',
-                     min(((k, got[k][i]) for k in fixes), key=lambda kv: err(kv[1], T[i]))[0],
-                     f"{min((got[k][i] for k in fixes), key=lambda p: err(p, T[i])) / T[i]:.2f}x"] for i in sorted(left, key=lambda i: -err(base[i], T[i]))],
-                   ['kernel', 'arguments', 'measured ns', 'hw.py / measured', 'closest hypothesis', 'its ratio']))
-    with open(out_dir / 'hypotheses.csv', 'w') as f:
-        f.write('kernel,args,measured_ns,as_recorded,' + ','.join(fixes) + '\n')
-        for i in ok: f.write(f"{cases[i]['kernel']},{' '.join(map(str, cases[i]['args']))},{T[i]},{base[i]:.1f}," + ','.join(f'{got[k][i]:.1f}' for k in fixes) + '\n')
-    if verdicts.get('short sample', ('', 0, 0))[1]:
-        text.append('\n"short sample" is not a property of the hardware: where it fixes cases, the recorded prediction depends on how many iterations were simulated, and that has to be '
-                    'settled (a larger PAIR_MAX_ITERS until the predictions stop moving) before those cases say anything about the machine model.\n')
-    for key, (verdict, n, broken) in verdicts.items():
-        if verdict in ('supported', 'explains a part'): nxt.append(f'probe directly: "{HYPOTHESES[key][0]}" ({verdict}: fixes {n} cases, breaks {broken})')
-    if left: nxt.append(f'{len(left)} cases are explained by none of the hypotheses: add one, or time their parts separately')
+def hypotheses_section(folder, out_dir, md, nxt, jobs=None, replay=True):
+    title = '## Causes of the error: ruled out, supported, untested\n\n'
+    path = _latest(folder, 'adapt/hypotheses_*.json')
+    if path: ledger = json.load(open(path))
+    elif not replay: return title + '_no ledger in this run and the replay was skipped_\n'
+    elif not _latest(folder, 'pairing_*.json'): return title + '_no pairing, nothing to replay_\n'
+    else: ledger, path = _evaluate_here(folder, out_dir, jobs)
+    sys.path[:0] = [str(K)]
+    import machine_sim.hypotheses as H
+    ev = ledger.get('evaluation')
+    if not ev or not ev.get('cases'): return title + '_no case with a stable prediction was judged_\n'
+    cases, ns = ev['cases'], ev['ns']; T = [c['measured_ns'] for c in cases]; base = ns['']; n = range(len(T))
+    err = lambda p, i: abs(p[i] / T[i] - 1)
+    slow = [i for i in n if base[i] / T[i] - 1 > H.TOL]; fast = [i for i in n if 1 - base[i] / T[i] > H.TOL]
+    text = [title, f"From {os.path.basename(path)} ({ev['stage']}). {len(cases)} cases with a stable prediction judged ({len(ev.get('unstable') or [])} left out: unstable). "
+            f"{len(cases) - len(slow) - len(fast)} within {H.TOL:.0%}, {len(slow)} predicted too slow, {len(fast)} too fast; median error {med([err(base, i) for i in n])}.\n\n"]
+    rows, fixed_by = [], {}
+    for key, e in ledger['hypotheses'].items():
+        last = e['history'][-1] if e['history'] else None
+        rows.append([key, e['claim'], e['status'] + (' (REOPENED)' if e.get('reopened') else '') + (f" ({e['last']} this time)" if e.get('last') in H.NO_VERDICT and e.get('last') != e['status'] else ''), f"{last['fixed']}/{last['off']}, breaks {last['broken']}" if last else e.get('test_by', '')])
+        if key in ns: fixed_by[key] = {i for i in slow + fast if err(ns[key], i) <= H.TOL}
+    order = {'supported': 0, 'explains a part': 1, 'ruled out': 2, 'untested': 3}
+    text.append(md(sorted(rows, key=lambda r: order.get(r[2].split(' (')[0], 5)), ['hypothesis', 'what would have to be true', 'status', 'evidence (fixed / off), or what would test it']))
+    text.append('\n"untested" is hypothetical: nothing here speaks for or against it. A later run can reopen a verdict.\n')
+    off = slow + fast; left = [i for i in off if not any(i in f for f in fixed_by.values())]
+    per = [[k, sum(cases[i]['kernel'] == k for i in slow), sum(cases[i]['kernel'] == k for i in fast), sum(cases[i]['kernel'] == k for i in left)] for k in sorted({cases[i]['kernel'] for i in off})]
+    text.append('\n### Cases that are off, per kernel\n\n' + md(per, ['kernel', 'too slow', 'too fast', 'no hypothesis fixes']))
+    if left: text.append(f'\n### Not explained ({len(left)})\n\n' + md([[cases[i]['kernel'], ' '.join(map(str, cases[i]['args'])), f'{T[i]:.0f}', f'{base[i] / T[i]:.2f}x'] for i in sorted(left, key=lambda i: -err(base, i))],
+                                                                    ['kernel', 'arguments', 'measured ns', 'predicted / measured']))
+    if ev.get('unstable'): text.append(f"\n### Not judged: the prediction still moves with the sample size ({len(ev['unstable'])})\n\n" + md([[k, ' '.join(map(str, a))] for k, a in ev['unstable']], ['kernel', 'arguments']))
+    for key, e in ledger['hypotheses'].items():
+        if e['status'] in ('supported', 'explains a part'): nxt.append(f'probe directly: "{e["claim"]}" ({e["status"]})')
+    if left: nxt.append(f'{len(left)} cases are explained by no hypothesis: missing theory or missing data, add a hypothesis or time their parts separately')
+    if ev.get('unstable'): nxt.append(f"{len(ev['unstable'])} cases have no stable prediction: raise SIM_FIT_ITERS / SIM_SECONDS, or they stay unjudged")
     return ''.join(text)
 
 

@@ -72,7 +72,9 @@ The server passes `--python` (the script uses `$PYTHON`) to everything that need
 
 ### Optional: execution ports of the simulated core
 
-`llvm-mca` (package `llvm`; checked with LLVM 18) lets the hardware probes record which ports each operation class shares. Without it every class keeps its own units; nothing else changes. No root and no Python package is needed for the OS part of the layout (it reads `/sys`).
+`llvm-mca` (package `llvm`; checked with LLVM 18) lets the hardware probes record which ports each operation class shares. Without it every class keeps its own units, and calibration and adaptation print a warning saying why. A versioned name (`llvm-mca-18`) or `LLVM_MCA=/path` is found too.
+
+With `valgrind` and `nm`/`objdump`, the pairing stage also counts the instructions each compiled kernel executes (Callgrind, one call per case, AVX2 only). `instructions / (issue width x clock)` is the floor under every prediction; without the count there is no floor and the report lists the cause as untested. No root and no Python package is needed for the OS part of the layout (it reads `/sys`).
 
 ### Optional: quieter timings
 

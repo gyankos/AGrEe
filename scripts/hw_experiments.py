@@ -153,6 +153,7 @@ def main():
                 llvm_mca=shutil.which('llvm-mca') or 'not found', quick=bool(quick), timing_cpu=(core or ['', 'none'])[1], memory_budget_bytes=os.environ['LOGDS_MEM_BYTES'], shield=os.environ.get('SHIELD', '0'), governor=os.environ.get('GOVERNOR', '0'))
     if not only_adapt: (out / 'environment.txt').write_text(''.join(f'{k}: {v}\n' for k, v in info.items()))
     constants = lambda: newest(out, f'machine_constants_{model}_*[0-9].json')
+    os.environ['LOGDS_COMMIT'] = info['commit']          # recorded with every verdict of the hypothesis ledger
     status = {}
     for stage in [s for s in STAGES if s in stages]:
         if stage == 'calibrate':
@@ -171,7 +172,8 @@ def main():
             times = newest(out, f'pairing_{model}_*.json')
             if times is None: status[stage] = 'skipped: no measured kernel times (run pair)'; continue
             report = newest(out, f'validation_report_{model}_*.json')
-            cmd = [K / 'converge.py', '--measured', times, '--constants', constants(), '--out', out / 'adapt', *(['--validation', report] if report else []), *quick]
+            earlier = sorted(base.glob(f'hw_{model}_*/adapt/hypotheses_{model}.json'), key=lambda p: p.stat().st_mtime)      # this machine's ledger: verdicts carry over, new data may reopen them
+            cmd = [K / 'converge.py', '--measured', times, '--constants', constants(), '--out', out / 'adapt', *(['--validation', report] if report else []), *(['--ledger-from', earlier[-1]] if earlier else []), *quick]
         elif stage == 'cachecheck':
             if not converge.find_drrun(): status[stage] = 'skipped: no DynamoRIO (mise run build:dynamorio)'; continue
             cmd = [K / 'cache_check.py', '--probe', build / 'probe_kernel_cost', '--constants', constants(), '--out', out / 'cachecheck', *quick]
