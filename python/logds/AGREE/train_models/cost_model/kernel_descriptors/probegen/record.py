@@ -176,7 +176,10 @@ def main():
         if os.path.exists(timed): os.remove(timed)
         subprocess.run([sys.executable, os.path.join(I.ROOT, 'scripts', 'toolchain.py'), 'run', '--', 'cmake', '--build', build, '--target', 'tune_routes'], cwd=I.ROOT, check=True, stdout=subprocess.DEVNULL)
         print(f'timing the same cases on cpu {tc.cpu(a.core)} -> {timed}', flush=True)
-        subprocess.run([*tc.prefix(a.core), os.path.join(build, 'tune_routes'), 'sized', timed, *common, '--reps', str(a.reps)], check=True, env={**os.environ, **ONE_THREAD})
+        sys.path.insert(0, os.path.join(KD, 'machine_sim', 'portable'))
+        from pinning import pinned
+        with pinned(a.core) as pin:          # SHIELD=1 needs the shield switched ON around the run, not only the `cset shield --exec` prefix
+            subprocess.run([*pin.prefix, os.path.join(build, 'tune_routes'), 'sized', timed, *common, '--reps', str(a.reps)], check=True, env={**os.environ, **ONE_THREAD})
 
 
 if __name__ == '__main__': main()

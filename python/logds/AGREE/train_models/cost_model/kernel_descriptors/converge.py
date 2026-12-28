@@ -132,7 +132,7 @@ def trace_events(probe, argv, drrun):
             if p.poll() is None: p.kill(); p.wait()
         return
     probe = os.path.realpath(probe)
-    with tempfile.TemporaryDirectory() as d:
+    with tempfile.TemporaryDirectory(dir=os.environ.get('LOGDS_TRACE_DIR') or None) as d:      # a large case's trace is gigabytes: say where it goes
         folder = dynamorio_record(probe, argv, drrun, d)
         mods = TR.dynamorio_modules(os.path.join(folder, 'raw', 'modules.log'), probe)
         if not mods: raise RuntimeError('DynamoRIO: the probe is not in the module list of its own trace')
@@ -334,6 +334,7 @@ def main():
     ap.add_argument('--isa', choices=('native', 'avx2'), default='native', help='avx2: DynamoRIO traces (and the run times) the AVX2 variant, as valgrind must')
     ap.add_argument('--times', help='JSON file of measured call times: cases found there are not timed again (to compare tracers on the same measurements), new ones are added')
     a = ap.parse_args(); os.makedirs(a.out, exist_ok=True)
+    os.environ.setdefault('LOGDS_TRACE_DIR', os.path.abspath(a.out))      # traces go on the results' disk, not in /tmp; set it to choose another
     old = None
     if a.measured:
         old = json.load(open(a.measured)); a.tracer = 'none'
@@ -390,11 +391,17 @@ def main():
     if a.times: json.dump(times, open(a.times, 'w'), indent=1)
     code = kernel_code(a.probe, r'AVX3\w*' if vb == 64 else 'AVX2') if traced else None
     for c in chosen if traced else ():
-        ins = code[2]; segments, lines, n_ins, c['true'] = trace(a.probe, c['base'], c['args'], code, vb, drrun, lines_cap(a.constants))
+        ins = code[2]
+        try: segments, lines, n_ins, c['true'] = trace(a.probe, c['base'], c['args'], code, vb, drrun, lines_cap(a.constants))
+        except RuntimeError as exc:
+            if not (drrun and c.get('large')): raise
+            d = os.environ.get('LOGDS_TRACE_DIR') or tempfile.gettempdir()
+            say(f"NOT TRACED {c['kernel']} {' '.join(map(str, c['args']))}: {exc} ({shutil.disk_usage(d).free >> 30} GiB free in {d}); left out"); c['untraced'] = True; continue
         timed = [x for _, items in segments for x in items]
         c['replay'] = [(warm_up(before), chunks(items, ins)) for before, items in segments]; c['warm'] = warm_up(lines)
         c['truncated'] = len(timed) < n_ins; c['chunks'] = n_ins / len(timed) * sum(len(its) for _, its in c['replay']); del timed, lines      # call time = cycles per timed chunk x the chunks of the whole call
         say(f"traced {c['kernel']:14s} {' '.join(map(str, c['args'])):22s} {n_ins:9d} instructions, loads {c['true'][0]} B, stores {c['true'][1]} B, FP {c['true'][2]}" + (f' (timed on windows: {100 * len(c["replay"]) / c["chunks"]:.0f}% of the call)' if c['truncated'] else ''))
+    chosen = [c for c in chosen if not c.get('untraced')]
     G['cases'] = chosen; G['desc'] = desc
     jobs = a.jobs or max(1, len(os.sched_getaffinity(0)))
     gc.freeze()                                      # the traced cases are shared with the workers, not copied by their collector
