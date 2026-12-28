@@ -216,6 +216,11 @@ depends = ["deps-hw"]
 env = { BUILD_DIR = "BUILD-hw", SHIELD = "0", GOVERNOR = "0" }
 run = "python scripts/hw_experiments.py adapt"
 
+[tasks.postmortem]
+description = "The same analysis of any hw results (folder or .tar.gz; default: the newest): mise run postmortem [PATH]  -> <folder>/postmortem/"
+depends = ["deps-hw"]
+run = "python scripts/hw_postmortem.py"
+
 # ---- only for developing the editor (DEPENDENCIES.md section 4) ----
 [tasks.unshield]
 description = "Give the machine back after a timed run was killed: remove the core shield and leave the performance governor: mise run unshield  (GOVERNOR_BACK=name to choose it)"

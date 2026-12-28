@@ -198,6 +198,11 @@ def main():
         status[stage] = f'{"ok" if code == 0 else f"FAILED (exit {code})"}, {time.time() - t0:.0f} s'
     summary = ''.join(f'{s}: {v}\n' for s, v in status.items())
     with open(out / 'status.txt', 'a') as f: f.write(summary)
+    try:                                                    # the same analysis for every run, inside the archive; its failure never costs the results
+        import hw_postmortem
+        print(f'post-mortem: {hw_postmortem.report(out)}')
+    except Exception as exc:
+        print(f'post-mortem not written: {type(exc).__name__}: {exc}')
     archive = out.with_name(out.name + '.tar.gz')
     with tarfile.open(archive, 'w:gz') as t: t.add(out, arcname=out.name)
     print(f'\n{summary}folder : {out}\nsend me: {archive}')
