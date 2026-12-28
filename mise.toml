@@ -20,7 +20,8 @@ TORCH_HOME = "{{config_root}}/.cache/torch"
 PLAYWRIGHT_BROWSERS_PATH = "{{config_root}}/.cache/playwright"
 UV_CACHE_DIR = "{{config_root}}/.cache/uv"
 npm_config_cache = "{{config_root}}/.cache/npm"
-UV_PYTHON = { value = "{{ tools.python.path }}", tools = true }
+# on a new machine this file is read before python is installed: then only the version is named
+UV_PYTHON = { value = "{% if tools.python is defined %}{{ tools.python.path }}{% else %}3.14{% endif %}", tools = true }
 _.python.venv = { path = ".venv", create = true }
 # npm command-line tools (antlr-ng, esbuild) on PATH
 _.path = ["{{config_root}}/.cache/web/node_modules/.bin"]
@@ -197,7 +198,7 @@ fi
 """
 
 [tasks.hw]
-description = "Run the hardware fitting experiments: mise run hw [calibrate] [validate] [pair] [cachecheck] [converge]  (HW_QUICK=1 for a short check)"
+description = "Run the hardware fitting experiments: mise run hw [calibrate] [validate] [routes] [pair] [adapt] [cachecheck] [converge]  (HW_QUICK=1 for a short check)"
 depends = ["deps-hw", "build:hw", "build:dynamorio"]
 # timings are always taken with the core isolated (SHIELD) and at the performance governor (GOVERNOR); these win over the shell's variables
 env = { BUILD_DIR = "BUILD-hw", SHIELD = "1", GOVERNOR = "1" }
@@ -207,6 +208,12 @@ raw = true
 run = '''
 if [ "${SHIELD:-0}" = 1 ] || [ "${GOVERNOR:-0}" = 1 ]; then sudo -v; fi
 python scripts/toolchain.py run -- python scripts/hw_experiments.py'''
+
+[tasks.adapt]
+description = "Adapt the simulator to this computer on the results of the last 'mise run hw': nothing is probed or timed again, no sudo: mise run adapt"
+depends = ["deps-hw"]
+env = { BUILD_DIR = "BUILD-hw", SHIELD = "0", GOVERNOR = "0" }
+run = "python scripts/hw_experiments.py adapt"
 
 # ---- only for developing the editor (DEPENDENCIES.md section 4) ----
 [tasks.unshield]

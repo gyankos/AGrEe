@@ -51,6 +51,7 @@ def report(docs):
     for m in next(iter(table.values())):
         pct = '|error|' in m
         md.append(row(m, ['-' if math.isnan(table[a][m]) else f'{100 * table[a][m]:.0f}%' if pct else f'{table[a][m]:.3f}' for a in arms]))
+    md.append(row('structure changed', [', '.join(f'{k.split(".", 1)[0]}.{k.split(".", 1)[1]}={v}' for k, v in (d.get('structure') or {}).items()) or 'no' for d in docs.values()]))
     md.append(row('moved constants kept', [('yes' if d['moved'] else 'no (rejected)' if d['tried'] else 'none moved') for d in docs.values()]))
     md.append(row('extraction rules adopted', ['yes' if d['rules_adopted'] else 'no' for d in docs.values()]))
     best = {}

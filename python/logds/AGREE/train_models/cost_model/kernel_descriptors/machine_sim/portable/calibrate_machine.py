@@ -178,6 +178,10 @@ def run(a, pin):
             if v and base and v > 1.6 * base: break
             ways = K
         put('l1_assoc', ways, 'measured', 'K lines at a 256 KiB stride stay in L1 up to K = ways')
+    # ---- gather throughput per level: a gather is not `lanes` ordinary loads on every core, so it gets its own constant, measured where the data sits ------------------
+    for level, span in (('l1', (l1b or 32768) // 2), ('l2', (l2b or (1 << 20)) // 2), ('llc', (llc or (16 << 20)) // 2), ('dram', min(8 * (llc or (16 << 20)), 1 << 29))):
+        v = M.run('gather', int(span), thp)
+        if v: put(f'gather_{level}_ns', v, 'measured', f'ns per element, 4 independent full-width gathers over a {int(span)} byte span')
     # ---- parallelism, bandwidth ------------------------------------------------------------------------------------------------------------------------------------
     far = int(min(max(8 * (llc or (16 << 20)), 1 << 27), 1 << 29)); sweep = []
     for k in (1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 20, 24, 32, 48):
@@ -279,7 +283,11 @@ def run(a, pin):
         put('dram_spacing_model', sel, 'fitted', f'rule flag, model selection on the set-crowding rows with k >= 2 and the huge-page chain sweep (not used to build the curve): mean |err| {scores}')
         if sel == 'CURVE': put('dram_spacing_curve', T['spacing_curve'], 'measured', 'ns per access vs spacing of the lines (24 chains, DRAM span, huge pages)')
         json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
-    if T.get('chain_sweep_4k'):
+    walkers = count_walkers(M)
+    if walkers:
+        put('pwc_walkers', walkers[0], 'measured', walkers[1])
+        json.dump(dict(meta=meta, constants=C, tables=T), open(a.out, 'w'), indent=1)
+    elif T.get('chain_sweep_4k'):
         (w, st, fb), e = fit_walkers(a.out, [(T['far_span'], T['chain_sweep_4k'])] + ([tuple(T['chain_sweep_4k_llc'])] if T.get('chain_sweep_4k_llc') else []), 60000 if a.quick else 200000)
         put('pwc_walkers', w, 'fitted', f'concurrent page walks, selected with the walk rule below on the 4 KiB-page chains (DRAM span and LLC/2; mean |err| {100 * e:.1f}%)')
         put('pwc_starts_at', st, 'fitted', 'rule flag: the walker reads the page table through L1 or from L2 (model selection, same data)')
@@ -339,6 +347,16 @@ def fit_mshr(path, far, sweep, cap):
         e = sum(abs((lambda hp, c: hp.cycles_to_ns(c))(*vm.sim_chase(path, {'mshr_entries': n}, far, k, 1, random.Random(11), cap)) / v - 1) for k, v in pts) / len(pts)
         if best is None or e < best[1] - 1e-9: best = (n, e)
     return best
+
+
+def count_walkers(M, pages=16384, chains=(1, 2, 4, 6, 8, 12, 16)):
+    """(W, how) from the experiment in which walking is the only slow step (machine_sim/THEORY.md, 4): one chain costs data + walk, many chains saturate at walk / W. None: not measurable."""
+    best = lambda k, packed: min((v for v in (M.run('tlbchase', pages, k, packed) for _ in range(3)) if v), default=None)
+    d, t1 = best(1, 1), best(1, 0)
+    many = [v for v in (best(k, 0) for k in chains) if v]
+    if not d or not t1 or not many or t1 - d <= 0.2 * d: return None
+    walk, floor = t1 - d, min(many); w = max(1, min(16, round(walk / floor)))
+    return w, f'`tlbchase`: {pages} pages; one chain {t1:.1f} ns/load, the same lines packed {d:.1f} ns, so a walk is {walk:.1f} ns; {max(chains)} chains or fewer reach {floor:.2f} ns/load: {walk / floor:.2f} walks overlap'
 
 
 def fit_walkers(path, groups, cap):

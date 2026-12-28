@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""The hardware fitting experiments, one after the other, into one folder and one archive to report. Run through mise:  mise run hw  [calibrate] [validate] [pair] [cachecheck] [converge]
+"""The hardware fitting experiments, one after the other, into one folder and one archive to report. Run through mise:  mise run hw  [calibrate] [validate] [routes] [pair] [cachecheck] [converge]
 
     calibrate   probes this computer                      -> machine_constants_*.json (with the OS view and llvm-mca's port wiring)
     validate    simulator against microbenchmarks         -> validation_report_*.json
+    routes      every registered algorithm (tune_routes): generate the call recorder from the kernel headers, compile, record which kernels each runs with what sizes, then time the same cases
+                from L1 to DRAM sizes           -> routes/kernel_calls.json, routes/timed.csv
     pair        every probed kernel: measured vs predicted -> pairing_*.{json,csv,log}
+    adapt       NOTHING is run again: on the times of calibrate / validate / pair, the simulator's configuration (structure, constants, lowering rules) is changed until no change helps,
+                then every kernel case is predicted again   -> adapt/converge_*.{json,log}, adapt/machine_constants_refined_*.json, adapt/second_run/pairing_*
     cachecheck  hw.py's cache and TLB misses against drcachesim on the same traces (no timing) -> cachecheck/cache_check_*.{json,log}
     converge    adapts probe rules and constants against kernel traces                    -> converge_*.{json,log}
                 Once with no tracer (predicted against measured), once per tracer that is there (valgrind AVX2, DynamoRIO AVX2 and native), compared -> converge/tracer_comparison_*.{md,json}
@@ -75,7 +79,7 @@ def watch(pid, heard, done, log):
         sys.stdout.write(text); sys.stdout.flush(); log.write(text); log.flush()
 
 
-STAGES = ('calibrate', 'validate', 'pair', 'cachecheck', 'converge')
+STAGES = ('calibrate', 'validate', 'routes', 'pair', 'adapt', 'cachecheck', 'converge')
 
 
 def first_line(cmd):
@@ -97,31 +101,65 @@ def newest(folder, pattern):
     return found[-1] if found else None
 
 
+def campaign_core(out):
+    """the ONE cpu every stage of a run folder is timed on: CPU=n, else the one the folder was started on, else the project's selection, made once here.
+    It is exported, so that the programs a stage starts (a recalibration inside converge) do not choose again"""
+    import timing_core as tc
+    env = out / 'environment.txt'
+    recorded = next((l.split(':', 1)[1].strip() for l in env.read_text().splitlines() if l.startswith('timing_cpu:')), None) if env.exists() else None
+    cpu = tc.cpu(os.environ.get('CPU') or (recorded if recorded and recorded.isdigit() else None))
+    os.environ['LOGDS_TIMING_CPU'] = cpu
+    print(f'timing core for every stage: cpu {cpu}', flush=True)
+    return cpu
+
+
+def second_run(out, times, model):
+    """every case of `times` predicted again with the adapted configuration, and the two runs side by side"""
+    import json
+    refined = newest(out / 'adapt', f'machine_constants_refined_{model}_*.json')
+    r = subprocess.run([sys.executable, str(K / 'pair_hw.py'), '--measured', str(times), '--constants', str(refined), '--rules', str(out / 'adapt' / 'extraction_rules.json'), '--out', str(out / 'adapt' / 'second_run')],
+                       env={**os.environ, 'PYTHONPATH': str(ROOT / 'python')}, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    if r.returncode: print(r.stdout[-1500:] + r.stderr[-1500:]); return r.returncode
+    first = json.loads(times.read_text())['summary']; second = json.loads(newest(out / 'adapt' / 'second_run', 'pairing_*.json').read_text())['summary']
+    cell = lambda s: f"{100 * s['hw_ns']['median_abs_err']:6.1f}%  {s['hw_ns']['median_ratio']:5.2f}x" if s['hw_ns']['n'] else '      -'
+    lines = [f"{'hw.py, median':14s}  {'first run |err|, predicted/measured':>36s}  {'second run':>16s}"] + [f'{k:14s}  {cell(first[k]):>36s}  {cell(second[k]):>16s}' for k in first if k in second]
+    text = '\n'.join(lines) + '\n'; (out / 'adapt' / 'first_and_second_run.txt').write_text(text); print('\n' + text, flush=True)
+    return 0
+
+
 def main():
     stages = [s for s in sys.argv[1:] if s != 'all'] or list(STAGES)
     if unknown := [s for s in stages if s not in STAGES]: sys.exit(f'unknown stage {unknown}; choose from {", ".join(STAGES)}')
     if not sys.platform.startswith('linux') or platform.machine() not in ('x86_64', 'AMD64'): sys.exit('these experiments need Linux on x86-64 (they read /proc and /sys and pin with sched_setaffinity)')
     build = Path(os.environ.get('BUILD_DIR', 'BUILD-hw'))
     build = build if build.is_absolute() else ROOT / build
-    for exe in ('probe_machine', 'probe_kernel_cost'):
+    only_adapt = stages == ['adapt']                      # simulation only: no program of the build is run
+    for exe in () if only_adapt else ('probe_machine', 'probe_kernel_cost'):
         if not (build / exe).exists(): sys.exit(f'{build / exe} is missing: mise run build:hw')
     model = xn.slug(xn.cpu_model()); base = Path(os.environ.get('HW_OUT') or ROOT / 'hw_results')
     quick = ['--quick'] if os.environ.get('HW_QUICK', '0') == '1' else []
     sudo_for_the_whole_run()
+    # how much memory a case may take is asked ONCE, here: every stage (and the programs it starts) sizes its largest cases to it
+    sys.path.insert(0, str(K / 'probegen'))
+    import record
+    os.environ['LOGDS_MEM_BYTES'] = str(record.memory_budget())
     old = newest(base, f'hw_{model}_*[0-9]') if base.is_dir() else None
     out = old if old and stages != list(STAGES) else base / f'hw_{model}_{xn.stamp()}'
     out.mkdir(parents=True, exist_ok=True)
-    info = dict(cpu=xn.cpu_model(), kernel=platform.release(), commit=first_line(['git', '-C', str(ROOT), 'rev-parse', 'HEAD']), compiler=compiler_of(build),
-                compiler_version=first_line([compiler_of(build), '--version']), python=platform.python_version(), valgrind=first_line(['valgrind', '--version']), dynamorio=first_line([converge.find_drrun(), '-version']) if converge.find_drrun() else 'not found',
-                llvm_mca=shutil.which('llvm-mca') or 'not found', quick=bool(quick), perf_core=os.environ.get('CPU', 'auto'), shield=os.environ.get('SHIELD', '0'), governor=os.environ.get('GOVERNOR', '0'))
-    (out / 'environment.txt').write_text(''.join(f'{k}: {v}\n' for k, v in info.items()))
+    compiler = compiler_of(build) if (build / 'CMakeCache.txt').exists() else 'unknown'
+    core = [] if only_adapt else ['--core', campaign_core(out)]
+    info = dict(cpu=xn.cpu_model(), kernel=platform.release(), commit=first_line(['git', '-C', str(ROOT), 'rev-parse', 'HEAD']), compiler=compiler,
+                compiler_version=first_line([compiler, '--version']), python=platform.python_version(), valgrind=first_line(['valgrind', '--version']), dynamorio=first_line([converge.find_drrun(), '-version']) if converge.find_drrun() else 'not found',
+                llvm_mca=shutil.which('llvm-mca') or 'not found', quick=bool(quick), timing_cpu=(core or ['', 'none'])[1], memory_budget_bytes=os.environ['LOGDS_MEM_BYTES'], shield=os.environ.get('SHIELD', '0'), governor=os.environ.get('GOVERNOR', '0'))
+    if not only_adapt: (out / 'environment.txt').write_text(''.join(f'{k}: {v}\n' for k, v in info.items()))
     constants = lambda: newest(out, f'machine_constants_{model}_*[0-9].json')
     status = {}
     for stage in [s for s in STAGES if s in stages]:
-        core = ['--core', os.environ['CPU']] if os.environ.get('CPU') else []
         if stage == 'calibrate':
             tmp = out / 'calibrating.json'
             cmd = [K / 'machine_sim/portable/calibrate_machine.py', '--build', build, '--out', tmp, *core, *quick]
+        elif stage == 'routes':
+            cmd = [K / 'probegen/record.py', '--build', build, '--out', out / 'routes', '--time', *core, *quick]
         elif constants() is None:
             status[stage] = 'skipped: no machine constants (run calibrate)'; continue
         elif stage == 'validate':
@@ -129,6 +167,11 @@ def main():
             cmd = [K / 'machine_sim/portable/validate_machine.py', '--constants', constants(), '--out', out / name, '--build', build, *core, *quick]
         elif stage == 'pair':
             cmd = [K / 'pair_hw.py', '--probe', build / 'probe_kernel_cost', '--constants', constants(), '--out', out, *core, *quick]
+        elif stage == 'adapt':
+            times = newest(out, f'pairing_{model}_*.json')
+            if times is None: status[stage] = 'skipped: no measured kernel times (run pair)'; continue
+            report = newest(out, f'validation_report_{model}_*.json')
+            cmd = [K / 'converge.py', '--measured', times, '--constants', constants(), '--out', out / 'adapt', *(['--validation', report] if report else []), *quick]
         elif stage == 'cachecheck':
             if not converge.find_drrun(): status[stage] = 'skipped: no DynamoRIO (mise run build:dynamorio)'; continue
             cmd = [K / 'cache_check.py', '--probe', build / 'probe_kernel_cost', '--constants', constants(), '--out', out / 'cachecheck', *quick]
@@ -146,6 +189,8 @@ def main():
             watcher = threading.Thread(target=watch, args=(p.pid, heard, done, f), daemon=True); watcher.start()
             for line in p.stdout: heard[0] = time.time(); sys.stdout.write(line); sys.stdout.flush(); f.write(line); f.flush()
             code = p.wait(); done.set()
+        if stage == 'adapt' and code == 0:                  # the second run: every case again, with the configuration that was found
+            code = second_run(out, times, model)
         if stage == 'calibrate' and code == 0:
             import json
             doc = json.loads((out / 'calibrating.json').read_text())

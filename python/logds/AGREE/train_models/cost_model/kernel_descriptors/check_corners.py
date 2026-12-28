@@ -1,10 +1,13 @@
 """3-point corner check of the composed structural tuples (compose.py) against measured times: L1 (16 KB), DRAM long rows, DRAM short rows.
 usage: python check_corners.py descriptors.json machine.conf results/closed_corners_v1.csv     (timings from results/probe_closed.cpp)
 A point passes when 0.8 <= pred/meas <= 1.25. Exit code 0 always: this is a report; failing points name the term to fix."""
+import sys as _sys
+_sys.path.insert(0, __file__.rsplit("/", 1)[0])
+import route_table
 import json, os, sys
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import compose as c, cost_terms as ct
-d = json.load(open(sys.argv[1])); m = ct.read_machine(sys.argv[2]); r = json.load(open(os.path.join(HERE, 'param_roles.json'))); t = json.load(open(os.path.join(HERE, 'route_kernels.json')))
+d = json.load(open(sys.argv[1])); m = ct.read_machine(sys.argv[2]); r = json.load(open(os.path.join(HERE, 'param_roles.json'))); t = route_table.load()
 by = {f"{x['file']}::{x['function']}": x for x in d}
 T, O, D, S = 'tspmm/tspmm_simd.cpp::L1Workspace', 'outer/outer_simd.cpp::OuterRows', 'star/star_simd.cpp::DenseReduce', 'star/star_simd.cpp::SumRun'
 def price(key, env, ws, ab, **kw): return ct.terms(c.compose(by, r, t, key), r, m, env, ws, array_bytes=ab, **kw)

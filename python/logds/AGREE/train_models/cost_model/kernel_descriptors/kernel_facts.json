@@ -1,0 +1,14 @@
+{
+ "_about": "Facts about the kernel SOURCES that no run can tell: closed forms for FLOPs the descriptor undercounts, and which pointer parameters are tensor views. Route -> kernel is NOT here: probegen/record.py records it.",
+ "flops_override": {
+  "_about": "canonical-symbol closed forms for kernels whose descriptor FLOPs are 0 or structurally undercounted (inlined helper / per-chunk or per-row loops with unresolved trips). Each is the helper descriptor times the loop count.",
+  "tspmm/tspmm_simd.cpp::L1Workspace": "(nnz)*((2*lanes)*((N)/(lanes)) + 2*lanes)",
+  "outer/outer_simd.cpp::OuterRows": "(rows)*((2*lanes)*((len)/(2*lanes)) + (lanes)*(((2*lanes)/(lanes)-1)/2) + lanes)",
+  "star/star_simd.cpp::DenseReduce": "(groups)*((4*lanes)*((run)/(4*lanes)) + (lanes)*(((4*lanes)/(lanes)-1)/2) + 5*lanes)",
+  "star/star_simd.cpp::SumRun": "(len)",
+  "spgemm/spgemm.cpp::multiply": "(2)*(nnz)*(row_nnz)"
+ },
+ "tensor_views": {
+  "_about": "kernel key -> arrays that are dense tensor views addressed through per-axis runtime strides (A_s0, A_s1, ... symbols of the layout in force on the route). Context decides, not the syntax: chained brackets / accessor calls on any other array (CSF pointer tables, row-pointer arrays) are NOT tensor views and bind_operand refuses them."
+ }
+}

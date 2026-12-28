@@ -61,6 +61,7 @@ struct MeasureOptions {
     std::vector<BindSpec> binds;               // each case is measured once per binding (empty = native only); non-native cases are named <case>@<form>.<fresh|pinned>
     bool stream = false;                       // also time the streamed delivery (route "stream.auto": the cursor consumed batch by batch, nothing materialised)
     std::map<std::string, std::string> skip;   // "<case>|<route>|<want>" -> status: not run, a failure row with that status is recorded instead (set by the isolating parent after a crash)
+    std::function<void(const std::string& key, bool begin)> counting;   // counting build (probegen/instrument.py): called around ONE more execution of exactly what is timed - same operands, binding and delivery - so counts and times describe the same call
     std::function<void(const std::string&)> marker;   // called with "<case>|<route>|<want>" before every run: the isolating child records what it is about to run
     double max_dense_cells = 3e7;              // never densify an operand beyond this (never OOM)
     int reps = 5;                              // warm repetitions (median); a route slower than 500 ms runs once
@@ -126,6 +127,9 @@ std::unique_ptr<WitnessCase> build_witness(const std::string& equation, const st
 // the cases that make sure every registered algorithm is measured: the witness query of each distinct (equation, operands) scaled by every factor in `scales` (all extents) and with the sparse density multiplied by every factor in `densities`
 // (names: cover.<first route of the witness>.s<scale>.d<density>). Every route whose probe accepts such a query runs on it, so an algorithm gets one case per (scale, density) at least.
 std::vector<std::unique_ptr<WitnessCase>> cover_cases(const std::vector<int>& scales, const std::vector<double>& densities);
+// one algorithm's witness query with its extents grown until the operands reach `target_bytes` (so that every family can be driven from L1 into DRAM). Null for a route with no witness, and
+// - with `memory_budget` > 0 - for a case whose estimated footprint (operands AND output) would not fit: such a case is never started. `need` receives the estimate.
+std::unique_ptr<WitnessCase> sized_case(const std::string& route, std::size_t target_bytes, std::size_t memory_budget = 0, double* need = nullptr);
 struct WitnessResult { std::string route, status, note; double err = -1; };   // status: ok | declined (ran, returned false) | rejected (probe refused the query) | wrong (error above tol) | error | no_witness
 std::vector<WitnessResult> run_witnesses(const std::vector<std::string>& only = {}, double tol = 2e-4);
 // per registered route, from a measured table: rows by status, distinct cases with an ok row, and whether the route is fittable / selectable (a route whose model is still the placeholder is never chosen by `auto`)

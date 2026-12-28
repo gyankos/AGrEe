@@ -220,6 +220,10 @@ void measure_backward(Loaded& F, const coo::tune::MeasureOptions& mo, coo::tune:
         std::cerr << B.tc.name << ": " << one.rows.size() << " rows\n";
     }
 }
+// the counting build of the hardware experiments (probegen/instrument.py) defines these in the kernels; absent otherwise
+extern "C" __attribute__((weak)) void logds_counts_reset();
+extern "C" __attribute__((weak)) void logds_counts_dump();
+
 int main(int argc, char** argv) {
     if (argc < 3 && !(argc == 2 && std::string(argv[1]) == "witnesses")) { std::cerr << "usage: see the header of tune_routes.cpp\n"; return 2; }
     const std::string cmd = argv[1];
@@ -244,6 +248,7 @@ int main(int argc, char** argv) {
         for (const std::string& w : split(opt(argc, argv, "--threads"))) mo.threads.push_back(std::atoi(w.c_str()));
         if (!parse_binds(opt(argc, argv, "--bind", kAllBinds), mo)) return 2;
         mo.stream = opt(argc, argv, "--stream", "1") == "1";
+        if (logds_counts_reset && logds_counts_dump) mo.counting = [](const std::string& k, bool begin) { if (begin) { setenv("LOGDS_CALL_CONTEXT", k.c_str(), 1); logds_counts_reset(); } else logds_counts_dump(); };
         const bool backward = opt(argc, argv, "--backward", "1") == "1";
         coo::tune::Table t; std::string why; { std::ifstream e(argv[3]); if (e) t.read_csv(argv[3], &why); }   // only to skip the cases already measured
         const bool redo = opt(argc, argv, "--redo", "0") == "1";
@@ -456,6 +461,53 @@ int main(int argc, char** argv) {
         }
         std::cerr << "cover: " << done << " new cases of " << cases.size() << "\n";
         coo::tune::Table t2; if (parts.empty() && t2.read_csv(argv[2], &why)) for (const auto& c : coo::tune::coverage(t2)) if (c.ok_cases < 3 && c.route.rfind("test", 0) != 0) std::cerr << "  few cases: " << c.route << " (" << c.ok_cases << " ok)\n";
+        return 0;
+    }
+    if ((cmd == "calls" || cmd == "sized") && argc >= 3) {
+        // tune_routes calls <cases.jsonl> [--bytes a,b] [--routes a,b] [--mem-bytes N]   every registered algorithm runs ONCE on its witness scaled to each operand size, with LOGDS_CALL_CONTEXT naming the route and case: the call recorder
+        //                                                                 (probegen/record.py, linked in as tune_routes_calls) appends which kernels ran and with what sizes. One line per (route, case) here.
+        // tune_routes sized <table.csv> [--bytes a,b] [--routes a,b] [--reps 5]   the same cases, timed into a measurement table (a fresh process per case unless --isolate 0)
+        namespace R = coo::routes; R::set_param("allow_mirror", 1.0);
+        // --mem-bytes: what the cases may take together with the process (detected once by the caller at the start of a campaign); default 60% of what is free now
+        std::size_t budget = std::strtoull(opt(argc, argv, "--mem-bytes", "0").c_str(), nullptr, 10);
+        if (!budget) { std::ifstream mi("/proc/meminfo"); std::string key; std::size_t kb = 0; while (mi >> key >> kb) { if (key == "MemAvailable:") { budget = kb * 1024 / 10 * 6; break; } mi.ignore(64, '\n'); } }
+        const double child_limit_gb = static_cast<double>(budget) / 1073741824.0 + 2.0;   // address space: the libraries map far more than they use
+        std::vector<std::size_t> sizes; for (const std::string& x : split(opt(argc, argv, "--bytes", "32768,524288,8388608,67108864,536870912"))) sizes.push_back(std::strtoull(x.c_str(), nullptr, 10));
+        const std::vector<std::string> only = split(opt(argc, argv, "--routes"));
+        std::ofstream out; coo::tune::Table table; std::string why;
+        if (cmd == "calls") out.open(argv[2]); else { std::ifstream e(argv[2]); if (e) table.read_csv(argv[2], &why); }
+        for (const auto& entry : R::algorithm_entries()) {
+            const std::string name(entry.name); if (cmd == "sized" && name.rfind("plan.", 0) == 0) continue;   // plans compose the algorithms below: recorded (which kernels a strategy runs), not timed
+            if (!only.empty() && !only[0].empty() && std::find(only.begin(), only.end(), name) == only.end()) continue;
+            R::Route* r = R::find_route(name); if (!r) continue;
+            for (std::size_t bytes : sizes) {
+                double need = 0; auto w = coo::tune::sized_case(name, bytes, budget, &need);
+                if (!w) { if (need > static_cast<double>(budget) && budget) std::cerr << name << " @" << bytes << ": left out, needs about " << static_cast<std::size_t>(need / 1048576) << " MB of " << budget / 1048576 << "\n"; continue; }
+                std::cerr << name << " @" << bytes << "  " << w->tc.equation << "\n";
+                if (cmd == "sized") {
+                    if (table.has_case(w->tc.name)) continue;
+                    coo::tune::MeasureOptions mo; mo.reps = std::atoi(opt(argc, argv, "--reps", "5").c_str()); mo.routes = {name}; mo.stream = r->family == "stream";
+                    coo::tune::Table one; auto work = [&](const coo::tune::MeasureOptions& m, coo::tune::Table& o) { coo::tune::measure({w->tc}, m, o); };
+                    if (opt(argc, argv, "--isolate", "1") == "1") run_isolated(w->tc.name, mo, work, one, child_limit_gb, std::atof(opt(argc, argv, "--case-timeout", "120").c_str())); else work(mo, one);
+                    if (!coo::tune::Table::merge_into_file(argv[2], one.rows, {}, &why)) { std::cerr << why << "\n"; return 1; }
+                    continue;
+                }
+                // one process per case: a case that runs out of memory or time is recorded as such and the others still run
+                const coo::tune::MeasureOptions none; coo::tune::Table one;
+                auto work = [&](const coo::tune::MeasureOptions&, coo::tune::Table& o) {
+                    coo::tune::Row row; row.case_name = w->tc.name; row.route = name; row.want = "any"; row.status = "ok";
+                    const coo::Equation* E = coo::compile_equation(w->tc.equation);
+                    coo::routes::RequestScope rscope(w->tc.out_pattern, w->tc.phase); coo::routes::BindScope bscope(true, r->family == "stream");
+                    R::Feat f; R::Output result;
+                    if (!E || !r->probe || !r->probe(*E, w->tc.args, f)) row.status = "rejected";
+                    else { setenv("LOGDS_CALL_CONTEXT", (name + "\t" + w->tc.name).c_str(), 1); if (logds_counts_reset) logds_counts_reset(); if (!r->run(*E, w->tc.args, result)) row.status = "declined"; if (logds_counts_dump) logds_counts_dump(); }
+                    o.add(row);
+                };
+                run_isolated(w->tc.name, none, work, one, child_limit_gb, std::atof(opt(argc, argv, "--case-timeout", "60").c_str()));
+                const std::string status = one.rows.empty() ? "error" : one.rows.front().status;
+                out << "{\"route\": \"" << name << "\", \"case\": \"" << w->tc.name << "\", \"status\": \"" << status << "\", \"bytes\": " << bytes << "}\n" << std::flush;
+            }
+        }
         return 0;
     }
     if (cmd == "coverage" && argc >= 3) {   // tune_routes coverage <table.csv> [--min-cases 6] [--strict 1]: per registered route, the cases with an ok row and whether it can be fitted and chosen. A route that no training case reaches keeps its placeholder model and `auto` never picks it

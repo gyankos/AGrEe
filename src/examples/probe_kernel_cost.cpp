@@ -12,6 +12,8 @@
 //        probe_kernel_cost outer <nA> <nB> x                   outer_rows: out[i*nB + j] = a[i] * b[j]
 // `array <name> <bytes>` lines on stderr give the REAL allocated size of every array of the case (the check of the footprints derived from the source).
 // The time is the minimum of 9 calls after 2 warm-up calls (the data stay in whatever cache level they fit). Compared with the model in python/.../kernel_descriptors/validate_costs.py.
+#include "logds/AGREE/utilities/aligned.hpp"
+#include "logds/AGREE/computation_graph/operands/intermediate/float_buf.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -63,18 +65,21 @@ template <class T> static void emit_sketch(const char* name, const T* p, std::si
 // PROBE_HUGE=1: allocate the big arrays 2 MiB aligned with MADV_HUGEPAGE (like the hardware probes do) instead of the default allocator; to test whether the gap between the probes and the kernels is TLB misses.
 template <class T> struct HugeAlloc {
     using value_type = T; HugeAlloc() = default; template <class U> HugeAlloc(const HugeAlloc<U>&) {}
-    T* allocate(std::size_t n) { static const bool huge = std::getenv("PROBE_HUGE") != nullptr; if (!huge || n * sizeof(T) < (std::size_t(1) << 20)) return static_cast<T*>(::operator new(n * sizeof(T)));
+    T* allocate(std::size_t n) { static const bool huge = std::getenv("PROBE_HUGE") != nullptr; if (!(huge || logds::AGREE::detail::hugepages_enabled()) || n * sizeof(T) < (std::size_t(1) << 20)) return logds::AGREE::AlignedAllocator<T>().allocate(n);   // as the library's tensors (float_buf, aligned.hpp): 64-byte aligned; index arrays and scratch are plain std::vector there and here
         void* p = nullptr; const std::size_t sz = ((n * sizeof(T) + (std::size_t(2) << 20) - 1) / (std::size_t(2) << 20)) * (std::size_t(2) << 20); if (posix_memalign(&p, std::size_t(2) << 20, sz) != 0) throw std::bad_alloc(); madvise(p, sz, MADV_HUGEPAGE); return static_cast<T*>(p); }
     void deallocate(T* p, std::size_t) { std::free(p); }
     template <class U> bool operator==(const HugeAlloc<U>&) const { return true; } template <class U> bool operator!=(const HugeAlloc<U>&) const { return false; }
 };
 template <class F> static double min_ns(F f) {
     if (const char* c = std::getenv("LOGDS_PROBE_CALLS")) { for (int i = 0, n = std::atoi(c); i < n; ++i) f(); return 0.0; }       // trace mode (callgrind / DynamoRIO): exactly N calls, no timing
-    f(); f();
+    // the timing protocol is defined by the simulated machine (machine_sim/hw.py, ProbeProtocol), which passes it here; the defaults are the same, for runs by hand
+    const auto knob = [](const char* name, double v) { const char* c = std::getenv(name); return c ? std::atof(c) : v; };
+    const int warmup = int(knob("LOGDS_PROBE_WARMUP", 2)), trials = std::max(1, int(knob("LOGDS_PROBE_TRIALS", 9))); const double trial_ns = knob("LOGDS_PROBE_MIN_TRIAL_NS", 2e6);
+    for (int i = 0; i < warmup; ++i) f();
     // a trial must last >= 2 ms (hypervisor / timer jitter dominates below ~50 us): short calls are repeated k times inside one trial and the trial is divided by k
     const auto c0 = Clock::now(); f(); const double one = std::max(1.0, std::chrono::duration<double, std::nano>(Clock::now() - c0).count());
-    const int k = int(std::clamp(2e6 / one, 1.0, 4096.0)); double best = 1e30;
-    for (int i = 0; i < 9; ++i) { const auto t0 = Clock::now(); for (int j = 0; j < k; ++j) f(); const auto t1 = Clock::now(); best = std::min(best, std::chrono::duration<double, std::nano>(t1 - t0).count() / k); }
+    const int k = int(std::clamp(trial_ns / one, 1.0, 4096.0)); double best = 1e30;
+    for (int i = 0; i < trials; ++i) { const auto t0 = Clock::now(); for (int j = 0; j < k; ++j) f(); const auto t1 = Clock::now(); best = std::min(best, std::chrono::duration<double, std::nano>(t1 - t0).count() / k); }
     return best;
 }
 static std::vector<float, HugeAlloc<float>> rnd(std::size_t n, std::mt19937& g) { std::vector<float, HugeAlloc<float>> v(n); std::uniform_real_distribution<float> u(-1.f, 1.f); for (auto& x : v) x = u(g); return v; }
@@ -130,23 +135,23 @@ int main(int argc, char** argv) {
         const std::size_t nnz = arg(2), n = arg(3), rows = arg(4); const bool arand = argc > 5 && arg(5) == 1;
         const auto A = rnd(rows * n, g), B = rnd(rows * n, g); std::vector<std::uint64_t> oa(nnz), ob(nnz); std::vector<float> out(nnz);
         for (std::size_t e = 0; e < nnz; ++e) { oa[e] = (arand ? g() % rows : e % rows) * n; ob[e] = (g() % rows) * n; }
-        emit_sketch("offA", oa.data(), nnz); emit_sketch("offB", ob.data(), nnz); if (g_sketch_only) return 0;
+        emit_sketch("offA", oa.data(), nnz); emit_sketch("offB", ob.data(), nnz); emit_array("A", A.size() * 4); emit_array("B", B.size() * 4); emit_array("offA", nnz * 8); emit_array("offB", nnz * 8); emit_array("out", nnz * 4); if (g_sketch_only) return 0;
         const double ns = min_ns([&] { logds::AGREE::coo::sddmm_simd::dot_rows(oa.data(), ob.data(), nnz, A.data(), B.data(), n, out.data()); });
         std::printf("dot_rows,%zu,%zu,%zu,%.1f,%.0f,%zu\n", nnz, n, rows, ns, 2.0 * nnz * n, 2 * rows * n * 4);
     } else if (k == "csc") {
         const std::size_t nrows = arg(2), rnnz = arg(3), N = arg(4), grows = arg(5), nnz = nrows * rnnz; const bool srand_ = argc > 6 && arg(6) == 1;
-        const auto G = rnd(grows * N, g), val = rnd(nnz, g); std::vector<std::uint32_t> grow(nnz), src(nnz), optr(nrows + 1); std::vector<std::uint64_t> orow(nrows); std::vector<float> out(nrows * N);
+        const auto G = rnd(grows * N, g), val = rnd(nnz, g); std::vector<std::uint32_t> grow(nnz), src(nnz), optr(nrows + 1); std::vector<std::uint64_t> orow(nrows); logds::AGREE::AlignedVec<float> out(nrows * N);
         for (std::size_t e = 0; e < nnz; ++e) { grow[e] = static_cast<std::uint32_t>(g() % grows); src[e] = static_cast<std::uint32_t>(e); }
         if (srand_) std::shuffle(src.begin(), src.end(), g);
         for (std::size_t j = 0; j <= nrows; ++j) optr[j] = static_cast<std::uint32_t>(j * rnnz); for (std::size_t j = 0; j < nrows; ++j) orow[j] = j;
-        emit_sketch("grow", grow.data(), nnz); emit_sketch("src", src.data(), nnz); emit_sketch("orow", orow.data(), nrows); emit_rowlen("optr", optr.data(), nrows); if (g_sketch_only) return 0;
+        emit_sketch("grow", grow.data(), nnz); emit_sketch("src", src.data(), nnz); emit_sketch("orow", orow.data(), nrows); emit_rowlen("optr", optr.data(), nrows); emit_array("G", grows * N * 4); emit_array("val", nnz * 4); emit_array("src", nnz * 4); emit_array("grow", nnz * 4); emit_array("orow", nrows * 8); emit_array("optr", (nrows + 1) * 4); emit_array("out", nrows * N * 4); if (g_sketch_only) return 0;
         const double ns = min_ns([&] { logds::AGREE::coo::tspmm_simd::csc(orow.data(), optr.data(), nrows, grow.data(), src.data(), val.data(), G.data(), N, out.data()); });
         std::printf("csc,%zu,%zu,%zu,%zu,%.1f,%.0f,%zu\n", nrows, rnnz, N, grows, ns, 2.0 * nnz * N, grows * N * 4);
     } else if (k == "axpy") {
         const std::size_t R = arg(2), N = arg(3), C = arg(4);
-        const auto G = rnd(C * N, g), val = rnd(R, g); std::vector<std::uint32_t> grow(R), ccol(R); std::vector<float> W(C * N), out(C * N); const std::size_t bptr[2] = {0, R};
+        const auto G = rnd(C * N, g), vr = rnd(R, g); const std::vector<float> val(vr.begin(), vr.end()); std::vector<std::uint32_t> grow(R), ccol(R); std::vector<float> W(C * N); logds::AGREE::AlignedVec<float> out(C * N); const std::size_t bptr[2] = {0, R};
         for (std::size_t i = 0; i < R; ++i) { grow[i] = static_cast<std::uint32_t>(g() % C); ccol[i] = static_cast<std::uint32_t>(g() % C); }
-        emit_sketch("grow", grow.data(), R); emit_sketch("ccol", ccol.data(), R); if (g_sketch_only) return 0;
+        emit_sketch("grow", grow.data(), R); emit_sketch("ccol", ccol.data(), R); emit_array("G", C * N * 4); emit_array("W", C * N * 4); emit_array("out", C * N * 4); emit_array("val", R * 4); emit_array("grow", R * 4); emit_array("ccol", R * 4); if (g_sketch_only) return 0;
         const double ns = min_ns([&] { logds::AGREE::coo::tspmm_simd::l1_workspace(grow.data(), ccol.data(), val.data(), bptr, 1, G.data(), N, C, W.data(), out.data()); });
         std::printf("axpy,%zu,%zu,%zu,%.1f,%.0f,%zu\n", R, N, C, ns, 2.0 * R * N, 2 * C * N * 4);
     } else if (k == "dot_blocked") {
@@ -196,7 +201,7 @@ int main(int argc, char** argv) {
         const double ns = min_ns([&] { logds::AGREE::dense_fused::simd::chain_tile(A, B, C, D, X.data(), W1.data(), W2.data(), Y.data()); });
         std::printf("chain_tile,%zu,%zu,%zu,%zu,%zu,%.1f,%.0f,%zu\n", A, B, C, D, zp, ns, 2.0 * A * B * C + 2.0 * A * C * D, (A * B + B * C + C * D + A * D) * 4);
     } else if (k == "outer") {
-        const std::size_t nA = arg(2), nB = arg(3); const auto a = rnd(nA, g), b = rnd(nB, g); std::vector<float, HugeAlloc<float>> out(nA * nB);
+        const std::size_t nA = arg(2), nB = arg(3); const auto ar = rnd(nA, g), br = rnd(nB, g); const std::vector<float> a(ar.begin(), ar.end()), b(br.begin(), br.end()); std::vector<float, HugeAlloc<float>> out(nA * nB);
         emit_array("a", nA * 4); emit_array("b", nB * 4); emit_array("out", nA * nB * 4); if (g_sketch_only) return 0;
         const double ns = min_ns([&] { logds::AGREE::coo::outer_simd::outer_rows(a.data(), nA, b.data(), nB, out.data()); });
         std::printf("outer,%zu,%zu,%.1f,%.0f,%zu\n", nA, nB, ns, double(nA) * nB, (nA + nB + nA * nB) * 4);

@@ -2,11 +2,15 @@
 """Adapts the probe extraction and the machine simulator until neither improves. The two sides share no evidence, so one cannot hide the other's error:
   ground truth   the ordered memory trace of the real kernel and its measured time. Traced with DynamoRIO (drmemtrace) when it is there: the real binary at its own vector width, AVX-512 and
                  -xHost builds included; else with valgrind lackey, which executes AVX2 at most (the timing and the program then use the AVX2 variant)
-  extraction     general lowering rules (pair_hw.RULES) switched on while they bring the program's load bytes, store bytes and FP instructions closer to the trace's. No time is involved.
+  extraction     how far the program's load bytes, store bytes and FP instructions are from the trace's (reported; the lowering follows from the source and has no switches: THEORY.md, 5).
   machine        constants moved while the REPLAY OF THE TRACE in hw.py (after the whole previous call) gets closer to the measured time on the training cases. No extraction is involved. Every other case is held out.
-Both only accept a strict improvement, so the loop ends. Per kernel it then reports: machine error = replay / measured, extraction error = program / replay.
-usage: converge.py --probe BUILD/probe_kernel_cost --constants machine_constants.json --out DIR [--per-kernel 4] [--rounds 4] [--jobs N]
+  structure      architectural alternatives of hw.py (STRUCTURE: replacement, inclusion of the last level, prefetchers ...), judged like the constants. The choice is written into the refined constants
+                 file under "structure", which build_machine applies: this computer's configuration, nothing in the source changes.
+All only accept a strict improvement, so the loop ends. Per kernel it then reports: machine error = replay / measured, extraction error = program / replay.
+usage: converge.py (--probe BUILD/probe_kernel_cost | --measured pairing.json [--validation report.json]) --constants machine_constants.json --out DIR [--per-kernel 4] [--rounds 0] [--jobs N]
 The constants must be of the traced vector width: machine constants of another width are replaced by a calibration of the right one. Traced runs need objdump, nm (binutils) and DynamoRIO (mise run build:dynamorio) or valgrind.
+
+--measured (mise run adapt): the no-tracer loop on the times a pairing export already holds, over all its cases; nothing is run or timed, and constants that were measured are not moved.
 
 --tracer none (also what `auto` does when neither is there): no trace, no replay. Rules and constants are judged by one thing, the program's PREDICTION against the measured time on the training
 cases (the odd ones and the microbenchmarks guard the result). Less to install and much faster, but extraction and machine model cannot be told apart: an error in one can be absorbed by the other.
@@ -27,12 +31,24 @@ CHUNK = 64                    # kernel instructions per replayed "iteration"
 WINDOW = 25                   # the timed part of a call: windows of this many chunks, evenly spread over the whole call ...
 WINDOWS = 16                  # ... at most this many (when a call has more, every other one is dropped and the spacing doubles)
 LINE = 64
-ACCESS_CAP = 1_500_000        # a case is traced only when its program has at most this many accesses
-BYTES_CAP = 2 << 20           # ... and its arrays at most this size: the probe fills them under valgrind too, which dominates the time of a trace. Larger (DRAM) cases are NOT attributed.
+ACCESS_CAP = 1_500_000        # a case with more accesses than this in its program is LARGE
+BYTES_CAP = 2 << 20           # ... or with more array bytes. DynamoRIO traces the large ones too; valgrind cannot (the probe fills the arrays under it, which dominates a trace)
 STEPS = (0.7, 1.4)
 # constants that may be moved (those the simulator reads for the core and the hierarchy); the probed value stays in the output next to the moved one
+# architectural alternatives of hw.py ({component.attribute of build_machine: values}); what a core does here is not something a probe measures as a number, so it is chosen like a constant: by the fit
+STRUCTURE = {'l1.replacement': ('LRU', 'BIT_PLRU', 'FIFO', 'SRRIP'), 'l2.replacement': ('LRU', 'BIT_PLRU', 'FIFO', 'SRRIP'), 'llc.replacement': ('LRU', 'BIT_PLRU', 'FIFO', 'SRRIP'),
+             'l1.has_4k_aliasing': (False, True), 'mem.llc_inclusion': ('NINE', 'INCLUSIVE', 'VICTIM'), 'prefetcher.adjacent_line': (False, True), 'prefetcher.distance': (2, 4, 8, 16), 'prefetcher.min_train': (1, 2, 3),
+             'prefetcher.stride_enabled': (True, False), 'prefetcher.stream_enabled': (True, False), 'prefetcher.trains_on_stores': (False, True), 
+             'mshrs.hits_consume_entry': (False, True),
+             # chosen once by the calibration on microbenchmarks, judged again here on the kernels
+             'stores.drain_in_order': (False, True), 'stores.nt_bypasses_cache': (False, True), 'mem.sw_prefetch_level': (None, 0, 1), 'dram.channel_queue': (False, True),
+             'dram.spacing_model': ('NONE', 'CURVE'), 'mshrs.allocate_before_walk': (False, True), 'pwc.starts_at': ('L1', 'L2'), 'pwc.walk_holds_fill_buffer': (False, True), 'pwc.serialize_with_miss': (True, False)}
+STRUCTURE_GAIN = 0.01         # a structural change must lower the training error by this much (a constant's step: 0.003): many alternatives and few cases, small gains are noise
 KNOBS = ('issue_per_cycle', 'load_ports_per_cycle', 'store_ports_per_cycle', 'rob_entries', 'mshr_entries', 'l1_ns', 'l2_ns', 'llc_ns', 'dram_ns', 'l2_serve_bytes_per_cycle', 'llc_serve_bytes_per_cycle',
          'dram_bandwidth_gbps', 'op_tp_ns_FMA', 'op_lat_ns_FMA', 'op_tp_ns_FP_ADD', 'op_lat_ns_FP_ADD', 'op_tp_ns_SHUFFLE', 'op_tp_ns_VEC_ALU')
+
+
+UNEXPLAINED = 0.30      # median relative error above which a kernel counts as not explained
 
 
 def kernel_code(probe, targets='AVX2'):
@@ -123,20 +139,28 @@ def trace_events(probe, argv, drrun):
         yield dynamorio_events(folder), min(m[0] for m in mods)
 
 
-def trace(probe, base, args, code, width=32, drrun=None):
-    """One call of the kernel, traced -> (instructions of the timed windows, lines of the call, number of instructions, (load bytes, store bytes, FP instructions)). Read as a stream, so memory
+def trace(probe, base, args, code, width=32, drrun=None, cap=0):
+    """One call of the kernel, traced -> ([(lines since the previous segment, timed instructions)], lines of the call, number of instructions, (load bytes, store bytes, FP instructions)). Read as a stream, so memory
     does not grow with the kernel. `lines`: every cache line the call touches -> was it written, in the order of LAST use: replaying it leaves an LRU cache as the whole previous call would."""
-    starts, ends, ins = code; kept = {}; lines = {}; every = 1; window = -1; part = None; cur = None; n = lb = sb = fp = 0; size = WINDOW * CHUNK
+    starts, ends, ins = code; kept = {}; lines = collections.OrderedDict(); gap = collections.OrderedDict(); every = 1; window = -1; part = None; cur = None; n = lb = sb = fp = 0; size = WINDOW * CHUNK; seen = 0; low = None; high = 0
     with trace_events(probe, [base] + [str(x) for x in args] + (['x'] if base == 'outer' else []), drrun) as (events, loaded_at):
         for kind, a, sz in events:
             if kind == 'I':
+                if not n: seen += 1; low = a if low is None or a < low else low; high = a if high is None or a > high else high
                 off = a - loaded_at; k = bisect.bisect_right(starts, off) - 1
                 if k < 0 or off >= ends[k]: cur = None; continue
                 cur = []
                 if n % size == 0:                            # a new window of the call: is it one of the timed ones?
                     window += 1
-                    if len(kept) >= WINDOWS: every *= 2; kept = {i: v for i, v in kept.items() if i % every == 0}
-                    part = kept.setdefault(window, []) if window % every == 0 else None
+                    if len(kept) >= WINDOWS:
+                        every *= 2; thinned = {}; carry = collections.OrderedDict()
+                        for i in sorted(kept):               # a dropped window is still executed: its lines go into the history before the next kept one
+                            before, items = kept[i]; merge_lines(carry, before, cap)
+                            if i % every == 0: thinned[i] = (carry, items); carry = collections.OrderedDict()
+                            else: merge_lines(carry, window_lines(items), cap)
+                        kept = thinned; merge_lines(carry, gap, cap); gap = carry
+                    part = None
+                    if window % every == 0: kept[window] = (gap, []); part = kept[window][1]; gap = collections.OrderedDict()
                 n += 1; fp += ins[off][2] if off in ins else 0
                 if part is not None: part.append((off, cur))
             elif cur is not None:
@@ -144,9 +168,35 @@ def trace(probe, base, args, code, width=32, drrun=None):
                 add_access(cur, kind, a, sz, width)
                 if kind in 'LM': lb += sz
                 if kind in 'SM': sb += sz
-                for line in range(a // LINE, (a + sz - 1) // LINE + 1): lines[line] = lines.pop(line, False) or wrote
-    if not n: raise RuntimeError('no kernel instruction in the trace (dispatch target or load address differs)')
-    return [item for i in sorted(kept) for item in kept[i]], lines, n, (lb, sb, fp)
+                for line in range(a // LINE, (a + sz - 1) // LINE + 1):
+                    touch(lines, line, wrote, cap)
+                    if part is None: touch(gap, line, wrote, cap)
+    if not n: raise RuntimeError(f'no kernel instruction in the trace (dispatch target or load address differs): {base} {args}, {seen} instructions traced'
+                               + (f' at {low:#x}..{high:#x}' if seen else '') + f'; the kernel was expected at {loaded_at + starts[0]:#x}..{loaded_at + ends[-1]:#x}')
+    segments = []                                            # (lines touched since the previous segment, timed instructions); windows with nothing between them are one segment
+    for i in sorted(kept):
+        before, items = kept[i]
+        if segments and not before: segments[-1][1].extend(items)
+        else: segments.append((before if segments or i else collections.OrderedDict(), list(items)))
+    return segments, lines, n, (lb, sb, fp)
+
+
+def touch(history, line, wrote, cap):
+    """history: line -> was it written, least recently used first, at most `cap` lines (what the caches can still hold)"""
+    old = history.pop(line, False); history[line] = old or wrote
+    if cap and len(history) > cap: history.popitem(last=False)
+
+
+def merge_lines(history, later, cap):
+    for line, wrote in later.items(): touch(history, line, wrote, cap)
+
+
+def window_lines(items):
+    out = collections.OrderedDict()
+    for _, mem in items:
+        for kind, a, sz in mem:
+            for line in range(a // LINE, (a + sz - 1) // LINE + 1): touch(out, line, kind != 'L', 0)
+    return out
 
 
 def chunks(stream, ins):
@@ -194,26 +244,34 @@ def mismatch(prog_c, true_c):
 G = {}                                          # inherited by the forked workers: the traced cases
 
 
-def select_cases(desc, L, per_kernel, kernels=None):
-    """per kernel, cases small enough to trace, spread over the sizes; every second one held out"""
+def lines_cap(constants):
+    """lines of history worth replaying: a quarter more than the last level holds"""
+    hp = bm.platform_from_constants(constants)[0]; llc = hp.mem.levels[-1].store
+    return int(1.25 * llc.num_sets * llc.ways)
+
+
+def select_cases(desc, L, per_kernel, kernels=None, large=True):
+    """per kernel, cases spread over the sizes, every second one held out. The large ones (arrays over BYTES_CAP or more than ACCESS_CAP accesses: where the predictions are worst) come first
+    and are chosen on their own, so that they are never crowded out; large=False leaves them out (valgrind is too slow for them)"""
     by = {}
     for name, base, args in P.all_cases(False, set(kernels.split(',')) if kernels else None):
         prog = P.build(desc, base, args, L)[0]
-        if sum(map(float, prog.arrays.values())) > BYTES_CAP: continue
         size = sum(float(n.trips) * sum(x.count for x in n.body if isinstance(x, Access)) for n in prog.root.children)
-        if 0 < size <= ACCESS_CAP: by.setdefault(name, []).append((size, base, args))
+        big = sum(map(float, prog.arrays.values())) > BYTES_CAP or size > ACCESS_CAP
+        if size > 0 and (large or not big): by.setdefault((not big, name), []).append((size, base, args))
     chosen = []
-    for name, v in sorted(by.items()):
+    for (small, name), v in sorted(by.items()):
         v.sort(); n = min(per_kernel, len(v)); picks = sorted({round(j * (len(v) - 1) / max(1, n - 1)) for j in range(n)})
-        chosen += [dict(kernel=name, base=v[j][1], args=list(v[j][2]), held=bool(k % 2)) for k, j in enumerate(picks)]
+        chosen += [dict(kernel=name, base=v[j][1], args=list(v[j][2]), held=bool(k % 2), large=not small) for k, j in enumerate(picks)]
     return chosen
 
 
 def replay_one(job):
     i, constants = job; c = G['cases'][i]; hp, _, _ = bm.platform_from_constants(constants)
-    its, warm = c['replay'], c['warm']
-    cyc = hp.run_loop(its, warm=True, warmup=warm)
-    return hp.cycles_to_ns(cyc) * c['chunks']
+    cyc = 0.0; timed = 0; warm = c['warm']
+    for before, its in c['replay']:                    # each segment starts from what the call itself left in the caches, not from the previous call alone
+        cyc += hp.run_loop(its, warm=True, warmup=warm + before) * len(its); timed += len(its); warm = []
+    return hp.cycles_to_ns(cyc / timed) * c['chunks']
 
 
 def predict_one(job):
@@ -228,13 +286,14 @@ def lerr(x, y): return abs(math.log(max(x, 1e-9) / y))
 def median(v): v = sorted(v); return v[len(v) // 2] if v else None
 
 
-def microbenchmarks(probed, moved, folder, say):
+def microbenchmarks(probed, moved, folder, say, measured=None, quick=True):
     """(median |error| with the probed constants, with the moved ones) of validate_machine.py --quick on the patterns the probes did not use; None when it cannot run"""
     script = os.path.join(HERE, 'machine_sim', 'portable', 'validate_machine.py'); mp = os.path.join(folder, 'trial_constants.json'); json.dump(moved, open(mp, 'w'))
     first, second = os.path.join(folder, 'guard_probed.json'), os.path.join(folder, 'guard_moved.json')
-    say('checking the moved constants on the microbenchmark patterns (validate_machine.py)')
-    for constants, out, more in ((probed, first, []), (mp, second, ['--replay', first])):
-        r = subprocess.run([sys.executable, script, '--constants', os.path.abspath(constants), '--out', os.path.abspath(out), '--quick', *([more[0], os.path.abspath(more[1])] if more else [])], capture_output=True, text=True, cwd=folder)
+    say('checking the moved constants on the microbenchmark patterns (validate_machine.py)' + (f', on the times of {os.path.basename(measured)}: nothing is run' if measured else ''))
+    if measured: first = measured          # the report already holds what the simulator said with the probed constants (the defaults have not changed): not computed again
+    for constants, out, replay in (((mp, second, measured),) if measured else ((probed, first, None), (mp, second, first))):
+        r = subprocess.run([sys.executable, script, '--constants', os.path.abspath(constants), '--out', os.path.abspath(out), *(['--quick'] if quick else []), *(['--replay', os.path.abspath(replay)] if replay else [])], capture_output=True, text=True, cwd=folder)
         if r.returncode or not os.path.exists(out): say(f'  validate_machine.py failed, no check: {(r.stderr or r.stdout).strip()[-200:]}'); return None
     os.remove(mp)
     err = lambda p: median([abs(x['err']) for x in json.load(open(p))['rows'] if x.get('role') == 'heldout'])
@@ -251,13 +310,35 @@ def find_drrun(given=None):
     return next((x for x in (given or os.environ.get('DRRUN'), os.path.join(root, 'BUILD-dynamorio', 'bin64', 'drrun'), shutil.which('drrun')) if x and os.path.exists(x)), None)
 
 
+def measured_cases(doc, desc, L):
+    """every case a pairing export has a time for. Per kernel every second size is held out. A program that lacks the size of one of its arrays is a gap of the extraction: such a case is reported but
+    is neither fitted nor a guard (the simulator's configuration must not be bent to make up for it)"""
+    base = {(name, tuple(args)): b for name, b, args in P.all_cases(False, None)}; by = {}
+    for r in doc['cases']:
+        key = (r['kernel'], tuple(r['args']))
+        if not r.get('measured_ns') or key not in base: continue
+        prog, _, _, notes = P.build(desc, base[key], r['args'], L)
+        if not prog.root.children: continue
+        size = sum(float(n.trips) * sum(x.count for x in n.body if isinstance(x, Access)) for n in prog.root.children)
+        by.setdefault(r['kernel'], []).append((size, r['args'], dict(kernel=r['kernel'], base=base[key], args=list(r['args']), measured_ns=r['measured_ns'], gap=any('size unknown' in n for n in notes))))
+    out = []
+    for name, v in sorted(by.items()):
+        for k, (_, _, c) in enumerate(sorted(v, key=lambda x: (x[0], x[1]))): out.append(dict(c, held=bool(k % 2)))
+    return out
+
+
 def main():
-    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0]); ap.add_argument('--probe', required=True); ap.add_argument('--constants', help='calibrated for AVX2; when absent or of another vector width, --build is calibrated for AVX2 first'); ap.add_argument('--out', required=True); ap.add_argument('--build', help='CMake build directory with probe_machine (default: the folder of --probe)'); ap.add_argument('--quick', action='store_true', help='quick calibration, when one is needed')
-    ap.add_argument('--per-kernel', type=int, default=4); ap.add_argument('--rounds', type=int, default=4); ap.add_argument('--reps', type=int, default=3); ap.add_argument('--core', default='auto'); ap.add_argument('--jobs', type=int, default=0); ap.add_argument('--kernels')
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0]); ap.add_argument('--probe'); ap.add_argument('--measured', help='a pairing_*.json of this computer: its measured times are used, NOTHING is run or timed (no probes, no trace, no sudo); only the configuration of the simulator and the lowering rules change'); ap.add_argument('--validation', help='with --measured: a validation_report_*.json, the guard on the microbenchmark patterns is then re-scored from its times'); ap.add_argument('--constants', help='calibrated for AVX2; when absent or of another vector width, --build is calibrated for AVX2 first'); ap.add_argument('--out', required=True); ap.add_argument('--build', help='CMake build directory with probe_machine (default: the folder of --probe)'); ap.add_argument('--quick', action='store_true', help='quick calibration, when one is needed')
+    ap.add_argument('--per-kernel', type=int, default=4); ap.add_argument('--rounds', type=int, default=0, help='0 (default): until nothing improves'); ap.add_argument('--reps', type=int, default=3); ap.add_argument('--core', default='auto'); ap.add_argument('--jobs', type=int, default=0); ap.add_argument('--kernels')
     ap.add_argument('--tracer', choices=('auto', 'dynamorio', 'valgrind', 'none'), default='auto'); ap.add_argument('--drrun', help="DynamoRIO's drrun (default $DRRUN, then BUILD-dynamorio/bin64/drrun of the repository, then PATH)")
     ap.add_argument('--isa', choices=('native', 'avx2'), default='native', help='avx2: DynamoRIO traces (and the run times) the AVX2 variant, as valgrind must')
     ap.add_argument('--times', help='JSON file of measured call times: cases found there are not timed again (to compare tracers on the same measurements), new ones are added')
     a = ap.parse_args(); os.makedirs(a.out, exist_ok=True)
+    old = None
+    if a.measured:
+        old = json.load(open(a.measured)); a.tracer = 'none'
+        if not a.constants or vector_bytes(a.constants) != old.get('vector_bytes'): raise SystemExit('--measured needs the --constants of the same vector width as the times')
+    elif not a.probe: ap.error('--probe (to time the kernels) or --measured (to reuse times) is needed')
     drrun = find_drrun(a.drrun) if a.tracer in ('auto', 'dynamorio') else None
     tracer = 'dynamorio' if drrun else a.tracer if a.tracer != 'auto' else 'valgrind' if shutil.which('valgrind') else 'none'
     traced = tracer != 'none'
@@ -292,24 +373,27 @@ def main():
     wiring = (K['layout'].get('ports') or {})
     say(f"port wiring: {wiring['source']}" + ''.join(f'; {c} not used ({w})' for c, w in wiring.get('left_out', {}).items()) if wiring else 'port wiring: none (llvm-mca not found): every class keeps its own units')
     # ---- cases: per kernel, small enough to trace, spread over the sizes
-    chosen = select_cases(desc, L, a.per_kernel, a.kernels)
+    chosen = measured_cases(old, desc, L) if old else select_cases(desc, L, a.per_kernel, a.kernels, large=tracer != 'valgrind')
+    if old and a.kernels: chosen = [c for c in chosen if c['kernel'] in a.kernels.split(',')]
     missing = sorted({c[0] for c in P.all_cases(False, None)} - {c['kernel'] for c in chosen})
-    say(f"{len(chosen)} cases to trace ({sum(c['held'] for c in chosen)} held out)" + (f"; no case small enough to trace: {', '.join(missing)}" if missing and not a.kernels else '') + f'; only cases with at most {BYTES_CAP >> 20} MiB of arrays are traced')
-    core = tc.cpu(a.core)
+    if old: say(f"{len(chosen)} measured cases of {os.path.basename(a.measured)} ({sum(c['held'] for c in chosen)} held out; {sum(c['gap'] for c in chosen)} with an array of unknown size are reported only)")
+    else: say(f"{len(chosen)} cases to trace ({sum(c['held'] for c in chosen)} held out)" + (f"; no case small enough to trace: {', '.join(missing)}" if missing and not a.kernels else '') + (f"; {sum(c['large'] for c in chosen)} of them large" if tracer != 'valgrind' else f'; large cases (over {BYTES_CAP >> 20} MiB of arrays or {ACCESS_CAP} accesses) are not traced by valgrind: use DynamoRIO'))
+    core = None if old else tc.cpu(a.core)
     if vb == 32: os.environ['LOGDS_PROBE_NO_AVX512'] = '1'      # time (and trace) the AVX2 variant: the only one valgrind runs
     times = json.load(open(a.times)) if a.times and os.path.exists(a.times) else {}
     from pinning import pinned
-    with pinned(a.core):                              # SHIELD=1 / GOVERNOR=1: isolated for the timings, released before the (long) fitting
-        for c in chosen:                                                                       # all timings first: nothing else runs beside them
+    with contextlib.nullcontext() if old else pinned(a.core):          # SHIELD=1 / GOVERNOR=1: isolated for the timings, released before the (long) fitting
+        for c in () if old else chosen:                                                                       # all timings first: nothing else runs beside them
             key = f"{vb} {c['base']} {' '.join(map(str, c['args']))}"
             if key not in times: times[key] = P.median(P.measure(a.probe, core, c['base'], c['args'], a.reps))
             c['measured_ns'] = times[key]; say(f"timed {c['kernel']:14s} {' '.join(map(str, c['args'])):22s} {c['measured_ns']:12.0f} ns")
     if a.times: json.dump(times, open(a.times, 'w'), indent=1)
     code = kernel_code(a.probe, r'AVX3\w*' if vb == 64 else 'AVX2') if traced else None
     for c in chosen if traced else ():
-        ins = code[2]; timed, lines, n_ins, c['true'] = trace(a.probe, c['base'], c['args'], code, vb, drrun)
-        c['replay'] = chunks(timed, ins); c['warm'] = warm_up(lines)
-        c['truncated'] = len(timed) < n_ins; c['chunks'] = n_ins / len(timed) * len(c['replay']); del timed, lines      # call time = cycles per timed chunk x the chunks of the whole call
+        ins = code[2]; segments, lines, n_ins, c['true'] = trace(a.probe, c['base'], c['args'], code, vb, drrun, lines_cap(a.constants))
+        timed = [x for _, items in segments for x in items]
+        c['replay'] = [(warm_up(before), chunks(items, ins)) for before, items in segments]; c['warm'] = warm_up(lines)
+        c['truncated'] = len(timed) < n_ins; c['chunks'] = n_ins / len(timed) * sum(len(its) for _, its in c['replay']); del timed, lines      # call time = cycles per timed chunk x the chunks of the whole call
         say(f"traced {c['kernel']:14s} {' '.join(map(str, c['args'])):22s} {n_ins:9d} instructions, loads {c['true'][0]} B, stores {c['true'][1]} B, FP {c['true'][2]}" + (f' (timed on windows: {100 * len(c["replay"]) / c["chunks"]:.0f}% of the call)' if c['truncated'] else ''))
     G['cases'] = chosen; G['desc'] = desc
     jobs = a.jobs or max(1, len(os.sched_getaffinity(0)))
@@ -321,7 +405,7 @@ def main():
         """the quantity the constants are fitted on: the replayed trace's time; without a tracer, the program's prediction under the rules `rl`"""
         json.dump(K_, open(tmp, 'w'))
         return dict(zip(idx, pool.map(replay_one, [(i, tmp) for i in idx]) if traced else predict(tmp, rl if rl is not None else rules, idx)))
-    train = [i for i, c in enumerate(chosen) if not c['held']]; held = [i for i, c in enumerate(chosen) if c['held']]
+    train = [i for i, c in enumerate(chosen) if not c['held'] and not c.get('gap')]; held = [i for i, c in enumerate(chosen) if c['held'] and not c.get('gap')]
     score = lambda rep, idx: sum(lerr(rep[i], chosen[i]['measured_ns']) for i in idx) / len(idx) if idx else 0.0
 
     def extraction(rules):
@@ -341,7 +425,10 @@ def main():
     mism = lambda: f"extraction count mismatch {e_ext:.3f}; " if traced else ''
     say(f"start: {mism()}{what} |log err| train {score(rep0, train):.3f} held-out {score(rep0, held):.3f}")
     best = score(rep0, train); rep = dict(rep0)
-    for rnd in range(1, a.rounds + 1):
+    def current(K_, key):
+        comp, attr = key.split('.', 1); json.dump(K_, open(tmp, 'w')); v = getattr(bm.component(bm.platform_from_constants(tmp)[0], comp), attr)
+        return v.name if hasattr(v, 'name') else v
+    for rnd in range(1, (a.rounds or 1000) + 1):
         changed = []
         for r in P.RULES:                                     # ---- extraction: counts only (traced)
             if rules[r]: continue
@@ -350,15 +437,19 @@ def main():
                 if s < best - 0.003: say(f'  round {rnd} extraction: rule {r} ON, train |log err| {best:.3f} -> {s:.3f}'); rules[r] = True; best = s; rep.update(t); changed.append(r)
                 continue
             e = extraction({**rules, r: True})
-            if r == 'random_runs': continue                   # changes addresses, not counts: judged below, against the replay
             if e < e_ext - 1e-3: say(f'  round {rnd} extraction: rule {r} ON, count mismatch {e_ext:.3f} -> {e:.3f}'); rules[r] = True; e_ext = e; changed.append(r)
-        if traced and not rules['random_runs']:               # locality: judged by program against REPLAY (both in the simulator on the same constants), never against the measured time
-            json.dump(K_now, open(tmp, 'w'))
-            gap = lambda rl: sum(lerr(max(p, 1e-9), rep[i]) for i, p in enumerate(program_ns(tmp, rl))) / len(chosen)
-            g0 = gap(rules); g1 = gap({**rules, 'random_runs': True})
-            if g1 < g0 - 1e-3: say(f'  round {rnd} extraction: rule random_runs ON, program/replay gap {g0:.3f} -> {g1:.3f}'); rules['random_runs'] = True; changed.append('random_runs')
+        for key, values in STRUCTURE.items():                  # ---- structure before constants, so that a measured number is not moved to make up for a wrong mechanism; the best alternative of each choice
+            now = current(K_now, key); tries = []
+            say(f'  round {rnd} structure: trying {key} (now {now})')
+            for value in values:
+                if value == now: continue
+                trial = json.loads(json.dumps(K_now)); trial.setdefault('structure', {})[key] = value; t = replays(trial, train); tries.append((score(t, train), str(value), value, trial, t))
+            s, _, value, trial, t = min(tries, key=lambda x: x[:2])
+            if s < best - STRUCTURE_GAIN:
+                say(f'  round {rnd} structure: {key} {now} -> {value}, train |log err| {best:.3f} -> {s:.3f}'); K_now = trial; best = s; rep.update(t); changed.append(key)
         for name in KNOBS:                                    # ---- machine: replayed traces (or predictions) against measured times, training cases only
             v = K_now['constants'].get(name, {}).get('value')
+            if old and K['constants'].get(name, {}).get('prov') != 'fitted': continue        # saved results: what was measured stays as measured, only choices change
             if not isinstance(v, (int, float)) or not v: continue
             for f in STEPS:
                 trial = json.loads(json.dumps(K_now)); nv = max(1, round(v * f)) if isinstance(v, int) else v * f
@@ -369,17 +460,17 @@ def main():
                 if s < best - 0.003:
                     say(f'  round {rnd} machine: {name} {v:.4g} -> {nv:.4g}, train |log err| {best:.3f} -> {s:.3f}'); K_now = trial; best = s; rep.update(t); changed.append(name); break
         rep = replays(K_now, every)
-        history.append(dict(round=rnd, changed=changed, rules=dict(rules), extraction_mismatch=e_ext, replay_train=score(rep, train), replay_held=score(rep, held)))      # replay_*: the program's error without a tracer
+        history.append(dict(round=rnd, changed=changed, rules=dict(rules), structure=dict(K_now.get('structure') or {}), extraction_mismatch=e_ext, replay_train=score(rep, train), replay_held=score(rep, held)))      # replay_*: the program's error without a tracer
         say(f"round {rnd}: {mism()}{what} |log err| train {score(rep, train):.3f} held-out {score(rep, held):.3f}")
         if not changed: say('converged: nothing improves either side'); break
-    else: say(f'stopped after {a.rounds} rounds (still improving)')
+    else: say(f'stopped after {rnd} rounds (still improving)')
     probed = rep0 if traced else replays(K, every)          # without a tracer the comparison is under the SAME rules: probed against moved constants
     if held and score(rep, held) > score(probed, held) + 0.003:       # the guard: constants that only fit the training cases are not kept
         say(f'machine constants REJECTED: held-out error rose {score(probed, held):.3f} -> {score(rep, held):.3f}; the probed constants are kept'); K_now = K; rep = probed
     os.remove(tmp)
     guard = None
     if K_now is not K:                              # second guard, on evidence neither side was adapted to: the access patterns of validate_machine.py, one set of measured times, both sets of constants
-        guard = microbenchmarks(a.constants, K_now, a.out, say)
+        guard = microbenchmarks(a.constants, K_now, a.out, say, a.validation, a.quick) if not old or a.validation else None
         if guard and guard[1] > guard[0] + 0.01:
             say(f'machine constants REJECTED: median error on the microbenchmark patterns rose {100 * guard[0]:.1f}% -> {100 * guard[1]:.1f}%; the probed constants are kept (what was tried is under "tried")'); tried, K_now, rep = K_now, K, probed
         else: tried = None
@@ -411,9 +502,12 @@ def main():
     for n, t in table.items():
         middle = f"{t['machine_before']:6.2f} -> {t['machine']:6.2f}  {t['extraction_before']:6.2f} -> {t['extraction']:6.2f}  " if traced else ''
         say(f"{n:14s} {t['n']:2d}  {middle}{100 * t['error_before']:5.0f}% -> {100 * t['error']:4.0f}%")
+    # what is left after the machine AND the lowering rules were adapted: a kernel far off while the others fit is not a matter of the hardware configuration, but of how the kernel is described
+    unexplained = {n: t['error'] for n, t in table.items() if n != 'all' and t['error'] > UNEXPLAINED}
+    say('left unexplained by the machine configuration and the lowering rules (median |err| above %.0f%%): ' % (100 * UNEXPLAINED) + (', '.join(f'{n} {100 * e:.0f}%' for n, e in sorted(unexplained.items(), key=lambda x: -x[1])) or 'none'))
     changes = lambda K_: {k: [K['constants'][k]['value'], v['value']] for k, v in K_['constants'].items() if v['value'] != K['constants'][k]['value']}
     moved = changes(K_now)
-    json.dump(dict(schema='agree.converge/1', tracer=tracer, vector_bytes=vb, machine=model, started=when, duration_s=round(time.time() - started, 1), refined_constants=refined, layout=K['layout'], shared_ports=ports, rules=rules, rules_adopted=adopted, program_held_log_err=program_held, program_all_log_err=program_all, moved=moved, tried=changes(tried) if tried else None, microbenchmark_guard=guard, history=history, table=table, cases=cases, missing=missing), open(out('converge'), 'w'), indent=1)
+    json.dump(dict(schema='agree.converge/1', tracer=tracer, vector_bytes=vb, machine=model, started=when, duration_s=round(time.time() - started, 1), refined_constants=refined, layout=K['layout'], shared_ports=ports, rules=rules, rules_adopted=adopted, program_held_log_err=program_held, program_all_log_err=program_all, moved=moved, unexplained=unexplained, tried=changes(tried) if tried else None, microbenchmark_guard=guard, structure=K_now.get('structure') or {}, structure_tried=(tried or {}).get('structure') if tried else None, history=history, table=table, cases=cases, missing=missing), open(out('converge'), 'w'), indent=1)
     say(f"duration {time.time() - started:.0f} s")
     say(f"written: {out('converge')} (and .log), {os.path.basename(refined)}" + (", extraction_rules.json" if adopted else ""))
 

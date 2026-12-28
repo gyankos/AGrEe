@@ -40,6 +40,7 @@ def parameters(constants):
     for a in ('load_ports', 'store_ports', 'issue_width'):
         if f'{a}_per_cycle' in c: put(a, c[f'{a}_per_cycle'], pv[f'{a}_per_cycle'])
         elif a == 'issue_width' and 'issue_per_cycle' in c: put(a, c['issue_per_cycle'], pv['issue_per_cycle'])
+    if 'gather_l1_ns' in c: put('gather_cycles', c['gather_l1_ns'] * clock, pv['gather_l1_ns'] + ' (ns per element x clock); farther levels: the memory model')
     ports = ((constants.get('layout') or {}).get('ports') or {}).get('classes')          # which ports each class may use (layout.py, llvm-mca's table); probes keep the per-class limits
     if ports: put('port_map', {k: (tuple(v['ports']), v['uops']) for k, v in ports.items()}, 'table (llvm-mca), classes that agree with the probes')
     for a in ('store_buffer_entries', 'store_drain_in_order', 'dram_writeback', 'nt_stores_bypass_cache', 'sw_prefetch_level', 'prefetch_stores'):          # store path and software prefetch: rule flags chosen by calibration (absent = off)
@@ -49,14 +50,22 @@ def parameters(constants):
     return P, src
 
 
+def component(hp, name):
+    return {'pwc': hp.mem.mmu.pwc, 'prefetcher': hp.mem.prefetcher, 'mmu': hp.mem.mmu, 'mshrs': hp.mem.mshrs, 'os': hp.os_mm, 'core': hp.core, 'dram': hp.mem.dram, 'stores': hp.mem.stores, 'mem': hp.mem,
+            'l1': hp.mem.l1_data, 'l2': hp.mem.l2_unified, 'llc': hp.mem.llc}[name]
+
+
 def platform_from_constants(path, **overrides):
-    constants = json.load(open(path)); P, src = parameters(constants); nested = {k: v for k, v in overrides.items() if '.' in k}; P.update({k: v for k, v in overrides.items() if '.' not in k})
+    """`structure` of the constants file ({component.attribute: value}: the architectural alternatives converge.py chose on this machine) is applied first, `overrides` after it"""
+    constants = json.load(open(path)); P, src = parameters(constants); overrides = {**(constants.get('structure') or {}), **overrides}; nested = {k: v for k, v in overrides.items() if '.' in k}; P.update({k: v for k, v in overrides.items() if '.' not in k})
     hp = generic_platform(**P)
     for k, v in nested.items():
-        comp, attr = k.split('.', 1); obj = {'pwc': hp.mem.mmu.pwc, 'prefetcher': hp.mem.prefetcher, 'mmu': hp.mem.mmu, 'mshrs': hp.mem.mshrs, 'os': hp.os_mm, 'core': hp.core, 'dram': hp.mem.dram, 'stores': hp.mem.stores, 'mem': hp.mem}[comp]
+        comp, attr = k.split('.', 1); obj = component(hp, comp)
+        if obj is None: continue
         old = getattr(obj, attr)
         if isinstance(old, Enum) and isinstance(v, str): v = type(old)[v.upper()]
         setattr(obj, attr, v)
+        if attr == 'replacement': obj.__post_init__()          # the level's (still empty) sets are made again with the policy
     return hp, {**P, **nested}, src
 
 

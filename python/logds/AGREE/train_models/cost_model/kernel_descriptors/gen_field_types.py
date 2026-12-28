@@ -80,4 +80,4 @@ def main():
     out['_enums'] = enums; out['_consts'] = consts; out['_returns'] = {k: v for k, v in rets.items() if v in out}
     path = next((a for a in sys.argv[1:] if a.endswith('.json')), None) or os.path.join(os.path.dirname(os.path.abspath(__file__)), 'field_types.json')
     json.dump(out, open(path, 'w'), indent=1, sort_keys=True); print(len([k for k in out if not k.startswith('_')]), 'structs', len(enums), 'enums', len(consts), 'constants ->', path)
-main()
+if __name__ == "__main__": main()

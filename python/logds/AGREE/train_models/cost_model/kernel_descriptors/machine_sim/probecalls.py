@@ -1,3 +1,4 @@
+import math
 """Probe-call programs: what a kernel does, as a tree of basic operations whose parameters are expressions in the DATA INPUTS (sizes, strides, extents, rates), not numbers.
    Program = arrays (name -> bytes expr) + a declared start State + a tree
    Loop(trips, body)        one iteration = the body's basic operations; trips and every parameter are expressions evaluated with the data-input environment `env`
@@ -77,6 +78,7 @@ class State:
     resident: Tuple[Tuple[str, int, bool], ...] = ()     # (array, first level that holds it (0 = L1), dirty)
     pollute: float = 0.0                                 # fraction of every level filled with unrelated lines
     pollute_dirty: float = 0.0                           # of which dirty
+    repeated: bool = False                               # the call was already made (the probe's warm-up): what one call touches is resident where it fits
 
 
 @dataclass
@@ -86,6 +88,7 @@ class Program:
     state: State = field(default_factory=State)
     assumptions: List[str] = field(default_factory=list)
     unmodelled: List[str] = field(default_factory=list)
+    order: Optional[tuple] = None    # how the loops of `root` (a Seq of them) nest: (times per parent execution, leaf index or None, children); None: one loop after the other
 
 
 @dataclass
@@ -123,7 +126,7 @@ def base_layout_for(loop: Loop) -> Dict[str, int]:
     return {a: (k + 1) * SPAN for k, a in enumerate(names)}
 
 
-def instantiate(loop: Loop, env, base: Dict[str, int], arrays: Dict[str, str], elem=4, vector_bytes=32, max_iterations=20000, seed=1, page=4096) -> Tuple[List[LoopIteration], float]:
+def instantiate(loop: Loop, env, base: Dict[str, int], arrays: Dict[str, str], elem=4, vector_bytes=32, max_iterations=20000, seed=1, page=4096, line=64) -> Tuple[List[LoopIteration], float]:
     """(iterations, real trip count): the loop's body for iteration i of at most `max_iterations`, all expressions evaluated at `env`"""
     trips = ev(loop.trips, env)
     if trips < 1: return [], 0.0
@@ -153,19 +156,62 @@ def instantiate(loop: Loop, env, base: Dict[str, int], arrays: Dict[str, str], e
         return base[a.array] + inside(i * step)
     its = []; sid = {a.array: k + 1 for k, a in enumerate(acc)}; seen_pages: set = set()
     for i in range(n):
-        gs = []; loads = stores = 0; new_pages = 0
+        gs = []; loads = stores = gathered = 0; new_pages = 0
         for a in acc:
             st = a.kind in (AccessKind.STORE, AccessKind.NT_STORE); sz = vector_bytes if a.vector else elem
             for _c in range(a.count):
                 for _l in range(a.lanes or max(1, vector_bytes // elem)):
-                    ad = addr(a, i, _c); gs.append(GatherDescriptor(ad, [1], [0], sz, sid[a.array] + (100 if st else 0) + (200 if a.kind is AccessKind.PREFETCH else 0), st, a.kind))
+                    ad = addr(a, i, _c); parts = (ad % line + sz - 1) // line + 1; gs.append(GatherDescriptor(ad, [1], [0], sz, sid[a.array] + (100 if st else 0) + (200 if a.kind is AccessKind.PREFETCH else 0), st, a.kind))
                     if a.array in loop.fresh:
                         for pg in {ad // page, (ad + sz - 1) // page}:
                             if (a.array, pg) not in seen_pages: seen_pages.add((a.array, pg)); new_pages += 1
-                loads += a.kind is AccessKind.LOAD; stores += st
-        its.append(LoopIteration(gs, 0.0, max(2, int(sum(counts.values()) + loads + stores + nb + 2)), loop.dep_distance, ops=dict(counts), chain=dict(chain), loads=loads, stores=stores,
+                    gathered += a.lanes != 1 and a.kind is AccessKind.LOAD; loads += parts * (a.kind is AccessKind.LOAD); stores += parts * st          # a split access takes a port slot per line (THEORY.md, 1)
+        its.append(LoopIteration(gs, 0.0, max(2, int(sum(counts.values()) + loads + stores + nb + 2)), loop.dep_distance, ops=dict(counts), chain=dict(chain), gathered=gathered, loads=loads, stores=stores,
                                  branches=nb, mispredict_rate=rate, first_touch_pages=new_pages + (int(pages) if i == 0 else 0)))
     return its, trips
+
+
+def footprint(loops, env, arrays: Dict[str, str], elem=4, vector_bytes=32, line=64) -> float:
+    """bytes of distinct cache lines ONE call touches, from the access patterns at `env` (not the arrays' declared sizes: a call may reach a small part of a large array)"""
+    touched: Dict[str, float] = {}
+    for loop in loops:
+        trips = ev(loop.trips, env)
+        if trips < 1: continue
+        for a in loop.body:
+            if not isinstance(a, Access): continue
+            step = vector_bytes if a.vector else elem; n = trips * a.count * max(1, a.lanes or vector_bytes // elem); span = ev(arrays.get(a.array, '0'), env)
+            if a.cls is ArrayClass.INDIRECT:
+                lines = max(1.0, (ev(a.extent, env) * elem if a.extent else span or (1 << 22)) / line); b = lines * -math.expm1(-n / lines) * line
+            elif a.run and span >= 2 * a.run * elem:
+                rows = span / (a.run * elem); b = rows * -math.expm1(-n * step / (a.run * elem) / rows) * a.run * elem
+            elif a.cls is ArrayClass.STRIDED: b = n * min(line, max(step, abs(ev(a.stride, env, 1.0)) * elem))
+            else: b = n * step
+            touched[a.array] = max(touched.get(a.array, 0.0), min(b, span) if span else b)          # several passes over one array touch it once
+    return sum(touched.values())
+
+
+def leaf_loops(node):
+    if isinstance(node, Loop): yield node
+    elif isinstance(node, Seq):
+        for c in node.children: yield from leaf_loops(c)
+    elif isinstance(node, Repeat): yield from leaf_loops(node.child)
+
+
+def resident_level(hp: HardwarePlatform, nbytes: float) -> Optional[int]:
+    """the first cache level that keeps `nbytes` of lines from one call to the next (None: none; a set that does not fit is evicted before it comes round again)"""
+    for i, l in enumerate(hp.mem.levels):
+        if nbytes <= 0.9 * l.size_bytes: return i
+    return None
+
+
+def warm_start(hp: HardwarePlatform, its: list, level: Optional[int]) -> None:
+    """the lines and translations of the timed iterations, as the previous identical call left them"""
+    if level is None: return
+    ls = hp.mem.l1_data.line_size; seen: Dict[int, None] = {}
+    for it in its:
+        for g in it.gathers:
+            for ln in g.lines(ls): seen[ln] = None
+    for ln in seen: hp.mem.preload(ln * ls, ls, level)
 
 
 def apply_state(hp: HardwarePlatform, prog: Program, env, base: Dict[str, int], elem=4) -> None:
@@ -177,13 +223,74 @@ def apply_state(hp: HardwarePlatform, prog: Program, env, base: Dict[str, int], 
     if prog.state.pollute > 0: hp.mem.pollute(prog.state.pollute, dirty_fraction=prog.state.pollute_dirty)
 
 
+def interleave(order, sizes: List[int], cap: int) -> List[Tuple[int, int]]:
+    """the loops' iterations in the order the nest runs them, at most `cap` of them: [(leaf, how many in a row)]. Inner loops too long for a few outer iterations to fit are shortened in the
+    same proportion, so that the sample keeps the mix of the whole run."""
+    def span(node):                                  # iterations of one execution of the node
+        per, leaf, kids = node
+        return (1 if leaf is not None else 0) + sum(k[0] * span(k) for k in kids)
+
+    def period(node):                                # the largest repeating unit: the first node below the root that runs more than once
+        for k in node[2]:
+            if k[0] > 1.5: return span(k)
+            p = period(k)
+            if p: return p
+        return 0
+    scale = min(1.0, (cap / 4) / period(order)) if period(order) > cap / 4 else 1.0
+    out: List[Tuple[int, int]] = []; owed: Dict[int, float] = {}; total = [0]
+
+    def emit(leaf, n):
+        n = min(n, cap - total[0])
+        if n > 0: out.append((leaf, n)); total[0] += n
+
+    def walk(node):
+        _, leaf, kids = node
+        if leaf is not None: emit(leaf, 1)
+        for k in kids:
+            if total[0] >= cap: return
+            per, own, below = k
+            if not below and own is not None:        # an innermost loop: its iterations run in a row
+                owed[id(k)] = owed.get(id(k), 0.0) + per * scale
+                n = int(owed[id(k)] + 1e-9)
+                if n == 0 and id(k) not in owed: n = 1
+                owed[id(k)] -= n; emit(own, n)
+            else:
+                owed[id(k)] = owed.get(id(k), 0.0) + per
+                n = int(owed[id(k)] + 1e-9); owed[id(k)] -= n
+                for _i in range(n):
+                    if total[0] >= cap: return
+                    walk(k)
+    walk(order); return out
+
+
+def run_nest(prog: Program, hp: HardwarePlatform, env, base, made, elem, vector_bytes, max_iterations, seed, steady) -> Tuple[float, List[Tuple[str, float, float]]]:
+    """the whole nest as one stream of iterations: (cycles of the call, per-loop rows)"""
+    leaves = list(leaf_loops(prog.root)); at = [0] * len(leaves); stream = []
+    for n in leaves:
+        if id(n) not in made: made[id(n)] = instantiate(n, env, base, prog.arrays, elem, vector_bytes, max_iterations, seed)
+    for leaf, k in interleave(prog.order, [len(made[id(n)][0]) for n in leaves], max_iterations):
+        its = made[id(leaves[leaf])][0]
+        if not its: continue
+        for _ in range(k):
+            stream.append(its[at[leaf] % len(its)]); at[leaf] += 1
+    if not stream: return 0.0, []
+    # loops the sample did not reach are still paid for: at the sample's mean cost per iteration
+    total = sum(made[id(n)][1] for n in leaves)
+    c = hp.run_loop(stream, warm=steady)
+    return c * total, [(n.label, c, made[id(n)][1]) for n in leaves if made[id(n)][1]]
+
+
 def simulate(prog: Program, hp: HardwarePlatform, env, elem=4, vector_bytes=32, max_iterations=20000, seed=1, steady=False) -> SimResult:
     """the program on the machine from its declared state. A Loop of `trips` iterations costs (cycles per simulated iteration) x trips; a Seq adds; a Repeat runs the child from the declared
     state once and from the state it left for the other repeats. steady=True: every Loop is replayed once before it is timed (a benchmark that calls the same loop repeatedly)."""
-    base = layout(prog); apply_state(hp, prog, env, base, elem); loops: List[Tuple[str, float, float]] = []
+    base = layout(prog); apply_state(hp, prog, env, base, elem); loops: List[Tuple[str, float, float]] = []; made = {}
+    if prog.state.repeated:                  # only the lines that are timed are put in place, at the level where everything ONE call touches still fits
+        level = resident_level(hp, footprint(leaf_loops(prog.root), env, prog.arrays, elem, vector_bytes))
+        for n in leaf_loops(prog.root):
+            made[id(n)] = instantiate(n, env, base, prog.arrays, elem, vector_bytes, max_iterations, seed); warm_start(hp, made[id(n)][0], level)
     def run(n) -> float:
         if isinstance(n, Loop):
-            its, trips = instantiate(n, env, base, prog.arrays, elem, vector_bytes, max_iterations, seed)
+            its, trips = made.get(id(n)) or instantiate(n, env, base, prog.arrays, elem, vector_bytes, max_iterations, seed)
             if not its: return 0.0
             c = hp.run_loop(its, warm=steady); loops.append((n.label, c, trips)); return c * trips
         if isinstance(n, Seq): return sum(run(c) for c in n.children)
@@ -192,5 +299,6 @@ def simulate(prog: Program, hp: HardwarePlatform, env, elem=4, vector_bytes=32, 
             if k < 1: return 0.0
             first = run(n.child); return first if k == 1 else first + (k - 1) * run(n.child)
         raise TypeError(n)
-    cyc = run(prog.root)
+    if prog.order is not None: cyc, loops = run_nest(prog, hp, env, base, made, elem, vector_bytes, max_iterations, seed, steady)
+    else: cyc = run(prog.root)
     return SimResult(cyc, hp.cycles_to_ns(cyc), loops)

@@ -1,9 +1,12 @@
 """Static coverage audit of the cost model: for every function of the extracted sources (kernels/ root + the planner / dense-einsum / operand-conversion files outside it), classify
   (1) its ALLOCATION sites by allocator class, (2) its calls into REPRESENTATION CONVERSIONS, (3) its OPAQUE library calls (MKL sparse / cblas_sgemm), and attribute them to the registered routes through route_kernels.json.
 usage: audit_coverage.py <d_kernels.json> <d_outside.json> <repo root> <out.md>      (descriptors give each function's start line; a site belongs to the last function that starts before it)"""
+import sys as _sys
+_sys.path.insert(0, __file__.rsplit("/", 1)[0])
+import route_table
 import bisect, collections, json, os, re, sys
 kd, od, root, out = json.load(open(sys.argv[1])), json.load(open(sys.argv[2])), sys.argv[3], sys.argv[4]
-HERE = os.path.dirname(os.path.abspath(__file__)); table = json.load(open(os.path.join(HERE, 'route_kernels.json')))
+HERE = os.path.dirname(os.path.abspath(__file__)); table = route_table.load()
 ALLOC = collections.OrderedDict([
     ('uninit_heap',  r'FloatBuf::uninitialised|NdVec::uninitialised|NdVec::zeros_like_uninit|Coo::blank|\.allocate\(|aligned_alloc|AlignedVec<[^>]*>\s+\w+\s*[\(\{]'),
     ('zeroed_lazy',  r'FloatBuf::zeroed|NdVec::zeros|calloc|FloatBuf::filled'),

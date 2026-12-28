@@ -1,10 +1,13 @@
-"""Consistency of route_kernels.json with the descriptors and the live route list.
+"""Consistency of the generated route table (route_table.py) with the descriptors and the live route list.
 usage: python check_routes.py descriptors.json [routes.txt]   (routes.txt = `bench_yaml --list-routes`)
 Fails when: a listed kernel is not a descriptor / is host-side; a live algorithm route (not plan.* / legacy.*) has no entry; an entry has no live route; a kernel with FP work is neither claimed by a route nor listed as an internal helper."""
+import sys as _sys
+_sys.path.insert(0, __file__.rsplit("/", 1)[0])
+import route_table
 import json, os, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 def main():
-    d = json.load(open(sys.argv[1])); T = json.load(open(os.path.join(HERE, 'route_kernels.json'))); R = json.load(open(os.path.join(HERE, 'param_roles.json')))
+    d = json.load(open(sys.argv[1])); T = route_table.load(); R = json.load(open(os.path.join(HERE, 'param_roles.json')))
     key = lambda x: f"{x['file']}::{x['function']}"
     desc = {key(x): x for x in d}; bad = 0
     kern = {k for k, x in desc.items() if x['flops_expr'] != '0' and not R['functions'].get(k, {}).get('_host')}
