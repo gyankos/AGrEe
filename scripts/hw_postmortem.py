@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """The same analysis of every 'mise run hw' output: one results folder (or its .tar.gz) in, a report and two tables out. ONE machine at a time:
-nothing is read from any other run, so constants and formulas of different computers never meet. Nothing is timed or simulated again.
+nothing is read from any other run, so constants and formulas of different computers never meet. Nothing is timed again; the simulator is replayed to test causes (hw_hypotheses.py).
 
     mise run postmortem hw_results/hw_..._20261228-085205[.tar.gz]        (no argument: the newest folder under HW_OUT)
 
-writes <folder>/postmortem/{postmortem.md, cases.csv, kernels.csv}. A stage that did not run or did not finish is reported as such and its section is left short."""
+writes <folder>/postmortem/{postmortem.md, cases.csv, kernels.csv, hypotheses.csv}. A stage that did not run or did not finish is reported as such and its section is left short."""
 import argparse, csv, glob, itertools, json, os, re, statistics, sys, tarfile, tempfile
 from pathlib import Path
 import numpy as np
@@ -221,12 +221,16 @@ def routes_section(folder, nxt):
     return out
 
 
-def report(folder):
+def report(folder, replay=True, jobs=None):
     out_dir = folder / 'postmortem'; out_dir.mkdir(exist_ok=True)
     nxt = []
     head, status = run_section(folder)
     machine, c = constants_section(folder)
     parts = [head, machine, validate_section(folder, nxt), pair_section(folder, c, out_dir, nxt), adapt_section(folder), cache_section(folder, nxt), converge_section(folder), routes_section(folder, nxt)]
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from hw_hypotheses import coverage_section, hypotheses_section
+    if replay: parts.append(hypotheses_section(folder, out_dir, md, nxt, jobs))
+    parts.append(coverage_section(folder, md, nxt))
     for stage, what in status.items():
         if 'FAILED' in what: nxt.insert(0, f'stage {stage} failed: fix and run it again')
     parts.append('## What to look at next (by fixed rules, not judgement)\n\n' + (''.join(f'- {n}\n' for n in nxt) or '_nothing crossed a threshold_\n'))
@@ -239,6 +243,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('results', nargs='?', help='a results folder or its .tar.gz; default: the newest folder under $HW_OUT (or ./hw_results)')
     ap.add_argument('--out', help='with an archive: the folder to unpack into (default: next to the archive)')
+    ap.add_argument('--no-replay', action='store_true', help='skip testing causes by replaying the simulator (minutes, all cores)')
+    ap.add_argument('--jobs', type=int, help='processes for the replay (default: all cores)')
     a = ap.parse_args(argv)
     if not a.results:
         base = Path(os.environ.get('HW_OUT') or Path(__file__).resolve().parents[1] / 'hw_results')
@@ -254,7 +260,7 @@ def main(argv=None):
             if not folder.exists(): t.extractall(where, filter='data')
     else: folder = Path(a.results)
     if not folder.is_dir(): sys.exit(f'no such folder: {folder}')
-    print(f'post-mortem: {report(folder)}')
+    print(f'post-mortem: {report(folder, not a.no_replay, a.jobs)}')
 
 
 if __name__ == '__main__':
