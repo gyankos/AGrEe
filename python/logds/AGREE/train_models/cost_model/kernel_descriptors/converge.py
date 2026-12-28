@@ -334,7 +334,10 @@ def main():
     ap.add_argument('--isa', choices=('native', 'avx2'), default='native', help='avx2: DynamoRIO traces (and the run times) the AVX2 variant, as valgrind must')
     ap.add_argument('--times', help='JSON file of measured call times: cases found there are not timed again (to compare tracers on the same measurements), new ones are added')
     a = ap.parse_args(); os.makedirs(a.out, exist_ok=True)
-    os.environ.setdefault('LOGDS_TRACE_DIR', os.path.abspath(a.out))      # traces go on the results' disk, not in /tmp; set it to choose another
+    where = os.environ.get('LOGDS_TRACE_DIR')
+    if where and not os.path.isdir(where): raise SystemExit(f'LOGDS_TRACE_DIR={where} is not a folder (is the disk mounted?)')     # never create it: an unmounted disk would fill this one
+    os.environ['LOGDS_TRACE_DIR'] = os.path.abspath(where or a.out)      # default: the results' disk, not /tmp
+    print(f"temporary traces in {os.environ['LOGDS_TRACE_DIR']} ({shutil.disk_usage(os.environ['LOGDS_TRACE_DIR']).free / 1e9:.0f} GB free)", flush=True)
     old = None
     if a.measured:
         old = json.load(open(a.measured)); a.tracer = 'none'
