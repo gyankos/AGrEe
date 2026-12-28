@@ -135,7 +135,7 @@ int main(int argc, char** argv) {
         const std::size_t nnz = arg(2), n = arg(3), rows = arg(4); const bool arand = argc > 5 && arg(5) == 1;
         const auto A = rnd(rows * n, g), B = rnd(rows * n, g); std::vector<std::uint64_t> oa(nnz), ob(nnz); std::vector<float> out(nnz);
         for (std::size_t e = 0; e < nnz; ++e) { oa[e] = (arand ? g() % rows : e % rows) * n; ob[e] = (g() % rows) * n; }
-        emit_sketch("offA", oa.data(), nnz); emit_sketch("offB", ob.data(), nnz); if (g_sketch_only) return 0;
+        emit_sketch("offA", oa.data(), nnz); emit_sketch("offB", ob.data(), nnz); emit_array("A", A.size() * 4); emit_array("B", B.size() * 4); emit_array("offA", nnz * 8); emit_array("offB", nnz * 8); emit_array("out", nnz * 4); if (g_sketch_only) return 0;
         const double ns = min_ns([&] { logds::AGREE::coo::sddmm_simd::dot_rows(oa.data(), ob.data(), nnz, A.data(), B.data(), n, out.data()); });
         std::printf("dot_rows,%zu,%zu,%zu,%.1f,%.0f,%zu\n", nnz, n, rows, ns, 2.0 * nnz * n, 2 * rows * n * 4);
     } else if (k == "csc") {
@@ -144,14 +144,14 @@ int main(int argc, char** argv) {
         for (std::size_t e = 0; e < nnz; ++e) { grow[e] = static_cast<std::uint32_t>(g() % grows); src[e] = static_cast<std::uint32_t>(e); }
         if (srand_) std::shuffle(src.begin(), src.end(), g);
         for (std::size_t j = 0; j <= nrows; ++j) optr[j] = static_cast<std::uint32_t>(j * rnnz); for (std::size_t j = 0; j < nrows; ++j) orow[j] = j;
-        emit_sketch("grow", grow.data(), nnz); emit_sketch("src", src.data(), nnz); emit_sketch("orow", orow.data(), nrows); emit_rowlen("optr", optr.data(), nrows); if (g_sketch_only) return 0;
+        emit_sketch("grow", grow.data(), nnz); emit_sketch("src", src.data(), nnz); emit_sketch("orow", orow.data(), nrows); emit_rowlen("optr", optr.data(), nrows); emit_array("G", grows * N * 4); emit_array("val", nnz * 4); emit_array("src", nnz * 4); emit_array("grow", nnz * 4); emit_array("orow", nrows * 8); emit_array("optr", (nrows + 1) * 4); emit_array("out", nrows * N * 4); if (g_sketch_only) return 0;
         const double ns = min_ns([&] { logds::AGREE::coo::tspmm_simd::csc(orow.data(), optr.data(), nrows, grow.data(), src.data(), val.data(), G.data(), N, out.data()); });
         std::printf("csc,%zu,%zu,%zu,%zu,%.1f,%.0f,%zu\n", nrows, rnnz, N, grows, ns, 2.0 * nnz * N, grows * N * 4);
     } else if (k == "axpy") {
         const std::size_t R = arg(2), N = arg(3), C = arg(4);
         const auto G = rnd(C * N, g), vr = rnd(R, g); const std::vector<float> val(vr.begin(), vr.end()); std::vector<std::uint32_t> grow(R), ccol(R); std::vector<float> W(C * N); logds::AGREE::AlignedVec<float> out(C * N); const std::size_t bptr[2] = {0, R};
         for (std::size_t i = 0; i < R; ++i) { grow[i] = static_cast<std::uint32_t>(g() % C); ccol[i] = static_cast<std::uint32_t>(g() % C); }
-        emit_sketch("grow", grow.data(), R); emit_sketch("ccol", ccol.data(), R); if (g_sketch_only) return 0;
+        emit_sketch("grow", grow.data(), R); emit_sketch("ccol", ccol.data(), R); emit_array("G", C * N * 4); emit_array("W", C * N * 4); emit_array("out", C * N * 4); emit_array("val", R * 4); emit_array("grow", R * 4); emit_array("ccol", R * 4); if (g_sketch_only) return 0;
         const double ns = min_ns([&] { logds::AGREE::coo::tspmm_simd::l1_workspace(grow.data(), ccol.data(), val.data(), bptr, 1, G.data(), N, C, W.data(), out.data()); });
         std::printf("axpy,%zu,%zu,%zu,%.1f,%.0f,%zu\n", R, N, C, ns, 2.0 * R * N, 2 * C * N * 4);
     } else if (k == "dot_blocked") {

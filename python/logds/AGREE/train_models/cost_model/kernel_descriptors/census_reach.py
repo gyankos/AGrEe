@@ -1,8 +1,11 @@
 """Call-closure of the route table over the census: which traits are reachable from each registered route (by callee NAME among parsed functions;
 same-name functions in different files are all followed, so reach is an over-approximation; library/std calls are leaves). Prints per trait: routes, functions."""
+import sys as _sys
+_sys.path.insert(0, __file__.rsplit("/", 1)[0])
+import route_table
 import json, collections, os
 HERE = os.path.dirname(os.path.abspath(__file__))
-c = json.load(open(os.path.join(HERE, 'results/census_v1.json'))); T = json.load(open(os.path.join(HERE, 'route_kernels.json')))
+c = json.load(open(os.path.join(HERE, 'results/census_v1.json'))); T = route_table.load()
 byname = collections.defaultdict(list)
 for o in c: byname[o['key'].split('::')[-1]].append(o)
 bykey = {o['key']: o for o in c}

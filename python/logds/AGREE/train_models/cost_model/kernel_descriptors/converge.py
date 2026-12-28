@@ -48,6 +48,9 @@ KNOBS = ('issue_per_cycle', 'load_ports_per_cycle', 'store_ports_per_cycle', 'ro
          'dram_bandwidth_gbps', 'op_tp_ns_FMA', 'op_lat_ns_FMA', 'op_tp_ns_FP_ADD', 'op_lat_ns_FP_ADD', 'op_tp_ns_SHUFFLE', 'op_tp_ns_VEC_ALU')
 
 
+UNEXPLAINED = 0.30      # median relative error above which a kernel counts as not explained
+
+
 def kernel_code(probe, targets='AVX2'):
     """(sorted starts, ends) of every function compiled for the Highway target(s) matching `targets`, and {offset: (op class or None, register it accumulates into or None, is FP arithmetic, register it writes or None)} from objdump.
     Registers are numbered without their width: xmm3, ymm3 and zmm3 are the same one."""
@@ -458,9 +461,12 @@ def main():
     for n, t in table.items():
         middle = f"{t['machine_before']:6.2f} -> {t['machine']:6.2f}  {t['extraction_before']:6.2f} -> {t['extraction']:6.2f}  " if traced else ''
         say(f"{n:14s} {t['n']:2d}  {middle}{100 * t['error_before']:5.0f}% -> {100 * t['error']:4.0f}%")
+    # what is left after the machine AND the lowering rules were adapted: a kernel far off while the others fit is not a matter of the hardware configuration, but of how the kernel is described
+    unexplained = {n: t['error'] for n, t in table.items() if n != 'all' and t['error'] > UNEXPLAINED}
+    say('left unexplained by the machine configuration and the lowering rules (median |err| above %.0f%%): ' % (100 * UNEXPLAINED) + (', '.join(f'{n} {100 * e:.0f}%' for n, e in sorted(unexplained.items(), key=lambda x: -x[1])) or 'none'))
     changes = lambda K_: {k: [K['constants'][k]['value'], v['value']] for k, v in K_['constants'].items() if v['value'] != K['constants'][k]['value']}
     moved = changes(K_now)
-    json.dump(dict(schema='agree.converge/1', tracer=tracer, vector_bytes=vb, machine=model, started=when, duration_s=round(time.time() - started, 1), refined_constants=refined, layout=K['layout'], shared_ports=ports, rules=rules, rules_adopted=adopted, program_held_log_err=program_held, program_all_log_err=program_all, moved=moved, tried=changes(tried) if tried else None, microbenchmark_guard=guard, structure=K_now.get('structure') or {}, structure_tried=(tried or {}).get('structure') if tried else None, history=history, table=table, cases=cases, missing=missing), open(out('converge'), 'w'), indent=1)
+    json.dump(dict(schema='agree.converge/1', tracer=tracer, vector_bytes=vb, machine=model, started=when, duration_s=round(time.time() - started, 1), refined_constants=refined, layout=K['layout'], shared_ports=ports, rules=rules, rules_adopted=adopted, program_held_log_err=program_held, program_all_log_err=program_all, moved=moved, unexplained=unexplained, tried=changes(tried) if tried else None, microbenchmark_guard=guard, structure=K_now.get('structure') or {}, structure_tried=(tried or {}).get('structure') if tried else None, history=history, table=table, cases=cases, missing=missing), open(out('converge'), 'w'), indent=1)
     say(f"duration {time.time() - started:.0f} s")
     say(f"written: {out('converge')} (and .log), {os.path.basename(refined)}" + (", extraction_rules.json" if adopted else ""))
 

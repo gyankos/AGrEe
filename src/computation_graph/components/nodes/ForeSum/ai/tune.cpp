@@ -816,7 +816,7 @@ std::string scaled_operands(const std::string& operands, std::size_t sc, double 
 }  // namespace
 // Extents are doubled one at a time - the shortest axis of the largest operand - until the operands reach the target. Scaling every index alike would make the work grow as a power of the size
 // (a three-operand contraction never finishes at DRAM sizes); this way it grows about linearly with the bytes, and that operand keeps a balanced shape.
-std::unique_ptr<WitnessCase> sized_case(const std::string& route, std::size_t target_bytes) {
+std::unique_ptr<WitnessCase> sized_case(const std::string& route, std::size_t target_bytes, std::size_t memory_budget, double* need) {
     routes::ensure_builtin_routes();
     const routes::Route* r = routes::find_route(route); if (!r || r->meta.witness_eq.empty()) return nullptr;
     const std::string eq = r->meta.witness_eq; const auto arrow = eq.find("->");
@@ -838,6 +838,10 @@ std::unique_ptr<WitnessCase> sized_case(const std::string& route, std::size_t ta
         extent[best] *= 2;
     }
     std::string ops; for (const Operand& o : operands) { std::string t(1, o.kind); t += ':'; for (std::size_t i = 0; i < o.letters.size(); ++i) t += (i ? "x" : "") + std::to_string(extent[o.letters[i]]); ops += (ops.empty() ? "" : " ") + t + o.density; }
+    // footprint: every operand and the result, 12 bytes a cell (values, packed keys, the dense twin of a sparse operand / the reference result of the output)
+    double cells = bytes() / 4, result = 1; for (char l : eq.substr(arrow + 2)) if (extent.count(l)) result *= static_cast<double>(extent[l]); cells += result;
+    if (need) *need = 12 * cells;
+    if (memory_budget && 12 * cells > static_cast<double>(memory_budget)) return nullptr;
     char nm[160]; std::snprintf(nm, sizeof nm, "size.%s.b%zu", route.c_str(), target_bytes);
     auto w = build_witness(eq, ops, r->meta.witness_bwd, r->meta.witness_pattern, nm); w->tc.group = "size"; return w;
 }

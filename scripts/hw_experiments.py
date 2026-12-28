@@ -139,6 +139,10 @@ def main():
     model = xn.slug(xn.cpu_model()); base = Path(os.environ.get('HW_OUT') or ROOT / 'hw_results')
     quick = ['--quick'] if os.environ.get('HW_QUICK', '0') == '1' else []
     sudo_for_the_whole_run()
+    # how much memory a case may take is asked ONCE, here: every stage (and the programs it starts) sizes its largest cases to it
+    sys.path.insert(0, str(K / 'probegen'))
+    import record
+    os.environ['LOGDS_MEM_BYTES'] = str(record.memory_budget())
     old = newest(base, f'hw_{model}_*[0-9]') if base.is_dir() else None
     out = old if old and stages != list(STAGES) else base / f'hw_{model}_{xn.stamp()}'
     out.mkdir(parents=True, exist_ok=True)
@@ -146,7 +150,7 @@ def main():
     core = [] if only_adapt else ['--core', campaign_core(out)]
     info = dict(cpu=xn.cpu_model(), kernel=platform.release(), commit=first_line(['git', '-C', str(ROOT), 'rev-parse', 'HEAD']), compiler=compiler,
                 compiler_version=first_line([compiler, '--version']), python=platform.python_version(), valgrind=first_line(['valgrind', '--version']), dynamorio=first_line([converge.find_drrun(), '-version']) if converge.find_drrun() else 'not found',
-                llvm_mca=shutil.which('llvm-mca') or 'not found', quick=bool(quick), timing_cpu=(core or ['', 'none'])[1], shield=os.environ.get('SHIELD', '0'), governor=os.environ.get('GOVERNOR', '0'))
+                llvm_mca=shutil.which('llvm-mca') or 'not found', quick=bool(quick), timing_cpu=(core or ['', 'none'])[1], memory_budget_bytes=os.environ['LOGDS_MEM_BYTES'], shield=os.environ.get('SHIELD', '0'), governor=os.environ.get('GOVERNOR', '0'))
     if not only_adapt: (out / 'environment.txt').write_text(''.join(f'{k}: {v}\n' for k, v in info.items()))
     constants = lambda: newest(out, f'machine_constants_{model}_*[0-9].json')
     status = {}

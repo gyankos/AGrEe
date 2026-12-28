@@ -2,8 +2,8 @@
 """Pairs the MEASURED time of every probed ForeSum kernel case with its prediction on the simulated machine:
     extract.py descriptor -> lowering.to_program (probe-call program) -> probecalls.simulate (hw.py)  and  pricer.Pricer (probe tables only)
     measured: probe_kernel_cost, the cases of probe_cases.py (the ones validate_costs.py and probegen/batch1.py time)
-Nothing is fitted. What the source walker does not give (which symbol of a case is which variable, how often a callee runs, array sizes) is the BINDINGS table below; every such choice and every
-gap of the program is written next to the case in the export.
+Nothing is fitted and nothing is listed by hand: which functions a case runs, how often each loop iterates, which branches are taken and how the loops nest come from a counted run of the same case
+(probe_counts.py); what one iteration does comes from the descriptors. Every gap of the program is written next to the case in the export.
 usage: pair_hw.py --probe BUILD/probe_kernel_cost --constants machine_constants.json [--out DIR] [--reps K] [--quick] [--kernels a,b] [--measured pairing.json]
   --measured  reuse the measured times of an earlier export (re-predict only: after a change to hw.py, the lowering or the constants)
 Writes DIR/pairing_<processor>_<vector width>_<start of the run>.json (schema agree.pairing/1), .csv and .log (export_names.py)."""
@@ -11,13 +11,13 @@ import argparse, contextlib, csv, dataclasses, json, math, os, subprocess, sys, 
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(HERE, 'machine_sim', 'portable'))
 import build_machine as bm
 import export_names as xn
-import static_sizes
+import probe_counts
 import timing_core as tc
 from features import evaluate
 from probe_cases import BASE, GRIDS, cases
-from machine_sim.hw import AccessKind, PROBE_PROTOCOL
+from machine_sim.hw import OpClass, AccessKind, PROBE_PROTOCOL
 from machine_sim.lowering import loop_to_probe_loop
-from machine_sim.probecalls import Access, ArrayClass, Branch, Program, Seq, State, footprint, leaf_loops, simulate
+from machine_sim.probecalls import Access, ArrayClass, Branch, Loop, Ops, Program, Seq, State, footprint, leaf_loops, simulate
 from machine_sim.pricer import Pricer
 
 REPO = HERE
@@ -26,51 +26,19 @@ KERNELS = os.path.join(REPO, 'src', 'computation_graph', 'components', 'nodes', 
 NOT_INLINED = 'callee is not inlined'
 
 
-def part(fn, env, calls=1, note=None, when=None, rates=None): return dict(fn=fn, env=env, calls=calls, note=note, when=when or {}, rates=rates or {})      # when: condition text -> how often it holds for the DATA of this case; rates: how often a predictor gets it wrong
-
-
-def bindings(kernel, a, L):
-    """probe case -> (parts, array bytes, notes). One part = one function's innermost loops, run `calls` times; env gives the symbols of its trip and stride expressions."""
-    if kernel == 'dot_rows':
-        nnz, n, rows = a[:3]
-        return [part('sddmm/sddmm_simd.cpp::DotRows', dict(nnz=nnz, n=n))], dict(A=rows * n * 4, B=rows * n * 4, offA=nnz * 8, offB=nnz * 8, out=nnz * 4), ['the random row starts of B (and of A for the _rand cases) are not expressed: A and B are swept in order']
-    if kernel == 'csc':
-        nrows, rn, N, grows = a[:4]; nnz = nrows * rn
-        return [part('tspmm/tspmm_simd.cpp::Csc', dict(nrows=nrows, N=N, e1=rn, e0=0))], dict(G=grows * N * 4, val=nnz * 4, src=nnz * 4, grow=nnz * 4, out=nrows * N * 4), ['the stores of the output rows sit in a non-innermost loop and are not in the program']
-    if kernel == 'axpy':
-        R, N, C = a[:3]
-        return [part('tspmm/tspmm_simd.cpp::Axpy', dict(N=N), calls=R, note='l1_workspace calls Axpy once per batch entry')], dict(x=C * N * 4, y=C * N * 4), ['the R calls sweep x and y in order instead of R random rows', 'the gather of W back to the output is not in the program']
-    if kernel == 'dot_blocked':
-        nnz, n, rows, share = a[:4]
-        alone = 1.0 if share < 4 else 0.0          # the probe shares an A row between `share` consecutive cells: below 4 every group takes the one-cell path, a callee
-        parts = [part('sddmm/sddmm_simd.cpp::DotRowsBlocked', dict(nnz=nnz, n=n), when={'offA[e+1]!=oa||offA[e+2]!=oa||offA[e+3]!=oa': alone})]
-        if alone: parts.append(part('sddmm/sddmm_simd.cpp::DotOneBlk', dict(n=n), calls=nnz, note='one call per cell'))
-        return parts, dict(A=rows * n * 4, B=rows * n * 4, a=rows * n * 4, b=rows * n * 4, offA=nnz * 8, offB=nnz * 8, out=nnz * 4), []   # a, b: the callees' pointers into A, B
-    if kernel == 'dot_cells':
-        nnz, n, W = a[:3]
-        return [part('sddmm/sddmm_simd.cpp::DotCellsVec', dict(nnz=nnz, n=n, sA=W, sB=W))], dict(A=n * W * 4, B=n * W * 4, offA=nnz * 8, offB=nnz * 8, out=nnz * 4), []
-    if kernel == 'outer':
-        nA, nB = a[:2]
-        return [part('outer/outer_simd.cpp::OuterRows', dict(nA=nA, nB=nB)), part('outer/outer_simd.cpp::Row', dict(n=nB), calls=nA, note='one Row call per element of a')], dict(a=nA * 4, b=nB * 4, out=nA * nB * 4), []
-    if kernel == 'star_bwd':
-        m, S, B, ny = a[:4]
-        return [part('dense/dense_fused_simd.cpp::StarBwdRS', dict(S=S, B=B, m=m, ny=ny, r_s0=1))], dict(r=m * S * B * 4, g=S * 4, v=ny * 4, out=S * B * ny * 4), ['r_s0 bound to 1 (row sums contiguous)']
-    if kernel == 'chain_tile':
-        A, B, C, D = a[:4]; z = a[4] / 100 if len(a) > 4 else 0.0                # share of X entries that are 0 (the zero-skip)
-        return [part('dense/dense_fused_simd.cpp::ChainRows', dict(B=B, C=C, D=D, R=4, NV=2, cw=min(2 * L, C), ldx=B, t_s0=2 * L, t_s1=1, acc_s0=2, acc_s1=1), calls=A // 4, note='chain_tile calls ChainRows once per 4 rows', when={'x!=0.f': 1 - z, '!any': z ** 4}, rates={'x!=0.f': min(z, 1 - z)})], \
-               dict(X=A * B * 4, W1=B * C * 4, W2=C * D * 4, Y=A * D * 4), ['the walker records few of the FMAs of ChainRows (register arrays acc[r][v]): arithmetic is undercounted']
-    raise KeyError(kernel)
-
-
 def symbols_missing(node, env):
     bad = []
-    for e in [node.trips] + [x.stride for x in node.body if isinstance(x, Access) and x.cls.name == 'STRIDED']:
-        try: evaluate(str(e), env)
-        except Exception: bad.append(str(e))
+    for x in [x for x in node.body if isinstance(x, Access) and x.cls.name == 'STRIDED']:
+        try: evaluate(str(x.stride), env)
+        except Exception: bad.append(x)
     return bad
 
 
-RULES = ()          # lowering choices left to converge.py: none. Per-row work and register arrays follow from the source (machine_sim/THEORY.md, 5)
+# lowering choices left to converge.py, both read off the source; each is switched on only if it brings the predictions of this computer closer (and the held-out ones no further):
+#   scalar_fp     the scalar floating point operations a loop body writes (descriptor `fp.scalar`), besides its vector operations
+#   loop_control  the increment and compare of every loop that is not unrolled, also of loops with no work of their own
+#   nest_order    the loops' iterations interleaved as the nest runs them, instead of one loop after the other
+RULES = ('scalar_fp', 'loop_control', 'nest_order')
 RULES_FILE = os.path.join(HERE, 'extraction_rules.json')
 
 
@@ -82,44 +50,86 @@ def load_rules(path=RULES_FILE):
 def random_runs(kernel, a):
     """a property of the DATA of a probe case (probe_kernel_cost's generators), not of the source: which arrays are read in contiguous runs that start at random rows -> {array: elements per run}"""
     if kernel == 'dot_rows': return dict(B=a[1], **({'A': a[1]} if len(a) > 3 and a[3] == 1 else {}))
-    if kernel == 'dot_blocked': return dict(B=a[1], b=a[1])
+    if kernel == 'dot_blocked': return dict(B=a[1])
     if kernel == 'csc': return dict(G=a[2], **({'val': 1} if len(a) > 4 and a[4] == 1 else {}))
-    if kernel == 'axpy': return dict(x=a[1], y=a[1])
+    if kernel == 'axpy': return dict(G=a[1], W=a[1])
     return {}
 
 
 def own_work(l): return any(v for o in (l.get('array_ops') or {}).values() for v in o.values()) or any((l.get('classes') or {}).get(k) for k in ('arith', 'div', 'sqrt', 'reduce'))
 
 
+_counts = {}                      # (kernel, args) -> the counted run (probe_counts.py); filled from a measurement file when one is re-predicted
+
+
+def from_json(counted):
+    """a counted run read back from a results file: JSON made the loop numbers into text"""
+    for f in counted['functions'].values(): f['loops'] = {int(k): v for k, v in f['loops'].items()}
+    return counted
+
+
+def counts_of(kernel, a):
+    key = (kernel, tuple(a))
+    if key not in _counts: _counts[key] = probe_counts.run(os.environ.get('BUILD_DIR_ABS') or os.path.join(REPO, os.environ.get('BUILD_DIR') or 'BUILD-hw'), kernel, a)
+    return _counts[key]
+
+
 def build(desc, kernel, a, L, rules=None):
-    """-> (Program, env, loop provenance, notes) from the descriptors; every loop carries its own symbol values (two functions may name different things alike)"""
-    parts, arrays, notes = bindings(kernel, a, L); nodes, prov, notes = [], [], list(notes); rules = rules or {}; runs = random_runs(kernel, a)         # how the probe's data are laid out: the simulated addresses follow it
-    if runs: notes = [n for n in notes if 'random' not in n]
-    for p in parts:
-        d = desc.get(p['fn'])
-        if d is None: notes.append(f"no descriptor for {p['fn']}"); continue
-        env = dict(p['env'], L=L)
-        pointers = {x['name'] for x in d.get('params', []) if x.get('pointer')}
-        for l in [x for x in d.get('loops', []) if x.get('leaf') or own_work(x)]:
-            node = loop_to_probe_loop(l, (), notes); bad = symbols_missing(node, env)
-            if bad: notes.append(f"{p['fn']} loop {l['id']} left out: unbound symbol in {', '.join(bad)}"); continue
-            n, taken = static_sizes.trips(d, l, env, p['when'])                  # exact count at these sizes; branch arms they rule out run 0 times
-            trips = (n if n is not None else evaluate(node.trips, env) * taken) * p['calls']
-            if trips <= 0: continue
-            node.body = [x for x in node.body if not isinstance(x, Access) or x.array in pointers or x.array in arrays]      # a local array of vectors is a set of registers
-            for x in node.body:
-                if isinstance(x, Access) and x.array in runs: x.cls, x.run, x.stride, x.extent = ArrayClass.UNIT, int(runs[x.array]), '1', None
+    """-> (Program, env, loop provenance, notes). Which loops, how often, which branches and in what order come from the counted run of the case; what one iteration does from the descriptors."""
+    counted = counts_of(kernel, a); arrays = counted['arrays']; nodes, prov, notes = [], [], []; runs = random_runs(kernel, a); leaf_of = {}
+    fixed = {(f, l) for f, l in counted.get('fixed', [])}
+    rules = rules or {}
+    for fn, f in counted['functions'].items():
+        d = desc.get(fn)
+        if d is None: notes.append(f'no descriptor for {fn}'); continue
+        env = probe_counts.environment(d, f, L); names = probe_counts.aliases(d, fn, counted)
+        pointers = {x['name'] for x in d.get('params', []) if x.get('pointer')}; loops = {l['id']: l for l in d.get('loops', [])}
+
+        def host(l):
+            """the loop that runs this loop's body after unrolling: itself, or the nearest enclosing one whose count is not a compile-time constant"""
+            h = l
+            while (fn, h) in fixed and loops[h].get('parent') is not None: h = loops[h]['parent']
+            return h
+        work = {}                                                       # host loop -> operations of one of its iterations
+        for l in d.get('loops', []):
+            trips = f['loops'].get(l['id'], 0.0); h = host(l['id']); outer = f['loops'].get(h, 0.0)
+            if trips <= 0 or outer <= 0: continue
+            node = loop_to_probe_loop(l, (), notes)
+            node.body = [x for x in node.body if not isinstance(x, Access) or x.array in pointers or x.array in arrays or x.array in names]      # a local array of vectors is a set of registers
+            for x in symbols_missing(node, env): notes.append(f'{fn} loop {l["id"]}: stride {x.stride} of {x.array} not known, taken as 1'); x.stride = '1'
+            rates = [min(b['hits'] / b['of'], 1 - b['hits'] / b['of']) for b in f['branches'] if b['loop'] == l['id'] and b['of'] > 0 and b['hits'] < b['of']]      # as often mispredicted as the rarer side happens
+            node.body += [Branch('1', repr(float(r))) for r in rates if r > 0]
+            if rules.get('scalar_fp'):
+                sc = (l.get('fp') or {}).get('scalar') or {}
+                ops = {k: int(v) for k, v in ((OpClass.FP_DIV, sc.get('/', 0)), (OpClass.FP_ADD, sum(n for o, n in sc.items() if o != '/'))) if v}
+                if ops: node.body.append(Ops(ops, {}))
+            if rules.get('loop_control') and h == l['id']: node.body.append(Ops({OpClass.BIT: 2}, {}))
+            times = max(1, int(round(trips / outer)))                   # 1 for the host itself
+            if h != l['id']:                                            # unrolled: what advances an address between iterations is the surviving loop's variable
+                for x in node.body:
+                    c = (loops[h].get('access') or {}).get(x.array) if isinstance(x, Access) else None
+                    if c is None: continue
+                    x.cls = {'strided': ArrayClass.STRIDED, 'indirect': ArrayClass.INDIRECT, 'append': ArrayClass.APPEND}.get(c['cls'], ArrayClass.UNIT)
+                    x.stride = str(c.get('coef', '1')) if x.cls is ArrayClass.STRIDED else '1'
+                for x in symbols_missing(node, env): notes.append(f'{fn} loop {h}: stride {x.stride} of {x.array} not known, taken as 1'); x.stride = '1'
             for x in node.body:
                 if isinstance(x, Access):
+                    x.count *= times
                     if x.cls.name == 'STRIDED': x.stride = repr(evaluate(x.stride, env))
+                    x.array = names.get(x.array, x.array)
+                    if x.array in runs: x.cls, x.run, x.stride, x.extent = ArrayClass.UNIT, int(runs[x.array]), '1', None
                     if x.cls.name == 'INDIRECT': x.extent = repr(arrays.get(x.array, 0) / 4 or float(1 << 20)); x.clustered = '0'
-            tested = {c for k in d.get('loops', []) if k.get('parent') == l['id'] for c, _ in k.get('cond') or [] if c in p['rates']}      # data-dependent tests this loop makes, once per iteration
-            node.body += [Branch('1', repr(float(p['rates'][c]))) for c in sorted(tested) if p['rates'][c] > 0]
-            node.trips = repr(float(trips)); node.label = f"{p['fn'].split('::')[1]} loop {l['id']}"; nodes.append(node)
-            prov.append(dict(label=node.label, trips=float(trips), calls=p['calls'], trips_expr=l.get('trips'), note=p['note']))
+                elif isinstance(x, Ops): x.counts = {k: v * times for k, v in x.counts.items()}; x.chain = {k: v * times for k, v in x.chain.items()}
+                elif isinstance(x, Branch): x.count = str(times)
+            work.setdefault(h, []).extend(node.body)
+        for h, body in work.items():
+            if not body: continue                                       # nothing left once registers are taken out: the loop's own cost is in its parent's
+            trips = f['loops'][h]; label = f"{fn.split('::')[1]} loop {h}"; leaf_of[(fn, h)] = len(nodes); nodes.append(Loop(repr(float(trips)), body, label=label))
+            prov.append(dict(label=label, trips=float(trips), calls=f['calls'], trips_expr=loops[h].get('trips')))
     used = {x.array for n in nodes for x in n.body if isinstance(x, Access)}
     for u in sorted(used - set(arrays)): notes.append(f'array {u}: size unknown, not part of the declared state')
     prog = Program(Seq(nodes), {k: repr(float(v)) for k, v in arrays.items() if k in used})
+    if rules.get('nest_order'): prog.order = probe_counts.order_tree(counted, leaf_of)
     return prog, {}, prov, sorted(set(notes))
 
 
@@ -182,11 +192,13 @@ def main():
     if not path:
         path = os.path.join(a.out, 'descriptors.json')
         subprocess.run([sys.executable, os.path.join(HERE, 'extract.py'), '--root', KERNELS, '--out', path], check=True, capture_output=True)
-    desc = {f"{d['file']}::{d['function']}": d for d in json.load(open(path))}
+    desc = {f"{d['file']}::{d['function']}" + (f"#{d['index']}" if d.get('index') else ''): d for d in json.load(open(path))}
     reuse = {}; rules = load_rules(a.rules)
     if a.measured:
         if old.get('vector_bytes', vb) != vb: raise SystemExit(f"the times of {a.measured} were taken with {old['vector_bytes']}-byte vectors, these constants are for {vb}: time the kernels again")
         reuse = {(r['kernel'], tuple(r['args'])): r['measured_reps_ns'] for r in old['cases'] if r.get('measured_reps_ns')}
+        _counts.update({(BASE[r['kernel']] if r['kernel'] in BASE else r['kernel'], tuple(r['args'])): from_json(r['counts']) for r in old['cases'] if r.get('counts')})
+    if a.probe: os.environ.setdefault('BUILD_DIR_ABS', os.path.dirname(os.path.abspath(a.probe)))
     if vb == 32: os.environ['LOGDS_PROBE_NO_AVX512'] = '1'      # the kernels are timed with the vector width the constants were calibrated with
     core = None if a.measured else tc.cpu(a.core)
     todo = all_cases(a.quick, set(a.kernels.split(',')) if a.kernels else None)
@@ -205,7 +217,7 @@ def main():
                 elif a.measured: continue
                 else: r['measured_reps_ns'] = measure(a.probe, core, base, args, a.reps)
                 r['measured_ns'] = median(r['measured_reps_ns'])
-                prog, env, r['loops'], r['notes'] = build(desc, base, args, L, rules)
+                prog, env, r['loops'], r['notes'] = build(desc, base, args, L, rules); r['counts'] = counts_of(base, args)
                 if not prog.root.children: raise RuntimeError('no loop of this kernel could be lowered')
                 prog.state, r['level'] = declared_state(prog, C); r['array_bytes'] = {k: float(v) for k, v in prog.arrays.items()}
                 hp, _, _ = bm.platform_from_constants(a.constants)

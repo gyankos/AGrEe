@@ -88,6 +88,7 @@ class Program:
     state: State = field(default_factory=State)
     assumptions: List[str] = field(default_factory=list)
     unmodelled: List[str] = field(default_factory=list)
+    order: Optional[tuple] = None    # how the loops of `root` (a Seq of them) nest: (times per parent execution, leaf index or None, children); None: one loop after the other
 
 
 @dataclass
@@ -222,6 +223,63 @@ def apply_state(hp: HardwarePlatform, prog: Program, env, base: Dict[str, int], 
     if prog.state.pollute > 0: hp.mem.pollute(prog.state.pollute, dirty_fraction=prog.state.pollute_dirty)
 
 
+def interleave(order, sizes: List[int], cap: int) -> List[Tuple[int, int]]:
+    """the loops' iterations in the order the nest runs them, at most `cap` of them: [(leaf, how many in a row)]. Inner loops too long for a few outer iterations to fit are shortened in the
+    same proportion, so that the sample keeps the mix of the whole run."""
+    def span(node):                                  # iterations of one execution of the node
+        per, leaf, kids = node
+        return (1 if leaf is not None else 0) + sum(k[0] * span(k) for k in kids)
+
+    def period(node):                                # the largest repeating unit: the first node below the root that runs more than once
+        for k in node[2]:
+            if k[0] > 1.5: return span(k)
+            p = period(k)
+            if p: return p
+        return 0
+    scale = min(1.0, (cap / 4) / period(order)) if period(order) > cap / 4 else 1.0
+    out: List[Tuple[int, int]] = []; owed: Dict[int, float] = {}; total = [0]
+
+    def emit(leaf, n):
+        n = min(n, cap - total[0])
+        if n > 0: out.append((leaf, n)); total[0] += n
+
+    def walk(node):
+        _, leaf, kids = node
+        if leaf is not None: emit(leaf, 1)
+        for k in kids:
+            if total[0] >= cap: return
+            per, own, below = k
+            if not below and own is not None:        # an innermost loop: its iterations run in a row
+                owed[id(k)] = owed.get(id(k), 0.0) + per * scale
+                n = int(owed[id(k)] + 1e-9)
+                if n == 0 and id(k) not in owed: n = 1
+                owed[id(k)] -= n; emit(own, n)
+            else:
+                owed[id(k)] = owed.get(id(k), 0.0) + per
+                n = int(owed[id(k)] + 1e-9); owed[id(k)] -= n
+                for _i in range(n):
+                    if total[0] >= cap: return
+                    walk(k)
+    walk(order); return out
+
+
+def run_nest(prog: Program, hp: HardwarePlatform, env, base, made, elem, vector_bytes, max_iterations, seed, steady) -> Tuple[float, List[Tuple[str, float, float]]]:
+    """the whole nest as one stream of iterations: (cycles of the call, per-loop rows)"""
+    leaves = list(leaf_loops(prog.root)); at = [0] * len(leaves); stream = []
+    for n in leaves:
+        if id(n) not in made: made[id(n)] = instantiate(n, env, base, prog.arrays, elem, vector_bytes, max_iterations, seed)
+    for leaf, k in interleave(prog.order, [len(made[id(n)][0]) for n in leaves], max_iterations):
+        its = made[id(leaves[leaf])][0]
+        if not its: continue
+        for _ in range(k):
+            stream.append(its[at[leaf] % len(its)]); at[leaf] += 1
+    if not stream: return 0.0, []
+    # loops the sample did not reach are still paid for: at the sample's mean cost per iteration
+    total = sum(made[id(n)][1] for n in leaves)
+    c = hp.run_loop(stream, warm=steady)
+    return c * total, [(n.label, c, made[id(n)][1]) for n in leaves if made[id(n)][1]]
+
+
 def simulate(prog: Program, hp: HardwarePlatform, env, elem=4, vector_bytes=32, max_iterations=20000, seed=1, steady=False) -> SimResult:
     """the program on the machine from its declared state. A Loop of `trips` iterations costs (cycles per simulated iteration) x trips; a Seq adds; a Repeat runs the child from the declared
     state once and from the state it left for the other repeats. steady=True: every Loop is replayed once before it is timed (a benchmark that calls the same loop repeatedly)."""
@@ -241,5 +299,6 @@ def simulate(prog: Program, hp: HardwarePlatform, env, elem=4, vector_bytes=32, 
             if k < 1: return 0.0
             first = run(n.child); return first if k == 1 else first + (k - 1) * run(n.child)
         raise TypeError(n)
-    cyc = run(prog.root)
+    if prog.order is not None: cyc, loops = run_nest(prog, hp, env, base, made, elem, vector_bytes, max_iterations, seed, steady)
+    else: cyc = run(prog.root)
     return SimResult(cyc, hp.cycles_to_ns(cyc), loops)

@@ -1,7 +1,7 @@
 """compose.py - structural tuple of a kernel whose arithmetic sits in inlined helpers.
 The extractor sees a caller loop `for i: Axpy(W+.., G+.., N)` as a loop with scalar loads and a call; the helper's vector loops, array ops and their trip counts are in the helper's own descriptor. compose() inlines them: every helper loop becomes a loop of the caller (parent = the call-site loop, trips = call-site trips x helper trips, arrays renamed to the caller's), and the helper's straight-line code becomes one pseudo-loop run once per call.
 The result has the SAME schema as an extractor descriptor, so cost_terms.terms() prices it unchanged.
-Table entries (route_kernels.json, "inline"):  kernel -> [{"callee": file::function, "at_loop": <loop id of the call site or null>, "arrays": {callee array: caller array}, "callee_roles": {callee symbol: canonical}}]"""
+Table entries (the generated route table, "inline"; probegen/record.py):  kernel -> [{"callee": file::function, "at_loop": <loop id of the call site or null>, "arrays": {callee array: caller array}, "callee_roles": {callee symbol: canonical}}]"""
 import copy
 
 from features import canonical

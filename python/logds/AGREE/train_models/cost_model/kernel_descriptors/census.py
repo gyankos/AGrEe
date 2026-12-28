@@ -4,13 +4,16 @@ Every function_definition under --roots is parsed (tree-sitter); a trait is reco
 Outputs results/census_v1.json (per function) and results/census_v1.md (per trait: functions, hot functions, routes reaching it,
 kernels the route table prices vs unpriced; plus the callees that occur in loops and match NO trait = candidates for missing traits).
 usage: /tmp/ts_env/bin/python census.py <repo root> """
+import sys as _sys
+_sys.path.insert(0, __file__.rsplit("/", 1)[0])
+import route_table
 import collections, json, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import extract as X
 ROOT = sys.argv[1]; HERE = os.path.dirname(os.path.abspath(__file__))
 ROOTS = ['src/computation_graph', 'include/logds/AGREE/computation_graph', 'include/logds/AGREE/grad_engine']
 LOOP = X.LOOPS
-table = json.load(open(os.path.join(HERE, 'route_kernels.json')))
+table = route_table.load()
 fn_routes = collections.defaultdict(set); priced = set()
 for r, v in table['routes'].items():
     for lst in ('kernels', 'host', 'internal_helpers'):

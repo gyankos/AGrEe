@@ -401,8 +401,6 @@ if(LOGDS_BUILD_EXAMPLES)
       logds_apply_cxx_standard(${ex})
     endif()
   endforeach()
-  # the call recorder of the hardware experiments (probegen/record.py writes this file into the build directory: wrappers around the kernels, linked into a copy of tune_routes); absent otherwise
-  include("${CMAKE_BINARY_DIR}/kernel_calls.cmake" OPTIONAL)
   # the Gustavson calibration probe: its source lives with the Python calibrator that takes the binary (calibrate_gustavson.py), built here so the re-profile script (reprofile.py) can run it
   set(_kd_results "${CMAKE_CURRENT_SOURCE_DIR}/python/logds/AGREE/train_models/cost_model/kernel_descriptors/results")
   if(EXISTS "${_kd_results}/probe_gustavson.cpp")
