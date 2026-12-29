@@ -2,7 +2,7 @@
 """The initial layout of THIS machine, before any probe: what the operating system says about the hierarchy, and which execution ports LLVM's scheduling model of this CPU (llvm-mca) gives to each
 operation class. Every item carries where it came from. Probes overrule both: a cache size the probes measured replaces the one the OS reports (a hypervisor can report anything), and a port set that
 would make a class slower than the probes measured it is left out. usage: layout.py [--constants machine_constants.json] [--mcpu native]   (with --constants: stored there under "layout")"""
-import argparse, glob, json, os, shutil, subprocess
+import argparse, re, glob, json, os, shutil, subprocess
 
 # one representative instruction per class of hw.OpClass that the port model covers; {r} = xmm / ymm / zmm
 SNIPPETS = dict(FMA='vfmadd231ps %{r}1, %{r}2, %{r}3', FP_ADD='vaddps %{r}1, %{r}2, %{r}3', VEC_ALU='vpaddd %{r}1, %{r}2, %{r}3', SHUFFLE='vshufps $0, %{r}1, %{r}2, %{r}3',
@@ -32,20 +32,48 @@ def os_layout():
                 virtualized=' hypervisor' in cpuinfo)
 
 
-def llvm_ports(vector_bytes, mcpu='native', tool='llvm-mca'):
-    """class -> {ports, uops}: the ports llvm-mca's model lets one instruction of the class use, and the micro-operations it puts on them. None when llvm-mca is absent or does not know the CPU."""
-    exe = shutil.which(tool)
-    if not exe: return None
-    reg = {16: 'xmm', 32: 'ymm', 64: 'zmm'}[vector_bytes]; out = {}; cpu = None
+def parse_report(text):
+    """the plain report of `llvm-mca --instruction-tables` -> {port: micro-ops} of its first instruction (versions before LLVM 12 have no --json)"""
+    lines = text.splitlines(); names = []
+    if 'Resources:' not in lines: return {}
+    for l in lines[lines.index('Resources:') + 1:]:
+        m = re.match(r'\[(\d+(?:\.\d+)?)\]\s+-\s+(\S+)', l)
+        if not m: break
+        names.append(m[2])
+    for i, l in enumerate(lines):
+        if l.startswith('Resource pressure by instruction:'):
+            cells = lines[i + 2].split()[:len(names)]
+            return {n: float(v) for n, v in zip(names, cells) if v != '-' and float(v) > 0}
+    return {}
+
+
+def find_mca(tool='llvm-mca'):
+    """llvm-mca by its own name or a versioned one (distributions install llvm-mca-NN)"""
+    return next((x for x in (shutil.which(t) for t in (os.environ.get('LLVM_MCA') or tool, *(f'{tool}-{v}' for v in range(22, 9, -1)))) if x), None)
+
+
+def llvm_ports(vector_bytes, mcpu='native', tool='llvm-mca', why=None):
+    """class -> {ports, uops}: the ports llvm-mca's model lets one instruction of the class use, and the micro-operations it puts on them. None when llvm-mca is absent or does not know the CPU;
+    `why` (a list) then receives what happened."""
+    exe = find_mca(tool); why = why if why is not None else []
+    if not exe: why.append('llvm-mca is not on the PATH'); return None
+    reg = {16: 'xmm', 32: 'ymm', 64: 'zmm'}[vector_bytes]; out = {}; cpu = None; as_json = True
     for cls, text in SNIPPETS.items():
-        r = subprocess.run([exe, f'-mcpu={mcpu}', '--instruction-tables', '--json'], input=text.replace('{r}', reg) + '\n', capture_output=True, text=True, timeout=60)
-        if r.returncode: continue
-        doc = json.loads(r.stdout[r.stdout.index('{'):]); names = doc['TargetInfo']['Resources']; cpu = doc['TargetInfo'].get('CPUName', cpu); region = doc['CodeRegions'][0]
-        use = {names[u['ResourceIndex']]: u['ResourceUsage'] for u in region['ResourcePressureView']['ResourcePressureInfo'] if u['InstructionIndex'] == 0 and u['ResourceUsage'] > 0}
+        source = text.replace('{r}', reg) + '\n'
+        run = lambda *extra: subprocess.run([exe, f'-mcpu={mcpu}', '--instruction-tables', *extra], input=source, capture_output=True, text=True, timeout=60)
+        r = run('--json') if as_json else None
+        if r is not None and r.returncode == 0 and '{' in r.stdout:
+            doc = json.loads(r.stdout[r.stdout.index('{'):]); names = doc['TargetInfo']['Resources']; cpu = doc['TargetInfo'].get('CPUName', cpu); region = doc['CodeRegions'][0]
+            use = {names[u['ResourceIndex']]: u['ResourceUsage'] for u in region['ResourcePressureView']['ResourcePressureInfo'] if u['InstructionIndex'] == 0 and u['ResourceUsage'] > 0}
+        else:
+            r = run(); as_json = False
+            if r.returncode: why.append(f'{exe} {cls}: {r.stderr.strip().splitlines()[-1][:200] if r.stderr.strip() else "exit " + str(r.returncode)}'); continue
+            use = parse_report(r.stdout)
         if use: out[cls] = dict(ports=sorted(use), uops=round(sum(use.values()), 3))
+    if not out: why.append(f'{exe} gave no port use for any class'); return None
     version = subprocess.run([exe, '--version'], capture_output=True, text=True).stdout
     version = next((l.strip() for l in version.splitlines() if 'version' in l), 'llvm-mca')
-    return dict(source=f'table: {version}, scheduling model of {cpu or mcpu}', classes=out) if out else None
+    return dict(source=f'table: {version}, scheduling model of {cpu or mcpu}', classes=out)
 
 
 def measured_cost(constants, cls):
@@ -75,7 +103,8 @@ def layout(constants, mcpu='native'):
         used = c.get(key)
         if said and used and abs(said / used - 1) > 0.25: checks.append(f'L{level}: the OS reports {said >> 10} KiB, {used >> 10} KiB is used (probe)')
     out['disagreements'] = checks
-    ports = llvm_ports(int(c.get('vector_bytes') or 32), mcpu)
+    why = []; ports = llvm_ports(int(c.get('vector_bytes') or 32), mcpu, why=why)
+    if not ports: out['ports_missing'] = '; '.join(why[:3])
     if ports:
         kept, left = reconcile(ports['classes'], constants); out['ports'] = dict(source=ports['source'], classes=kept, left_out=left)
     return out

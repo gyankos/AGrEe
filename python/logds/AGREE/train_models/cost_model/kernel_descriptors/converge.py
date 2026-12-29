@@ -25,6 +25,8 @@ import trace_replay as TR      # DynamoRIO's view lines and module map, as trace
 import timing_core as tc
 from machine_sim.hw import AccessKind, GatherDescriptor, LoopIteration, OpClass
 from machine_sim.probecalls import Access, Ops, simulate
+import machine_sim.hypotheses as H
+from machine_sim.instructions import floor_ns
 
 VG_BASE = 0x108000            # where valgrind maps a position-independent executable on x86-64; checked: a trace without a kernel instruction there stops the run
 CHUNK = 64                    # kernel instructions per replayed "iteration"
@@ -49,6 +51,16 @@ KNOBS = ('issue_per_cycle', 'load_ports_per_cycle', 'store_ports_per_cycle', 'ro
 
 
 UNEXPLAINED = 0.30      # median relative error above which a kernel counts as not explained
+FIT_ITERS = int(os.environ.get('SIM_FIT_ITERS', 16000))      # the fit predicts every case hundreds of times: a case whose sample is not stable within this many iterations is reported, not fitted
+
+
+def size_samples(chosen, desc, constants, sampled, jobs, say):
+    """each case's sample size (from the pairing export when it has it); c['unstable']: its prediction still moves at FIT_ITERS, so it is no evidence about the machine"""
+    for c in chosen:
+        if sampled.get((c['kernel'], tuple(c['args']))): c['sim'] = sampled[(c['kernel'], tuple(c['args']))]
+    H.sample_sizes(chosen, desc, constants, {}, FIT_ITERS, jobs)
+    n = sum(c['unstable'] for c in chosen)
+    if n: say(f'{n} of {len(chosen)} cases need more than {FIT_ITERS} simulated iterations to give a stable prediction: reported, neither fitted nor evidence (SIM_FIT_ITERS raises the limit)')
 
 
 def kernel_code(probe, targets='AVX2'):
@@ -132,7 +144,7 @@ def trace_events(probe, argv, drrun):
             if p.poll() is None: p.kill(); p.wait()
         return
     probe = os.path.realpath(probe)
-    with tempfile.TemporaryDirectory() as d:
+    with tempfile.TemporaryDirectory(dir=os.environ.get('LOGDS_TRACE_DIR') or None) as d:      # a large case's trace is gigabytes: say where it goes
         folder = dynamorio_record(probe, argv, drrun, d)
         mods = TR.dynamorio_modules(os.path.join(folder, 'raw', 'modules.log'), probe)
         if not mods: raise RuntimeError('DynamoRIO: the probe is not in the module list of its own trace')
@@ -279,7 +291,8 @@ def predict_one(job):
     i, constants, rules, L, vb = job; c = G['cases'][i]
     Cn = {k: v['value'] for k, v in json.load(open(constants))['constants'].items() if v['value'] is not None}
     prog = P.build(G['desc'], c['base'], c['args'], L, rules)[0]; prog.state, _ = P.declared_state(prog, Cn); hp, _, _ = bm.platform_from_constants(constants)
-    return simulate(prog, hp, {}, 4, vb, 4000, 1).ns
+    ns = simulate(prog, hp, {}, 4, vb, c.get('iters', FIT_ITERS), 1, warm_share=0.5).ns
+    return max(ns, floor_ns(c.get('instructions'), Cn, hp))
 
 
 def lerr(x, y): return abs(math.log(max(x, 1e-9) / y))
@@ -320,7 +333,7 @@ def measured_cases(doc, desc, L):
         prog, _, _, notes = P.build(desc, base[key], r['args'], L)
         if not prog.root.children: continue
         size = sum(float(n.trips) * sum(x.count for x in n.body if isinstance(x, Access)) for n in prog.root.children)
-        by.setdefault(r['kernel'], []).append((size, r['args'], dict(kernel=r['kernel'], base=base[key], args=list(r['args']), measured_ns=r['measured_ns'], gap=any('size unknown' in n for n in notes))))
+        by.setdefault(r['kernel'], []).append((size, r['args'], dict(kernel=r['kernel'], base=base[key], args=list(r['args']), measured_ns=r['measured_ns'], measured_huge_ns=r.get('measured_huge_ns'), instructions=r.get('instructions'), gap=any('size unknown' in n for n in notes))))
     out = []
     for name, v in sorted(by.items()):
         for k, (_, _, c) in enumerate(sorted(v, key=lambda x: (x[0], x[1]))): out.append(dict(c, held=bool(k % 2)))
@@ -333,7 +346,12 @@ def main():
     ap.add_argument('--tracer', choices=('auto', 'dynamorio', 'valgrind', 'none'), default='auto'); ap.add_argument('--drrun', help="DynamoRIO's drrun (default $DRRUN, then BUILD-dynamorio/bin64/drrun of the repository, then PATH)")
     ap.add_argument('--isa', choices=('native', 'avx2'), default='native', help='avx2: DynamoRIO traces (and the run times) the AVX2 variant, as valgrind must')
     ap.add_argument('--times', help='JSON file of measured call times: cases found there are not timed again (to compare tracers on the same measurements), new ones are added')
+    ap.add_argument('--ledger-from', help="this machine's hypothesis ledger of an earlier experiment: its verdicts and history are carried on"); ap.add_argument('--no-hypotheses', action='store_true', help='adapt without testing causes first (nothing is crossed out)')
     a = ap.parse_args(); os.makedirs(a.out, exist_ok=True)
+    where = os.environ.get('LOGDS_TRACE_DIR')
+    if where and not os.path.isdir(where): raise SystemExit(f'LOGDS_TRACE_DIR={where} is not a folder (is the disk mounted?)')     # never create it: an unmounted disk would fill this one
+    os.environ['LOGDS_TRACE_DIR'] = os.path.abspath(where or a.out)      # default: the results' disk, not /tmp
+    print(f"temporary traces in {os.environ['LOGDS_TRACE_DIR']} ({shutil.disk_usage(os.environ['LOGDS_TRACE_DIR']).free / 1e9:.0f} GB free)", flush=True)
     old = None
     if a.measured:
         old = json.load(open(a.measured)); a.tracer = 'none'
@@ -367,7 +385,7 @@ def main():
             if p.wait(): raise SystemExit('the calibration failed')
         a.constants = target
     K = json.load(open(a.constants)); L = vb // 4
-    if 'layout' not in K:                                                                 # constants calibrated before layout.py: the OS view and the port wiring are added to the copy used here
+    if not (K.get('layout') or {}).get('ports'):                                          # constants calibrated before layout.py, or llvm-mca could not be read then: the OS view and the port wiring are added to the copy used here
         import layout
         K['layout'] = layout.layout(K['constants']); a.constants = os.path.join(os.path.abspath(a.out), 'constants_with_layout.json'); json.dump(K, open(a.constants, 'w'), indent=1)
     wiring = (K['layout'].get('ports') or {})
@@ -390,11 +408,17 @@ def main():
     if a.times: json.dump(times, open(a.times, 'w'), indent=1)
     code = kernel_code(a.probe, r'AVX3\w*' if vb == 64 else 'AVX2') if traced else None
     for c in chosen if traced else ():
-        ins = code[2]; segments, lines, n_ins, c['true'] = trace(a.probe, c['base'], c['args'], code, vb, drrun, lines_cap(a.constants))
+        ins = code[2]
+        try: segments, lines, n_ins, c['true'] = trace(a.probe, c['base'], c['args'], code, vb, drrun, lines_cap(a.constants))
+        except RuntimeError as exc:
+            if not (drrun and c.get('large')): raise
+            d = os.environ.get('LOGDS_TRACE_DIR') or tempfile.gettempdir()
+            say(f"NOT TRACED {c['kernel']} {' '.join(map(str, c['args']))}: {exc} ({shutil.disk_usage(d).free >> 30} GiB free in {d}); left out"); c['untraced'] = True; continue
         timed = [x for _, items in segments for x in items]
         c['replay'] = [(warm_up(before), chunks(items, ins)) for before, items in segments]; c['warm'] = warm_up(lines)
         c['truncated'] = len(timed) < n_ins; c['chunks'] = n_ins / len(timed) * sum(len(its) for _, its in c['replay']); del timed, lines      # call time = cycles per timed chunk x the chunks of the whole call
         say(f"traced {c['kernel']:14s} {' '.join(map(str, c['args'])):22s} {n_ins:9d} instructions, loads {c['true'][0]} B, stores {c['true'][1]} B, FP {c['true'][2]}" + (f' (timed on windows: {100 * len(c["replay"]) / c["chunks"]:.0f}% of the call)' if c['truncated'] else ''))
+    chosen = [c for c in chosen if not c.get('untraced')]
     G['cases'] = chosen; G['desc'] = desc
     jobs = a.jobs or max(1, len(os.sched_getaffinity(0)))
     gc.freeze()                                      # the traced cases are shared with the workers, not copied by their collector
@@ -405,7 +429,26 @@ def main():
         """the quantity the constants are fitted on: the replayed trace's time; without a tracer, the program's prediction under the rules `rl`"""
         json.dump(K_, open(tmp, 'w'))
         return dict(zip(idx, pool.map(replay_one, [(i, tmp) for i in idx]) if traced else predict(tmp, rl if rl is not None else rules, idx)))
+    sampled = {(r['kernel'], tuple(r['args'])): r['sim'] for r in (old or {}).get('cases', []) if r.get('sim')}
+    size_samples(chosen, desc, a.constants, sampled, jobs, say)
+    for c in chosen: c['gap'] = c.get('gap') or c['unstable']
+    pool.shutdown(); pool = concurrent.futures.ProcessPoolExecutor(jobs, mp_context=multiprocessing.get_context('fork'))      # forked again: the workers need the sizes
     train = [i for i, c in enumerate(chosen) if not c['held'] and not c.get('gap')]; held = [i for i, c in enumerate(chosen) if c['held'] and not c.get('gap')]
+    if not train: raise SystemExit('no case has a stable prediction to fit on: raise SIM_FIT_ITERS')
+    # ---- rule out before adapting: each cause is tried on every case with a stable prediction; what a ruled-out cause stands for is not moved
+    mslug = xn.slug(model); ledger_path = os.path.join(a.out, f'hypotheses_{mslug}.json'); ledger = H.load(a.ledger_from or ledger_path, mslug); dead = set()
+    def rule_out(constants, rl, stage):
+        res = H.evaluate([c for c in chosen if not c['gap']], desc, constants, rl, jobs, say)
+        H.record(ledger, res, dict(run=when, stage=stage, commit=os.environ.get('LOGDS_COMMIT', ''), constants=os.path.basename(constants)))
+        for k, v in res['verdicts'].items(): say(f"  {k:28s} {v['verdict']:16s} fixes {len(v['fixed'])} of {v['off']}, breaks {v['broken']}")
+        ledger['evaluation'] = dict(stage=stage, run=when, cases=[dict(kernel=c['kernel'], args=c['args'], measured_ns=c['measured_ns'], iters=c['iters']) for c in res['cases']], ns=res['ns'],
+                                    unstable=[[c['kernel'], c['args']] for c in chosen if c['unstable']])
+        H.save(ledger_path, ledger)
+    if not a.no_hypotheses:
+        say('causes, tested with the constants as given:'); rule_out(a.constants, {}, 'before adaptation'); dead = H.crossed_out(ledger)
+        if dead: say('crossed out on this machine, not adapted: ' + ', '.join(sorted(dead)))
+    structure = dict(STRUCTURE)
+    if 'walkers' in H.supported(ledger): structure['pwc.walkers'] = (1, 2, 4)
     score = lambda rep, idx: sum(lerr(rep[i], chosen[i]['measured_ns']) for i in idx) / len(idx) if idx else 0.0
 
     def extraction(rules):
@@ -438,7 +481,8 @@ def main():
                 continue
             e = extraction({**rules, r: True})
             if e < e_ext - 1e-3: say(f'  round {rnd} extraction: rule {r} ON, count mismatch {e_ext:.3f} -> {e:.3f}'); rules[r] = True; e_ext = e; changed.append(r)
-        for key, values in STRUCTURE.items():                  # ---- structure before constants, so that a measured number is not moved to make up for a wrong mechanism; the best alternative of each choice
+        for key, values in structure.items():                  # ---- structure before constants, so that a measured number is not moved to make up for a wrong mechanism; the best alternative of each choice
+            if key in dead: continue
             now = current(K_now, key); tries = []
             say(f'  round {rnd} structure: trying {key} (now {now})')
             for value in values:
@@ -447,7 +491,7 @@ def main():
             s, _, value, trial, t = min(tries, key=lambda x: x[:2])
             if s < best - STRUCTURE_GAIN:
                 say(f'  round {rnd} structure: {key} {now} -> {value}, train |log err| {best:.3f} -> {s:.3f}'); K_now = trial; best = s; rep.update(t); changed.append(key)
-        for name in KNOBS:                                    # ---- machine: replayed traces (or predictions) against measured times, training cases only
+        for name in [k for k in KNOBS if k not in dead]:      # ---- machine: replayed traces (or predictions) against measured times, training cases only
             v = K_now['constants'].get(name, {}).get('value')
             if old and K['constants'].get(name, {}).get('prov') != 'fitted': continue        # saved results: what was measured stays as measured, only choices change
             if not isinstance(v, (int, float)) or not v: continue
@@ -482,6 +526,8 @@ def main():
     program_held = [score(dict(enumerate(off)), held or every), score(dict(enumerate(prog1)), held or every)]
     program_all = [score(dict(enumerate(off)), every), score(dict(enumerate(prog1)), every)]      # traced: measured times never chose a rule, so every case is evidence here
     pool.shutdown()
+    if not a.no_hypotheses:
+        say('causes, tested again with the configuration in use:'); rule_out(refined, rules, 'after adaptation')
     adopted = program_held[1] <= program_held[0] + 0.003 and program_all[1] <= program_all[0] + 0.003
     active = os.path.join(a.out, 'extraction_rules.json')
     for path in (out('extraction_rules'), active) if adopted else (out('extraction_rules'),):
@@ -492,8 +538,9 @@ def main():
     cases = [dict(kernel=c['kernel'], args=c['args'], held=c['held'], truncated=c.get('truncated'), measured_ns=c['measured_ns'], trace_counts=c.get('true'), program_counts=program_counts(P.build(desc, c['base'], c['args'], L, rules)[0], vb),
                   replay_ns_before=rep0[i] if traced else None, replay_ns=rep[i] if traced else None, program_ns_before=prog0[i], program_ns=prog1[i], program_ns_in_use=(prog1 if adopted else off)[i]) for i, c in enumerate(chosen)]
     table = {}
-    for n in sorted({c['kernel'] for c in cases}) + ['all']:
-        v = [c for c in cases if n in ('all', c['kernel'])]
+    judged = [c for c, x in zip(cases, chosen) if not x['unstable']]              # an unstable prediction says nothing about the model: listed in the file, left out of the table
+    for n in sorted({c['kernel'] for c in judged}) + (['all'] if judged else []):
+        v = [c for c in judged if n in ('all', c['kernel'])]
         replayed = dict(machine_before=lambda c: c['replay_ns_before'] / c['measured_ns'], machine=lambda c: c['replay_ns'] / c['measured_ns'],
                         extraction_before=lambda c: c['program_ns_before'] / c['replay_ns_before'], extraction=lambda c: c['program_ns'] / c['replay_ns'])
         table[n] = {k: median([x for x in map(f, v)]) for k, f in dict(**(replayed if traced else {}),
@@ -507,7 +554,7 @@ def main():
     say('left unexplained by the machine configuration and the lowering rules (median |err| above %.0f%%): ' % (100 * UNEXPLAINED) + (', '.join(f'{n} {100 * e:.0f}%' for n, e in sorted(unexplained.items(), key=lambda x: -x[1])) or 'none'))
     changes = lambda K_: {k: [K['constants'][k]['value'], v['value']] for k, v in K_['constants'].items() if v['value'] != K['constants'][k]['value']}
     moved = changes(K_now)
-    json.dump(dict(schema='agree.converge/1', tracer=tracer, vector_bytes=vb, machine=model, started=when, duration_s=round(time.time() - started, 1), refined_constants=refined, layout=K['layout'], shared_ports=ports, rules=rules, rules_adopted=adopted, program_held_log_err=program_held, program_all_log_err=program_all, moved=moved, unexplained=unexplained, tried=changes(tried) if tried else None, microbenchmark_guard=guard, structure=K_now.get('structure') or {}, structure_tried=(tried or {}).get('structure') if tried else None, history=history, table=table, cases=cases, missing=missing), open(out('converge'), 'w'), indent=1)
+    json.dump(dict(schema='agree.converge/1', tracer=tracer, vector_bytes=vb, machine=model, started=when, duration_s=round(time.time() - started, 1), refined_constants=refined, layout=K['layout'], unstable=[[c['kernel'], c['args']] for c in chosen if c['unstable']], shared_ports=ports, rules=rules, rules_adopted=adopted, program_held_log_err=program_held, program_all_log_err=program_all, moved=moved, unexplained=unexplained, tried=changes(tried) if tried else None, microbenchmark_guard=guard, structure=K_now.get('structure') or {}, structure_tried=(tried or {}).get('structure') if tried else None, history=history, table=table, cases=cases, missing=missing), open(out('converge'), 'w'), indent=1)
     say(f"duration {time.time() - started:.0f} s")
     say(f"written: {out('converge')} (and .log), {os.path.basename(refined)}" + (", extraction_rules.json" if adopted else ""))
 

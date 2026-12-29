@@ -280,9 +280,10 @@ def run_nest(prog: Program, hp: HardwarePlatform, env, base, made, elem, vector_
     return c * total, [(n.label, c, made[id(n)][1]) for n in leaves if made[id(n)][1]]
 
 
-def simulate(prog: Program, hp: HardwarePlatform, env, elem=4, vector_bytes=32, max_iterations=20000, seed=1, steady=False) -> SimResult:
+def simulate(prog: Program, hp: HardwarePlatform, env, elem=4, vector_bytes=32, max_iterations=20000, seed=1, steady=False, warm_share=0.0) -> SimResult:
     """the program on the machine from its declared state. A Loop of `trips` iterations costs (cycles per simulated iteration) x trips; a Seq adds; a Repeat runs the child from the declared
-    state once and from the state it left for the other repeats. steady=True: every Loop is replayed once before it is timed (a benchmark that calls the same loop repeatedly)."""
+    state once and from the state it left for the other repeats. steady=True: every Loop is replayed once before it is timed (a benchmark that calls the same loop repeatedly). warm_share: of a SAMPLED
+    loop (more trips than max_iterations) the first share of the sample only warms the machine, the rest is timed (sampling.py)"""
     base = layout(prog); apply_state(hp, prog, env, base, elem); loops: List[Tuple[str, float, float]] = []; made = {}
     if prog.state.repeated:                  # only the lines that are timed are put in place, at the level where everything ONE call touches still fits
         level = resident_level(hp, footprint(leaf_loops(prog.root), env, prog.arrays, elem, vector_bytes))
@@ -292,7 +293,9 @@ def simulate(prog: Program, hp: HardwarePlatform, env, elem=4, vector_bytes=32, 
         if isinstance(n, Loop):
             its, trips = made.get(id(n)) or instantiate(n, env, base, prog.arrays, elem, vector_bytes, max_iterations, seed)
             if not its: return 0.0
-            c = hp.run_loop(its, warm=steady); loops.append((n.label, c, trips)); return c * trips
+            w = int(len(its) * warm_share) if trips > len(its) else 0
+            c = hp.run_loop(its[w:], warm=True, warmup=its[:w]) if w and not steady else hp.run_loop(its, warm=steady)
+            loops.append((n.label, c, trips)); return c * trips
         if isinstance(n, Seq): return sum(run(c) for c in n.children)
         if isinstance(n, Repeat):
             k = int(ev(n.count, env, 1.0))

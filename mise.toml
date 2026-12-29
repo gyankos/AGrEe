@@ -38,6 +38,10 @@ PORT = "{{ env.PORT | default(value='8765') }}"
 # hardware experiments (tasks "hw"): where results go; HW_QUICK=1 only checks the set-up. CPU, SHIELD, GOVERNOR apply as for the editor
 HW_OUT = "{{ env.HW_OUT | default(value=config_root ~ '/hw_results') }}"
 HW_QUICK = "{{ env.HW_QUICK | default(value='0') }}"
+# Simulator sample size (optional): a call is simulated on more iterations until its prediction stops moving.
+#   SIM_MAX_ITERS  most iterations per case in "pair" (default auto: what the memory holds)     SIM_TOL      accepted change between two sizes (0.03)
+#   SIM_FIT_ITERS  most iterations per case in "adapt" and the post-mortem (16000)              SIM_SECONDS  most time per case (120)
+#   LOGDS_MEM_BYTES  memory the campaign may use, in bytes (default 60% of what is free)
 
 # system packages: mise bootstrap packages apply
 [bootstrap.packages]
@@ -170,6 +174,7 @@ run = [
 ]
 
 # ---- hardware fitting experiments (Linux, x86-64); results in HW_OUT, one archive per run ----
+# LOGDS_TRACE_DIR=/folder/on/another/disk  where "converge" writes its temporary DynamoRIO traces (one case at a time, up to about 12 GB; default: the results folder)
 # Their own build, BUILD-hw, without -xHost / -march=native: the kernels then pick their vector width at run time, which the AVX2 traces of "converge" need (valgrind executes no AVX-512).
 [tasks."deps-hw"]
 env = { UV_PYTHON = "{{config_root}}/.venv" }   # into .venv: the global UV_PYTHON names mise's own interpreter, which the tasks do not run
@@ -214,6 +219,11 @@ description = "Adapt the simulator to this computer on the results of the last '
 depends = ["deps-hw"]
 env = { BUILD_DIR = "BUILD-hw", SHIELD = "0", GOVERNOR = "0" }
 run = "python scripts/hw_experiments.py adapt"
+
+[tasks.postmortem]
+description = "The same analysis of any hw results (folder or .tar.gz; default: the newest): mise run postmortem [PATH]  -> <folder>/postmortem/"
+depends = ["deps-hw"]
+run = "python scripts/hw_postmortem.py"
 
 # ---- only for developing the editor (DEPENDENCIES.md section 4) ----
 [tasks.unshield]
