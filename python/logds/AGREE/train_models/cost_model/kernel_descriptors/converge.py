@@ -129,23 +129,11 @@ def dynamorio_record(probe, argv, drrun, folder, calls=1):
     return dirs[0]
 
 
-def valgrind_load_address(probe):
-    """what to subtract from a traced address to get the address in the file. Asked of the valgrind in use, whose choice depends on its version (3.22: 0x108000, 3.26: 0x4000000):
-    its debug output lists the mappings of the address space, each with the inode of the file"""
-    with open(probe, 'rb') as f:
-        if f.read(18)[16] == 2: return 0                  # not position independent: loaded where it says
-    r = subprocess.run(['valgrind', '-d', '-d', '--tool=none', os.path.realpath(probe)], capture_output=True, text=True, errors='replace')
-    inode = os.stat(probe).st_ino
-    at = [int(m[1], 16) for m in re.finditer(r'aspacem +\d+: file ([0-9a-f]+)-[0-9a-f]+ .* i=(\d+) +o=0 ', r.stderr) if int(m[2]) == inode]
-    if not at: raise RuntimeError(f'valgrind does not say where it loaded {probe} (exit {r.returncode})')
-    return min(at)
-
-
 @contextlib.contextmanager
 def trace_events(probe, argv, drrun):
     """(events of one call, load address of the executable). drrun: DynamoRIO's; None: valgrind"""
     if not drrun:
-        base = valgrind_load_address(probe)
+        base = TR.probe_image(probe)[0]
         rfd, wfd = os.pipe(); env = {**os.environ, 'LOGDS_PROBE_CALLS': '1', 'LOGDS_PROBE_NO_AVX512': '1'}
         p = subprocess.Popen(['valgrind', '--tool=lackey', '--trace-mem=yes', f'--log-fd={wfd}', probe, *argv], pass_fds=(wfd,), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
         os.close(wfd)

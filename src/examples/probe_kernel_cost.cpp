@@ -12,6 +12,7 @@
 //        probe_kernel_cost outer <nA> <nB> x                   outer_rows: out[i*nB + j] = a[i] * b[j]
 // `array <name> <bytes>` lines on stderr give the REAL allocated size of every array of the case (the check of the footprints derived from the source).
 // The time is the minimum of 9 calls after 2 warm-up calls (the data stay in whatever cache level they fit). Compared with the model in python/.../kernel_descriptors/validate_costs.py.
+#include "../../python/logds/AGREE/train_models/cost_model/kernel_descriptors/machine_sim/portable/probe_image.h"
 #include "logds/AGREE/utilities/aligned.hpp"
 #include "logds/AGREE/computation_graph/operands/intermediate/float_buf.hpp"
 #include <algorithm>
@@ -85,6 +86,7 @@ template <class F> static double min_ns(F f) {
 static std::vector<float, HugeAlloc<float>> rnd(std::size_t n, std::mt19937& g) { std::vector<float, HugeAlloc<float>> v(n); std::uniform_real_distribution<float> u(-1.f, 1.f); for (auto& x : v) x = u(g); return v; }
 
 int main(int argc, char** argv) {
+    if (logds_probe_image()) return 0;
     if (argc < 5) { std::fprintf(stderr, "usage: see the header of probe_kernel_cost.cpp\n"); return 2; }
     if (std::getenv("LOGDS_PROBE_NO_AVX512"))      // trace protocol (as probes.cpp): valgrind emulates AVX2 at most, and the timed run must dispatch to the same target as the traced one
         hwy::SetSupportedTargetsForTest(hwy::SupportedTargets() & ~static_cast<int64_t>(HWY_AVX3 | HWY_AVX3_DL | HWY_AVX3_ZEN4 | HWY_AVX3_SPR));

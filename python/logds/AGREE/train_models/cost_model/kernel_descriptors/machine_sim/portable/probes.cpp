@@ -34,6 +34,7 @@
  *   fault  <MiB>                           ns per 4 KiB page of first touch of fresh anonymous memory (minor fault + zeroing), THP off
  * Output: one line "<name>,<value>". */
 
+#include "probe_image.h"
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -551,6 +552,7 @@ static double fault_probe(size_t mib) {
 }  // namespace probes
 
 int main(int argc, char** argv) {
+    if (logds_probe_image()) return 0;
     using namespace probes;
     if (argc < 2) return 2; const char* k = argv[1]; double v;
     if (getenv("LOGDS_PROBE_NO_AVX512")) {   /* trace protocol: valgrind emulates AVX2 at most; the timed run must dispatch to the same vector width as the traced one */
