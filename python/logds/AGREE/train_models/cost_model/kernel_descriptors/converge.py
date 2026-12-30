@@ -18,6 +18,7 @@ Writes, each name carrying the processor, the vector width (avx2 / avx512) and t
 and, only if neither the held-out predictions nor all of them get worse with them, DIR/extraction_rules.json: the same rules under the name pair_hw.py --rules reads (copy it next to pair_hw.py to use it)."""
 import argparse, contextlib, struct, tempfile, zipfile, bisect, collections, concurrent.futures, gc, glob, json, math, multiprocessing, os, pickle, re, shutil, subprocess, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(HERE, 'machine_sim', 'portable'))
+import numpy as np
 import export_names as xn
 import pair_hw as P
 import build_machine as bm
@@ -234,6 +235,19 @@ def warm_up(lines):
     return [LoopIteration([GatherDescriptor(l * LINE, [1], [0], LINE, 0, w, AccessKind.STORE if w else AccessKind.LOAD) for l, w in lines.items()], 0.0, 2, 0)]
 
 
+def pack_lines(lines):
+    """the same history as two flat arrays (line, written). The traced cases are inherited by forked workers: an object per line costs hundreds of bytes and is copied into every
+    worker that reads it (its reference count changes); an array is 9 bytes a line and stays shared"""
+    return np.fromiter(lines, np.int64, len(lines)), np.fromiter(lines.values(), np.bool_, len(lines))
+
+
+def warm_iterations(*histories, block=4096):
+    """warm_up of the histories one after the other, built as the simulator reads it: only `block` lines exist as objects at a time"""
+    for lines, wrote in histories:
+        for i in range(0, len(lines), block):
+            yield from warm_up(dict(zip(lines[i:i + block].tolist(), wrote[i:i + block].tolist())))
+
+
 def program_counts(prog, vb):
     lb = sb = fp = 0.0
     for n in prog.root.children:
@@ -280,9 +294,9 @@ def select_cases(desc, L, per_kernel, kernels=None, large=True):
 
 def replay_one(job):
     i, constants = job; c = G['cases'][i]; hp, _, _ = bm.platform_from_constants(constants)
-    cyc = 0.0; timed = 0; warm = c['warm']
+    cyc = 0.0; timed = 0; warm = [c['warm']]
     for before, its in c['replay']:                    # each segment starts from what the call itself left in the caches, not from the previous call alone
-        cyc += hp.run_loop(its, warm=True, warmup=warm + before) * len(its); timed += len(its); warm = []
+        cyc += hp.run_loop(its, warm=True, warmup=warm_iterations(*warm, before)) * len(its); timed += len(its); warm = []
     return hp.cycles_to_ns(cyc / timed) * c['chunks']
 
 
@@ -415,8 +429,8 @@ def main():
             d = os.environ.get('LOGDS_TRACE_DIR') or tempfile.gettempdir()
             say(f"NOT TRACED {c['kernel']} {' '.join(map(str, c['args']))}: {exc} ({shutil.disk_usage(d).free >> 30} GiB free in {d}); left out"); c['untraced'] = True; continue
         timed = [x for _, items in segments for x in items]
-        c['replay'] = [(warm_up(before), chunks(items, ins)) for before, items in segments]; c['warm'] = warm_up(lines)
-        c['truncated'] = len(timed) < n_ins; c['chunks'] = n_ins / len(timed) * sum(len(its) for _, its in c['replay']); del timed, lines      # call time = cycles per timed chunk x the chunks of the whole call
+        c['replay'] = [(pack_lines(before), chunks(items, ins)) for before, items in segments]; c['warm'] = pack_lines(lines)
+        c['truncated'] = len(timed) < n_ins; c['chunks'] = n_ins / len(timed) * sum(len(its) for _, its in c['replay']); del timed, lines, segments      # call time = cycles per timed chunk x the chunks of the whole call
         say(f"traced {c['kernel']:14s} {' '.join(map(str, c['args'])):22s} {n_ins:9d} instructions, loads {c['true'][0]} B, stores {c['true'][1]} B, FP {c['true'][2]}" + (f' (timed on windows: {100 * len(c["replay"]) / c["chunks"]:.0f}% of the call)' if c['truncated'] else ''))
     chosen = [c for c in chosen if not c.get('untraced')]
     G['cases'] = chosen; G['desc'] = desc
