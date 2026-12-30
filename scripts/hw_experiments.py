@@ -17,7 +17,7 @@ cachecheck needs DynamoRIO (mise run build:dynamorio); converge needs no tracer.
 
 Environment (mise.toml): BUILD_DIR, HW_OUT, HW_QUICK=1 (shorter probes, fewer cases: to check the set-up, not to report), CPU (the timing core), SHIELD, GOVERNOR.
 A later run of single stages continues in the newest folder of this computer; `all` or no stage starts a new one."""
-import os, platform, shutil, subprocess, sys, tarfile, threading, time
+import atexit, os, platform, shutil, subprocess, sys, tarfile, tempfile, threading, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -127,6 +127,22 @@ def second_run(out, times, model):
     return 0
 
 
+def scratch_folder(out):
+    """every temporary file of the campaign goes to LOGDS_TRACE_DIR (default: the results folder), never to /tmp: the stages, the programs they start and the tracers all read TMPDIR"""
+    where = os.environ.get('LOGDS_TRACE_DIR')
+    if where and not os.path.isdir(where): sys.exit(f'LOGDS_TRACE_DIR={where} is not a folder (is the disk mounted?)')      # never create it: an unmounted disk would fill this one
+    base = Path(where or out).resolve()
+    for old in base.glob('agree_tmp_*'):                     # a killed run leaves its trace behind (gigabytes): removed once its process is gone
+        pid = old.name.split('_')[2]
+        if pid.isdigit() and not Path('/proc', pid).exists():
+            print(f'removing the temporary files of an interrupted run: {old}', flush=True); shutil.rmtree(old, ignore_errors=True)
+    tmp = Path(tempfile.mkdtemp(prefix=f'agree_tmp_{os.getpid()}_', dir=base))
+    atexit.register(shutil.rmtree, tmp, ignore_errors=True)
+    os.environ['TMPDIR'] = os.environ['LOGDS_TRACE_DIR'] = str(tmp); tempfile.tempdir = None
+    print(f'temporary files and traces in {tmp} ({shutil.disk_usage(tmp).free / 1e9:.0f} GB free)', flush=True)
+    return tmp
+
+
 def main():
     stages = [s for s in sys.argv[1:] if s != 'all'] or list(STAGES)
     if unknown := [s for s in stages if s not in STAGES]: sys.exit(f'unknown stage {unknown}; choose from {", ".join(STAGES)}')
@@ -146,6 +162,7 @@ def main():
     old = newest(base, f'hw_{model}_*[0-9]') if base.is_dir() else None
     out = old if old and stages != list(STAGES) else base / f'hw_{model}_{xn.stamp()}'
     out.mkdir(parents=True, exist_ok=True)
+    tmp = scratch_folder(out)
     compiler = compiler_of(build) if (build / 'CMakeCache.txt').exists() else 'unknown'
     core = [] if only_adapt else ['--core', campaign_core(out)]
     info = dict(cpu=xn.cpu_model(), kernel=platform.release(), commit=first_line(['git', '-C', str(ROOT), 'rev-parse', 'HEAD']), compiler=compiler,
@@ -205,6 +222,7 @@ def main():
         print(f'post-mortem: {hw_postmortem.report(out)}')
     except Exception as exc:
         print(f'post-mortem not written: {type(exc).__name__}: {exc}')
+    shutil.rmtree(tmp, ignore_errors=True)                  # before the archive: temporary files are not results
     archive = out.with_name(out.name + '.tar.gz')
     with tarfile.open(archive, 'w:gz') as t: t.add(out, arcname=out.name)
     print(f'\n{summary}folder : {out}\nsend me: {archive}')
