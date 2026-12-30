@@ -1,4 +1,4 @@
-program exp1dstar:
+program einsumstar:
 in: static X [S,Bd,Xd];
 par: zero P2 [S,Bd,Xd]
      zero P3 [S,Bd,Xd];

@@ -47,7 +47,7 @@ try:
         page.evaluate("agree.graph.select({name:'loss'})"); page.evaluate("agree.graph.select(null)"); page.click("text=Add an optimizer"); page.wait_for_timeout(500); ok("several optimizers, each with its own name", "AdamW(loss)" in text() and "AdamW2 := AdamW(loss)" in text(), text())
         name = page.locator('#inspector label:has-text("Name") input').nth(2); name.fill("slow"); name.press("Enter"); page.wait_for_timeout(500); ok("renaming an optimizer", "slow := AdamW(loss)" in text(), text()); page.click("text=Remove slow"); page.wait_for_timeout(400); ok("removing it", "slow" not in text())
         # axis sizes and constants, on the right
-        write("program axes:\nin: static X [b,m];\npar: rand W [m,h]\n     zero gradless C [1,h];\nY := X W + C\nout: Y\n"); ok("an axis without a size is an error", "size of the axis" in page.inner_text("#problems"))
+        write("program axes:\nin: static X [b,m];\npar: rand W [m,h]\n     zero gradless C [1,h];\nY := X W + C\nout: Y\n"); ok("an axis without a size compiles: the tensors give it", page.inner_text("#status") == "No errors" and model()["parameters"][0]["shape"] == ["m", "h"], page.inner_text("#problems")); ok("and its size is offered", page.locator('input[aria-label="size of m"]').get_attribute("placeholder") == "from the tensors")
         for axis, size in (("m", 2), ("h", 3)):
             page.fill(f'input[aria-label="size of {axis}"]', str(size)); page.press(f'input[aria-label="size of {axis}"]', "Enter"); page.wait_for_timeout(400)
         ok("sizes given in the palette", page.inner_text("#status") == "No errors" and model()["axes"] == {"m": 2, "h": 3}, page.inner_text("#problems")); ok("the names stay in the shapes", model()["parameters"][0]["shape"] == ["m", "h"])

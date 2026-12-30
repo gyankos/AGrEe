@@ -95,13 +95,16 @@ function setProgram(text) {
 }
 
 // ---- synchronisation: the newest request wins
+// named sizes of parameters and states that nobody gave: the tensors give them when they are loaded, so they are offered, never required
+const openAxes = (m, axes) => [...new Set([...(m.parameters || []), ...(m.states || [])].flatMap(p => p.shape || []).filter(d => typeof d === 'string' && !(d in (axes || {}))))];
 let serial = 0;
 const beyondText = m => m && { backend: m.backend, axes: state.axes, data: m.data, tensors: m.tensors, outputs_dir: m.outputs_dir, checkpoint: m.checkpoint, dot: m.dot, training: m.training, inputs: (m.inputs || []).map(i => ({ name: i.name, shape: [] })) };   // what of the model a program does not say
 function setAxes(axes) { state.axes = axes; state.unsized = state.unsized.filter(n => !(n in axes)); return programChanged(); }
 async function programChanged() {
   const mine = ++serial, a = await ask({ cmd: 'program', text: editor.state.doc.toString(), base: beyondText(state.model), dims: state.axes }); if (mine !== serial) return;
-  state.unsized = [...new Set((a.diagnostics || []).map(d => /size of the axis '([^']+)'/.exec(d.message)?.[1]).filter(Boolean))];
-  if (a.model) { state.model = a.model; state.axes = { ...state.axes, ...a.model.axes }; state.yaml = a.yaml; state.lines = a.lines; await graph.show(state.model); }
+  const asked = (a.diagnostics || []).map(d => /size of the axis '([^']+)'/.exec(d.message)?.[1]).filter(Boolean);      // a size the text uses as a number
+  state.unsized = [...new Set(asked)];
+  if (a.model) { state.model = a.model; state.axes = { ...state.axes, ...a.model.axes }; state.unsized = [...new Set([...asked, ...openAxes(a.model, state.axes)])]; state.yaml = a.yaml; state.lines = a.lines; await graph.show(state.model); }
   problems(a.diagnostics || [], a.error); stale(!a.model);
 }
 async function modelChanged(model, opened = false) {
@@ -109,7 +112,7 @@ async function modelChanged(model, opened = false) {
   if (a.model) {
     if (opened) for (const [k, v] of Object.entries(a.renamed || {})) log(`renamed ${k} to ${v} (program names have no underscore)`);
     if (opened && Object.keys(a.folded || {}).length) log(`${Object.keys(a.folded).length} tensors that are read once are written inside the expression that reads them: ${Object.keys(a.folded).join(', ')}`);
-    graph.rename(a.renamed || {}); state.model = a.model; state.axes = { ...a.model.axes }; state.unsized = []; state.yaml = a.yaml; state.lines = a.lines; setProgram(a.program); await graph.show(state.model);
+    graph.rename(a.renamed || {}); state.model = a.model; state.axes = { ...a.model.axes }; state.unsized = openAxes(a.model, a.model.axes || {}); state.yaml = a.yaml; state.lines = a.lines; setProgram(a.program); await graph.show(state.model);
     for (const w of a.warnings || []) log(w, true);
   }
   problems(a.diagnostics || [], a.error); stale(false);
