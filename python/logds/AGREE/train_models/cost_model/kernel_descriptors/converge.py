@@ -381,6 +381,8 @@ def main():
     cpuflags = next((l for l in open('/proc/cpuinfo') if l.startswith('flags')), '')
     vb = 32 if tracer == 'valgrind' or a.isa == 'avx2' else vector_bytes(a.constants) if a.constants else 64 if ' avx512f' in cpuflags else 32
     isa = {16: 'sse', 32: 'avx2', 64: 'avx512'}[vb]
+    # before anything runs a kernel: the loop counts of a case are cached at the first count, and choosing the cases already counts them
+    if vb == 32: os.environ['LOGDS_PROBE_NO_AVX512'] = '1'      # count, time and trace the AVX2 variant: the only one valgrind runs
     out = lambda what, ext='json': os.path.join(a.out, xn.name(what, model, vb, when, ext))
     log = open(out('converge', 'log'), 'w')
     def say(m): print(m, flush=True); log.write(m + '\n'); log.flush()
@@ -411,7 +413,6 @@ def main():
     if old: say(f"{len(chosen)} measured cases of {os.path.basename(a.measured)} ({sum(c['held'] for c in chosen)} held out; {sum(c['gap'] for c in chosen)} with an array of unknown size are reported only)")
     else: say(f"{len(chosen)} cases to trace ({sum(c['held'] for c in chosen)} held out)" + (f"; no case small enough to trace: {', '.join(missing)}" if missing and not a.kernels else '') + (f"; {sum(c['large'] for c in chosen)} of them large" if tracer != 'valgrind' else f'; large cases (over {BYTES_CAP >> 20} MiB of arrays or {ACCESS_CAP} accesses) are not traced by valgrind: use DynamoRIO'))
     core = None if old else tc.cpu(a.core)
-    if vb == 32: os.environ['LOGDS_PROBE_NO_AVX512'] = '1'      # time (and trace) the AVX2 variant: the only one valgrind runs
     times = json.load(open(a.times)) if a.times and os.path.exists(a.times) else {}
     from pinning import pinned
     with contextlib.nullcontext() if old else pinned(a.core):          # SHIELD=1 / GOVERNOR=1: isolated for the timings, released before the (long) fitting
