@@ -224,6 +224,9 @@ void measure_backward(Loaded& F, const coo::tune::MeasureOptions& mo, coo::tune:
 extern "C" __attribute__((weak)) void logds_counts_reset();
 extern "C" __attribute__((weak)) void logds_counts_dump();
 
+// the region of interest of a traced run (kernel_descriptors/route_trace.py): the instructions between the two calls are the one execution that MeasureOptions::counting brackets
+extern "C" __attribute__((noinline, used)) void logds_roi_begin() { asm volatile("" ::: "memory"); }
+extern "C" __attribute__((noinline, used)) void logds_roi_end() { asm volatile("nop" ::: "memory"); }
 int main(int argc, char** argv) {
     if (argc < 3 && !(argc == 2 && std::string(argv[1]) == "witnesses")) { std::cerr << "usage: see the header of tune_routes.cpp\n"; return 2; }
     const std::string cmd = argv[1];
@@ -479,6 +482,7 @@ int main(int argc, char** argv) {
         std::ofstream out; coo::tune::Table table; std::string why;
         if (cmd == "calls") out.open(argv[2]); else { std::ifstream e(argv[2]); if (e) table.read_csv(argv[2], &why); }
         const bool sets = cmd == "sized" && opt(argc, argv, "--sets", "0") == "1";
+        const bool roi = cmd == "sized" && opt(argc, argv, "--roi", "0") == "1";   // mark one execution per route for a tracer
         std::vector<std::string> algorithms; for (const auto& entry : R::algorithm_entries()) if (std::string(entry.name).rfind("plan.", 0) != 0) algorithms.emplace_back(entry.name);
         std::set<std::string> witnessed;
         for (const auto& entry : R::algorithm_entries()) {
@@ -495,6 +499,10 @@ int main(int argc, char** argv) {
                     if (table.has_case(w->tc.name)) continue;
                     coo::tune::MeasureOptions mo; mo.reps = std::atoi(opt(argc, argv, "--reps", "5").c_str()); mo.routes = sets ? algorithms : std::vector<std::string>{name}; mo.stream = sets || r->family == "stream";
                     mo.rep_rows = opt(argc, argv, "--rep-rows", "0") == "1";
+                    if (roi) mo.counting = [](const std::string& k, bool begin) { if (begin) { std::fprintf(stderr, "roi %s\n", k.c_str()); logds_roi_begin(); } else logds_roi_end(); };
+                    if (roi) {   // the trace holds the whole process: no repetitions and no verification, and --algorithms runs only those (a large case is traced one algorithm at a time)
+                        mo.reps = 0; mo.verify = false; const std::vector<std::string> pick = split(opt(argc, argv, "--algorithms")); if (!pick.empty() && !pick[0].empty()) mo.routes = pick;
+                    }
                     coo::tune::Table one; auto work = [&](const coo::tune::MeasureOptions& m, coo::tune::Table& o) { coo::tune::measure({w->tc}, m, o); };
                     if (opt(argc, argv, "--isolate", "1") == "1") run_isolated(w->tc.name, mo, work, one, child_limit_gb, std::atof(opt(argc, argv, "--case-timeout", "120").c_str()) * (sets ? 4 : 1)); else work(mo, one);
                     if (!coo::tune::Table::merge_into_file(argv[2], one.rows, {}, &why)) { std::cerr << why << "\n"; return 1; }

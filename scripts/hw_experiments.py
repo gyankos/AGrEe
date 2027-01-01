@@ -13,7 +13,7 @@
                 Once with no tracer (predicted against measured), once per tracer that is there (valgrind AVX2, DynamoRIO AVX2 and native), compared -> converge/tracer_comparison_*.{md,json}
                 (HW_TRACERS=none,dynamorio_native picks some of them)
     order       alternative algorithms on identical inputs: partial order from the measured repetitions against the one hw.py predicts (cpo.py), and the measured order of
-                the routes timed on shared tensors (routes/sets.csv)           -> order/order_check_*.{md,json}
+                the routes timed on shared tensors (routes/sets.csv), each route replayed from its own trace (DynamoRIO) -> order/order_check_*.{md,json}
 
 cachecheck needs DynamoRIO (mise run build:dynamorio); converge needs no tracer.
 
@@ -200,7 +200,7 @@ def main():
             refined = newest(out / 'adapt', f'machine_constants_refined_{model}_*.json') if (out / 'adapt').is_dir() else None
             rules = out / 'adapt' / 'extraction_rules.json'; sets = out / 'routes' / 'sets.csv'
             cmd = [K / 'order_check.py', '--probe', build / 'probe_kernel_cost', '--constants', refined or constants(), '--out', out / 'order', *core, *quick,
-                   *(['--rules', rules] if refined and rules.exists() else []), *(['--route-sets', sets] if sets.exists() else [])]
+                   *(['--rules', rules] if refined and rules.exists() else []), *(['--route-sets', sets, '--tune', build / 'tune_routes'] if sets.exists() else [])]
         else:
             missing = [t for t in ('objdump', 'nm') if not shutil.which(t)]      # the tracers are optional: compare_tracers.py runs what is there, `none` always
             if missing: status[stage] = f'skipped: {", ".join(missing)} not on PATH'; continue

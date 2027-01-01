@@ -64,6 +64,18 @@ def size_samples(chosen, desc, constants, sampled, jobs, say):
     if n: say(f'{n} of {len(chosen)} cases need more than {FIT_ITERS} simulated iterations to give a stable prediction: reported, neither fitted nor evidence (SIM_FIT_ITERS raises the limit)')
 
 
+def classify(op, operands):
+    """one line of objdump -d --no-show-raw-insn -> (op class or None, register it accumulates into or None, is FP arithmetic, register it writes or None)"""
+    args = re.split(r',(?![^()]*\))', re.sub(r'\{[^}]*\}', '', operands.split('#')[0]).strip()); fp = bool(re.match(r'v?(fn?m(add|sub)\d+|add|sub|mul|div|sqrt|max|min)[ps][sd]$', op))
+    cls = None
+    if fp: cls = 'FMA' if ('fm' in op or 'mul' in op) else 'FP_DIV' if 'div' in op else 'FP_SQRT' if 'sqrt' in op else 'FP_ADD'
+    elif re.match(r'v?(shuf|perm|unpck|extract|insert|hadd|broadcast|movhl|movlh)', op): cls = 'SHUFFLE'
+    elif op.startswith('vp') or op.startswith('vxor') or op.startswith('vand'): cls = 'VEC_ALU'
+    acc = args[-1] if fp and len(args) > 1 and ('231' in op or (cls == 'FP_ADD' and args[-1] in args[:-1])) else None
+    number = lambda r: (re.match(r'%[xyz]mm(\d+)', r) or [None, None])[1]
+    return (cls, number(acc) if acc else None, fp, number(args[-1]) if args[-1][-1:].isdigit() else None)
+
+
 def kernel_code(probe, targets='AVX2'):
     """(sorted starts, ends) of every function compiled for the Highway target(s) matching `targets`, and {offset: (op class or None, register it accumulates into or None, is FP arithmetic, register it writes or None)} from objdump.
     Registers are numbered without their width: xmm3, ymm3 and zmm3 are the same one."""
@@ -77,14 +89,7 @@ def kernel_code(probe, targets='AVX2'):
         for l in text.splitlines():
             m = re.match(r'\s*([0-9a-f]+):\s+(\S+)\s*(.*)', l)
             if not m: continue
-            op, args = m[2], re.split(r',(?![^()]*\))', re.sub(r'\{[^}]*\}', '', m[3].split('#')[0]).strip()); fp = bool(re.match(r'v?(fn?m(add|sub)\d+|add|sub|mul|div|sqrt|max|min)[ps][sd]$', op))
-            cls = None
-            if fp: cls = 'FMA' if ('fm' in op or 'mul' in op) else 'FP_DIV' if 'div' in op else 'FP_SQRT' if 'sqrt' in op else 'FP_ADD'
-            elif re.match(r'v?(shuf|perm|unpck|extract|insert|hadd|broadcast|movhl|movlh)', op): cls = 'SHUFFLE'
-            elif op.startswith('vp') or op.startswith('vxor') or op.startswith('vand'): cls = 'VEC_ALU'
-            acc = args[-1] if fp and len(args) > 1 and ('231' in op or (cls == 'FP_ADD' and args[-1] in args[:-1])) else None
-            number = lambda r: (re.match(r'%[xyz]mm(\d+)', r) or [None, None])[1]
-            ins[int(m[1], 16)] = (cls, number(acc) if acc else None, fp, number(args[-1]) if args[-1][-1:].isdigit() else None)
+            ins[int(m[1], 16)] = classify(m[2], m[3])
     return [s for s, _ in spans], [e for _, e in spans], ins
 
 
@@ -156,37 +161,51 @@ def trace_events(probe, argv, drrun):
 def trace(probe, base, args, code, width=32, drrun=None, cap=0):
     """One call of the kernel, traced -> ([(lines since the previous segment, timed instructions)], lines of the call, number of instructions, (load bytes, store bytes, FP instructions)). Read as a stream, so memory
     does not grow with the kernel. `lines`: every cache line the call touches -> was it written, in the order of LAST use: replaying it leaves an LRU cache as the whole previous call would."""
-    starts, ends, ins = code; kept = {}; lines = collections.OrderedDict(); gap = collections.OrderedDict(); every = 1; window = -1; part = None; cur = None; n = lb = sb = fp = 0; size = WINDOW * CHUNK; seen = 0; low = None; high = 0
+    starts, ends, ins = code
     with trace_events(probe, [base] + [str(x) for x in args] + (['x'] if base == 'outer' else []), drrun) as (events, loaded_at):
-        for kind, a, sz in events:
-            if kind == 'I':
-                if not n: seen += 1; low = a if low is None or a < low else low; high = a if high is None or a > high else high
-                off = a - loaded_at; k = bisect.bisect_right(starts, off) - 1
-                if k < 0 or off >= ends[k]: cur = None; continue
-                cur = []
-                if n % size == 0:                            # a new window of the call: is it one of the timed ones?
-                    window += 1
-                    if len(kept) >= WINDOWS:
-                        every *= 2; thinned = {}; carry = collections.OrderedDict()
-                        for i in sorted(kept):               # a dropped window is still executed: its lines go into the history before the next kept one
-                            before, items = kept[i]; merge_lines(carry, before, cap)
-                            if i % every == 0: thinned[i] = (carry, items); carry = collections.OrderedDict()
-                            else: merge_lines(carry, window_lines(items), cap)
-                        kept = thinned; merge_lines(carry, gap, cap); gap = carry
-                    part = None
-                    if window % every == 0: kept[window] = (gap, []); part = kept[window][1]; gap = collections.OrderedDict()
-                n += 1; fp += ins[off][2] if off in ins else 0
-                if part is not None: part.append((off, cur))
-            elif cur is not None:
-                wrote = kind != 'L'
-                add_access(cur, kind, a, sz, width)
-                if kind in 'LM': lb += sz
-                if kind in 'SM': sb += sz
-                for line in range(a // LINE, (a + sz - 1) // LINE + 1):
-                    touch(lines, line, wrote, cap)
-                    if part is None: touch(gap, line, wrote, cap)
-    if not n: raise RuntimeError(f'no kernel instruction in the trace (dispatch target or load address differs): {base} {args}, {seen} instructions traced'
-                               + (f' at {low:#x}..{high:#x}' if seen else '') + f'; the kernel was expected at {loaded_at + starts[0]:#x}..{loaded_at + ends[-1]:#x}')
+        seen = [0, None, None]
+
+        def select(a):
+            off = a - loaded_at; k = bisect.bisect_right(starts, off) - 1
+            if k >= 0 and off < ends[k]: return off
+            seen[0] += 1; seen[1] = a if seen[1] is None or a < seen[1] else seen[1]; seen[2] = a if seen[2] is None or a > seen[2] else seen[2]
+            return None
+        out = window_call(events, select, ins, width, cap)
+    if out is None: raise RuntimeError(f'no kernel instruction in the trace (dispatch target or load address differs): {base} {args}, {seen[0]} instructions traced'
+                                       + (f' at {seen[1]:#x}..{seen[2]:#x}' if seen[0] else '') + f'; the kernel was expected at {loaded_at + starts[0]:#x}..{loaded_at + ends[-1]:#x}')
+    return out
+
+
+def window_call(events, select, ins, width=32, cap=0):
+    """the events of one call -> what trace() returns, None when no instruction is selected. select(address) -> the key of the instruction in `ins`, None to leave it (and its accesses) out"""
+    kept = {}; lines = collections.OrderedDict(); gap = collections.OrderedDict(); every = 1; window = -1; part = None; cur = None; n = lb = sb = fp = 0; size = WINDOW * CHUNK
+    for kind, a, sz in events:
+        if kind == 'I':
+            off = select(a)
+            if off is None: cur = None; continue
+            cur = []
+            if n % size == 0:                            # a new window of the call: is it one of the timed ones?
+                window += 1
+                if len(kept) >= WINDOWS:
+                    every *= 2; thinned = {}; carry = collections.OrderedDict()
+                    for i in sorted(kept):               # a dropped window is still executed: its lines go into the history before the next kept one
+                        before, items = kept[i]; merge_lines(carry, before, cap)
+                        if i % every == 0: thinned[i] = (carry, items); carry = collections.OrderedDict()
+                        else: merge_lines(carry, window_lines(items), cap)
+                    kept = thinned; merge_lines(carry, gap, cap); gap = carry
+                part = None
+                if window % every == 0: kept[window] = (gap, []); part = kept[window][1]; gap = collections.OrderedDict()
+            n += 1; fp += ins[off][2] if off in ins else 0
+            if part is not None: part.append((off, cur))
+        elif cur is not None:
+            wrote = kind != 'L'
+            add_access(cur, kind, a, sz, width)
+            if kind in 'LM': lb += sz
+            if kind in 'SM': sb += sz
+            for line in range(a // LINE, (a + sz - 1) // LINE + 1):
+                touch(lines, line, wrote, cap)
+                if part is None: touch(gap, line, wrote, cap)
+    if not n: return None
     segments = []                                            # (lines touched since the previous segment, timed instructions); windows with nothing between them are one segment
     for i in sorted(kept):
         before, items = kept[i]

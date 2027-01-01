@@ -17,10 +17,16 @@ def _mid(v):
     return v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) / 2
 
 
+def stats(v):
+    """(median, MAD) of a list of times in ms; a pair is already that (a simulated time whose noise is not a list of repetitions)"""
+    if isinstance(v, tuple): return v
+    m = _mid(v)
+    return m, _mid([abs(x - m) for x in v])
+
+
 def judge(a, b):
     """'<' (a clearly faster), '>', '=' (consistently apart, too little to matter) or '?' (not consistent) for two lists of times in ms"""
-    ma, mb = _mid(a), _mid(b)
-    v = verdict(ma, _mid([abs(x - ma) for x in a]), mb, _mid([abs(x - mb) for x in b]))
+    v = verdict(*stats(a), *stats(b))
     return {'A': '<', 'B': '>', 'comparable-negligible': '='}.get(v, '?')
 
 
@@ -34,7 +40,7 @@ def _closure(nodes, edges):
 
 def order(times):
     """{algorithm: times in ms} -> dict(algorithms, direct: {(a, b): judge}, classes, rel: {(a, b): '<' '>' '=' '?'}, refused: equivalences a chain of edges contradicts)"""
-    algs = sorted(times, key=lambda x: (_mid(times[x]), x))
+    algs = sorted(times, key=lambda x: (stats(times[x])[0], x))
     direct = {(a, b): judge(times[a], times[b]) for a, b in itertools.combinations(algs, 2)}
     edges = [(a, b) if r == '<' else (b, a) for (a, b), r in direct.items() if r in '<>']
     cls = {a: a for a in algs}; refused = []
@@ -43,7 +49,7 @@ def order(times):
         return set(c.values()), {(c[a], c[b]) for a, b in edges}
 
     # the closest equivalences first; one that would put a class before itself (A = B while A < ... < B) is not taken
-    for a, b in sorted((p for p, r in direct.items() if r == '='), key=lambda p: (abs(_mid(times[p[0]]) - _mid(times[p[1]])), p)):
+    for a, b in sorted((p for p, r in direct.items() if r == '='), key=lambda p: (abs(stats(times[p[0]])[0] - stats(times[p[1]])[0]), p)):
         if cls[a] == cls[b]: continue
         trial = {x: cls[a] if c == cls[b] else c for x, c in cls.items()}
         nodes, lift = lifted(trial); after = _closure(nodes, lift)

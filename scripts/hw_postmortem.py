@@ -224,10 +224,14 @@ def routes_section(folder, nxt):
 def order_section(folder, nxt):
     found = sorted((folder / 'order').glob('order_check_*.json'), key=lambda p: p.stat().st_mtime)
     if not found: return '## Measured against simulated order\n\n_not run_\n'
-    total = json.loads(found[-1].read_text())['totals']
+    doc = json.loads(found[-1].read_text()); total = doc['totals']; by = doc.get('totals_by_kind') or {}
+    lost = [f"{f['set']}: {f['error']}" for f in doc.get('not_simulated', [])]; never = doc.get('algorithms_never_compared') or []
+    if lost: nxt.append(f'order: {len(lost)} sets not simulated ({found[-1].stem}.md)')
+    if never: nxt.append(f"order: measured but never compared with a simulation: {', '.join(never)}")
     for what in ('reversed: revise the model', 'only simulated orders them: revise the model', 'only measured orders them: explore new configurations'):
         if total.get(what): nxt.append(f'order: {total[what]} pairs, {what} ({found[-1].stem}.md)')
-    return '## Measured against simulated order\n\n| pairs | verdict |\n|---:|---|\n' + ''.join(f'| {n} | {c} |\n' for c, n in total.items())
+    table = '| pairs | kernel sets | route sets | verdict |\n|---:|---:|---:|---|\n' + ''.join(f"| {n} | {by.get('kernels', {}).get(c, '')} | {by.get('routes', {}).get(c, '')} | {c} |\n" for c, n in total.items())
+    return '## Measured against simulated order\n\n' + table + ''.join(f'\nNot simulated: {x}' for x in lost) + (f"\nNever compared: {', '.join(never)}\n" if never else '')
 
 
 def report(folder, replay=True, jobs=None):
