@@ -75,7 +75,7 @@ def route_job(job):
     """one trace (a set, or one algorithm of a large one) and its replays -> (case, {algorithm: ...}, error)"""
     case, witness, size, only, algorithms, tune, drrun, vb, constants, cache = job
     # hours of tracing on the large cases: each result is kept, and a run that is started again takes it from here. Keyed by everything it depends on
-    stamp = '|'.join([case, only, str(vb), str(RT.SEEDS), open(constants).read()] + [f'{os.path.getsize(f)} {os.path.getmtime(f)}' for f in (tune, RT.__file__, C.__file__, C.bm.__file__)])
+    stamp = '|'.join([case, only, str(vb), str(RT.SEEDS), open(constants).read()] + [f'{os.path.getsize(f)} {os.path.getmtime(f)}' for f in (tune, RT.__file__, C.__file__, C.bm.__file__, *filter(None, [RT.twin(tune)]))])
     kept = os.path.join(cache, hashlib.sha256(stamp.encode()).hexdigest()[:24] + '.json')
     if os.path.exists(kept): return case, json.load(open(kept)), None
     name, width = split_width(witness)

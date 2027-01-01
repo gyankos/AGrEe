@@ -30,6 +30,10 @@
 //   tune_routes compare <table.csv> <wide.csv> [--ours prefix] [--other prefix]                            ours-best vs the best row of another table (wide format: <route>_ms/_status columns)
 //   tune_routes emit    <models.txt>                                                                       print the models as C++ initialiser lines (src/backends/routes_defaults.inc)
 //   tune_routes conversions <models.txt>                                                                   measure the format conversions, store the conv.* parameters
+#ifdef LOGDS_TRACE_ROI
+#include <sys/stat.h>
+#include "dr_api.h"
+#endif
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -227,6 +231,33 @@ extern "C" __attribute__((weak)) void logds_counts_dump();
 // the region of interest of a traced run (kernel_descriptors/route_trace.py): the instructions between the two calls are the one execution that MeasureOptions::counting brackets
 extern "C" __attribute__((noinline, used)) void logds_roi_begin() { asm volatile("" ::: "memory"); }
 extern "C" __attribute__((noinline, used)) void logds_roi_end() { asm volatile("nop" ::: "memory"); }
+#ifdef LOGDS_TRACE_ROI
+// tune_routes_roi (cmake/trace_roi): the tracer is linked in and runs only between these two, each marked call into a directory of its own, $LOGDS_TRACE_OUT/<ordinal>. A tracer that
+// does not start ends the program: a run that silently traced nothing would pass for a route that does nothing.
+#ifdef __x86_64__
+// DynamoRIO saves zmm16-31 and the mask registers only once it has seen an AVX-512 instruction. Attached in the middle of a run it has not, and glibc's AVX-512 string functions
+// then return wrong results under it (seen: a string search failing inside the traced call, which then took another code path). One such instruction right after the start.
+__attribute__((target("avx512f"))) static void show_avx512() { asm volatile("vpternlogd $0xff, %%zmm16, %%zmm16, %%zmm16\n\tkxorw %%k1, %%k1, %%k1" ::: "xmm16", "k1"); }
+#endif
+static void trace_start() {
+    static int n = 0; const char* out = std::getenv("LOGDS_TRACE_OUT");
+    if (!out) { std::cerr << "tune_routes_roi: LOGDS_TRACE_OUT (the folder for the traces) is not set\n"; std::exit(3); }
+    char dir[4096]; std::snprintf(dir, sizeof dir, "%s/%04d", out, n++);
+    if (mkdir(dir, 0700) != 0) { std::perror(dir); std::exit(3); }
+    const std::string options = std::string("-stderr_mask 0xc -client_lib ';;-offline -outdir \"") + dir + "\"'";
+    setenv("DYNAMORIO_OPTIONS", options.c_str(), 1);
+    if (dr_app_setup_and_start() != 0 || !dr_app_running_under_dynamorio()) { std::cerr << "tune_routes_roi: DynamoRIO did not start\n"; std::exit(3); }
+#ifdef __x86_64__
+    if (__builtin_cpu_supports("avx512f")) show_avx512();
+#endif
+    // attaching takes longer than the 20 ms the library keeps its 'available memory' answer: asked again here, so that the traced call finds it kept, as a timed call does
+    (void)memory::available_bytes();
+}
+static void trace_stop() { dr_app_stop_and_cleanup(); if (dr_app_running_under_dynamorio()) { std::cerr << "tune_routes_roi: DynamoRIO did not stop\n"; std::exit(3); } }
+#else
+static void trace_start() {}
+static void trace_stop() {}
+#endif
 int main(int argc, char** argv) {
     if (argc < 3 && !(argc == 2 && std::string(argv[1]) == "witnesses")) { std::cerr << "usage: see the header of tune_routes.cpp\n"; return 2; }
     const std::string cmd = argv[1];
@@ -502,7 +533,7 @@ int main(int argc, char** argv) {
                     if (table.has_case(w->tc.name)) continue;
                     coo::tune::MeasureOptions mo; mo.reps = std::atoi(opt(argc, argv, "--reps", "5").c_str()); mo.routes = sets ? algorithms : std::vector<std::string>{name}; mo.stream = sets || r->family == "stream";
                     mo.rep_rows = opt(argc, argv, "--rep-rows", "0") == "1";
-                    if (roi) mo.counting = [](const std::string& k, bool begin) { if (begin) { std::fprintf(stderr, "roi %s\n", k.c_str()); logds_roi_begin(); } else logds_roi_end(); };
+                    if (roi) mo.counting = [](const std::string& k, bool begin) { if (begin) { std::fprintf(stderr, "roi %s\n", k.c_str()); trace_start(); logds_roi_begin(); } else { logds_roi_end(); trace_stop(); } };
                     if (roi) {   // the trace holds the whole process: no repetitions and no verification, and --algorithms runs only those (a large case is traced one algorithm at a time)
                         mo.reps = 0; mo.verify = false; const std::vector<std::string> pick = split(opt(argc, argv, "--algorithms")); if (!pick.empty() && !pick[0].empty()) mo.routes = pick;
                     }

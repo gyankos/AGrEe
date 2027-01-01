@@ -187,11 +187,14 @@ run = "uv pip install tree-sitter tree-sitter-cpp"
 
 [tasks."build:hw"]
 description = "Build the probe programs into BUILD-hw (any compiler: LOGDS_TOOLCHAIN=generic|oneapi|auto)"
-depends = ["submodules"]
+# DynamoRIO first: tune_routes_roi links its tracer
+depends = ["submodules", "build:dynamorio"]
 env = { BUILD_DIR = "BUILD-hw" }
 run = [
-  "python scripts/toolchain.py configure -DCMAKE_BUILD_TYPE=Release -DLOGDS_BUILD_TESTS=OFF -DLOGDS_XHOST=OFF -DLOGDS_MARCH_NATIVE=OFF",
+  "python scripts/toolchain.py configure -DCMAKE_BUILD_TYPE=Release -DLOGDS_BUILD_TESTS=OFF -DLOGDS_XHOST=OFF -DLOGDS_MARCH_NATIVE=OFF -DLOGDS_TRACE_ROI=ON -DDynamoRIO_DIR=$PWD/BUILD-dynamorio/cmake",
   "python scripts/toolchain.py run -- cmake --build BUILD-hw --target agree_service probe_machine tune_routes fit_gate probe_kernel_cost",
+  # tune_routes_roi traces only the timed route call (cmake/trace_roi); without it the replay traces the whole program: same results, several times slower
+  "python scripts/toolchain.py run -- cmake --build BUILD-hw --target tune_routes_roi || { rm -f BUILD-hw/tune_routes_roi; echo 'WARNING: tune_routes_roi did not build (the error is above); tracing will cover the whole program'; }",
 ]
 
 [tasks."build:dynamorio"]
