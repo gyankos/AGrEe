@@ -472,6 +472,7 @@ int main(int argc, char** argv) {
         // tune_routes sized <table.csv> [--bytes a,b] [--routes a,b] [--reps 5]   the same cases, timed into a measurement table (a fresh process per case unless --isolate 0)
         //   --sets 1      one case per distinct witness, and EVERY algorithm that accepts it runs on those same operands (to compare algorithms with each other); --routes then picks the witnesses
         //   --rep-rows 1  every repetition is its own row (feature rep_idx), for the spread
+        //   --widths a,b  with --sets 1: the same sets at these inner-loop widths (case set.<witness>.n<width>.b<bytes>); 0 = the witness's own
         namespace R = coo::routes; R::set_param("allow_mirror", 1.0);
         // --mem-bytes: what the cases may take together with the process (detected once by the caller at the start of a campaign); default 60% of what is free now
         std::size_t budget = std::strtoull(opt(argc, argv, "--mem-bytes", "0").c_str(), nullptr, 10);
@@ -485,17 +486,19 @@ int main(int argc, char** argv) {
         const bool roi = cmd == "sized" && opt(argc, argv, "--roi", "0") == "1";   // mark one execution per route for a tracer
         std::vector<std::string> algorithms; for (const auto& entry : R::algorithm_entries()) if (std::string(entry.name).rfind("plan.", 0) != 0) algorithms.emplace_back(entry.name);
         std::set<std::string> witnessed;
+        std::vector<std::size_t> widths; if (sets) for (const std::string& x : split(opt(argc, argv, "--widths", "0"))) if (!x.empty()) widths.push_back(std::strtoull(x.c_str(), nullptr, 10));
+        if (widths.empty()) widths.push_back(0);
         for (const auto& entry : R::algorithm_entries()) {
             const std::string name(entry.name); if (cmd == "sized" && name.rfind("plan.", 0) == 0) continue;   // plans compose the algorithms below: recorded (which kernels a strategy runs), not timed
             if (!only.empty() && !only[0].empty() && std::find(only.begin(), only.end(), name) == only.end()) continue;
             R::Route* r = R::find_route(name); if (!r) continue;
             if (sets && !witnessed.insert(r->meta.witness_eq + "|" + r->meta.witness_ops + "|" + std::to_string(r->meta.witness_bwd) + std::to_string(r->meta.witness_pattern)).second) continue;
-            for (std::size_t bytes : sizes) {
-                double need = 0; auto w = coo::tune::sized_case(name, bytes, budget, &need);
+            for (std::size_t width : widths) for (std::size_t bytes : sizes) {
+                double need = 0; auto w = coo::tune::sized_case(name, bytes, budget, &need, width);
                 if (!w) { if (need > static_cast<double>(budget) && budget) std::cerr << name << " @" << bytes << ": left out, needs about " << static_cast<std::size_t>(need / 1048576) << " MB of " << budget / 1048576 << "\n"; continue; }
                 std::cerr << name << " @" << bytes << "  " << w->tc.equation << "\n";
                 if (cmd == "sized") {
-                    if (sets) w->tc.name = "set." + name + ".b" + std::to_string(bytes);
+                    if (sets) w->tc.name = "set." + name + (width ? ".n" + std::to_string(width) : std::string()) + ".b" + std::to_string(bytes);
                     if (table.has_case(w->tc.name)) continue;
                     coo::tune::MeasureOptions mo; mo.reps = std::atoi(opt(argc, argv, "--reps", "5").c_str()); mo.routes = sets ? algorithms : std::vector<std::string>{name}; mo.stream = sets || r->family == "stream";
                     mo.rep_rows = opt(argc, argv, "--rep-rows", "0") == "1";

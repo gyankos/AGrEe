@@ -7,7 +7,7 @@ Algorithms are only ever compared within a set: the same tensors, the same query
 processes). Its spread is that between the assignments together with the relative timing noise of the measured repetitions of the same algorithm on the same tensors and query.
 usage: order_check.py --probe <probe_kernel_cost> --constants <machine constants> --out <folder> [--route-sets sets.csv --tune <tune_routes> [--drrun drrun]] [--sim-bytes a,b]
        [--rules extraction_rules.json] [--reps 5] [--core auto] [--quick] [--jobs N]"""
-import argparse, concurrent.futures, csv, hashlib, json, math, multiprocessing, os, random, shutil, subprocess, sys
+import argparse, concurrent.futures, csv, hashlib, json, math, multiprocessing, os, random, re, shutil, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 for p in (HERE, os.path.join(HERE, 'machine_sim', 'portable'), os.path.dirname(HERE)): sys.path.insert(0, p)
 import converge as C
@@ -17,6 +17,7 @@ import route_trace as RT
 
 ALONE_BYTES = 8388608       # from this size on, each algorithm of a set is traced in a process of its own (a trace holds the whole process: tens of GB for a set)
 ITERS = 4000                # iterations sampled per simulation of a program (on these kernels 2000 and 16000 differ by at most 4 %, and cost 0.6-20 s)
+LARGE_BYTES = 67108864      # the first timed size beyond the last-level cache: traced for the sets LOGDS_SIM_LARGE names
 SIM_BYTES = (32768, 524288, 8388608)      # what is traced by default; a 64 MB case costs 15 min per algorithm: LOGDS_SIM_BYTES or --sim-bytes adds it
 
 
@@ -64,6 +65,12 @@ def kernel_job(job):
     return out
 
 
+def split_width(witness):
+    """'<route>.n16' -> ('<route>', '16'): the inner-loop width a set was made with; ('<route>', '') for the witness's own"""
+    m = re.fullmatch(r'(.*)\.n(\d+)', witness)
+    return (m[1], m[2]) if m else (witness, '')
+
+
 def route_job(job):
     """one trace (a set, or one algorithm of a large one) and its replays -> (case, {algorithm: ...}, error)"""
     case, witness, size, only, algorithms, tune, drrun, vb, constants, cache = job
@@ -71,8 +78,9 @@ def route_job(job):
     stamp = '|'.join([case, only, str(vb), str(RT.SEEDS), open(constants).read()] + [f'{os.path.getsize(f)} {os.path.getmtime(f)}' for f in (tune, RT.__file__, C.__file__, C.bm.__file__)])
     kept = os.path.join(cache, hashlib.sha256(stamp.encode()).hexdigest()[:24] + '.json')
     if os.path.exists(kept): return case, json.load(open(kept)), None
+    name, width = split_width(witness)
     try:
-        cases = RT.trace_set(tune, drrun, witness, size, vb, C.lines_cap(constants), ('--algorithms', only) if only else ())
+        cases = RT.trace_set(tune, drrun, name, size, vb, C.lines_cap(constants), (*(('--widths', width) if width else ()), *(('--algorithms', only) if only else ())))
         got = {k.split('|')[1]: ([ns / 1e6 for ns in RT.replay(c, constants)], c['instructions'], c['unclassified'], c['threads']) for k, c in cases.items() if k.endswith('|any')}
         json.dump(got, open(kept + '.tmp', 'w')); os.replace(kept + '.tmp', kept)
         return case, got, None
@@ -154,9 +162,10 @@ def main():
     asked = a.sim_bytes or os.environ.get('LOGDS_SIM_BYTES')
     wanted = {int(x) for x in asked.split(',')} if asked else set(SIM_BYTES[:2] if a.quick else SIM_BYTES)
     todo, untraced = [], []
+    large = set(filter(None, os.environ.get('LOGDS_SIM_LARGE', '').split(',')))      # sets also traced beyond the last-level cache, by name
     for case in sorted(cases):
         witness, size = case[len('set.'):].rsplit('.b', 1)
-        (todo if int(size) in wanted else untraced).append((witness, int(size), case))
+        (todo if int(size) in wanted or (int(size) == LARGE_BYTES and witness in large) else untraced).append((witness, int(size), case))
     work = [(case, w, b, only, sorted(cases[case]), a.tune, drrun, vb, a.constants, cache) for w, b, case in todo for only in (sorted(cases[case]) if b >= ALONE_BYTES else [''])]
     got = {}
     for done, (case, traced, error) in enumerate(traced_all(pool, work, jobs), 1):

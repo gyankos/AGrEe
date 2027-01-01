@@ -129,7 +129,9 @@ std::unique_ptr<WitnessCase> build_witness(const std::string& equation, const st
 std::vector<std::unique_ptr<WitnessCase>> cover_cases(const std::vector<int>& scales, const std::vector<double>& densities);
 // one algorithm's witness query with its extents grown until the operands reach `target_bytes` (so that every family can be driven from L1 into DRAM). Null for a route with no witness, and
 // - with `memory_budget` > 0 - for a case whose estimated footprint (operands AND output) would not fit: such a case is never started. `need` receives the estimate.
-std::unique_ptr<WitnessCase> sized_case(const std::string& route, std::size_t target_bytes, std::size_t memory_budget = 0, double* need = nullptr);
+// `width` > 0 sets the extent the inner loops run over (the last axis of the first dense operand) and keeps it while the other axes grow; null if the witness has no dense
+// operand or already has that extent.
+std::unique_ptr<WitnessCase> sized_case(const std::string& route, std::size_t target_bytes, std::size_t memory_budget = 0, double* need = nullptr, std::size_t width = 0);
 struct WitnessResult { std::string route, status, note; double err = -1; };   // status: ok | declined (ran, returned false) | rejected (probe refused the query) | wrong (error above tol) | error | no_witness
 std::vector<WitnessResult> run_witnesses(const std::vector<std::string>& only = {}, double tol = 2e-4);
 // per registered route, from a measured table: rows by status, distinct cases with an ok row, and whether the route is fittable / selectable (a route whose model is still the placeholder is never chosen by `auto`)

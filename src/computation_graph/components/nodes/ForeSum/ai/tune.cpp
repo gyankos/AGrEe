@@ -823,7 +823,7 @@ std::string scaled_operands(const std::string& operands, std::size_t sc, double 
 }  // namespace
 // Extents are doubled one at a time - the shortest axis of the largest operand - until the operands reach the target. Scaling every index alike would make the work grow as a power of the size
 // (a three-operand contraction never finishes at DRAM sizes); this way it grows about linearly with the bytes, and that operand keeps a balanced shape.
-std::unique_ptr<WitnessCase> sized_case(const std::string& route, std::size_t target_bytes, std::size_t memory_budget, double* need) {
+std::unique_ptr<WitnessCase> sized_case(const std::string& route, std::size_t target_bytes, std::size_t memory_budget, double* need, std::size_t width) {
     routes::ensure_builtin_routes();
     const routes::Route* r = routes::find_route(route); if (!r || r->meta.witness_eq.empty()) return nullptr;
     const std::string eq = r->meta.witness_eq; const auto arrow = eq.find("->");
@@ -836,12 +836,19 @@ std::unique_ptr<WitnessCase> sized_case(const std::string& route, std::size_t ta
         for (std::size_t i = 0; i < o.dims.size(); ++i) extent[o.letters[i]] = static_cast<std::size_t>(o.dims[i]);
         operands.push_back(std::move(o));
     }
+    char inner = 0;   // the pinned axis: what the kernels' innermost loops run over
+    if (width) {
+        for (const Operand& o : operands) if (o.kind == 'D' && !o.letters.empty()) { inner = o.letters.back(); break; }
+        if (!inner || extent[inner] == width) return nullptr;
+        extent[inner] = width;
+    }
     const auto bytes = [&] { double b = 0; for (const Operand& o : operands) if (o.kind != 'O') { double c = 4; for (char l : o.letters) c *= static_cast<double>(extent[l]); b += c; } return b; };
     while (bytes() < static_cast<double>(target_bytes)) {
         const Operand* big = nullptr; double most = -1;
         for (const Operand& o : operands) if (o.kind != 'O') { double c = 1; for (char l : o.letters) c *= static_cast<double>(extent[l]); if (c > most) { most = c; big = &o; } }
         if (!big || big->letters.empty()) return nullptr;
-        char best = big->letters.front(); for (char l : big->letters) if (extent[l] < extent[best]) best = l;
+        char best = 0; for (char l : big->letters) if (l != inner && (!best || extent[l] < extent[best])) best = l;
+        if (!best) return nullptr;
         extent[best] *= 2;
     }
     std::string ops; for (const Operand& o : operands) { std::string t(1, o.kind); t += ':'; for (std::size_t i = 0; i < o.letters.size(); ++i) t += (i ? "x" : "") + std::to_string(extent[o.letters[i]]); ops += (ops.empty() ? "" : " ") + t + o.density; }

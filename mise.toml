@@ -42,6 +42,10 @@ HW_QUICK = "{{ env.HW_QUICK | default(value='0') }}"
 #   SIM_MAX_ITERS  most iterations per case in "pair" (default auto: what the memory holds)     SIM_TOL      accepted change between two sizes (0.03)
 #   SIM_FIT_ITERS  most iterations per case in "adapt" and the post-mortem (16000)              SIM_SECONDS  most time per case (120)
 #   LOGDS_MEM_BYTES  memory the campaign may use, in bytes (default 60% of what is free)
+# Route sets (stages "routes" and "order"):
+#   LOGDS_SET_REPS    repetitions of every algorithm of a set (15)
+#   LOGDS_SET_WIDTHS  inner-loop widths the sets are made at (0,16,64; 0 = the witness's own, 6 or 8)
+#   LOGDS_SIM_LARGE   sets also traced at 64 MB, beyond the last-level cache, by witness name, comma separated; about 15 min per algorithm
 
 # system packages: mise bootstrap packages apply
 [bootstrap.packages]
