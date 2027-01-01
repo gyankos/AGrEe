@@ -1,5 +1,5 @@
 """Does the fitted simulator rank alternative algorithms as the machine does?  For every set of alternatives on identical inputs (probe_cases.SETS): the order from the measured
-repetitions, the order from hw.py, and their comparison pair by pair (cpo.py). The simulated spread comes from repeating the simulation with other starting cache states.
+repetitions, the order from hw.py, and their comparison pair by pair (cpo.py). The simulated spread comes from repeating the simulation with other warm-up windows of the sample.
 --route-sets: also write the measured order of every set of routes timed on the same tensors (routes/sets.csv); hw.py has no per-route prediction, so these have no simulated side.
 usage: order_check.py --probe <probe_kernel_cost> --constants <machine constants> --out <folder> [--rules extraction_rules.json] [--reps 5] [--core auto] [--quick] [--route-sets sets.csv]"""
 import argparse, csv, json, os, subprocess, sys
@@ -9,7 +9,7 @@ import converge as C
 import cpo
 import export_names as xn
 
-WARM = (0.0, 0.5, 1.0)      # share of the lines the previous call left: the simulated repetitions
+WARM = (0.25, 0.5, 0.75)      # the simulated repetitions: the share of the sampled iterations that only warms the machine before the rest is timed (1.0 would leave nothing to time)
 ITERS = 4000                # iterations sampled per simulation (on these kernels 2000 and 16000 differ by at most 4 %, and cost 0.6-20 s)
 
 
@@ -46,6 +46,7 @@ def main():
             for v in variants:
                 prog = P.build(desc, base, [v, *s], vb // 4, rules)[0]; prog.state, _ = P.declared_state(prog, K)
                 simulated[v] = [C.simulate(prog, C.bm.platform_from_constants(a.constants)[0], {}, 4, vb, ITERS, 1, warm_share=w).ns / 1e6 for w in WARM]
+                if min(simulated[v]) <= 0: raise SystemExit(f'hw.py returned no time for {v} {s}: {simulated[v]}')
             m = cpo.order({v: [t / 1e6 for t in x] for v, x in measured[s].items()}); sim = cpo.order(simulated)
             diff = cpo.compare(m, sim)
             results.append(dict(set=name, shape=list(s), measured_ns=measured[s], simulated_ns={v: [t * 1e6 for t in x] for v, x in simulated.items()},
