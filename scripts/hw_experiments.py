@@ -174,7 +174,10 @@ def main():
     constants = lambda: newest(out, f'machine_constants_{model}_*[0-9].json')
     os.environ['LOGDS_COMMIT'] = info['commit']          # recorded with every verdict of the hypothesis ledger
     status = {}
-    for stage in [s for s in STAGES if s in stages]:
+    wanted = [s for s in STAGES if s in stages]
+    if not only_adapt and 'calibrate' not in wanted and constants() is None and any(s not in ('routes',) for s in wanted):      # a folder of its own, no constants yet: skipping the stages would waste the run
+        print('no machine constants in this results folder: calibrate runs first', flush=True); wanted.insert(0, 'calibrate')
+    for stage in wanted:
         if stage == 'calibrate':
             tmp = out / 'calibrating.json'
             cmd = [K / 'machine_sim/portable/calibrate_machine.py', '--build', build, '--out', tmp, *core, *quick]

@@ -65,7 +65,7 @@ def kernel_job(job):
 
 def route_job(job):
     """one trace (a set, or one algorithm of a large one) and its replays -> (case, {algorithm: ...}, error)"""
-    case, witness, size, only, tune, drrun, vb, constants, cache = job
+    case, witness, size, only, algorithms, tune, drrun, vb, constants, cache = job
     # hours of tracing on the large cases: each result is kept, and a run that is started again takes it from here. Keyed by everything it depends on
     stamp = '|'.join([case, only, str(vb), str(RT.SEEDS), open(constants).read()] + [f'{os.path.getsize(f)} {os.path.getmtime(f)}' for f in (tune, RT.__file__, C.__file__, C.bm.__file__)])
     kept = os.path.join(cache, hashlib.sha256(stamp.encode()).hexdigest()[:24] + '.json')
@@ -76,7 +76,14 @@ def route_job(job):
         json.dump(got, open(kept + '.tmp', 'w')); os.replace(kept + '.tmp', kept)
         return case, got, None
     except (RuntimeError, OSError, MemoryError) as e:
-        return case, {}, f"{only + ': ' if only else ''}{type(e).__name__}: {e}"
+        if only or len(algorithms) < 2: return case, {}, f"{only + ': ' if only else ''}{type(e).__name__}: {e}"
+    # the tracer can die on one algorithm's code (a crash of DynamoRIO itself): the others of the set are then traced one by one, and only that one is lost
+    got, errors = {}, []
+    for a in algorithms:
+        _, one, error = route_job((case, witness, size, a, algorithms, tune, drrun, vb, constants, cache))
+        got.update(one)
+        if error: errors.append(error)
+    return case, got, '; '.join(errors) or None
 
 
 def traced_all(pool, work, jobs):
@@ -149,7 +156,7 @@ def main():
     for case in sorted(cases):
         witness, size = case[len('set.'):].rsplit('.b', 1)
         (todo if int(size) in wanted else untraced).append((witness, int(size), case))
-    work = [(case, w, b, only, a.tune, drrun, vb, a.constants, cache) for w, b, case in todo for only in (sorted(cases[case]) if b >= ALONE_BYTES else [''])]
+    work = [(case, w, b, only, sorted(cases[case]), a.tune, drrun, vb, a.constants, cache) for w, b, case in todo for only in (sorted(cases[case]) if b >= ALONE_BYTES else [''])]
     got = {}
     for done, (case, traced, error) in enumerate(traced_all(pool, work, jobs), 1):
         got.setdefault(case, {}).update(traced); print(f'  traced {done}/{len(work)}: {case}', flush=True)
