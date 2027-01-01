@@ -99,17 +99,26 @@ def main():
     code = C.kernel_code(a.probe, r'AVX3\w*' if vb == 64 else 'AVX2')
     rows = []
     say(f"{'kernel':14s} {'arguments':22s} " + ' '.join(f'{l + " hw/dr":>17s}' for l in LEVELS))
-    for c in C.select_cases(desc, vb // 4, 1 if a.quick else a.per_kernel, a.kernels, large=False):
+    cases = C.select_cases(desc, vb // 4, 1 if a.quick else a.per_kernel, a.kernels, large=False)
+    if not a.quick:
+        big, none = C.beyond_llc(desc, vb // 4, vb, geom['llc'][0], a.kernels)
+        cases += big
+        say(f"{len(big)} more cases that touch more than the last-level cache" + (f"; none small enough to replay for: {', '.join(none)}" if none else ''))
+    failed = []
+    for c in cases:
         argv = [c['base']] + [str(x) for x in c['args']] + (['x'] if c['base'] == 'outer' else [])
         hp, _, _ = bm.platform_from_constants(a.constants)
         for level, key in ((hp.mem.l1_data, 'l1'), (hp.mem.l2_unified, 'l2'), (hp.mem.llc, 'llc')): level.size_bytes = geom[key][0]; level.__post_init__()
-        with tempfile.TemporaryDirectory() as d:
-            one, two = (drcachesim(drrun, a.probe, argv, n, geom, d) for n in (1, 2))
-        dr = {l: two[l] - one[l] for l in LEVELS}
-        mine = hw_misses(hp, kernel_accesses(a.probe, argv, code, vb, drrun))
-        rows.append(dict(kernel=c['kernel'], args=c['args'], hw=mine, drcachesim=dr))
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                one, two = (drcachesim(drrun, a.probe, argv, n, geom, d) for n in (1, 2))
+            dr = {l: two[l] - one[l] for l in LEVELS}
+            mine = hw_misses(hp, kernel_accesses(a.probe, argv, code, vb, drrun))
+        except (RuntimeError, OSError, MemoryError) as e:      # a large trace that the disk or the memory does not hold must not lose the cases already checked
+            failed.append(c); say(f"{c['kernel']:14s} {' '.join(map(str, c['args'])):22s} FAILED: {type(e).__name__}: {str(e)[:300]}"); continue
+        rows.append(dict(kernel=c['kernel'], args=c['args'], beyond_llc=c.get('beyond_llc', False), hw=mine, drcachesim=dr))
         say(f"{c['kernel']:14s} {' '.join(map(str, c['args'])):22s} " + ' '.join(f'{f"{mine[l]}/{dr[l]}":>17s}' for l in LEVELS))
-    json.dump(dict(machine=model, vector_bytes=vb, geometry=geom, rows=rows), open(out('json'), 'w'), indent=1)
+    json.dump(dict(machine=model, vector_bytes=vb, geometry=geom, rows=rows, failed=[dict(kernel=c['kernel'], args=c['args']) for c in failed]), open(out('json'), 'w'), indent=1)
     say('\nagreement over the cases (misses summed; cases where both count under 64 are noise and left out):')
     for l in LEVELS:
         v = [r for r in rows if max(r['hw'][l], r['drcachesim'][l]) >= 64]

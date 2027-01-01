@@ -13,6 +13,10 @@ while ROOT != os.path.dirname(ROOT) and not os.path.isdir(os.path.join(ROOT, 'sr
 KERNELS = os.path.join('src', 'computation_graph', 'components', 'nodes', 'ForeSum', 'kernels')
 # also counted: the operand structures - format conversions (bindings, deliveries) and the row-sparse chain live there
 OPERANDS = os.path.join('src', 'computation_graph', 'operands', 'intermediate')
+# and the float loops that routes run outside those two folders: the tape machine and its vector kernels (tape.compose) and the dense pairwise contraction behind NdVec::einsum (ndvec.einsum)
+FORESUM = os.path.dirname(KERNELS)
+AREAS = (KERNELS, OPERANDS, os.path.join(FORESUM, 'compiled', 'tape.cpp'), os.path.join(FORESUM, 'einsum_exec.cpp'),
+         os.path.join(os.path.dirname(FORESUM), 'maths', 'tape_simd.cpp'))
 TARGETS = ('tune_routes', 'probe_kernel_cost')
 SCALAR = re.compile(r'^(const\s+)?(std::)?(size_t|u?int(8|16|32|64)_t|int|unsigned|long|bool|float|double)(\s+const)?$')
 
@@ -133,7 +137,7 @@ def shadow(build):
         for sub, _, files in os.walk(os.path.join(ROOT, top)):
             for f in sorted(files):
                 path = os.path.join(sub, f); rel = os.path.relpath(path, ROOT)
-                area = next((a for a in (KERNELS, OPERANDS) if rel.startswith(a + os.sep) and f.endswith(('.cpp', '.hpp'))), None)
+                area = next((a for a in AREAS if (rel == a or rel.startswith(a + os.sep)) and f.endswith(('.cpp', '.hpp'))), None)
                 if area:
                     data = instrument_file(path, key_path(path), sites).encode()
                 else: data = open(path, 'rb').read()

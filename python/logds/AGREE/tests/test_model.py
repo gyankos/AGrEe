@@ -151,3 +151,14 @@ def test_cells_by_values_and_sums_written_as_mathematics():
     assert r['w'].numpy().tolist() == [1, 5]
     assert r['A'].numpy().tolist() == a.tolist()
     np.testing.assert_allclose(r['Y'].numpy(), a @ B @ B.T, rtol=1e-6)
+
+
+def test_sizes_that_are_not_given_come_from_the_tensors():
+    source = "program s:\nin: static X [b,m];\npar: zero W [m,h]\n     zero P [k,h];\ns := X W\ny[b,k] := Σ_h s[b,h] P[k,h]\nout: y\n"
+    m = agree.compile(source, steps=0)                                     # no h, no k: nothing to complain about yet
+    assert m.parameters == {'W': ['m', 'h'], 'P': ['k', 'h']}
+    rng = np.random.default_rng(0)
+    for h, k in ((3, 5), (7, 2)):
+        X, W, P = (rng.standard_normal(s).astype(np.float32) for s in ((4, 6), (6, h), (k, h)))
+        y = m.fit(X=X, W=W, P=P)(X=X)['y'].numpy()
+        np.testing.assert_allclose(y, (X @ W) @ P.T, rtol=1e-5)

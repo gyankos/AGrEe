@@ -12,6 +12,7 @@
 //        probe_kernel_cost outer <nA> <nB> x                   outer_rows: out[i*nB + j] = a[i] * b[j]
 // `array <name> <bytes>` lines on stderr give the REAL allocated size of every array of the case (the check of the footprints derived from the source).
 // The time is the minimum of 9 calls after 2 warm-up calls (the data stay in whatever cache level they fit). Compared with the model in python/.../kernel_descriptors/validate_costs.py.
+#include "../../python/logds/AGREE/train_models/cost_model/kernel_descriptors/machine_sim/portable/probe_image.h"
 #include "logds/AGREE/utilities/aligned.hpp"
 #include "logds/AGREE/computation_graph/operands/intermediate/float_buf.hpp"
 #include <algorithm>
@@ -85,6 +86,7 @@ template <class F> static double min_ns(F f) {
 static std::vector<float, HugeAlloc<float>> rnd(std::size_t n, std::mt19937& g) { std::vector<float, HugeAlloc<float>> v(n); std::uniform_real_distribution<float> u(-1.f, 1.f); for (auto& x : v) x = u(g); return v; }
 
 int main(int argc, char** argv) {
+    if (logds_probe_image()) return 0;
     if (argc < 5) { std::fprintf(stderr, "usage: see the header of probe_kernel_cost.cpp\n"); return 2; }
     if (std::getenv("LOGDS_PROBE_NO_AVX512"))      // trace protocol (as probes.cpp): valgrind emulates AVX2 at most, and the timed run must dispatch to the same target as the traced one
         hwy::SetSupportedTargetsForTest(hwy::SupportedTargets() & ~static_cast<int64_t>(HWY_AVX3 | HWY_AVX3_DL | HWY_AVX3_ZEN4 | HWY_AVX3_SPR));
@@ -200,6 +202,24 @@ int main(int argc, char** argv) {
         emit_array("X", A * B * 4); emit_array("W1", B * C * 4); emit_array("W2", C * D * 4); emit_array("Y", A * D * 4); if (g_sketch_only) return 0;
         const double ns = min_ns([&] { logds::AGREE::dense_fused::simd::chain_tile(A, B, C, D, X.data(), W1.data(), W2.data(), Y.data()); });
         std::printf("chain_tile,%zu,%zu,%zu,%zu,%zu,%.1f,%.0f,%zu\n", A, B, C, D, zp, ns, 2.0 * A * B * C + 2.0 * A * C * D, (A * B + B * C + C * D + A * D) * 4);
+    } else if (k == "sdd") {
+        // ALTERNATIVE SDDMM kernels on IDENTICAL operands (to compare algorithms with each other): sdd <dot|blocked|cells|colsorted> nnz n rows. The pattern is in row order (as a CSR pattern is);
+        // colsorted reads it in B-row order, prepared outside the timed call. The seed is fixed: every variant gets the same numbers.
+        const std::string v = argv[2]; const std::size_t nnz = arg(3), n = arg(4), rows = arg(5);
+        const auto A = rnd(rows * n, g), B = rnd(rows * n, g); std::vector<std::uint64_t> offA(nnz), offB(nnz); std::vector<float> out(nnz);
+        for (std::size_t e = 0; e < nnz; ++e) { offA[e] = (e * rows / nnz) * n; offB[e] = (g() % rows) * n; }
+        if (v == "colsorted") {
+            std::vector<std::pair<std::uint64_t, std::uint64_t>> c(nnz); for (std::size_t e = 0; e < nnz; ++e) c[e] = {offB[e], offA[e]};
+            std::sort(c.begin(), c.end()); for (std::size_t e = 0; e < nnz; ++e) { offB[e] = c[e].first; offA[e] = c[e].second; }
+        }
+        emit_sketch("offA", offA.data(), nnz); emit_sketch("offB", offB.data(), nnz); emit_array("A", A.size() * 4); emit_array("B", B.size() * 4); emit_array("offA", nnz * 8); emit_array("offB", nnz * 8); emit_array("out", nnz * 4); if (g_sketch_only) return 0;
+        namespace K = logds::AGREE::coo::sddmm_simd; double ns = 0;
+        if (v == "dot") ns = min_ns([&] { K::dot_rows(offA.data(), offB.data(), nnz, A.data(), B.data(), n, out.data()); });
+        else if (v == "blocked") ns = min_ns([&] { K::dot_rows_blocked(offA.data(), offB.data(), nnz, A.data(), B.data(), n, out.data()); });
+        else if (v == "colsorted") ns = min_ns([&] { K::dot_rows_blocked(offB.data(), offA.data(), nnz, B.data(), A.data(), n, out.data()); });
+        else if (v == "cells") ns = min_ns([&] { K::dot_cells_vec(offA.data(), offB.data(), nnz, A.data(), B.data(), n, 1, 1, out.data()); });
+        else { std::fprintf(stderr, "unknown sdd variant %s\n", v.c_str()); return 2; }
+        std::printf("sdd,%zu,%zu,%zu,%.1f,%.0f,%zu\n", nnz, n, rows, ns, 2.0 * nnz * n, 2 * rows * n * 4);
     } else if (k == "outer") {
         const std::size_t nA = arg(2), nB = arg(3); const auto ar = rnd(nA, g), br = rnd(nB, g); const std::vector<float> a(ar.begin(), ar.end()), b(br.begin(), br.end()); std::vector<float, HugeAlloc<float>> out(nA * nB);
         emit_array("a", nA * 4); emit_array("b", nB * 4); emit_array("out", nA * nB * 4); if (g_sketch_only) return 0;

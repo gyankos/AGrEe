@@ -41,7 +41,7 @@ std::map<std::string, std::int64_t> dims_of(const J& r) { std::map<std::string, 
 
 J from_program(const std::string& text, const std::map<std::string, std::int64_t>& dims, const ModelConfig* base) {
     std::map<std::string, std::int64_t> sizes = dims; if (base) for (auto& [k, v] : base->axes) sizes.emplace(k, v);
-    lang::Program p = lang::compile(text, sizes); J a; a["diagnostics"] = J::array();
+    lang::Program p = lang::compile(text, sizes, Sizes::WithTheData); J a;      // a size nobody gave stays a name: the tensors give it a["diagnostics"] = J::array();
     for (auto& d : p.diagnostics) a["diagnostics"].push_back(diagnostic(d.line, d.column, d.message, d.node));
     if (p.ok()) {
         if (base) lang::carry_over(*base, *p.config);
@@ -52,7 +52,7 @@ J from_program(const std::string& text, const std::map<std::string, std::int64_t
 }
 J from_model(const std::string& text, bool opened) {
     J a; a["diagnostics"] = J::array(); std::shared_ptr<ModelConfig> c;
-    try { c = ModelConfig::from_yaml(text); }
+    try { c = ModelConfig::from_yaml(text, Sizes::WithTheData); }
     catch (const YAML::Exception& e) { a["diagnostics"].push_back(diagnostic(e.mark.line + 1, std::max(0, e.mark.column), e.msg, "")); a["ok"] = false; return a; }
     catch (const std::exception& e) { a["diagnostics"].push_back(diagnostic(0, 0, e.what(), "")); a["ok"] = false; return a; }
     a["renamed"] = lang::camel_names(*c);
@@ -60,7 +60,7 @@ J from_model(const std::string& text, bool opened) {
     const auto cycle = sort_operations(*c);
     a["model"] = J::parse(c->to_json()); a["yaml"] = c->to_yaml();
     const auto e = lang::to_program(*c); a["program"] = e.source; a["warnings"] = e.warnings;
-    const auto back = lang::compile(e.source, c->axes);                  // where every node is in the text (and what the language itself rejects)
+    const auto back = lang::compile(e.source, c->axes, Sizes::WithTheData);                  // where every node is in the text (and what the language itself rejects)
     a["lines"] = back.lines;
     for (auto& n : cycle) a["diagnostics"].push_back(diagnostic(0, 0, "'" + n + "' is part of a cycle: a cycle is closed by a state (states: and `h[t] := ...` in a loop)", n));
     if (cycle.empty()) for (auto& d : check(*c, back.lines)) a["diagnostics"].push_back(d);
@@ -76,7 +76,7 @@ template <class A> J tensor_json(const Backend<A>& b, const A& v) {
 }
 
 J compiled(const std::string& text) {
-    auto c = ModelConfig::from_yaml(text); J a; std::string err;
+    auto c = ModelConfig::from_yaml(text, Sizes::WithTheData); J a; std::string err;
     if (!dispatch_backend(c->backend, [&]<class B>() {
             using A = typename B::tensor_type; auto b = std::make_shared<B>(); auto builder = std::make_shared<TapeBuilder<A>>(b);
             GraphLoader<A> loader(c, b, builder); auto tape = loader.load(true);
@@ -96,7 +96,7 @@ std::atomic<bool> stop_asked{false};
 // request: train (default true; false = the forward pass only), resume_from (a saved model: its parameters are used), more (continue: `steps` further steps), save_to (the trained model)
 J run(const std::string& text, const J& r) {
     const J id = r.value("id", J());
-    auto c = ModelConfig::from_yaml(text); c->training.progress = false; c->training.jit = true; J a;
+    auto c = ModelConfig::from_yaml(text, Sizes::WithTheData); c->training.progress = false; c->training.jit = true; J a;
     c->training.train = r.value("train", c->training.train);
     if (!c->training.train) drop_unavailable(*c);
     if (r.contains("resume_from")) c->resume = r["resume_from"].get<std::string>();
@@ -160,7 +160,7 @@ J tensor_file(const J& r) {
 J answer(const J& r) {
     const std::string cmd = r.value("cmd", "");
     auto model = [&] { return r.contains("model") ? r["model"].dump() : r.value("text", ""); };
-    if (cmd == "program") { std::shared_ptr<ModelConfig> base; if (r.contains("base") && r["base"].is_object()) base = ModelConfig::from_yaml(r["base"].dump()); return from_program(r.value("text", ""), dims_of(r), base.get()); }
+    if (cmd == "program") { std::shared_ptr<ModelConfig> base; if (r.contains("base") && r["base"].is_object()) base = ModelConfig::from_yaml(r["base"].dump(), Sizes::WithTheData); return from_program(r.value("text", ""), dims_of(r), base.get()); }
     if (cmd == "model" || cmd == "yaml") return from_model(model(), cmd == "yaml");
     if (cmd == "compile") return compiled(model());
     if (cmd == "run") return run(model(), r);
@@ -170,7 +170,7 @@ J answer(const J& r) {
 }
 
 int convert(const std::string& mode, const std::string& file, const std::map<std::string, std::int64_t>& dims) {
-    auto c = lang::load_model(file, dims);
+    auto c = lang::load_model(file, dims, Sizes::WithTheData);
     if (mode == "--to-yaml") { std::cout << c->to_yaml(); return 0; }
     if (mode == "--to-program") { for (auto& [a, b] : lang::camel_names(*c)) std::cerr << a << " -> " << b << "\n"; lang::fold_names(*c); const auto e = lang::to_program(*c); for (auto& w : e.warnings) std::cerr << "warning: " << w << "\n"; std::cout << e.source; return 0; }
     const J d = check(*c, {}); for (auto& x : d) std::cerr << x["node"].get<std::string>() << ": " << x["message"].get<std::string>() << "\n";

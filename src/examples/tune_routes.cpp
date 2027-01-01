@@ -224,6 +224,9 @@ void measure_backward(Loaded& F, const coo::tune::MeasureOptions& mo, coo::tune:
 extern "C" __attribute__((weak)) void logds_counts_reset();
 extern "C" __attribute__((weak)) void logds_counts_dump();
 
+// the region of interest of a traced run (kernel_descriptors/route_trace.py): the instructions between the two calls are the one execution that MeasureOptions::counting brackets
+extern "C" __attribute__((noinline, used)) void logds_roi_begin() { asm volatile("" ::: "memory"); }
+extern "C" __attribute__((noinline, used)) void logds_roi_end() { asm volatile("nop" ::: "memory"); }
 int main(int argc, char** argv) {
     if (argc < 3 && !(argc == 2 && std::string(argv[1]) == "witnesses")) { std::cerr << "usage: see the header of tune_routes.cpp\n"; return 2; }
     const std::string cmd = argv[1];
@@ -467,6 +470,8 @@ int main(int argc, char** argv) {
         // tune_routes calls <cases.jsonl> [--bytes a,b] [--routes a,b] [--mem-bytes N]   every registered algorithm runs ONCE on its witness scaled to each operand size, with LOGDS_CALL_CONTEXT naming the route and case: the call recorder
         //                                                                 (probegen/record.py, linked in as tune_routes_calls) appends which kernels ran and with what sizes. One line per (route, case) here.
         // tune_routes sized <table.csv> [--bytes a,b] [--routes a,b] [--reps 5]   the same cases, timed into a measurement table (a fresh process per case unless --isolate 0)
+        //   --sets 1      one case per distinct witness, and EVERY algorithm that accepts it runs on those same operands (to compare algorithms with each other); --routes then picks the witnesses
+        //   --rep-rows 1  every repetition is its own row (feature rep_idx), for the spread
         namespace R = coo::routes; R::set_param("allow_mirror", 1.0);
         // --mem-bytes: what the cases may take together with the process (detected once by the caller at the start of a campaign); default 60% of what is free now
         std::size_t budget = std::strtoull(opt(argc, argv, "--mem-bytes", "0").c_str(), nullptr, 10);
@@ -476,19 +481,30 @@ int main(int argc, char** argv) {
         const std::vector<std::string> only = split(opt(argc, argv, "--routes"));
         std::ofstream out; coo::tune::Table table; std::string why;
         if (cmd == "calls") out.open(argv[2]); else { std::ifstream e(argv[2]); if (e) table.read_csv(argv[2], &why); }
+        const bool sets = cmd == "sized" && opt(argc, argv, "--sets", "0") == "1";
+        const bool roi = cmd == "sized" && opt(argc, argv, "--roi", "0") == "1";   // mark one execution per route for a tracer
+        std::vector<std::string> algorithms; for (const auto& entry : R::algorithm_entries()) if (std::string(entry.name).rfind("plan.", 0) != 0) algorithms.emplace_back(entry.name);
+        std::set<std::string> witnessed;
         for (const auto& entry : R::algorithm_entries()) {
             const std::string name(entry.name); if (cmd == "sized" && name.rfind("plan.", 0) == 0) continue;   // plans compose the algorithms below: recorded (which kernels a strategy runs), not timed
             if (!only.empty() && !only[0].empty() && std::find(only.begin(), only.end(), name) == only.end()) continue;
             R::Route* r = R::find_route(name); if (!r) continue;
+            if (sets && !witnessed.insert(r->meta.witness_eq + "|" + r->meta.witness_ops + "|" + std::to_string(r->meta.witness_bwd) + std::to_string(r->meta.witness_pattern)).second) continue;
             for (std::size_t bytes : sizes) {
                 double need = 0; auto w = coo::tune::sized_case(name, bytes, budget, &need);
                 if (!w) { if (need > static_cast<double>(budget) && budget) std::cerr << name << " @" << bytes << ": left out, needs about " << static_cast<std::size_t>(need / 1048576) << " MB of " << budget / 1048576 << "\n"; continue; }
                 std::cerr << name << " @" << bytes << "  " << w->tc.equation << "\n";
                 if (cmd == "sized") {
+                    if (sets) w->tc.name = "set." + name + ".b" + std::to_string(bytes);
                     if (table.has_case(w->tc.name)) continue;
-                    coo::tune::MeasureOptions mo; mo.reps = std::atoi(opt(argc, argv, "--reps", "5").c_str()); mo.routes = {name}; mo.stream = r->family == "stream";
+                    coo::tune::MeasureOptions mo; mo.reps = std::atoi(opt(argc, argv, "--reps", "5").c_str()); mo.routes = sets ? algorithms : std::vector<std::string>{name}; mo.stream = sets || r->family == "stream";
+                    mo.rep_rows = opt(argc, argv, "--rep-rows", "0") == "1";
+                    if (roi) mo.counting = [](const std::string& k, bool begin) { if (begin) { std::fprintf(stderr, "roi %s\n", k.c_str()); logds_roi_begin(); } else logds_roi_end(); };
+                    if (roi) {   // the trace holds the whole process: no repetitions and no verification, and --algorithms runs only those (a large case is traced one algorithm at a time)
+                        mo.reps = 0; mo.verify = false; const std::vector<std::string> pick = split(opt(argc, argv, "--algorithms")); if (!pick.empty() && !pick[0].empty()) mo.routes = pick;
+                    }
                     coo::tune::Table one; auto work = [&](const coo::tune::MeasureOptions& m, coo::tune::Table& o) { coo::tune::measure({w->tc}, m, o); };
-                    if (opt(argc, argv, "--isolate", "1") == "1") run_isolated(w->tc.name, mo, work, one, child_limit_gb, std::atof(opt(argc, argv, "--case-timeout", "120").c_str())); else work(mo, one);
+                    if (opt(argc, argv, "--isolate", "1") == "1") run_isolated(w->tc.name, mo, work, one, child_limit_gb, std::atof(opt(argc, argv, "--case-timeout", "120").c_str()) * (sets ? 4 : 1)); else work(mo, one);
                     if (!coo::tune::Table::merge_into_file(argv[2], one.rows, {}, &why)) { std::cerr << why << "\n"; return 1; }
                     continue;
                 }

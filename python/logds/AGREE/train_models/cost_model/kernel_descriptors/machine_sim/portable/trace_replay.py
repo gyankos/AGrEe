@@ -1,24 +1,22 @@
 """Replay of an ORDERED instruction/memory trace of the real probe through hw.py (independent of probecalls.instantiate: the addresses, their order and the issuing instruction (stream id) come from valgrind lackey).
     valgrind --tool=lackey --trace-mem=yes --log-file=lk.out probe_machine arrays <kernel> <n> 0 1
-    trace_replay.py lk.out <loop_lo> <loop_hi> <ops-per-iteration json> machine_constants.json
-loop_lo/hi: the loop's instruction addresses relative to the binary (objdump) -> the run-time base is found from the trace. Events outside the loop are dropped (a probe's warm-up and timing code are not the kernel)."""
-import sys, json, collections
+    trace_replay.py lk.out probe_machine <ops-per-iteration json> machine_constants.json
+The kernel loop is found from the trace itself; the probe says where valgrind loaded it. Events outside the loop are dropped (a probe's warm-up and timing code are not the kernel)."""
+import collections, json, os, re, subprocess, sys
 sys.path.insert(0, '.'); sys.path.insert(0, '..'); sys.path.insert(0, '../..')
 
-EXE_REGION = 0x3000000                       # valgrind maps a PIE executable low (0x108000) and ld.so / libc far above it: libc's hot loops (memset...) must not be taken for the kernel
+def probe_image(probe):
+    """(load bias, lowest, end) of the probe as it runs under the valgrind in use, told by the probe itself (probe_image.h). bias: what to add to an address from nm / objdump;
+    [lowest, end): the addresses of its own code, to tell it from libc's and ld.so's"""
+    r = subprocess.run(['valgrind', '-q', '--tool=none', probe], capture_output=True, text=True, errors='replace', env={**os.environ, 'LOGDS_PROBE_IMAGE': '1'}, timeout=600)
+    m = re.search(r'^probe_image ([0-9a-f]+) ([0-9a-f]+) ([0-9a-f]+)$', r.stdout, re.M)
+    if not m: raise RuntimeError(f'{probe} did not say where it was loaded under valgrind (exit {r.returncode}): rebuild the probes (mise run build:hw). {r.stderr[-300:]}')
+    return tuple(int(x, 16) for x in m.groups())
 
-def find_base(path, lo, hi):
-    """run-time load base of the executable from a SMALL trace file: the most executed instruction of the window [lo, hi] is in the kernel loop; the load base is page aligned"""
-    cnt = collections.Counter(int(l[3:].split(',')[0], 16) for l in open(path) if l[0] == 'I')
-    win = [p for p in cnt if p < EXE_REGION and (lo <= (p & 0xFFF) + (lo & ~0xFFF) <= hi or lo <= (p & 0xFFF) + (lo & ~0xFFF) + 0x1000 <= hi)]
-    if not win: return None
-    hot = max(win, key=lambda p: cnt[p]); f = next(c for c in ((hot & 0xFFF) + (lo & ~0xFFF) + d for d in (0, 0x1000, -0x1000)) if lo <= c <= hi); return hot - f
-
-def find_loop(path_or_lines, min_iterations=32, in_exe=None):
+def find_loop(path_or_lines, in_exe, min_iterations=32):
     """(lo, hi, report) absolute addresses of the kernel loop, found WITHOUT symbols (the compiler, the build and the dispatch target may differ): the instructions of the executable that issue memory accesses and run the most often
     (the loop body executes as often as the loop iterates; initialisation runs once per element group). `path_or_lines`: a lackey trace file or an iterable of normalised lines ('I  pc,size' / ' L addr,size' / ' S addr,size');
-    in_exe(pc): True for the probe's own code (default: below EXE_REGION, where valgrind maps a PIE executable; libc lives far above). report = text for the diagnostic when nothing is found."""
-    in_exe = in_exe or (lambda p: p < EXE_REGION)
+    in_exe(pc): True for the probe's own code (from probe_image, or DynamoRIO's module list). report = text for the diagnostic when nothing is found."""
     cnt = collections.Counter(); mem = set(); pc = None; lines = 0
     for ln in (open(path_or_lines) if isinstance(path_or_lines, str) else path_or_lines):
         lines += 1
@@ -62,9 +60,10 @@ def parse_stream(lines, lo_a, hi_a, cap=600000):
     if cur: its.append(cur)
     return its
 
-def parse(path, lo, hi):
-    """the same from a trace file (small traces)"""
-    a, b, _ = find_loop(path)
+def parse(path, probe):
+    """the same from a lackey trace file of `probe` (small traces)"""
+    _, low, end = probe_image(probe)
+    a, b, _ = find_loop(path, lambda p: low <= p < end)
     return [] if a is None else parse_stream(open(path), a, b)
 
 def replay(its, ops, constants, cap=300000, warm=False, **override):
@@ -79,5 +78,5 @@ def replay(its, ops, constants, cap=300000, warm=False, **override):
     return hp, hp.run_loop(out, warm=warm)
 
 if __name__ == '__main__':
-    path, lo, hi, ops, consts = sys.argv[1], int(sys.argv[2], 16), int(sys.argv[3], 16), json.loads(sys.argv[4]), sys.argv[5]
-    its = parse(path, lo, hi); hp, c = replay(its, ops, consts); print('replay ns per 1024 elements', round(hp.cycles_to_ns(c) * 32, 1), '(32 iterations)'); print('iterations', len(its), 'accesses/iteration', collections.Counter(len(i) for i in its).most_common(3), 'first', [hex(a) for _, a, _, _ in its[0]] if its else None)
+    path, probe, ops, consts = sys.argv[1], sys.argv[2], json.loads(sys.argv[3]), sys.argv[4]
+    its = parse(path, probe); hp, c = replay(its, ops, consts); print('replay ns per 1024 elements', round(hp.cycles_to_ns(c) * 32, 1), '(32 iterations)'); print('iterations', len(its), 'accesses/iteration', collections.Counter(len(i) for i in its).most_common(3), 'first', [hex(a) for _, a, _, _ in its[0]] if its else None)

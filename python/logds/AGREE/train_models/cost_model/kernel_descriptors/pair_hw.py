@@ -55,6 +55,7 @@ def random_runs(kernel, a):
     """a property of the DATA of a probe case (probe_kernel_cost's generators), not of the source: which arrays are read in contiguous runs that start at random rows -> {array: elements per run}"""
     if kernel == 'dot_rows': return dict(B=a[1], **({'A': a[1]} if len(a) > 3 and a[3] == 1 else {}))
     if kernel == 'dot_blocked': return dict(B=a[1])
+    if kernel == 'sdd': return dict(B=a[2])          # arguments: variant nnz n rows
     if kernel == 'csc': return dict(G=a[2], **({'val': 1} if len(a) > 4 and a[4] == 1 else {}))
     if kernel == 'axpy': return dict(G=a[1], W=a[1])
     return {}

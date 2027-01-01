@@ -174,7 +174,7 @@ run = [
 ]
 
 # ---- hardware fitting experiments (Linux, x86-64); results in HW_OUT, one archive per run ----
-# LOGDS_TRACE_DIR=/folder/on/another/disk  where "converge" writes its temporary DynamoRIO traces (one case at a time, up to about 12 GB; default: the results folder)
+# LOGDS_TRACE_DIR=/folder/on/another/disk  where every stage writes its temporary files and DynamoRIO traces (one case at a time, up to about 12 GB; default: the results folder; must exist)
 # Their own build, BUILD-hw, without -xHost / -march=native: the kernels then pick their vector width at run time, which the AVX2 traces of "converge" need (valgrind executes no AVX-512).
 [tasks."deps-hw"]
 env = { UV_PYTHON = "{{config_root}}/.venv" }   # into .venv: the global UV_PYTHON names mise's own interpreter, which the tasks do not run
@@ -203,7 +203,7 @@ fi
 """
 
 [tasks.hw]
-description = "Run the hardware fitting experiments: mise run hw [calibrate] [validate] [routes] [pair] [adapt] [cachecheck] [converge]  (HW_QUICK=1 for a short check)"
+description = "Run the hardware fitting experiments: mise run hw [calibrate] [validate] [routes] [pair] [adapt] [cachecheck] [converge] [order]  (HW_QUICK=1 for a short check)"
 depends = ["deps-hw", "build:hw", "build:dynamorio"]
 # timings are always taken with the core isolated (SHIELD) and at the performance governor (GOVERNOR); these win over the shell's variables
 env = { BUILD_DIR = "BUILD-hw", SHIELD = "1", GOVERNOR = "1" }

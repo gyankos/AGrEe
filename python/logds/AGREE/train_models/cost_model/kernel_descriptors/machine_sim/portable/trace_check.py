@@ -45,7 +45,7 @@ def main():
         """(normalised trace lines of the probe, in_exe predicate, module base or None); nothing large is kept on disk (the offline trace is deleted on exit)"""
         if tracer == 'valgrind':
             pr = subprocess.Popen(['valgrind', '--tool=lackey', '--trace-mem=yes', '--log-fd=1', a.probe, 'arrays', str(k), str(n), '0', '1'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=tenv)
-            try: yield pr.stdout, None, 0, pr
+            try: yield pr.stdout, (lambda p: low <= p < end), bias, pr
             finally: pr.kill(); pr.wait()
         else:
             with tempfile.TemporaryDirectory() as d:
@@ -59,10 +59,11 @@ def main():
                 pr = subprocess.Popen([drrun, '-t', 'drcachesim', '-indir', dirs[0], '-simulator_type', 'view'] + (['-exit_after_records', str(cap_records)] if cap_records else []), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)      # the view tool writes to stderr: one pipe, read by the consumer
                 try: yield T.dynamorio_lines(pr.stdout), (lambda p: any(s <= p < e for s, e in mods)), base, pr
                 finally: pr.kill(); pr.wait()
+    if tracer == 'valgrind': bias, low, end = T.probe_image(a.probe)
     diag = []; loops = {}
     for k in sorted({c[0] for c in cases}):                                                                                 # the kernel loop of each kernel (no symbols needed): from a SMALL trace of the same probe, as an offset from the executable's base
         with traced(k, 65536, 0) as (lines, in_exe, base, pr):
-            lo, hi, rep = T.find_loop(lines, in_exe=in_exe)
+            lo, hi, rep = T.find_loop(lines, in_exe)
         err = '' if tracer == 'dynamorio' else (getattr(pr, 'stderr', '') if isinstance(getattr(pr, 'stderr', ''), str) else '')
         diag.append(f'[{tracer}] kernel {k}: rc={pr.returncode}; {rep}; stderr tail: {str(err)[-300:]!r}'); loops[k] = (None, None) if lo is None else (lo - base, hi - base)
     diag.insert(0, VERSION); open(os.path.splitext(a.out)[0] + '_diag.txt', 'w').write('\n'.join(diag) + '\n')

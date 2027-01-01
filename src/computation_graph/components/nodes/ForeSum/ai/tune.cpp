@@ -10,6 +10,7 @@
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/routes/algorithms.hpp"
 #include "logds/AGREE/computation_graph/components/nodes/ForeSum/sparse_dispatch.hpp"
 #include <chrono>
+#include <cstdlib>
 #include <cmath>
 #include <limits>
 #include <cstdio>
@@ -102,7 +103,8 @@ double mean_rel_err(const Design& D, const std::vector<int>& cols, const std::ve
 }  // namespace
 
 double cycles_per_ms() {   // clock ticks per millisecond of the core this process runs on: a chain of 3e8 dependent additions (one cycle each)
-    static const double v = [] { std::uint64_t x = 0; const auto a = clk::now(); for (std::uint64_t i = 0; i < 300000000ull; ++i) { x += 1; asm volatile("" : "+r"(x)); } const double ms = ms_since(a); return x > 0 && ms > 0 ? 3e8 / ms : 3e6; }();
+    static const double v = [] { if (const char* k = std::getenv("LOGDS_CYCLES_PER_MS")) return std::atof(k);   // a traced run (route_trace.py): the loop below would be most of the trace
+        std::uint64_t x = 0; const auto a = clk::now(); for (std::uint64_t i = 0; i < 300000000ull; ++i) { x += 1; asm volatile("" : "+r"(x)); } const double ms = ms_since(a); return x > 0 && ms > 0 ? 3e8 / ms : 3e6; }();
     return v;
 }
 bool algorithm_dependent(const std::string& n) {

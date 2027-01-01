@@ -1,0 +1,163 @@
+"""hw.py's time for a ROUTE: one execution of every algorithm of a set, traced out of the real binary with DynamoRIO and replayed in the simulator. The tensors are those the
+timing run used (tune_routes sized --sets 1 builds them from fixed seeds), and whatever the route executes is in the trace - Highway kernels, the route's own set-up code and
+library calls (MKL) alike - because the region is delimited by two marker functions (tune_routes --roi 1), not by which symbols the instructions belong to.
+"""
+import bisect, collections, glob, os, random, re, shutil, subprocess, tempfile, zipfile
+
+import numpy as np
+import converge as C
+
+SEEDS = 5                               # simulated repetitions: one random page-frame assignment each (what changes between two processes on the machine)
+GAP = 4096                              # traced addresses closer than this are disassembled in one objdump call
+ONE_THREAD = dict(OMP_NUM_THREADS='1', MKL_NUM_THREADS='1', MKL_THREADING_LAYER='SEQUENTIAL', OPENBLAS_NUM_THREADS='1',
+                  LOGDS_CYCLES_PER_MS='3e6')      # the last: tune_routes' clock estimate, a loop of 10^9 instructions that would be most of every trace
+
+
+def _symbol(binary, name):
+    for l in subprocess.run(['nm', '--defined-only', binary], capture_output=True, text=True, check=True).stdout.splitlines():
+        p = l.split()
+        if len(p) == 3 and p[2] == name: return int(p[0], 16)
+    raise RuntimeError(f'{binary} has no symbol {name}: rebuild it (mise run build:hw)')
+
+
+def _modules(log):
+    """drmemtrace's modules.log -> [(start, end, path)] of every mapped file"""
+    out = []
+    for ln in open(log, errors='replace'):
+        p = [x.strip() for x in ln.split(',')]
+        if len(p) > 8 and p[2].startswith('0x'): out.append((int(p[2], 16), int(p[3], 16), p[-1]))
+    return sorted(out)
+
+
+RECORD = np.dtype([('type', '<u2'), ('size', '<u2'), ('addr', '<u8')])        # drmemtrace's trace_entry_t
+KINDS = np.zeros(1 << 16, 'U1')
+for t in C.DR_INSTR: KINDS[t] = 'I'
+for t, k in C.DR_DATA.items(): KINDS[t] = k
+
+
+def _blocks(zipped):
+    """the instruction and data records of one converted thread trace, as arrays. Most of a trace is the program around the regions: it is searched for markers, never turned into objects"""
+    wanted = KINDS != ''
+    with zipfile.ZipFile(zipped) as z:
+        for name in sorted(z.namelist()):
+            with z.open(name) as f:
+                while block := f.read(12 << 18):
+                    r = np.frombuffer(block, RECORD)
+                    yield r[wanted[r['type']]]
+
+
+def _regions(zipped, begin, end):
+    """one iterator of record arrays per marked region, read as the trace is: a region of a large case is gigabytes of records and is never held whole. Each must be used up
+    before the next is asked for"""
+    blocks = _blocks(zipped); rest = None      # what of the current block is still to be searched
+
+    def next_block():
+        nonlocal rest
+        if rest is None or not len(rest): rest = next(blocks, None)
+        return rest
+
+    def upto(marker):
+        """the position of the first fetch of `marker` in the current block, None when it is not in it"""
+        at = np.flatnonzero((rest['addr'] == marker) & (KINDS[rest['type']] == 'I'))
+        return at[0] if len(at) else None
+
+    def inside():
+        nonlocal rest
+        while next_block() is not None:
+            k = upto(end)
+            if k is None: part, rest = rest, None; yield part
+            else: part, rest = rest[:k], rest[k + 1:]; yield part; return
+    while next_block() is not None:
+        k = upto(begin)
+        if k is None: rest = None; continue
+        rest = rest[k:]
+        region = inside()
+        yield region
+        for _ in region: pass
+
+
+def _tuples(region):
+    for r in region: yield from zip(KINDS[r['type']].tolist(), r['addr'].tolist(), r['size'].tolist())
+
+
+def _disassemble(path, vaddrs, ins, bases):
+    """fills ins[absolute address] for the traced instructions of one mapped file"""
+    base = bases[path]; want = sorted(a - base for a in vaddrs); spans = []
+    for v in want:
+        if spans and v - spans[-1][1] <= GAP: spans[-1][1] = v
+        else: spans.append([v, v])
+    wanted = set(want)
+
+    def read(lo, hi):
+        text = subprocess.run(['objdump', '-d', '--no-show-raw-insn', f'--start-address={lo:#x}', f'--stop-address={hi + 16:#x}', path], capture_output=True, text=True).stdout
+        for l in text.splitlines():
+            m = re.match(r'\s*([0-9a-f]+):\s+(\S+)\s*(.*)', l)
+            if m and (v := int(m[1], 16)) in wanted: ins[base + v] = C.classify(m[2], m[3]); wanted.discard(v)
+    for lo, hi in spans: read(lo, hi)
+    for v in sorted(wanted)[:2000]: read(v, v)      # the disassembly of a span can fall out of step in padding: these from their own address
+
+
+def record(tune_routes, drrun, witness, bytes_, folder, extra=()):
+    """runs the set of `witness` at `bytes_` once under DynamoRIO -> (trace directory, [case|route|want] in the order of the marked regions)"""
+    argv = [tune_routes, 'sized', os.path.join(folder, 'table.csv'), '--sets', '1', '--roi', '1', '--reps', '1', '--isolate', '0', '--bytes', str(bytes_), '--routes', witness, *extra]
+    fixed = ['setarch', os.uname().machine, '-R'] if shutil.which('setarch') and subprocess.run(['setarch', os.uname().machine, '-R', 'true'], capture_output=True).returncode == 0 else []
+    run = subprocess.run([*fixed, drrun, '-t', 'drmemtrace', '-offline', '-outdir', folder, '--', *argv], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env={**os.environ, **ONE_THREAD})
+    dirs = glob.glob(os.path.join(folder, 'drmemtrace.*.dir'))
+    keys = [l[4:] for l in run.stderr.splitlines() if l.startswith('roi ')]
+    if run.returncode or not dirs: raise RuntimeError(f'DynamoRIO: exit {run.returncode}: {run.stderr[-300:]}')
+    run = subprocess.run([drrun, '-t', 'drmemtrace', '-indir', dirs[0], '-tool', 'basic_counts'], capture_output=True, text=True)
+    if run.returncode: raise RuntimeError(f'DynamoRIO conversion: exit {run.returncode}: {run.stderr[-300:]}')
+    for f in glob.glob(os.path.join(dirs[0], 'raw', '*.raw*')): os.remove(f)      # converted: the raw records are as large again
+    return dirs[0], keys
+
+
+def trace_set(tune_routes, drrun, witness, bytes_, width, cap, extra=()):
+    """-> {case|route|want: dict(replay, warm, chunks, instructions, unclassified)}: one execution of every algorithm of the set"""
+    tune_routes = os.path.realpath(tune_routes)
+    with tempfile.TemporaryDirectory(dir=os.environ.get('LOGDS_TRACE_DIR') or None) as d:
+        folder, keys = record(tune_routes, drrun, witness, bytes_, d, extra)
+        if not keys: return {}
+        mods = _modules(os.path.join(folder, 'raw', 'modules.log')); bases = {}
+        for lo, _, path in mods: bases[path] = min(lo, bases.get(path, lo))
+        if tune_routes not in bases: raise RuntimeError('DynamoRIO: tune_routes is not in the module list of its own trace')
+        begin, end = (bases[tune_routes] + _symbol(tune_routes, n) for n in ('logds_roi_begin', 'logds_roi_end'))
+        zipped = sorted(glob.glob(os.path.join(folder, 'trace', '*.trace.zip')), key=os.path.getsize, reverse=True)
+        if not zipped: raise RuntimeError('DynamoRIO: no thread trace')
+        # first pass: which instructions the regions execute, so that only those are disassembled
+        used = set(); found = 0
+        for region in _regions(zipped[0], begin, end):
+            found += 1
+            for r in region: used.update(np.unique(r['addr'][KINDS[r['type']] == 'I']).tolist())
+        if found != len(keys): raise RuntimeError(f'{witness} @{bytes_}: {len(keys)} executions announced, {found} found in the main thread\'s trace')
+        starts = [m[0] for m in mods]; per = collections.defaultdict(list)
+        for a in used:
+            k = bisect.bisect_right(starts, a) - 1
+            if k >= 0 and a < mods[k][1] and os.path.isfile(mods[k][2]): per[mods[k][2]].append(a)
+        ins = {}
+        for path, addresses in per.items(): _disassemble(path, addresses, ins, bases)
+        out = {}
+        for key, region in zip(keys, _regions(zipped[0], begin, end)):
+            unknown = [0, 0]
+
+            def select(a):
+                unknown[0] += 1; unknown[1] += a not in ins
+                return a
+            got = C.window_call(_tuples(region), select, ins, width, cap)
+            if got is None: continue
+            segments, lines, n, _ = got
+            replay = [(C.pack_lines(before), C.chunks(items, ins)) for before, items in segments]
+            timed = sum(len(items) for _, items in segments)
+            out[key] = dict(replay=replay, warm=C.pack_lines(lines), chunks=n / timed * sum(len(its) for _, its in replay), instructions=n, unclassified=unknown[1] / max(1, unknown[0]), threads=len(zipped))
+        return out
+
+
+def replay(case, constants, seeds=SEEDS):
+    """-> simulated ns of the traced call, once per page-frame assignment"""
+    out = []
+    for seed in range(seeds):
+        hp = C.bm.platform_from_constants(constants)[0]; hp.os_mm._rng = random.Random(seed)
+        cycles = 0.0; timed = 0; warm = [case['warm']]
+        for before, its in case['replay']:
+            cycles += hp.run_loop(its, warm=True, warmup=C.warm_iterations(*warm, before)) * len(its); timed += len(its); warm = []
+        out.append(hp.cycles_to_ns(cycles / timed) * case['chunks'])
+    return out
