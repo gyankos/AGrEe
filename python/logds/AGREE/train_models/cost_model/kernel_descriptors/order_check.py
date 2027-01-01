@@ -17,8 +17,8 @@ import route_trace as RT
 
 ALONE_BYTES = 8388608       # from this size on, each algorithm of a set is traced in a process of its own (a trace holds the whole process: tens of GB for a set)
 ITERS = 4000                # iterations sampled per simulation of a program (on these kernels 2000 and 16000 differ by at most 4 %, and cost 0.6-20 s)
-LARGE_BYTES = 67108864      # the first timed size beyond the last-level cache: traced for the sets LOGDS_SIM_LARGE names
-SIM_BYTES = (32768, 524288, 8388608)      # what is traced by default; a 64 MB case costs 15 min per algorithm: LOGDS_SIM_BYTES or --sim-bytes adds it
+SIM_BYTES = (32768, 524288, 8388608, 67108864)      # what is traced; the last lies beyond the last-level cache and costs 15 min per algorithm. LOGDS_SIM_BYTES or --sim-bytes narrows it
+WIDTH_BYTES = SIM_BYTES[2]      # the sets made at other inner-loop widths are traced up to here: the width question is about the loops, not about memory
 
 
 def route_times(path):
@@ -162,10 +162,9 @@ def main():
     asked = a.sim_bytes or os.environ.get('LOGDS_SIM_BYTES')
     wanted = {int(x) for x in asked.split(',')} if asked else set(SIM_BYTES[:2] if a.quick else SIM_BYTES)
     todo, untraced = [], []
-    large = set(filter(None, os.environ.get('LOGDS_SIM_LARGE', '').split(',')))      # sets also traced beyond the last-level cache, by name
     for case in sorted(cases):
         witness, size = case[len('set.'):].rsplit('.b', 1)
-        (todo if int(size) in wanted or (int(size) == LARGE_BYTES and witness in large) else untraced).append((witness, int(size), case))
+        (todo if int(size) in wanted and (asked or not split_width(witness)[1] or int(size) <= WIDTH_BYTES) else untraced).append((witness, int(size), case))
     work = [(case, w, b, only, sorted(cases[case]), a.tune, drrun, vb, a.constants, cache) for w, b, case in todo for only in (sorted(cases[case]) if b >= ALONE_BYTES else [''])]
     got = {}
     for done, (case, traced, error) in enumerate(traced_all(pool, work, jobs), 1):

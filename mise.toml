@@ -45,7 +45,7 @@ HW_QUICK = "{{ env.HW_QUICK | default(value='0') }}"
 # Route sets (stages "routes" and "order"):
 #   LOGDS_SET_REPS    repetitions of every algorithm of a set (15)
 #   LOGDS_SET_WIDTHS  inner-loop widths the sets are made at (0,16,64; 0 = the witness's own, 6 or 8)
-#   LOGDS_SIM_LARGE   sets also traced at 64 MB, beyond the last-level cache, by witness name, comma separated; about 15 min per algorithm
+#   LOGDS_SIM_BYTES   sizes "order" replays (32768,524288,8388608,67108864); leaving out the last saves most of the time of that stage
 
 # system packages: mise bootstrap packages apply
 [bootstrap.packages]
