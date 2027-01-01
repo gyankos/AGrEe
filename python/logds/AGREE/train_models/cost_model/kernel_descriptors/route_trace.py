@@ -124,12 +124,74 @@ def record(tune_routes, drrun, witness, bytes_, folder, extra=()):
     return out
 
 
+DRAWS = 3                   # extra samplings of a sampled call, each with its windows placed at random
+FULL = 2_000_000            # calls of at most this many instructions are also simulated whole (LOGDS_SIM_FULL)
+
+
+def extra_windows(n):
+    """the samplings added beside the evenly spaced one for a call of `n` instructions -> {name: window numbers}; empty when the evenly spaced windows are already the whole call.
+    'random0..': as many windows as the evenly spaced sampling keeps, one at a random place in each of that many equal stretches (a kernel whose work repeats with the spacing is
+    otherwise met at the same point every time). 'full': every window, for the calls small enough"""
+    size = C.WINDOW * C.CHUNK; total = (n + size - 1) // size
+    if total <= C.WINDOWS: return {}
+    every, kept = 1, 0                                   # window_call's own rule, on the window numbers alone
+    for w in range(total):
+        if kept >= C.WINDOWS: every *= 2; kept = len(range(0, w, every))
+        if w % every == 0: kept += 1
+    out = {}
+    for d in range(DRAWS):
+        rng = random.Random(1000 + d)
+        out[f'random{d}'] = [rng.randrange(i * total // kept, (i + 1) * total // kept) for i in range(kept)]      # total > kept: no stretch is empty
+    if n <= int(os.environ.get('LOGDS_SIM_FULL') or FULL): out['full'] = range(total)
+    return out
+
+
+def windows_of(events, plans, width, cap):
+    """one pass over a call -> {name: [(lines touched since the previous segment, timed instructions)]} for several window choices at once, as window_call builds one"""
+    want = set().union(*plans.values()); size = C.WINDOW * C.CHUNK
+    seen = []; gap = collections.OrderedDict(); n = 0; window = -1; part = None; cur = None
+    for kind, a, sz in events:
+        if kind == 'I':
+            cur = []
+            if n % size == 0:
+                window += 1; part = None
+                if window in want: part = []; seen.append((window, gap, part)); gap = collections.OrderedDict()
+            n += 1
+            if part is not None: part.append((a, cur))
+        elif cur is not None:
+            C.add_access(cur, kind, a, sz, width)
+            if part is None:
+                for line in range(a // C.LINE, (a + sz - 1) // C.LINE + 1): C.touch(gap, line, kind != 'L', cap)
+    out = {}
+    for name, pick in plans.items():
+        pick = set(pick); segments = []; carry = collections.OrderedDict()
+        for i, before, items in seen:
+            C.merge_lines(carry, before, cap)
+            if i not in pick: C.merge_lines(carry, C.window_lines(items), cap); continue
+            if segments and not carry: segments[-1][1].extend(items)
+            else: segments.append((carry if segments or i else collections.OrderedDict(), list(items)))
+            carry = collections.OrderedDict()
+        out[name] = segments
+    return out
+
+
+def _sampling(segments, n, ins):
+    """segments of one window choice -> the replay and the number of chunks of the whole call it stands for"""
+    replay = [(C.pack_lines(before), C.chunks(items, ins)) for before, items in segments]
+    timed = sum(len(items) for _, items in segments)
+    return dict(replay=replay, chunks=n / timed * sum(len(its) for _, its in replay))
+
+
 def trace_set(tune_routes, drrun, witness, bytes_, width, cap, extra=()):
     """-> {case|route|want: dict(replay, warm, chunks, instructions, unclassified)}: one execution of every algorithm of the set"""
     tune_routes = os.path.realpath(tune_routes)
     out = {}
+    built = lambda: [(os.stat(f).st_size, os.stat(f).st_mtime_ns) for f in (tune_routes, twin(tune_routes)) if f]
+    before = built()
     with tempfile.TemporaryDirectory(dir=os.environ.get('LOGDS_TRACE_DIR') or None) as d:
         for program, folder, keys in record(tune_routes, drrun, witness, bytes_, d, extra):
+            # the markers are looked up in the program as it is now: one rebuilt since the trace was taken has them elsewhere, and the regions found would be nonsense
+            if built() != before: raise RuntimeError(f'{witness} @{bytes_}: tune_routes was rebuilt while it was being traced: run again')
             out.update(_replay_input(program, folder, keys, f'{witness} @{bytes_}', width, cap))
             shutil.rmtree(folder, ignore_errors=True)
     return out
@@ -156,18 +218,20 @@ def _replay_input(program, folder, keys, what, width, cap):
     ins = {}
     for path, addresses in per.items(): _disassemble(path, addresses, ins, bases)
     out = {}
-    for key, region in zip(keys, _regions(zipped[0], begin, end)):
+    for key, region, again in zip(keys, _regions(zipped[0], begin, end), _regions(zipped[0], begin, end)):
         unknown = [0, 0]
 
         def select(a):
             unknown[0] += 1; unknown[1] += a not in ins
             return a
         got = C.window_call(_tuples(region), select, ins, width, cap)
+        plans = extra_windows(got[2]) if got is not None else {}
+        more = windows_of(_tuples(again), plans, width, cap) if plans else {}
+        for _ in again: pass                              # a region must be read to its end before the next one
         if got is None: continue
         segments, lines, n, _ = got
-        replay = [(C.pack_lines(before), C.chunks(items, ins)) for before, items in segments]
-        timed = sum(len(items) for _, items in segments)
-        out[key] = dict(replay=replay, warm=C.pack_lines(lines), chunks=n / timed * sum(len(its) for _, its in replay), instructions=n, unclassified=unknown[1] / max(1, unknown[0]), threads=len(zipped))
+        out[key] = dict(**_sampling(segments, n, ins), warm=C.pack_lines(lines), instructions=n, unclassified=unknown[1] / max(1, unknown[0]), threads=len(zipped),
+                        more={name: _sampling(s, n, ins) for name, s in more.items()}, whole=not plans)
     return out
 
 

@@ -49,6 +49,22 @@ def judge_set(name, shape, measured, sims):
                 measured_preference=cpo.show_final(m), simulated_preference=cpo.show_final(s), refused=m['refused'], not_simulated=sorted(set(measured) - set(sims)), too_few_repetitions=few, compare=diff)
 
 
+# what is judged beside the evenly spaced sampling (which stays the main result): the same pairs with the simulated values replaced
+RANDOM, WHOLE = 'evenly spaced and random windows', 'whole call where small'
+ALSO = {RANDOM: lambda spaced, more: spaced + more['random'], WHOLE: lambda spaced, more: more['full'] or spaced}
+
+
+def judge_also(name, shape, measured, traced):
+    """-> {sampling: its orders and comparison}; 'sampled_only' names the algorithms too large to be simulated whole"""
+    out = {}
+    for label, pick in ALSO.items():
+        r = judge_set(name, shape, measured, {a: pick(v[0], v[4]) for a, v in traced.items()})
+        if not r: continue
+        out[label] = {k: r[k] for k in ('simulated_ms', 'simulated_spread_ms', 'simulated_order', 'simulated_cpo', 'simulated_preference', 'compare')}
+        if label == WHOLE: out[label]['sampled_only'] = sorted(a for a in r['simulated_ms'] if not traced[a][4]['full'])
+    return out
+
+
 def show(r):
     print(f"{r['set']} {r['shape']}\n  measured   {r['measured_order']}\n  simulated  {r['simulated_order']}\n  " + ', '.join(f'{len(v)} {k}' for k, v in r['compare'].items() if v)
           + (f"\n  not simulated: {', '.join(r['not_simulated'])}" if r['not_simulated'] else ''), flush=True)
@@ -81,7 +97,14 @@ def route_job(job):
     name, width = split_width(witness)
     try:
         cases = RT.trace_set(tune, drrun, name, size, vb, C.lines_cap(constants), (*(('--widths', width) if width else ()), *(('--algorithms', only) if only else ())))
-        got = {k.split('|')[1]: ([ns / 1e6 for ns in RT.replay(c, constants)], c['instructions'], c['unclassified'], c['threads']) for k, c in cases.items() if k.endswith('|any')}
+        ms = lambda c: [ns / 1e6 for ns in RT.replay(c, constants)]
+        got = {}
+        for k, c in cases.items():
+            if not k.endswith('|any'): continue
+            spaced = ms(c); more = c['more']
+            full = spaced if c['whole'] else ms(dict(more['full'], warm=c['warm'])) if 'full' in more else None
+            random_ = [x for name in sorted(more) if name.startswith('random') for x in ms(dict(more[name], warm=c['warm']))]
+            got[k.split('|')[1]] = (spaced, c['instructions'], c['unclassified'], c['threads'], dict(full=full, random=random_))
         json.dump(got, open(kept + '.tmp', 'w')); os.replace(kept + '.tmp', kept)
         return case, got, None
     except (RuntimeError, OSError, MemoryError) as e:
@@ -174,7 +197,8 @@ def main():
         traced = got.get(case, {})
         r = judge_set(witness, f'{size} bytes', cases[case], {k: v[0] for k, v in traced.items()})
         if not r: failed.append(dict(set=case, error=f'fewer than two algorithms with 3 repetitions and a trace ({len(traced)} traced)')); continue
-        r.update(kind='routes', instructions={k: v[1] for k, v in traced.items()}, unclassified={k: v[2] for k, v in traced.items()}, threads={k: v[3] for k, v in traced.items()})
+        r.update(kind='routes', instructions={k: v[1] for k, v in traced.items()}, unclassified={k: v[2] for k, v in traced.items()}, threads={k: v[3] for k, v in traced.items()},
+                 also=judge_also(witness, f'{size} bytes', cases[case], traced))
         results.append(r); show(r)
     covered = sorted({x for r in results if r['kind'] == 'routes' for x in r['measured_ms']})
     uncovered = sorted({route for _, route in routes} - set(covered))
@@ -185,16 +209,25 @@ def main():
     md += [f"| {total[c]} | {totals['kernels'][c]} | {totals['routes'][c]} | {c} |" for c in total]
     md += ['', f'Route algorithms measured: {len({x for _, x in routes})}; compared with a simulation: {len(covered)}.' + (f" Never compared: {', '.join(uncovered)}." if uncovered else '')]
     if untraced: md += [f"Sizes not traced (--sim-bytes {','.join(map(str, sorted(wanted)))}): {', '.join(c for _, _, c in untraced)}."]
+    also_totals = {label: {c: sum(len(r['also'][label]['compare'][c]) for r in results if label in r.get('also', {})) for c in cpo.CATEGORIES} for label in ALSO}
+    md += ['', '## Route sets under the other samplings', '', f'| evenly spaced | {RANDOM} | {WHOLE} | verdict |', '|---:|---:|---:|---|']
+    md += [f"| {totals['routes'][c]} | {also_totals[RANDOM][c]} | {also_totals[WHOLE][c]} | {c} |" for c in cpo.CATEGORIES]
+    apart = [(r['set'], r['shape'], a, cpo.stats(v)[0], cpo.stats(r['also'][WHOLE]['simulated_ms'][a])[0]) for r in results if WHOLE in r.get('also', {})
+             for a, v in r['simulated_ms'].items() if a not in r['also'][WHOLE]['sampled_only']]
+    off = [x for x in apart if abs(x[3] / x[4] - 1) > 0.25]
+    md += ['', f'Evenly spaced windows against the whole call: {len(off)} of {len(apart)} simulated times are more than 25% apart.'] + [f'- {s} {h}: {a} {v:.4g} ms, whole {w:.4g} ms' for s, h, a, v, w in off]
     if failed: md += ['', '## Not simulated', ''] + [f"- {f['set']}: {f['error']}" for f in failed]
     md += ['', '## Per set', '']
     for r in results:
         md += [f"### {r['set']} {r['shape']} ({r['kind']})", '', f"- measured: {r['measured_order']}", f"- simulated: {r['simulated_order']}",
                f"- final CPO, measured: {r['measured_preference']}", f"- final CPO, simulated: {r['simulated_preference']}"]
+        md += [f"- simulated, {label}: {v['simulated_order']}" for label, v in r.get('also', {}).items()]
         if r['not_simulated']: md += [f"- not simulated: {', '.join(r['not_simulated'])}"]
         md += [f"- {c}: " + '; '.join(f'{x} / {y} (measured {p}, simulated {q})' for x, y, p, q in r['compare'][c]) for c in (cpo.REVERSED, cpo.CLAIMS, cpo.EXPLORE, cpo.WEAK) if r['compare'][c]] + ['']
     open(out('md'), 'w').write('\n'.join(md) + '\n')
-    json.dump(dict(schema='agree.order_check/2', machine=model, vector_bytes=vb, totals=total, totals_by_kind=totals, sets=results, not_simulated=failed, untraced=[c for *_, c in untraced],
+    json.dump(dict(schema='agree.order_check/2', machine=model, vector_bytes=vb, totals=total, totals_by_kind=totals, also_totals=also_totals, sets=results, not_simulated=failed, untraced=[c for *_, c in untraced],
                    algorithms_never_compared=uncovered), open(out('json'), 'w'), indent=1)
+    print('\nroute pairs: evenly spaced | random added | whole call where small\n' + '\n'.join(f"{totals['routes'][c]:5d} {also_totals[RANDOM][c]:5d} {also_totals[WHOLE][c]:5d}  {c}" for c in cpo.CATEGORIES))
     print('\n' + '\n'.join(f'{n:5d}  {c}' for c, n in total.items()) + f"\nwritten: {out('md')} and .json", flush=True)
 
 
