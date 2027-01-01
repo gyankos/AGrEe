@@ -97,58 +97,142 @@ def _disassemble(path, vaddrs, ins, bases):
     for v in sorted(wanted)[:2000]: read(v, v)      # the disassembly of a span can fall out of step in padding: these from their own address
 
 
+def twin(tune_routes):
+    """the program built with -DLOGDS_TRACE_ROI next to tune_routes (cmake/trace_roi): the tracer is inside it and runs only around each marked call. None if it was not built"""
+    path = tune_routes + '_roi'
+    return path if os.access(path, os.X_OK) else None
+
+
 def record(tune_routes, drrun, witness, bytes_, folder, extra=()):
-    """runs the set of `witness` at `bytes_` once under DynamoRIO -> (trace directory, [case|route|want] in the order of the marked regions)"""
-    argv = [tune_routes, 'sized', os.path.join(folder, 'table.csv'), '--sets', '1', '--roi', '1', '--reps', '1', '--isolate', '0', '--bytes', str(bytes_), '--routes', witness, *extra]
+    """runs the set of `witness` at `bytes_` once, traced -> [(program, trace directory, [case|route|want] in the order of its marked regions)]: with the twin, one trace per
+    call that holds that call only; without it, one trace of the whole process under drrun (the same regions, far more to convert and read)"""
+    program = twin(tune_routes) or tune_routes
+    argv = [program, 'sized', os.path.join(folder, 'table.csv'), '--sets', '1', '--roi', '1', '--reps', '1', '--isolate', '0', '--bytes', str(bytes_), '--routes', witness, *extra]
     fixed = ['setarch', os.uname().machine, '-R'] if shutil.which('setarch') and subprocess.run(['setarch', os.uname().machine, '-R', 'true'], capture_output=True).returncode == 0 else []
-    run = subprocess.run([*fixed, drrun, '-t', 'drmemtrace', '-offline', '-outdir', folder, '--', *argv], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env={**os.environ, **ONE_THREAD})
-    dirs = glob.glob(os.path.join(folder, 'drmemtrace.*.dir'))
+    under = [] if program != tune_routes else [drrun, '-t', 'drmemtrace', '-offline', '-outdir', folder, '--']
+    run = subprocess.run([*fixed, *under, *argv], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env={**os.environ, **ONE_THREAD, 'LOGDS_TRACE_OUT': folder})
     keys = [l[4:] for l in run.stderr.splitlines() if l.startswith('roi ')]
-    if run.returncode or not dirs: raise RuntimeError(f'DynamoRIO: exit {run.returncode}: {run.stderr[-300:]}')
-    run = subprocess.run([drrun, '-t', 'drmemtrace', '-indir', dirs[0], '-tool', 'basic_counts'], capture_output=True, text=True)
-    if run.returncode: raise RuntimeError(f'DynamoRIO conversion: exit {run.returncode}: {run.stderr[-300:]}')
-    for f in glob.glob(os.path.join(dirs[0], 'raw', '*.raw*')): os.remove(f)      # converted: the raw records are as large again
-    return dirs[0], keys
+    parts = [(folder, keys)] if under else [(os.path.join(folder, f'{n:04d}'), [k]) for n, k in enumerate(keys)]
+    out = []
+    for where, marked in parts:
+        dirs = glob.glob(os.path.join(where, 'drmemtrace.*.dir'))
+        if run.returncode or len(dirs) != 1: raise RuntimeError(f'DynamoRIO: exit {run.returncode}, {len(dirs)} traces of {marked[:1]}: {run.stderr[-300:]}')
+        done = subprocess.run(C.converter(drrun, dirs[0]), capture_output=True, text=True)
+        if done.returncode: raise RuntimeError(f'DynamoRIO conversion: exit {done.returncode}: {done.stderr[-300:]}')
+        for f in glob.glob(os.path.join(dirs[0], 'raw', '*.raw*')): os.remove(f)      # converted: the raw records are as large again
+        out.append((program, dirs[0], marked))
+    return out
+
+
+DRAWS = 3                   # extra samplings of a sampled call, each with its windows placed at random
+FULL = 2_000_000            # calls of at most this many instructions are also simulated whole (LOGDS_SIM_FULL)
+
+
+def extra_windows(n):
+    """the samplings added beside the evenly spaced one for a call of `n` instructions -> {name: window numbers}; empty when the evenly spaced windows are already the whole call.
+    'random0..': as many windows as the evenly spaced sampling keeps, one at a random place in each of that many equal stretches (a kernel whose work repeats with the spacing is
+    otherwise met at the same point every time). 'full': every window, for the calls small enough"""
+    size = C.WINDOW * C.CHUNK; total = (n + size - 1) // size
+    if total <= C.WINDOWS: return {}
+    every, kept = 1, 0                                   # window_call's own rule, on the window numbers alone
+    for w in range(total):
+        if kept >= C.WINDOWS: every *= 2; kept = len(range(0, w, every))
+        if w % every == 0: kept += 1
+    out = {}
+    for d in range(DRAWS):
+        rng = random.Random(1000 + d)
+        out[f'random{d}'] = [rng.randrange(i * total // kept, (i + 1) * total // kept) for i in range(kept)]      # total > kept: no stretch is empty
+    if n <= int(os.environ.get('LOGDS_SIM_FULL') or FULL): out['full'] = range(total)
+    return out
+
+
+def windows_of(events, plans, width, cap):
+    """one pass over a call -> {name: [(lines touched since the previous segment, timed instructions)]} for several window choices at once, as window_call builds one"""
+    want = set().union(*plans.values()); size = C.WINDOW * C.CHUNK
+    seen = []; gap = collections.OrderedDict(); n = 0; window = -1; part = None; cur = None
+    for kind, a, sz in events:
+        if kind == 'I':
+            cur = []
+            if n % size == 0:
+                window += 1; part = None
+                if window in want: part = []; seen.append((window, gap, part)); gap = collections.OrderedDict()
+            n += 1
+            if part is not None: part.append((a, cur))
+        elif cur is not None:
+            C.add_access(cur, kind, a, sz, width)
+            if part is None:
+                for line in range(a // C.LINE, (a + sz - 1) // C.LINE + 1): C.touch(gap, line, kind != 'L', cap)
+    out = {}
+    for name, pick in plans.items():
+        pick = set(pick); segments = []; carry = collections.OrderedDict()
+        for i, before, items in seen:
+            C.merge_lines(carry, before, cap)
+            if i not in pick: C.merge_lines(carry, C.window_lines(items), cap); continue
+            if segments and not carry: segments[-1][1].extend(items)
+            else: segments.append((carry if segments or i else collections.OrderedDict(), list(items)))
+            carry = collections.OrderedDict()
+        out[name] = segments
+    return out
+
+
+def _sampling(segments, n, ins):
+    """segments of one window choice -> the replay and the number of chunks of the whole call it stands for"""
+    replay = [(C.pack_lines(before), C.chunks(items, ins)) for before, items in segments]
+    timed = sum(len(items) for _, items in segments)
+    return dict(replay=replay, chunks=n / timed * sum(len(its) for _, its in replay))
 
 
 def trace_set(tune_routes, drrun, witness, bytes_, width, cap, extra=()):
     """-> {case|route|want: dict(replay, warm, chunks, instructions, unclassified)}: one execution of every algorithm of the set"""
     tune_routes = os.path.realpath(tune_routes)
+    out = {}
+    built = lambda: [(os.stat(f).st_size, os.stat(f).st_mtime_ns) for f in (tune_routes, twin(tune_routes)) if f]
+    before = built()
     with tempfile.TemporaryDirectory(dir=os.environ.get('LOGDS_TRACE_DIR') or None) as d:
-        folder, keys = record(tune_routes, drrun, witness, bytes_, d, extra)
-        if not keys: return {}
-        mods = _modules(os.path.join(folder, 'raw', 'modules.log')); bases = {}
-        for lo, _, path in mods: bases[path] = min(lo, bases.get(path, lo))
-        if tune_routes not in bases: raise RuntimeError('DynamoRIO: tune_routes is not in the module list of its own trace')
-        begin, end = (bases[tune_routes] + _symbol(tune_routes, n) for n in ('logds_roi_begin', 'logds_roi_end'))
-        zipped = sorted(glob.glob(os.path.join(folder, 'trace', '*.trace.zip')), key=os.path.getsize, reverse=True)
-        if not zipped: raise RuntimeError('DynamoRIO: no thread trace')
-        # first pass: which instructions the regions execute, so that only those are disassembled
-        used = set(); found = 0
-        for region in _regions(zipped[0], begin, end):
-            found += 1
-            for r in region: used.update(np.unique(r['addr'][KINDS[r['type']] == 'I']).tolist())
-        if found != len(keys): raise RuntimeError(f'{witness} @{bytes_}: {len(keys)} executions announced, {found} found in the main thread\'s trace')
-        starts = [m[0] for m in mods]; per = collections.defaultdict(list)
-        for a in used:
-            k = bisect.bisect_right(starts, a) - 1
-            if k >= 0 and a < mods[k][1] and os.path.isfile(mods[k][2]): per[mods[k][2]].append(a)
-        ins = {}
-        for path, addresses in per.items(): _disassemble(path, addresses, ins, bases)
-        out = {}
-        for key, region in zip(keys, _regions(zipped[0], begin, end)):
-            unknown = [0, 0]
+        for program, folder, keys in record(tune_routes, drrun, witness, bytes_, d, extra):
+            # the markers are looked up in the program as it is now: one rebuilt since the trace was taken has them elsewhere, and the regions found would be nonsense
+            if built() != before: raise RuntimeError(f'{witness} @{bytes_}: tune_routes was rebuilt while it was being traced: run again')
+            out.update(_replay_input(program, folder, keys, f'{witness} @{bytes_}', width, cap))
+            shutil.rmtree(folder, ignore_errors=True)
+    return out
 
-            def select(a):
-                unknown[0] += 1; unknown[1] += a not in ins
-                return a
-            got = C.window_call(_tuples(region), select, ins, width, cap)
-            if got is None: continue
-            segments, lines, n, _ = got
-            replay = [(C.pack_lines(before), C.chunks(items, ins)) for before, items in segments]
-            timed = sum(len(items) for _, items in segments)
-            out[key] = dict(replay=replay, warm=C.pack_lines(lines), chunks=n / timed * sum(len(its) for _, its in replay), instructions=n, unclassified=unknown[1] / max(1, unknown[0]), threads=len(zipped))
-        return out
+
+def _replay_input(program, folder, keys, what, width, cap):
+    """one trace -> the replay input of each of its marked regions. A region that was announced and is not in the trace is an error, never a route that does nothing"""
+    mods = _modules(os.path.join(folder, 'raw', 'modules.log')); bases = {}
+    for lo, _, path in mods: bases[path] = min(lo, bases.get(path, lo))
+    if program not in bases: raise RuntimeError(f'DynamoRIO: {program} is not in the module list of its own trace')
+    begin, end = (bases[program] + _symbol(program, n) for n in ('logds_roi_begin', 'logds_roi_end'))
+    zipped = sorted(glob.glob(os.path.join(folder, 'trace', '*.trace.zip')), key=os.path.getsize, reverse=True)
+    if not zipped: raise RuntimeError('DynamoRIO: no thread trace')
+    # first pass: which instructions the regions execute, so that only those are disassembled
+    used = set(); found = 0
+    for region in _regions(zipped[0], begin, end):
+        found += 1
+        for r in region: used.update(np.unique(r['addr'][KINDS[r['type']] == 'I']).tolist())
+    if found != len(keys): raise RuntimeError(f'{what}: {len(keys)} executions announced, {found} found in the main thread\'s trace')
+    starts = [m[0] for m in mods]; per = collections.defaultdict(list)
+    for a in used:
+        k = bisect.bisect_right(starts, a) - 1
+        if k >= 0 and a < mods[k][1] and os.path.isfile(mods[k][2]): per[mods[k][2]].append(a)
+    ins = {}
+    for path, addresses in per.items(): _disassemble(path, addresses, ins, bases)
+    out = {}
+    for key, region, again in zip(keys, _regions(zipped[0], begin, end), _regions(zipped[0], begin, end)):
+        unknown = [0, 0]
+
+        def select(a):
+            unknown[0] += 1; unknown[1] += a not in ins
+            return a
+        got = C.window_call(_tuples(region), select, ins, width, cap)
+        plans = extra_windows(got[2]) if got is not None else {}
+        more = windows_of(_tuples(again), plans, width, cap) if plans else {}
+        for _ in again: pass                              # a region must be read to its end before the next one
+        if got is None: continue
+        segments, lines, n, _ = got
+        out[key] = dict(**_sampling(segments, n, ins), warm=C.pack_lines(lines), instructions=n, unclassified=unknown[1] / max(1, unknown[0]), threads=len(zipped),
+                        more={name: _sampling(s, n, ins) for name, s in more.items()}, whole=not plans)
+    return out
 
 
 def replay(case, constants, seeds=SEEDS):

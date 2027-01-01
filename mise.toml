@@ -42,6 +42,10 @@ HW_QUICK = "{{ env.HW_QUICK | default(value='0') }}"
 #   SIM_MAX_ITERS  most iterations per case in "pair" (default auto: what the memory holds)     SIM_TOL      accepted change between two sizes (0.03)
 #   SIM_FIT_ITERS  most iterations per case in "adapt" and the post-mortem (16000)              SIM_SECONDS  most time per case (120)
 #   LOGDS_MEM_BYTES  memory the campaign may use, in bytes (default 60% of what is free)
+# Route sets (stages "routes" and "order"):
+#   LOGDS_SET_REPS    repetitions of every algorithm of a set (15)
+#   LOGDS_SET_WIDTHS  inner-loop widths the sets are made at (0,16,64; 0 = the witness's own, 6 or 8)
+#   LOGDS_SIM_BYTES   sizes "order" replays (32768,524288,8388608,67108864); leaving out the last saves most of the time of that stage
 
 # system packages: mise bootstrap packages apply
 [bootstrap.packages]
@@ -183,27 +187,32 @@ run = "uv pip install tree-sitter tree-sitter-cpp"
 
 [tasks."build:hw"]
 description = "Build the probe programs into BUILD-hw (any compiler: LOGDS_TOOLCHAIN=generic|oneapi|auto)"
-depends = ["submodules"]
+# DynamoRIO first: tune_routes_roi links its tracer
+depends = ["submodules", "build:dynamorio"]
 env = { BUILD_DIR = "BUILD-hw" }
 run = [
-  "python scripts/toolchain.py configure -DCMAKE_BUILD_TYPE=Release -DLOGDS_BUILD_TESTS=OFF -DLOGDS_XHOST=OFF -DLOGDS_MARCH_NATIVE=OFF",
+  "python scripts/toolchain.py configure -DCMAKE_BUILD_TYPE=Release -DLOGDS_BUILD_TESTS=OFF -DLOGDS_XHOST=OFF -DLOGDS_MARCH_NATIVE=OFF -DLOGDS_TRACE_ROI=ON -DDynamoRIO_DIR=$PWD/BUILD-dynamorio/cmake",
   "python scripts/toolchain.py run -- cmake --build BUILD-hw --target agree_service probe_machine tune_routes fit_gate probe_kernel_cost",
+  # tune_routes_roi traces only the timed route call (cmake/trace_roi); without it the replay traces the whole program: same results, several times slower
+  "python scripts/toolchain.py run -- cmake --build BUILD-hw --target tune_routes_roi || { rm -f BUILD-hw/tune_routes_roi; echo 'WARNING: tune_routes_roi did not build (the error is above); tracing will cover the whole program'; }",
 ]
 
 [tasks."build:dynamorio"]
-description = "DynamoRIO from submodules/dynamorio into BUILD-dynamorio: traces the real binary at its own vector width (AVX-512 too); several minutes, only the first time"
+description = "DynamoRIO from submodules/dynamorio into BUILD-dynamorio: traces the real binary at its own vector width (AVX-512 too); several minutes, the first time and when the submodule moves"
 # DynamoRIO is plain C / C++: the system's gcc builds it, whichever compiler builds the library
 env = { CC = "gcc", CXX = "g++" }
 run = """
-if [ ! -x BUILD-dynamorio/bin64/drrun ]; then
-  git submodule update --init --recursive submodules/dynamorio &&
+# the commit the repository pins: a build made from another one is thrown away, or an old drrun would stay in use after the pin moves
+want=$(git rev-parse HEAD:submodules/dynamorio)
+if [ ! -x BUILD-dynamorio/bin64/drrun ] || [ "$(cat BUILD-dynamorio/.source 2>/dev/null)" != "$want" ]; then
+  git submodule update --init --recursive submodules/dynamorio && rm -rf BUILD-dynamorio &&
   cmake -S submodules/dynamorio -B BUILD-dynamorio -DCMAKE_BUILD_TYPE=Release -DBUILD_DOCS=OFF -DBUILD_TESTS=OFF -DBUILD_SAMPLES=OFF &&
-  cmake --build BUILD-dynamorio
+  cmake --build BUILD-dynamorio && echo "$want" > BUILD-dynamorio/.source
 fi
 """
 
 [tasks.hw]
-description = "Run the hardware fitting experiments: mise run hw [calibrate] [validate] [routes] [pair] [adapt] [cachecheck] [converge] [order]  (HW_QUICK=1 for a short check)"
+description = "Run the hardware fitting experiments: mise run hw [calibrate] [validate] [routes] [pair] [adapt] [cachecheck] [converge] [order]  (HW_QUICK=1 for a short check; HW_MODEL=file continues from a saved hw_model_*.json)"
 depends = ["deps-hw", "build:hw", "build:dynamorio"]
 # timings are always taken with the core isolated (SHIELD) and at the performance governor (GOVERNOR); these win over the shell's variables
 env = { BUILD_DIR = "BUILD-hw", SHIELD = "1", GOVERNOR = "1" }

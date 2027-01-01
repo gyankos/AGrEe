@@ -16,6 +16,8 @@ KERNELS = os.path.join(I.ROOT, I.KERNELS)
 OPAQUE = re.compile(r'^(cblas_\w+|mkl_sparse_\w+|sgemm|mkl_\w+_kernel)$')
 SIZES, QUICK_SIZES = '32768,524288,8388608,67108864,536870912', '32768,524288'    # timed; the last rungs run only where the memory found at the start allows
 RECORDED_UP_TO = 8 << 20          # counting stops here: larger operands run the same kernels, only longer
+SET_REPS = int(os.environ.get('LOGDS_SET_REPS') or 15)          # repetitions of every algorithm of a route set: they settle the median and the MAD the verdicts use
+SET_WIDTHS = os.environ.get('LOGDS_SET_WIDTHS') or '0,16,64'  # inner-loop widths of the route sets; 0 = the witness's own (6 or 8)
 ONE_THREAD = {'OMP_NUM_THREADS': '1', 'MKL_NUM_THREADS': '1'}       # spinning BLAS threads on one pinned core never finish
 
 
@@ -184,7 +186,7 @@ def main():
         with pinned(a.core) as pin:          # SHIELD=1 needs the shield switched ON around the run, not only the `cset shield --exec` prefix
             subprocess.run([*pin.prefix, os.path.join(build, 'tune_routes'), 'sized', timed, *common, '--reps', str(a.reps)], check=True, env={**os.environ, **ONE_THREAD})
             # the same witnesses again, every algorithm that accepts one on the SAME operands, every repetition kept: what orders the algorithms (order_check.py)
-            subprocess.run([*pin.prefix, os.path.join(build, 'tune_routes'), 'sized', sets, *common, '--reps', str(max(a.reps, 5)), '--sets', '1', '--rep-rows', '1'], check=True, env={**os.environ, **ONE_THREAD})
+            subprocess.run([*pin.prefix, os.path.join(build, 'tune_routes'), 'sized', sets, *common, '--reps', str(max(a.reps, SET_REPS if not a.quick else 5)), '--sets', '1', '--rep-rows', '1', '--widths', SET_WIDTHS, '--case-timeout', str(24 * max(a.reps, SET_REPS))], check=True, env={**os.environ, **ONE_THREAD})
 
 
 if __name__ == '__main__': main()

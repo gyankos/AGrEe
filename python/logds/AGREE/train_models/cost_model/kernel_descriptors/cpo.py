@@ -83,6 +83,22 @@ def show(o):
     return '  then  '.join(' | '.join('{' + ', '.join(c) + '}' if len(c) > 1 else c[0] for c in layer) for layer in levels(o))
 
 
+def final(o):
+    """the CPO of one configuration, once a preference has to be expressed: a pair the rule orders is an edge, and so is a pair consistently apart by too little
+    to matter, from the lower median and marked weak; an inconsistent pair gets none. -> transitive reduction [(faster, slower, 'strong' | 'weak')]"""
+    edges = {p: 'strong' if r in '<>' else 'weak' for p, r in o['direct'].items() if r in '<>='}
+    edges = {((b, a) if o['direct'][(a, b)] == '>' else (a, b)): w for (a, b), w in edges.items()}
+    after = _closure(o['algorithms'], set(edges))
+    return [(a, b, w) for (a, b), w in edges.items() if not any(b in after[c] for c in after[a])]
+
+
+def show_final(o):
+    """'a < b' strong, 'a <~ b' weak; the algorithms nothing precedes are the preferred ones"""
+    edges = final(o); slower = {b for _, b, _ in edges}
+    best = [a for a in o['algorithms'] if a not in slower]
+    return f"preferred {' | '.join(best)}: " + ', '.join(f"{a} {'<' if w == 'strong' else '<~'} {b}" for a, b, w in edges)
+
+
 # (measured, simulated) -> what it says about the model, and what to do
 VALIDATES, TIE, EXPLORE, REVERSED, CLAIMS, WEAK, OPEN = ('agree', 'tie confirmed', 'only measured orders them: explore new configurations', 'reversed: revise the model',
                                                          'only simulated orders them: revise the model', 'weak: refine with more evidence or configurations', 'undecided on both: more repetitions')

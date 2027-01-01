@@ -401,6 +401,12 @@ if(LOGDS_BUILD_EXAMPLES)
       logds_apply_cxx_standard(${ex})
     endif()
   endforeach()
+  # the traced twin of tune_routes (a compile-time choice): see cmake/trace_roi
+  option(LOGDS_TRACE_ROI "Build tune_routes_roi, which traces only the marked route call (needs DynamoRIO_DIR)" OFF)
+  if(LOGDS_TRACE_ROI)
+    enable_language(C)      # DynamoRIO's CMake helpers look at the C compiler; the project itself is C++ only
+    add_subdirectory(cmake/trace_roi)
+  endif()
   # the Gustavson calibration probe: its source lives with the Python calibrator that takes the binary (calibrate_gustavson.py), built here so the re-profile script (reprofile.py) can run it
   set(_kd_results "${CMAKE_CURRENT_SOURCE_DIR}/python/logds/AGREE/train_models/cost_model/kernel_descriptors/results")
   if(EXISTS "${_kd_results}/probe_gustavson.cpp")
