@@ -4,11 +4,12 @@ node   = "24"
 npm    = "11"
 uv     = "latest"   # exact version is recorded in mise.lock
 python = "3.14"   # pyproject.toml requires <3.15
-cmake  = "4"
+cmake  = "3.31.0"
 ninja  = "1"
 # Linux uses the system GCC 16; conda is only for macOS and Windows
 "conda:gcc" = { version = "16", os = ["macos", "windows"] }
 "conda:gxx" = { version = "16", os = ["macos", "windows"] }
+
 
 [settings]
 lockfile = true
@@ -60,6 +61,7 @@ doxygen = { names = { winget = "DimitriVanHeesch.Doxygen" } }   # apt, brew or w
 "apt:valgrind"   = "latest"
 "apt:llvm"       = "latest"   # optional: llvm-mca, execution ports of the simulated core
 # SHIELD=1 also needs sudo and systemd with cgroup v2 (or the cpuset package)
+"apt:libunwind-dev" = "latest"
 
 [tasks."setup:oneapi"]
 description = "Intel oneAPI toolkit (Linux and Windows)"
@@ -206,7 +208,7 @@ run = """
 want=$(git rev-parse HEAD:submodules/dynamorio)
 if [ ! -x BUILD-dynamorio/bin64/drrun ] || [ "$(cat BUILD-dynamorio/.source 2>/dev/null)" != "$want" ]; then
   git submodule update --init --recursive submodules/dynamorio && rm -rf BUILD-dynamorio &&
-  cmake -S submodules/dynamorio -B BUILD-dynamorio -DCMAKE_BUILD_TYPE=Release -DBUILD_DOCS=OFF -DBUILD_TESTS=OFF -DBUILD_SAMPLES=OFF &&
+  cmake -S submodules/dynamorio -B BUILD-dynamorio -DCMAKE_BUILD_TYPE=Release -DBUILD_DOCS=OFF -DBUILD_TESTS=OFF -DBUILD_SAMPLES=OFF -DCMAKE_POLICY_DEFAULT_CMP0043=OLD -DBUILD_DRGUI=OFF &&
   cmake --build BUILD-dynamorio && echo "$want" > BUILD-dynamorio/.source
 fi
 """

@@ -439,50 +439,44 @@ url = "https://conda.anaconda.org/conda-forge/win-64/zstd-1.5.7-h534d264_7.conda
 checksum = "sha256:ca7daae4f218a11fab82cc2857f0ea518ec3f46acec60490485347a4c22c6b3e"
 
 [[tools.cmake]]
-version = "4.5.2"
+version = "3.31.0"
 backend = "aqua:Kitware/CMake"
-specifiers = ["4"]
+specifiers = ["3.31.0"]
 
 [tools.cmake."platforms.linux-arm64"]
-checksum = "sha256:293b43e1be5c99147cdbe5eac3b217991df9da70657f45f04bf017d809faf553"
-checksum_source = "mise-versions"
-url = "https://github.com/Kitware/CMake/releases/download/v4.5.2/cmake-4.5.2-linux-aarch64.tar.gz"
-url_api = "https://api.github.com/repos/Kitware/CMake/releases/assets/902422456"
+checksum = "sha256:e0f74862734c2d14ef8ac5a71941691531db0bbebee0a9c20a8e96e8a97390f9"
+url = "https://github.com/Kitware/CMake/releases/download/v3.31.0/cmake-3.31.0-linux-aarch64.tar.gz"
+url_api = "https://api.github.com/repos/Kitware/CMake/releases/assets/204599698"
 
 [tools.cmake."platforms.linux-arm64-musl"]
-checksum = "sha256:293b43e1be5c99147cdbe5eac3b217991df9da70657f45f04bf017d809faf553"
-checksum_source = "mise-versions"
-url = "https://github.com/Kitware/CMake/releases/download/v4.5.2/cmake-4.5.2-linux-aarch64.tar.gz"
-url_api = "https://api.github.com/repos/Kitware/CMake/releases/assets/902422456"
+checksum = "sha256:e0f74862734c2d14ef8ac5a71941691531db0bbebee0a9c20a8e96e8a97390f9"
+url = "https://github.com/Kitware/CMake/releases/download/v3.31.0/cmake-3.31.0-linux-aarch64.tar.gz"
+url_api = "https://api.github.com/repos/Kitware/CMake/releases/assets/204599698"
 
 [tools.cmake."platforms.linux-x64"]
-checksum = "sha256:0a00a79ae6bf9f829d9b88a9b1a770db7a5d6fc188cc18cdec698916ec9c257a"
-url = "https://github.com/Kitware/CMake/releases/download/v4.5.2/cmake-4.5.2-linux-x86_64.tar.gz"
-url_api = "https://api.github.com/repos/Kitware/CMake/releases/assets/902424429"
+checksum = "blake3:5b62939608e9709231d5b689188e6eff89c989d1c3b8a325156be2b906e3a940"
+url = "https://github.com/Kitware/CMake/releases/download/v3.31.0/cmake-3.31.0-linux-x86_64.tar.gz"
+url_api = "https://api.github.com/repos/Kitware/CMake/releases/assets/204599712"
 
 [tools.cmake."platforms.linux-x64-musl"]
-checksum = "sha256:0a00a79ae6bf9f829d9b88a9b1a770db7a5d6fc188cc18cdec698916ec9c257a"
-checksum_source = "mise-versions"
-url = "https://github.com/Kitware/CMake/releases/download/v4.5.2/cmake-4.5.2-linux-x86_64.tar.gz"
-url_api = "https://api.github.com/repos/Kitware/CMake/releases/assets/902424429"
+checksum = "sha256:0fcb338b4515044f9ac77543550ac92c314c58f6f95aafcac5cd36aa75db6924"
+url = "https://github.com/Kitware/CMake/releases/download/v3.31.0/cmake-3.31.0-linux-x86_64.tar.gz"
+url_api = "https://api.github.com/repos/Kitware/CMake/releases/assets/204599712"
 
 [tools.cmake."platforms.macos-arm64"]
-checksum = "sha256:55d0cc30ab949dfa074a84cce5b90b45554ed035e032cd6470bc8dae09e86778"
-checksum_source = "mise-versions"
-url = "https://github.com/Kitware/CMake/releases/download/v4.5.2/cmake-4.5.2-macos-universal.tar.gz"
-url_api = "https://api.github.com/repos/Kitware/CMake/releases/assets/902427045"
+checksum = "sha256:50d5b9f370e71c8eee87c123b7fb9272caf2bf2b372ea7c9423f10f1cd52813b"
+url = "https://github.com/Kitware/CMake/releases/download/v3.31.0/cmake-3.31.0-macos-universal.tar.gz"
+url_api = "https://api.github.com/repos/Kitware/CMake/releases/assets/204599725"
 
 [tools.cmake."platforms.macos-x64"]
-checksum = "sha256:55d0cc30ab949dfa074a84cce5b90b45554ed035e032cd6470bc8dae09e86778"
-checksum_source = "mise-versions"
-url = "https://github.com/Kitware/CMake/releases/download/v4.5.2/cmake-4.5.2-macos-universal.tar.gz"
-url_api = "https://api.github.com/repos/Kitware/CMake/releases/assets/902427045"
+checksum = "sha256:50d5b9f370e71c8eee87c123b7fb9272caf2bf2b372ea7c9423f10f1cd52813b"
+url = "https://github.com/Kitware/CMake/releases/download/v3.31.0/cmake-3.31.0-macos-universal.tar.gz"
+url_api = "https://api.github.com/repos/Kitware/CMake/releases/assets/204599725"
 
 [tools.cmake."platforms.windows-x64"]
-checksum = "sha256:146cb18047db605762c0ac1297fc52236d6d03ac0b866a40bbd680534d96d01d"
-checksum_source = "mise-versions"
-url = "https://github.com/Kitware/CMake/releases/download/v4.5.2/cmake-4.5.2-windows-x86_64.zip"
-url_api = "https://api.github.com/repos/Kitware/CMake/releases/assets/902438106"
+checksum = "sha256:f4b499f71cf44115a1d711d4867da3c6bd2f3f4d7121c213ace979757640385c"
+url = "https://github.com/Kitware/CMake/releases/download/v3.31.0/cmake-3.31.0-windows-x86_64.zip"
+url_api = "https://api.github.com/repos/Kitware/CMake/releases/assets/204599812"
 
 [[tools."conda:gcc"]]
 version = "16.2.0"
