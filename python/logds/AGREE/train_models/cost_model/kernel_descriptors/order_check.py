@@ -44,7 +44,8 @@ def judge_set(name, shape, measured, sims):
     simulated = {a: with_noise(measured[a], sims[a]) for a in both}
     m = cpo.order({a: measured[a] for a in both}); s = cpo.order(simulated); diff = cpo.compare(m, s)
     return dict(set=name, shape=shape, measured_ms={a: measured[a] for a in both}, simulated_ms={a: sims[a] for a in both}, simulated_spread_ms={a: v[1] for a, v in simulated.items()},
-                measured_order=cpo.show(m), simulated_order=cpo.show(s), refused=m['refused'], not_simulated=sorted(set(measured) - set(sims)), too_few_repetitions=few, compare=diff)
+                measured_order=cpo.show(m), simulated_order=cpo.show(s), measured_cpo=cpo.final(m), simulated_cpo=cpo.final(s),
+                measured_preference=cpo.show_final(m), simulated_preference=cpo.show_final(s), refused=m['refused'], not_simulated=sorted(set(measured) - set(sims)), too_few_repetitions=few, compare=diff)
 
 
 def show(r):
@@ -179,7 +180,8 @@ def main():
     if failed: md += ['', '## Not simulated', ''] + [f"- {f['set']}: {f['error']}" for f in failed]
     md += ['', '## Per set', '']
     for r in results:
-        md += [f"### {r['set']} {r['shape']} ({r['kind']})", '', f"- measured: {r['measured_order']}", f"- simulated: {r['simulated_order']}"]
+        md += [f"### {r['set']} {r['shape']} ({r['kind']})", '', f"- measured: {r['measured_order']}", f"- simulated: {r['simulated_order']}",
+               f"- final CPO, measured: {r['measured_preference']}", f"- final CPO, simulated: {r['simulated_preference']}"]
         if r['not_simulated']: md += [f"- not simulated: {', '.join(r['not_simulated'])}"]
         md += [f"- {c}: " + '; '.join(f'{x} / {y} (measured {p}, simulated {q})' for x, y, p, q in r['compare'][c]) for c in (cpo.REVERSED, cpo.CLAIMS, cpo.EXPLORE, cpo.WEAK) if r['compare'][c]] + ['']
     open(out('md'), 'w').write('\n'.join(md) + '\n')
