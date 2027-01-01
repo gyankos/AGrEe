@@ -103,6 +103,23 @@ def newest(folder, pattern):
     return found[-1] if found else None
 
 
+# the stages whose results each stage reads
+NEEDS = {'validate': ('calibrate',), 'pair': ('calibrate',), 'adapt': ('calibrate', 'validate', 'pair'), 'cachecheck': ('calibrate',), 'converge': ('calibrate',), 'order': ('calibrate', 'routes', 'adapt')}
+
+
+def with_missing(stages, out, model):
+    """the stages asked for, plus every earlier one whose result one of them reads and the run folder does not have: what is missing is run, never skipped"""
+    there = {'calibrate': lambda: newest(out, f'machine_constants_{model}_*[0-9].json'), 'routes': lambda: newest(out / 'routes', 'sets.csv'),
+             'validate': lambda: newest(out, f'validation_report_{model}_*.json'), 'pair': lambda: newest(out, f'pairing_{model}_*.json'), 'adapt': lambda: newest(out / 'adapt', f'machine_constants_refined_{model}_*.json')}
+    wanted = set(stages)
+    def need(stage):
+        for n in NEEDS.get(stage, ()):
+            if n not in wanted and not there[n]():
+                print(f'{stage} reads the results of {n}, which this run folder does not have: {n} runs first', flush=True); wanted.add(n); need(n)
+    for stage in [s for s in STAGES if s in stages]: need(stage)
+    return [s for s in STAGES if s in wanted]
+
+
 def campaign_core(out):
     """the ONE cpu every stage of a run folder is timed on: CPU=n, else the one the folder was started on, else the project's selection, made once here.
     It is exported, so that the programs a stage starts (a recalibration inside converge) do not choose again"""
@@ -151,18 +168,19 @@ def main():
     if not sys.platform.startswith('linux') or platform.machine() not in ('x86_64', 'AMD64'): sys.exit('these experiments need Linux on x86-64 (they read /proc and /sys and pin with sched_setaffinity)')
     build = Path(os.environ.get('BUILD_DIR', 'BUILD-hw'))
     build = build if build.is_absolute() else ROOT / build
+    model = xn.slug(xn.cpu_model()); base = Path(os.environ.get('HW_OUT') or ROOT / 'hw_results')
+    old = newest(base, f'hw_{model}_*[0-9]') if base.is_dir() else None
+    out = old if old and stages != list(STAGES) else base / f'hw_{model}_{xn.stamp()}'
+    stages = with_missing(stages, out, model)
     only_adapt = stages == ['adapt']                      # simulation only: no program of the build is run
     for exe in () if only_adapt else ('probe_machine', 'probe_kernel_cost'):
         if not (build / exe).exists(): sys.exit(f'{build / exe} is missing: mise run build:hw')
-    model = xn.slug(xn.cpu_model()); base = Path(os.environ.get('HW_OUT') or ROOT / 'hw_results')
     quick = ['--quick'] if os.environ.get('HW_QUICK', '0') == '1' else []
     sudo_for_the_whole_run()
     # how much memory a case may take is asked ONCE, here: every stage (and the programs it starts) sizes its largest cases to it
     sys.path.insert(0, str(K / 'probegen'))
     import record
     os.environ['LOGDS_MEM_BYTES'] = str(record.memory_budget())
-    old = newest(base, f'hw_{model}_*[0-9]') if base.is_dir() else None
-    out = old if old and stages != list(STAGES) else base / f'hw_{model}_{xn.stamp()}'
     out.mkdir(parents=True, exist_ok=True)
     tmp = scratch_folder(out)
     compiler = compiler_of(build) if (build / 'CMakeCache.txt').exists() else 'unknown'
@@ -174,17 +192,14 @@ def main():
     constants = lambda: newest(out, f'machine_constants_{model}_*[0-9].json')
     os.environ['LOGDS_COMMIT'] = info['commit']          # recorded with every verdict of the hypothesis ledger
     status = {}
-    wanted = [s for s in STAGES if s in stages]
-    if not only_adapt and 'calibrate' not in wanted and constants() is None and any(s not in ('routes',) for s in wanted):      # a folder of its own, no constants yet: skipping the stages would waste the run
-        print('no machine constants in this results folder: calibrate runs first', flush=True); wanted.insert(0, 'calibrate')
-    for stage in wanted:
+    for stage in stages:
         if stage == 'calibrate':
             tmp = out / 'calibrating.json'
             cmd = [K / 'machine_sim/portable/calibrate_machine.py', '--build', build, '--out', tmp, *core, *quick]
         elif stage == 'routes':
             cmd = [K / 'probegen/record.py', '--build', build, '--out', out / 'routes', '--time', *core, *quick]
         elif constants() is None:
-            status[stage] = 'skipped: no machine constants (run calibrate)'; continue
+            status[stage] = 'skipped: calibrate failed, so there are no machine constants'; continue
         elif stage == 'validate':
             name = constants().name.replace('machine_constants', 'validation_report')
             cmd = [K / 'machine_sim/portable/validate_machine.py', '--constants', constants(), '--out', out / name, '--build', build, *core, *quick]
@@ -192,7 +207,7 @@ def main():
             cmd = [K / 'pair_hw.py', '--probe', build / 'probe_kernel_cost', '--constants', constants(), '--out', out, *core, *quick]
         elif stage == 'adapt':
             times = newest(out, f'pairing_{model}_*.json')
-            if times is None: status[stage] = 'skipped: no measured kernel times (run pair)'; continue
+            if times is None: status[stage] = 'skipped: pair failed, so there are no measured kernel times'; continue
             report = newest(out, f'validation_report_{model}_*.json')
             earlier = sorted(base.glob(f'hw_{model}_*/adapt/hypotheses_{model}.json'), key=lambda p: p.stat().st_mtime)      # this machine's ledger: verdicts carry over, new data may reopen them
             cmd = [K / 'converge.py', '--measured', times, '--constants', constants(), '--out', out / 'adapt', *(['--validation', report] if report else []), *(['--ledger-from', earlier[-1]] if earlier else []), *quick]
