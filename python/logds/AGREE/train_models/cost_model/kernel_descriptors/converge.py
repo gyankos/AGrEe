@@ -390,6 +390,7 @@ def main():
     ap.add_argument('--tracer', choices=('auto', 'dynamorio', 'valgrind', 'none'), default='auto'); ap.add_argument('--drrun', help="DynamoRIO's drrun (default $DRRUN, then BUILD-dynamorio/bin64/drrun of the repository, then PATH)")
     ap.add_argument('--isa', choices=('native', 'avx2'), default='native', help='avx2: DynamoRIO traces (and the run times) the AVX2 variant, as valgrind must')
     ap.add_argument('--times', help='JSON file of measured call times: cases found there are not timed again (to compare tracers on the same measurements), new ones are added')
+    ap.add_argument('--rules-from', help='an extraction_rules.json of an earlier adaptation: its rules are on from the start, so that the adaptation continues where it stopped')
     ap.add_argument('--ledger-from', help="this machine's hypothesis ledger of an earlier experiment: its verdicts and history are carried on"); ap.add_argument('--no-hypotheses', action='store_true', help='adapt without testing causes first (nothing is crossed out)')
     a = ap.parse_args(); os.makedirs(a.out, exist_ok=True)
     where = os.environ.get('LOGDS_TRACE_DIR')
@@ -509,7 +510,7 @@ def main():
 
     def program_ns(K_path, rl): return predict(K_path, rl, range(len(chosen)))
 
-    K_now = json.loads(json.dumps(K)); rules = {r: False for r in P.RULES}
+    K_now = json.loads(json.dumps(K)); switched = json.load(open(a.rules_from)).get('rules', {}) if a.rules_from else {}; rules = {r: bool(switched.get(r)) for r in P.RULES}
     what = 'replay' if traced else 'program'
     every = list(range(len(chosen))); rep0 = replays(K_now, every); json.dump(K_now, open(tmp, 'w')); prog0 = program_ns(tmp, rules)
     ports = None
@@ -550,9 +551,9 @@ def main():
             if not isinstance(v, (int, float)) or not v: continue
             for f in STEPS:
                 trial = json.loads(json.dumps(K_now)); nv = max(1, round(v * f)) if isinstance(v, int) else v * f
-                p0 = K['constants'][name]['value']
+                p0 = K['constants'][name].get('probed', K['constants'][name]['value'])      # the probed value survives a resumed adaptation: the bounds stay around it
                 if nv == v or not 0.33 <= nv / p0 <= 3.0: continue          # a constant never leaves a third to three times its probed value
-                trial['constants'][name] = dict(trial['constants'][name], value=nv, prov='fitted', method=f'converge.py: {"replayed kernel traces" if traced else "predicted against measured kernel times"} (probed {p0})')
+                trial['constants'][name] = dict(trial['constants'][name], value=nv, probed=p0, prov='fitted', method=f'converge.py: {"replayed kernel traces" if traced else "predicted against measured kernel times"} (probed {p0})')
                 t = replays(trial, train); s = score(t, train)
                 if s < best - 0.003:
                     say(f'  round {rnd} machine: {name} {v:.4g} -> {nv:.4g}, train |log err| {best:.3f} -> {s:.3f}'); K_now = trial; best = s; rep.update(t); changed.append(name); break
@@ -575,7 +576,7 @@ def main():
     refined = out('machine_constants_refined'); json.dump(K_now, open(refined, 'w'), indent=1)
     prog1 = program_ns(refined, rules)
     # third guard: rules that agree better with the counts can still predict worse (two errors that cancelled): they are used only if the held-out PREDICTIONS do not get worse
-    off = prog0 if K_now is K else program_ns(refined, {r: False for r in P.RULES})
+    off = prog0 if K_now is K and not any(switched.values()) else program_ns(refined, {r: False for r in P.RULES})
     program_held = [score(dict(enumerate(off)), held or every), score(dict(enumerate(prog1)), held or every)]
     program_all = [score(dict(enumerate(off)), every), score(dict(enumerate(prog1)), every)]      # traced: measured times never chose a rule, so every case is evidence here
     pool.shutdown()

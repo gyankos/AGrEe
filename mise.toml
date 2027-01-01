@@ -191,19 +191,21 @@ run = [
 ]
 
 [tasks."build:dynamorio"]
-description = "DynamoRIO from submodules/dynamorio into BUILD-dynamorio: traces the real binary at its own vector width (AVX-512 too); several minutes, only the first time"
+description = "DynamoRIO from submodules/dynamorio into BUILD-dynamorio: traces the real binary at its own vector width (AVX-512 too); several minutes, the first time and when the submodule moves"
 # DynamoRIO is plain C / C++: the system's gcc builds it, whichever compiler builds the library
 env = { CC = "gcc", CXX = "g++" }
 run = """
-if [ ! -x BUILD-dynamorio/bin64/drrun ]; then
-  git submodule update --init --recursive submodules/dynamorio &&
+# the commit the repository pins: a build made from another one is thrown away, or an old drrun would stay in use after the pin moves
+want=$(git rev-parse HEAD:submodules/dynamorio)
+if [ ! -x BUILD-dynamorio/bin64/drrun ] || [ "$(cat BUILD-dynamorio/.source 2>/dev/null)" != "$want" ]; then
+  git submodule update --init --recursive submodules/dynamorio && rm -rf BUILD-dynamorio &&
   cmake -S submodules/dynamorio -B BUILD-dynamorio -DCMAKE_BUILD_TYPE=Release -DBUILD_DOCS=OFF -DBUILD_TESTS=OFF -DBUILD_SAMPLES=OFF &&
-  cmake --build BUILD-dynamorio
+  cmake --build BUILD-dynamorio && echo "$want" > BUILD-dynamorio/.source
 fi
 """
 
 [tasks.hw]
-description = "Run the hardware fitting experiments: mise run hw [calibrate] [validate] [routes] [pair] [adapt] [cachecheck] [converge] [order]  (HW_QUICK=1 for a short check)"
+description = "Run the hardware fitting experiments: mise run hw [calibrate] [validate] [routes] [pair] [adapt] [cachecheck] [converge] [order]  (HW_QUICK=1 for a short check; HW_MODEL=file continues from a saved hw_model_*.json)"
 depends = ["deps-hw", "build:hw", "build:dynamorio"]
 # timings are always taken with the core isolated (SHIELD) and at the performance governor (GOVERNOR); these win over the shell's variables
 env = { BUILD_DIR = "BUILD-hw", SHIELD = "1", GOVERNOR = "1" }

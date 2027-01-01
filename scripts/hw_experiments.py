@@ -27,6 +27,7 @@ K = ROOT / 'python/logds/AGREE/train_models/cost_model/kernel_descriptors'
 sys.path.insert(0, str(K))
 import export_names as xn  # noqa: E402
 import converge  # noqa: E402
+import hw_model
 
 QUIET_MINUTES = float(os.environ.get('HW_QUIET_MINUTES', '5'))
 
@@ -171,6 +172,9 @@ def main():
     model = xn.slug(xn.cpu_model()); base = Path(os.environ.get('HW_OUT') or ROOT / 'hw_results')
     old = newest(base, f'hw_{model}_*[0-9]') if base.is_dir() else None
     out = old if old and stages != list(STAGES) else base / f'hw_{model}_{xn.stamp()}'
+    if source := os.environ.get('HW_MODEL'):          # a saved model: a run folder of its own, that starts where the model stopped
+        out = base / f'hw_{model}_{xn.stamp()}'; hw_model.unpack(source, out, model); print(f'model {source} unpacked into {out}', flush=True)
+        if not sys.argv[1:]: stages = [s for s in stages if s != 'calibrate']      # the model brings its calibration: only an explicit request redoes it
     stages = with_missing(stages, out, model)
     only_adapt = stages == ['adapt']                      # simulation only: no program of the build is run
     for exe in () if only_adapt else ('probe_machine', 'probe_kernel_cost'):
@@ -209,8 +213,11 @@ def main():
             times = newest(out, f'pairing_{model}_*.json')
             if times is None: status[stage] = 'skipped: pair failed, so there are no measured kernel times'; continue
             report = newest(out, f'validation_report_{model}_*.json')
+            refined = newest(out / 'adapt', f'machine_constants_refined_{model}_*.json') if (out / 'adapt').is_dir() else None
+            resume = refined if refined and refined.stat().st_mtime >= constants().stat().st_mtime else None      # a later calibration starts over
+            active = out / 'adapt' / 'extraction_rules.json'
             earlier = sorted(base.glob(f'hw_{model}_*/adapt/hypotheses_{model}.json'), key=lambda p: p.stat().st_mtime)      # this machine's ledger: verdicts carry over, new data may reopen them
-            cmd = [K / 'converge.py', '--measured', times, '--constants', constants(), '--out', out / 'adapt', *(['--validation', report] if report else []), *(['--ledger-from', earlier[-1]] if earlier else []), *quick]
+            cmd = [K / 'converge.py', '--measured', times, '--constants', resume or constants(), '--out', out / 'adapt', *(['--rules-from', active] if resume and active.exists() else []), *(['--validation', report] if report else []), *(['--ledger-from', earlier[-1]] if earlier else []), *quick]
         elif stage == 'cachecheck':
             if not converge.find_drrun(): status[stage] = 'skipped: no DynamoRIO (mise run build:dynamorio)'; continue
             cmd = [K / 'cache_check.py', '--probe', build / 'probe_kernel_cost', '--constants', constants(), '--out', out / 'cachecheck', *quick]
@@ -247,6 +254,8 @@ def main():
         print(f'post-mortem: {hw_postmortem.report(out)}')
     except Exception as exc:
         print(f'post-mortem not written: {type(exc).__name__}: {exc}')
+    if saved := hw_model.pack(out, model, info['commit'], info.get('dynamorio')):
+        print(f'hardware model: {saved}  (HW_MODEL={saved} mise run hw <stages> continues from it)')
     shutil.rmtree(tmp, ignore_errors=True)                  # before the archive: temporary files are not results
     archive = out.with_name(out.name + '.tar.gz')
     with tarfile.open(archive, 'w:gz') as t: t.add(out, arcname=out.name)
