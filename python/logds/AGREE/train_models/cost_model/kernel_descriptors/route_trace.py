@@ -105,7 +105,7 @@ def record(tune_routes, drrun, witness, bytes_, folder, extra=()):
     dirs = glob.glob(os.path.join(folder, 'drmemtrace.*.dir'))
     keys = [l[4:] for l in run.stderr.splitlines() if l.startswith('roi ')]
     if run.returncode or not dirs: raise RuntimeError(f'DynamoRIO: exit {run.returncode}: {run.stderr[-300:]}')
-    run = subprocess.run([drrun, '-t', 'drmemtrace', '-indir', dirs[0], '-tool', 'basic_counts'], capture_output=True, text=True)
+    run = subprocess.run(C.converter(drrun, dirs[0]), capture_output=True, text=True)
     if run.returncode: raise RuntimeError(f'DynamoRIO conversion: exit {run.returncode}: {run.stderr[-300:]}')
     for f in glob.glob(os.path.join(dirs[0], 'raw', '*.raw*')): os.remove(f)      # converted: the raw records are as large again
     return dirs[0], keys

@@ -123,6 +123,13 @@ def lackey_events(lines):
         elif l[0] == 32: a, sz = l[3:].split(b','); yield l[1:2].decode(), int(a, 16), int(sz)      # ' L addr,size' (S store, M modify)
 
 
+def converter(drrun, folder):
+    """the command that turns the raw records into the trace. The converter alone: asking an analysis tool (basic_counts) converts too, and then reads the whole trace again
+    for counts nobody uses - the same trace in almost half the time. A DynamoRIO without the converter program falls back to that"""
+    alone = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(drrun))), 'clients', 'bin64', 'drraw2trace')
+    return [alone, '-indir', folder] if os.access(alone, os.X_OK) else [drrun, '-t', 'drmemtrace', '-indir', folder, '-tool', 'basic_counts']
+
+
 def dynamorio_record(probe, argv, drrun, folder, calls=1):
     """records `calls` calls of the kernel and converts the trace; returns its directory"""
     env = {**os.environ, 'LOGDS_PROBE_CALLS': str(calls)}
@@ -130,7 +137,7 @@ def dynamorio_record(probe, argv, drrun, folder, calls=1):
     run = subprocess.run([*fixed, drrun, '-t', 'drmemtrace', '-offline', '-outdir', folder, '--', probe, *argv], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=env)
     dirs = glob.glob(os.path.join(folder, 'drmemtrace.*.dir'))
     if run.returncode or not dirs: raise RuntimeError(f'DynamoRIO: exit {run.returncode}: {run.stderr[-300:]}')
-    run = subprocess.run([drrun, '-t', 'drmemtrace', '-indir', dirs[0], '-tool', 'basic_counts'], capture_output=True, text=True)      # any analysis converts the raw trace
+    run = subprocess.run(converter(drrun, dirs[0]), capture_output=True, text=True)
     if run.returncode: raise RuntimeError(f'DynamoRIO conversion: exit {run.returncode}: {run.stderr[-300:]}')
     return dirs[0]
 
