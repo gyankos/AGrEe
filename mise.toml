@@ -201,15 +201,18 @@ run = [
 
 [tasks."build:dynamorio"]
 description = "DynamoRIO from submodules/dynamorio into BUILD-dynamorio: traces the real binary at its own vector width (AVX-512 too); several minutes, the first time and when the submodule moves"
-# DynamoRIO is plain C / C++: the system's gcc builds it, whichever compiler builds the library
+# DynamoRIO is plain C / C++: built by GCC 16 on every Linux machine (the apt:g++-16 package above), not by whatever `gcc` each system has,
+# and whichever compiler builds the library
 # GCC 15 defaults to C23, where `bool` is a keyword: DynamoRIO's configure test (run at the default standard) then finds it and leaves it
 # undefined, while its sources are compiled with -std=gnu99, which has no `bool` ("unknown type name 'bool'"). The two DR_DO_NOT_DEFINE_bool
 # definitions preset that test to "not found", as it comes out with GCC 14 and older. Newer DynamoRIO runs the test under gnu99 itself: drop
 # them when the submodule moves there
-env = { CC = "gcc", CXX = "g++" }
+env = { CC = "{% if os() == 'linux' %}gcc-16{% else %}gcc{% endif %}", CXX = "{% if os() == 'linux' %}g++-16{% else %}g++{% endif %}" }
 run = """
-# the commit the repository pins: a build made from another one is thrown away, or an old drrun would stay in use after the pin moves
-want=$(git rev-parse HEAD:submodules/dynamorio)
+# no silent fallback to another gcc: the machines would differ again
+command -v "$CC" >/dev/null && command -v "$CXX" >/dev/null || { echo "build:dynamorio needs $CC and $CXX: run 'mise bootstrap packages apply'" >&2; exit 1; }
+# the pinned commit and the compiler: a build made from another one of either is thrown away, or an old drrun would stay in use after they move
+want="$(git rev-parse HEAD:submodules/dynamorio) $("$CC" -dumpfullversion)"
 if [ ! -x BUILD-dynamorio/bin64/drrun ] || [ "$(cat BUILD-dynamorio/.source 2>/dev/null)" != "$want" ]; then
   git submodule update --init --recursive submodules/dynamorio && rm -rf BUILD-dynamorio &&
   cmake -S submodules/dynamorio -B BUILD-dynamorio -DCMAKE_BUILD_TYPE=Release -DBUILD_DOCS=OFF -DBUILD_TESTS=OFF -DBUILD_SAMPLES=OFF -DCMAKE_POLICY_DEFAULT_CMP0043=OLD -DBUILD_DRGUI=OFF \
