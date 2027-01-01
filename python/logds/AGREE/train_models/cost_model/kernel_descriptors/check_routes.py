@@ -9,7 +9,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 def main():
     d = json.load(open(sys.argv[1])); T = route_table.load(); R = json.load(open(os.path.join(HERE, 'param_roles.json')))
     key = lambda x: f"{x['file']}::{x['function']}"
-    desc = {key(x): x for x in d}; bad = 0
+    sys.path.insert(0, os.path.join(HERE, 'probegen'))
+    import record      # the route table also names functions outside kernels/ (instrument.AREAS): their descriptors, as the recorder reads them
+    desc = {**record.descriptors(), **{key(x): x for x in d}}; bad = 0
     kern = {k for k, x in desc.items() if x['flops_expr'] != '0' and not R['functions'].get(k, {}).get('_host')}
     kern |= set(T.get('loop_priced', []))   # flops 0 of their own: the arithmetic is in an inlined helper, the loop structure is what is priced
     claimed = set(T['internal_helpers'])

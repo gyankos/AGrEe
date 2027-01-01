@@ -165,7 +165,19 @@
   "sddmm/sddmm.cpp::pattern_cost": {
    "_host": true
   },
-  "sddmm/sddmm.cpp::einsum_at_pattern_impl": {
+  "components/nodes/ForeSum/einsum_exec.cpp::dense_cost_ns": {
+   "_host": true
+  },
+  "components/nodes/ForeSum/einsum_exec.cpp::sparse_cost_ns": {
+   "_host": true
+  },
+  "components/nodes/ForeSum/einsum_exec.cpp::estimate_parsed": {
+   "_host": true
+  },
+  "components/nodes/ForeSum/einsum_exec.cpp::factorised_cost_ns": {
+   "_host": true
+  },
+  "components/nodes/ForeSum/einsum_exec.cpp::dense_work": {
    "_host": true
   },
   "csf_kernels.cpp::axpy_k": {

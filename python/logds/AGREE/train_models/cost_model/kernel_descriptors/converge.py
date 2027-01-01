@@ -34,6 +34,7 @@ WINDOW = 25                   # the timed part of a call: windows of this many c
 WINDOWS = 16                  # ... at most this many (when a call has more, every other one is dropped and the spacing doubles)
 LINE = 64
 ACCESS_CAP = 1_500_000        # a case with more accesses than this in its program is LARGE
+REPLAY_CAP = 4_000_000      # a beyond-LLC case with more accesses than this is not traced: its accesses are held in memory (some GB at this size)
 BYTES_CAP = 2 << 20           # ... or with more array bytes. DynamoRIO traces the large ones too; valgrind cannot (the probe fills the arrays under it, which dominates a trace)
 STEPS = (0.7, 1.4)
 # constants that may be moved (those the simulator reads for the core and the hierarchy); the probed value stays in the output next to the moved one
@@ -292,6 +293,16 @@ def select_cases(desc, L, per_kernel, kernels=None, large=True):
     return chosen
 
 
+def beyond_llc(desc, L, vb, llc, kernels=None):
+    """per kernel, the cheapest case whose ONE call touches more than the last-level cache holds -> (cases, kernels that have none within REPLAY_CAP)"""
+    best = {}; names = set()
+    for name, base, args in P.all_cases(False, set(kernels.split(',')) if kernels else None):
+        names.add(name); prog = P.build(desc, base, args, L)[0]
+        n = sum(float(l.trips) * sum(x.count * max(1, x.lanes or vb // 4) for x in l.body if isinstance(x, Access)) for l in prog.root.children)
+        if 0 < n <= REPLAY_CAP and P.footprint(P.leaf_loops(prog.root), {}, prog.arrays, vector_bytes=vb) > llc and (name not in best or n < best[name][0]): best[name] = (n, base, args)
+    return [dict(kernel=k, base=b, args=list(a), held=True, large=True, beyond_llc=True) for k, (_, b, a) in sorted(best.items())], sorted(names - set(best))
+
+
 def replay_one(job):
     i, constants = job; c = G['cases'][i]; hp, _, _ = bm.platform_from_constants(constants)
     cyc = 0.0; timed = 0; warm = [c['warm']]
@@ -347,7 +358,7 @@ def measured_cases(doc, desc, L):
         prog, _, _, notes = P.build(desc, base[key], r['args'], L)
         if not prog.root.children: continue
         size = sum(float(n.trips) * sum(x.count for x in n.body if isinstance(x, Access)) for n in prog.root.children)
-        by.setdefault(r['kernel'], []).append((size, r['args'], dict(kernel=r['kernel'], base=base[key], args=list(r['args']), measured_ns=r['measured_ns'], measured_huge_ns=r.get('measured_huge_ns'), instructions=r.get('instructions'), gap=any('size unknown' in n for n in notes))))
+        by.setdefault(r['kernel'], []).append((size, r['args'], dict(kernel=r['kernel'], base=base[key], args=list(r['args']), measured_ns=r['measured_ns'], measured_reps_ns=r.get('measured_reps_ns'), measured_huge_ns=r.get('measured_huge_ns'), instructions=r.get('instructions'), gap=any('size unknown' in n for n in notes))))
     out = []
     for name, v in sorted(by.items()):
         for k, (_, _, c) in enumerate(sorted(v, key=lambda x: (x[0], x[1]))): out.append(dict(c, held=bool(k % 2)))
@@ -356,7 +367,7 @@ def measured_cases(doc, desc, L):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0]); ap.add_argument('--probe'); ap.add_argument('--measured', help='a pairing_*.json of this computer: its measured times are used, NOTHING is run or timed (no probes, no trace, no sudo); only the configuration of the simulator and the lowering rules change'); ap.add_argument('--validation', help='with --measured: a validation_report_*.json, the guard on the microbenchmark patterns is then re-scored from its times'); ap.add_argument('--constants', help='calibrated for AVX2; when absent or of another vector width, --build is calibrated for AVX2 first'); ap.add_argument('--out', required=True); ap.add_argument('--build', help='CMake build directory with probe_machine (default: the folder of --probe)'); ap.add_argument('--quick', action='store_true', help='quick calibration, when one is needed')
-    ap.add_argument('--per-kernel', type=int, default=4); ap.add_argument('--rounds', type=int, default=0, help='0 (default): until nothing improves'); ap.add_argument('--reps', type=int, default=3); ap.add_argument('--core', default='auto'); ap.add_argument('--jobs', type=int, default=0); ap.add_argument('--kernels')
+    ap.add_argument('--per-kernel', type=int, default=4); ap.add_argument('--rounds', type=int, default=0, help='0 (default): until nothing improves'); ap.add_argument('--reps', type=int, default=5); ap.add_argument('--core', default='auto'); ap.add_argument('--jobs', type=int, default=0); ap.add_argument('--kernels')
     ap.add_argument('--tracer', choices=('auto', 'dynamorio', 'valgrind', 'none'), default='auto'); ap.add_argument('--drrun', help="DynamoRIO's drrun (default $DRRUN, then BUILD-dynamorio/bin64/drrun of the repository, then PATH)")
     ap.add_argument('--isa', choices=('native', 'avx2'), default='native', help='avx2: DynamoRIO traces (and the run times) the AVX2 variant, as valgrind must')
     ap.add_argument('--times', help='JSON file of measured call times: cases found there are not timed again (to compare tracers on the same measurements), new ones are added')
@@ -409,18 +420,26 @@ def main():
     # ---- cases: per kernel, small enough to trace, spread over the sizes
     chosen = measured_cases(old, desc, L) if old else select_cases(desc, L, a.per_kernel, a.kernels, large=tracer != 'valgrind')
     if old and a.kernels: chosen = [c for c in chosen if c['kernel'] in a.kernels.split(',')]
+    if not old and tracer != 'valgrind' and not a.quick:       # one case per kernel that does not fit the last level, held out: it tests the accuracy there (valgrind is too slow for them)
+        llc = bm.platform_from_constants(a.constants)[0].mem.levels[-1].store
+        more, none = beyond_llc(desc, L, vb, llc.num_sets * llc.ways * 64, a.kernels); have = {(c['kernel'], tuple(c['args'])) for c in chosen}
+        for c in chosen: c['beyond_llc'] = any((c['kernel'], c['args']) == (m['kernel'], m['args']) for m in more)
+        chosen += [c for c in more if (c['kernel'], tuple(c['args'])) not in have]
+        say(f"{len(more)} cases touch more than the last-level cache" + (f"; none small enough to trace for: {', '.join(none)}" if none else ''))
     missing = sorted({c[0] for c in P.all_cases(False, None)} - {c['kernel'] for c in chosen})
     if old: say(f"{len(chosen)} measured cases of {os.path.basename(a.measured)} ({sum(c['held'] for c in chosen)} held out; {sum(c['gap'] for c in chosen)} with an array of unknown size are reported only)")
     else: say(f"{len(chosen)} cases to trace ({sum(c['held'] for c in chosen)} held out)" + (f"; no case small enough to trace: {', '.join(missing)}" if missing and not a.kernels else '') + (f"; {sum(c['large'] for c in chosen)} of them large" if tracer != 'valgrind' else f'; large cases (over {BYTES_CAP >> 20} MiB of arrays or {ACCESS_CAP} accesses) are not traced by valgrind: use DynamoRIO'))
     core = None if old else tc.cpu(a.core)
     times = json.load(open(a.times)) if a.times and os.path.exists(a.times) else {}
+    spread_file = a.times + '.reps' if a.times else None      # every repetition behind each median: the noise the verdicts are judged against
+    spread = json.load(open(spread_file)) if spread_file and os.path.exists(spread_file) else {}
     from pinning import pinned
     with contextlib.nullcontext() if old else pinned(a.core):          # SHIELD=1 / GOVERNOR=1: isolated for the timings, released before the (long) fitting
         for c in () if old else chosen:                                                                       # all timings first: nothing else runs beside them
             key = f"{vb} {c['base']} {' '.join(map(str, c['args']))}"
-            if key not in times: times[key] = P.median(P.measure(a.probe, core, c['base'], c['args'], a.reps))
-            c['measured_ns'] = times[key]; say(f"timed {c['kernel']:14s} {' '.join(map(str, c['args'])):22s} {c['measured_ns']:12.0f} ns")
-    if a.times: json.dump(times, open(a.times, 'w'), indent=1)
+            if key not in times: spread[key] = P.measure(a.probe, core, c['base'], c['args'], a.reps); times[key] = P.median(spread[key])
+            c['measured_ns'] = times[key]; c['measured_reps_ns'] = spread.get(key); say(f"timed {c['kernel']:14s} {' '.join(map(str, c['args'])):22s} {c['measured_ns']:12.0f} ns")
+    if a.times: json.dump(times, open(a.times, 'w'), indent=1); json.dump(spread, open(spread_file, 'w'))
     code = kernel_code(a.probe, r'AVX3\w*' if vb == 64 else 'AVX2') if traced else None
     for c in chosen if traced else ():
         ins = code[2]
@@ -550,7 +569,7 @@ def main():
     if not adopted:
         if os.path.exists(active): os.remove(active)        # a previous run's rules must not stay in use
         say(f'extraction rules NOT ADOPTED: program |log err| held-out {program_held[0]:.3f} -> {program_held[1]:.3f}, all cases {program_all[0]:.3f} -> {program_all[1]:.3f} (they are recorded, predictions keep the previous lowering)')
-    cases = [dict(kernel=c['kernel'], args=c['args'], held=c['held'], truncated=c.get('truncated'), measured_ns=c['measured_ns'], trace_counts=c.get('true'), program_counts=program_counts(P.build(desc, c['base'], c['args'], L, rules)[0], vb),
+    cases = [dict(kernel=c['kernel'], args=c['args'], held=c['held'], truncated=c.get('truncated'), measured_ns=c['measured_ns'], measured_reps_ns=c.get('measured_reps_ns'), beyond_llc=c.get('beyond_llc', False), trace_counts=c.get('true'), program_counts=program_counts(P.build(desc, c['base'], c['args'], L, rules)[0], vb),
                   replay_ns_before=rep0[i] if traced else None, replay_ns=rep[i] if traced else None, program_ns_before=prog0[i], program_ns=prog1[i], program_ns_in_use=(prog1 if adopted else off)[i]) for i, c in enumerate(chosen)]
     table = {}
     judged = [c for c, x in zip(cases, chosen) if not x['unstable']]              # an unstable prediction says nothing about the model: listed in the file, left out of the table

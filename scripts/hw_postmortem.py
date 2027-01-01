@@ -221,12 +221,21 @@ def routes_section(folder, nxt):
     return out
 
 
+def order_section(folder, nxt):
+    found = sorted((folder / 'order').glob('order_check_*.json'), key=lambda p: p.stat().st_mtime)
+    if not found: return '## Measured against simulated order\n\n_not run_\n'
+    total = json.loads(found[-1].read_text())['totals']
+    for what in ('reversed: revise the model', 'only simulated orders them: revise the model', 'only measured orders them: explore new configurations'):
+        if total.get(what): nxt.append(f'order: {total[what]} pairs, {what} ({found[-1].stem}.md)')
+    return '## Measured against simulated order\n\n| pairs | verdict |\n|---:|---|\n' + ''.join(f'| {n} | {c} |\n' for c, n in total.items())
+
+
 def report(folder, replay=True, jobs=None):
     out_dir = folder / 'postmortem'; out_dir.mkdir(exist_ok=True)
     nxt = []
     head, status = run_section(folder)
     machine, c = constants_section(folder)
-    parts = [head, machine, validate_section(folder, nxt), pair_section(folder, c, out_dir, nxt), adapt_section(folder), cache_section(folder, nxt), converge_section(folder), routes_section(folder, nxt)]
+    parts = [head, machine, validate_section(folder, nxt), pair_section(folder, c, out_dir, nxt), adapt_section(folder), cache_section(folder, nxt), converge_section(folder), routes_section(folder, nxt), order_section(folder, nxt)]
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from hw_hypotheses import coverage_section, hypotheses_section
     parts.append(hypotheses_section(folder, out_dir, md, nxt, jobs, replay))

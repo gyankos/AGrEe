@@ -32,11 +32,13 @@ def descriptors():
     """key (file::function[#overload]) -> descriptor of extract.py, over every counted area (instrument.py); file names as the counters name them"""
     with tempfile.TemporaryDirectory() as t:
         out = {}
-        for i, area in enumerate((I.KERNELS, I.OPERANDS)):
+        for i, area in enumerate(I.AREAS):
             root = os.path.join(I.ROOT, area); path = os.path.join(t, f'd{i}.json')
+            if os.path.isfile(root):      # extract.py reads folders: a folder holding only this file, under its own name
+                alone = os.path.join(t, f'a{i}'); os.mkdir(alone); os.symlink(root, os.path.join(alone, os.path.basename(root))); root = alone
             subprocess.run([sys.executable, os.path.join(KD, 'extract.py'), '--root', root, '--out', path], check=True, capture_output=True)
             for d in json.load(open(path)):
-                d['file'] = I.key_path(os.path.join(root, d['file']))
+                d['file'] = I.key_path(os.path.join(I.ROOT, area, d['file']) if os.path.isdir(os.path.join(I.ROOT, area)) else os.path.join(I.ROOT, area))
                 out[f"{d['file']}::{d['function']}" + (f"#{d['index']}" if d.get('index') else '')] = d
         return out
 
@@ -172,14 +174,17 @@ def main():
     print(f"{len(rows)} cases ({sum(r['status'] != 'ok' for r in rows)} not ok); {len(T['routes'])} algorithms, {seen} with kernels, {len({k for v in T['routes'].values() for k in v['kernels']})} distinct kernels -> {out}/route_kernels.json")
     if a.time:
         import timing_core as tc
-        timed = os.path.join(out, 'timed.csv')
-        if os.path.exists(timed): os.remove(timed)
+        timed, sets = os.path.join(out, 'timed.csv'), os.path.join(out, 'sets.csv')
+        for path in (timed, sets):
+            if os.path.exists(path): os.remove(path)
         subprocess.run([sys.executable, os.path.join(I.ROOT, 'scripts', 'toolchain.py'), 'run', '--', 'cmake', '--build', build, '--target', 'tune_routes'], cwd=I.ROOT, check=True, stdout=subprocess.DEVNULL)
         print(f'timing the same cases on cpu {tc.cpu(a.core)} -> {timed}', flush=True)
         sys.path.insert(0, os.path.join(KD, 'machine_sim', 'portable'))
         from pinning import pinned
         with pinned(a.core) as pin:          # SHIELD=1 needs the shield switched ON around the run, not only the `cset shield --exec` prefix
             subprocess.run([*pin.prefix, os.path.join(build, 'tune_routes'), 'sized', timed, *common, '--reps', str(a.reps)], check=True, env={**os.environ, **ONE_THREAD})
+            # the same witnesses again, every algorithm that accepts one on the SAME operands, every repetition kept: what orders the algorithms (order_check.py)
+            subprocess.run([*pin.prefix, os.path.join(build, 'tune_routes'), 'sized', sets, *common, '--reps', str(max(a.reps, 5)), '--sets', '1', '--rep-rows', '1'], check=True, env={**os.environ, **ONE_THREAD})
 
 
 if __name__ == '__main__': main()
