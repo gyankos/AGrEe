@@ -185,13 +185,16 @@ def cache_section(folder, nxt):
     doc = load(folder, 'cachecheck/cache_check_*.json')
     if not doc: return '## Cache model against drcachesim\n\n_not run_\n'
     rows = []
+    pol = doc.get('tlb_policy') or {}
+    unlike = bool(pol.get('drcachesim')) and pol['drcachesim'] != pol.get('hw')      # DynamoRIO 11.3 has only LFU TLBs
     for level in ('L1D', 'L2', 'LLC', 'DTLB1', 'DTLB2'):
         pairs = [(r['hw'][level], r['drcachesim'][level]) for r in doc['rows'] if max(r['hw'][level], r['drcachesim'][level]) >= 64]
         if not pairs: rows.append([level, 0, '-', '-', '-']); continue
         d = [abs(a - b) / max(a, b) for a, b in pairs]
         rows.append([level, len(pairs), sum(a for a, _ in pairs), sum(b for _, b in pairs), pct(median(d))])
-        if median(d) > 0.2: nxt.append(f'cache model: {level} misses differ from drcachesim by {pct(median(d))} (median)')
-    return '## Cache model against drcachesim (both are simulators)\n\n' + md(rows, ['level', 'cases', 'hw.py misses', 'drcachesim misses', 'median difference'])
+        if median(d) > 0.2 and not (unlike and level.startswith('DTLB')): nxt.append(f'cache model: {level} misses differ from drcachesim by {pct(median(d))} (median)')
+    note = f"\n\nDTLB rows are not like for like: drcachesim replaced {pol['drcachesim']}, hw.py {pol['hw']}." if unlike else ''
+    return '## Cache model against drcachesim (both are simulators)\n\n' + md(rows, ['level', 'cases', 'hw.py misses', 'drcachesim misses', 'median difference']) + note
 
 
 def converge_section(folder):
